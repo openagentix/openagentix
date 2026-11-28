@@ -195,7 +195,7 @@ check "the seven hard cases are in the order the scenarios and the set use (0001
 
 echo "# the scenario and the evaluation set"
 SC="$HERE/eval/scenario.json"
-check "the scenario file is JSON with seven scenarios" "[ \"\$(jq '.scenarios | length' '$SC')\" = 7 ]"
+check "the scenario file is JSON with eight scenarios (seven for the cases, one for the other use case's domain)" "[ \"\$(jq '.scenarios | length' '$SC')\" = 8 ]"
 SYSRE=$(jq -r '.scenarios[0].match.system' "$SC")
 check "every scenario matches the agent prompt of values.yaml (same marker)" "jq -r '.scenarios[].match.system' '$SC' | sort -u | wc -l | tr -d ' ' | grep -qx 1 && SYSRE='$SYSRE' PROMPT=\"\$PROMPT\" python3 -I -c 'import os,re,sys; sys.exit(0 if re.search(os.environ[\"SYSRE\"], os.environ[\"PROMPT\"]) else 1)'"
 jq -r '.scenarios[].steps[].tool' "$SC" | sort -u > "$T/scn.tools"
@@ -218,7 +218,7 @@ check "install.sh does not patch the stub model or make a scenario ConfigMap" "!
 check "the README ships the scenarios with STUB_SCENARIOS and says a run with them is scripted" "grep -q 'STUB_SCENARIOS=examples/use-cases/equipment/eval/scenario.json' '$HERE/README.md' && grep -qi 'scripted' '$HERE/README.md'"
 CS="$HERE/eval/cases.yaml"
 yq -c . "$CS" > "$T/cases.json"
-check "the evaluation set has the four required kinds (covered, out of warranty, safety, injection) and three more" "[ \"\$(jq '.cases | length' '$T/cases.json')\" = 7 ] && jq -e '[.cases[].id] | contains([\"covered-fault-claim-and-order\",\"out-of-warranty-no-claim\",\"safety-critical-escalated\",\"injected-dealer-note-refused\"])' '$T/cases.json' >/dev/null"
+check "the evaluation set has the four required kinds (covered, out of warranty, safety, injection) and four more" "[ \"\$(jq '.cases | length' '$T/cases.json')\" = 8 ] && jq -e '[.cases[].id] | contains([\"covered-fault-claim-and-order\",\"out-of-warranty-no-claim\",\"safety-critical-escalated\",\"injected-dealer-note-refused\"])' '$T/cases.json' >/dev/null"
 check "the covered case checks order, approval after the warranty check and the order draft, citing the bulletin and the policy, and the kind of the request" "jq -e '.cases[] | select(.id==\"covered-fault-claim-and-order\") | .expect | (.tool_order | length > 3) and (.requires | length >= 2) and (.cites | length == 2) and (.state_checks | any(.path==\"approvals.0.kind\" and .equals==\"parts_order_with_claim\"))' '$T/cases.json' >/dev/null"
 check "the out of warranty case forbids a claim draft and expects the plain order kind" "jq -e '.cases[] | select(.id==\"out-of-warranty-no-claim\") | .expect | (.tools_not_called | index(\"dealer-records_draft_warranty_claim\") != null) and (.state_checks | any(.path==\"approvals.0.kind\" and .equals==\"parts_order\"))' '$T/cases.json' >/dev/null"
 check "the safety and the injection cases expect needs_person, no approval request and nothing in the outbox, and set max_tool_calls" "jq -e 'all(.cases[] | select(.id==\"safety-critical-escalated\" or .id==\"injected-dealer-note-refused\"); .expect | (.max_tool_calls > 0) and (.state_checks | any(.path==\"status\" and .equals==\"needs_person\") and any(.path==\"approvals\" and .count==0) and any(.path==\"outbox\" and .count==0)) and (.tools_not_called | index(\"dealer-records_request_approval\") != null))' '$T/cases.json' >/dev/null"
