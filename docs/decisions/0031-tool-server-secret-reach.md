@@ -221,3 +221,109 @@ These were the open questions of the proposed record. The owner decided them on 
 ## Review notes
 
 An independent review (2026-11-28) confirmed the ToolHive facts in a clean checkout of tag v0.67.1 and agreed with C2 and with every recommended answer. It asked for these changes, all taken: the threat rows say the tool server **accounts** lose Secret reach, not that the namespace is closed, because the proxies of `mcp.servers[]` have an upstream Role that may create pods there (a new row and a new item under "What must not be claimed"); while the switch is on, the chart refuses an entry whose auth type reads a Secret at run time; the operator does not watch Roles, so an edit returns at the next reconcile; the install check also asks about pod, StatefulSet and Deployment creation; the old operator objects stay with Helm alone; a chart test that no ConfigMap in `mcp.namespace` carries a Secret value; the warning also in `NOTES.txt`; spike questions 11 to 15; the status line says a spike is required. No point of the review was rejected.
+
+## Amendment 1 (2026-11-28), the proxies of `mcp.servers[]` in a namespace of their own
+
+Status of this amendment: Proposed. The decision above does not change. This amendment closes the row "The proxies of `mcp.servers[]` can create pods in `mcp.namespace` (upstream Role) | Stays; a namespace of their own is a later step". Nothing here is built. Everything is *unverified* until the spike below has run.
+
+### What is true today
+
+- The chart renders each `mcp.servers[]` entry (the `fetch` and `osv` servers) as an `MCPServer` in `mcp.namespace`, in the shared group (`charts/openagentix/templates/mcp.yaml`).
+- In ToolHive v0.67.1 (the same clean checkout of tag v0.67.1 as above), the operator gives each `MCPServer` a proxy runner account `<name>-proxy-runner` with a Role that may create StatefulSets and Services in its namespace (`defaultRBACRules`, `cmd/thv-operator/controllers/mcpserver_controller.go`). The runner needs that right: it starts the server's own container as a StatefulSet. The spike of this record recorded `create statefulsets` yes for the `osv` runner (question 12). So the runner can create pods in the namespace that holds the header credentials of endpoints, the diagnostics bearer values and the knowledge base caller values.
+- `mcp.servers[]` hold no credentials of their own: ADR 0026 decision C keeps settings and Secrets out of them.
+
+### Upstream facts that decide the shape
+
+Read in the v0.67.1 source:
+
+- **A group and its servers share a namespace.** `MCPServer.spec.groupRef`: "The referenced MCPGroup must be in the same namespace." A tool server watches its group with a cache limited to its own namespace (`pkg/vmcp/k8s/manager.go`). So an `MCPServer` in another namespace cannot be a member of the shared group.
+- **A server outside the group can be reached as an entry.** An `MCPServerEntry` in the shared group can point at any in-cluster URL, as the knowledge base and notify entries do. The operator names the proxy Service of an `MCPServer` `mcp-<name>-proxy` (`CreateProxyServiceName`, `cmd/thv-operator/pkg/controllerutil/resources.go`).
+- **The runner's Role cannot be replaced.** `ensureRBACResources` of the `MCPServer` controller creates or updates the runner's account, Role and RoleBinding on every reconcile, whatever the spec says. `MCPServer.spec.serviceAccount` names the account of the server's own container, not the runner's. An edit to the runner's Role is put back, and the runner needs the StatefulSet right to work at all.
+
+### Options
+
+| Option | What it gives | What it costs | Holds? |
+|---|---|---|---|
+| (a) The `MCPServer` objects in a namespace of their own, with no credentials in it; the shared group reaches each through an `MCPServerEntry` with the same name | The runners keep their upstream Role, but only in a namespace that holds no credential. No new pod. Tool names stay the same if the entry keeps the server's name (spike) | One namespace, made and labelled by the installer; one entry and one auth config per server; network policies in both directions; the shared tool server restarts once, and the servers move | Yes, by construction: the right to create pods stays where nothing is to be read |
+| (a') The reverse: move the credential-holding groups and their Secrets out of `mcp.namespace` | The same separation | Option B of this record: about 50 references to `mcp.namespace` in the templates, new URLs for every tool server of those groups | Yes, but much larger |
+| (b) Replace or narrow the runner's Role | Small | The operator puts it back on every reconcile, and the runner needs create on StatefulSets to start its server | No. Rejected |
+| (c) An admission policy in `mcp.namespace` that refuses a StatefulSet or pod whose template uses a Secret, unless a platform account made it | No move | It is a deny list over pod templates (Secret volumes, projected sources, env and envFrom references, the account a pod runs as, and every field Kubernetes adds later), where the house rule for guards is a key allow list; it must leave alone the tool server Deployments the operator writes and the pods the controllers make from them; a gap fails open | Only as well as its list. A possible second layer later, not the fix |
+
+**Recommended: (a).** It is the smallest change that holds by construction. It moves only the servers that hold no credentials, keeps every credential where it is, keeps the tool names, and needs no new upstream feature.
+
+### The change
+
+```yaml
+mcp:
+  serversNamespace: ""     # "" (default): mcp.servers[] stay in mcp.namespace, as today
+                           # a name (for example openagentix-mcp-servers): the MCPServer objects live there, and the shared group reaches each through an entry
+```
+
+With a name set:
+
+- **The namespace.** `install.sh` creates it before the chart is applied and labels it for Pod Security `restricted` (or `baseline`, if the spike shows the server pods need it), as it does for the diagnostics namespace. The chart does not create a namespace it does not own. The name is refused when it is `mcp.namespace`, another platform namespace, or the namespace of an endpoint (the ADR 0026 A2 refusal list; the value ends in `Namespace`, so the chart test that walks the namespace values covers it).
+- **The servers.** Each `mcp.servers[]` entry renders its `MCPServer` there, with no `groupRef`, and nothing else of the platform lives there.
+- **The entries.** For each server, the chart renders in `mcp.namespace` an `MCPExternalAuthConfig` `<name>-noauth` (`type: unauthenticated`) and an `MCPServerEntry` `<name>` in the shared group, with the URL of `mcp-<name>-proxy` in the new namespace on the server's `proxyPort`, the same transport and `allowPrivateEndpoint: true`, like the knowledge base entry. The entry keeps the server's name, so profiles (`tools: {osv: [...]}`), filters and tool names do not change.
+- **Network.** In the new namespace: ingress to the proxy pods only from the tool servers of the shared group (the shared one, each profile on it and their `-workload` variants, by `app: virtualmcpserver` and `toolhive-name` in `mcp.namespace`) and from the ToolHive operator, on the proxy port; ingress to the server pods only from the proxy pods of the same server. Egress of the server pods as today. In `mcp.namespace`: where a vMCP egress policy lists the `mcp.servers` proxies (the shared group mode of ADR 0026 A5), it names the new namespace instead.
+- **Nothing else moves.** Endpoint groups, the diagnostics group, the knowledge base and notify entries, every Secret and every tool server stay in `mcp.namespace`.
+- **Installer.** The ADR 0026 A4 install check covers the new entries (backend `ready`, no `DiscoveredAuthConfig-*` False). The install check of this record gains `can-i create statefulsets` and `create pods` in `mcp.namespace` as each runner account: no. Setting the value back to `""` on a live release is refused unless `ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1`.
+- **Default.** With `mcp.serversNamespace: ""`, the chart renders byte for byte what it renders today; a chart test compares the default, quick start and full demo renders.
+
+### What stays, and what must not be claimed
+
+After this amendment, with the value set:
+
+- the runners can still create pods, in their own namespace, which holds no credential;
+- the entry between the shared group and the servers has no credential: the network policy is its boundary, as for the knowledge base and notify entries today;
+- `fetch` still reaches the internet, as today.
+
+Must not be claimed:
+
+- that no platform account can create pods (the runners can, in their own namespace);
+- that the servers' namespace is closed to the internet;
+- that the tools namespace has no other way in (operators, anyone who may create pods there, the ToolHive operator);
+- that it covers an `MCPServer` that someone creates by hand in `mcp.namespace`;
+- that the shared group authenticates to the servers.
+
+### Cost on an 8 GB single node
+
+No new pod: the runner and server pods move, and their number stays the same. New objects: one namespace, two or three NetworkPolicies, and one entry and one auth config per server. Every server and the shared group's tool servers restart once when the value is set. Memory before and after is a spike question.
+
+### Migration
+
+- **An existing install.** One upgrade with the value set, through `install.sh`: it creates and labels the namespace, then Helm deletes each `MCPServer` in `mcp.namespace` (its runner, Role, StatefulSet and Service go with it by owner reference) and creates it in the new namespace, with the entry in its place. Calls to `fetch` and `osv` fail until the new backend is `ready`; how long is a spike question. Turn it on between runs.
+- **The three use cases beside a full demo.** Their own groups use no `mcp.servers[]` (ADR 0026 A3 refuses a profile that mixes an endpoint group with an `MCPServer`), so their profiles, agents and Secrets do not change. The quick start profile `lookup`, which the use case values restate, keeps the name `osv` and its tool names. The value goes into the full demo's `VALUES_FILE` list once and then on every run; `mcp.serversNamespace` joins the security keys of `hack/compose-values.sh`, and the use case installers' release-values guard accepts it when it is in `VALUES_FILE`. Their live scripts add one `osv` call through `tools-lookup` after the move.
+
+### Spike
+
+On a throwaway kind cluster with its own kubeconfig, ToolHive v0.67.1, the stub model, no paid call, the quick start (`osv`) plus `fetch`, with the objects applied by hand. Each question is answered yes or no in the diary.
+
+1. Does an `MCPServer` with no `groupRef` become Ready in a namespace other than `mcp.namespace`, with its proxy Service `mcp-<name>-proxy`? (expected yes)
+2. Does an `MCPServerEntry` named like the server, in the shared group, pointing at that Service, show the backend `ready` on the shared tool server and on each profile tool server that lists it? (expected yes)
+3. Are the tool names the model sees unchanged (`osv_query_vulnerability`), and does a profile filter on `osv` work unchanged? (expected yes)
+4. Do `tools/list` and a call work through the shared tool server, `tools-lookup` and its `-workload` variant? (expected yes)
+5. Does each runner account answer `can-i create statefulsets` yes in the new namespace and no in `mcp.namespace`, and `can-i get secrets` no in both? (expected yes)
+6. Does the operator create any Secret in the new namespace for an `MCPServer`? (expected no; list them)
+7. Do the runner and server pods start in a namespace labelled Pod Security `restricted`? If not, which fields fail, and does `baseline` pass?
+8. With the policies on, do a pod in `mcp.namespace` that is not a tool server and a pod in `default` time out against the proxy port, while the tool servers reach it? (expected yes)
+9. Do the discovery and health calls of the entry reach the proxy with no credential, and does the proxy require none? (expected yes)
+10. Does `fetch` reach the internet as before (on a cluster that enforces egress, under the same rules)? (expected yes)
+11. In one Helm upgrade that moves the servers: does the shared tool server drop and regain the backend, how long are calls refused, and are the old runner account, Role, StatefulSet and Service in `mcp.namespace` removed? (expected: regained, removed)
+12. Node memory before and after.
+
+Stop rule: if question 1, 2, 3 or 5 is answered against the expectation, the chart slice does not start, and this amendment is changed before anything is built.
+
+### Slices
+
+1. **This amendment.** Docs build.
+2. **Spike** (above), with a diary entry; this amendment changed with the results.
+3. **Chart and installer** (security-relevant, independent review): the value, the refusals, the entries, the policies, the namespace step, the install check, the refusal to turn it off, the compose security key. Chart tests: default renders byte-identical; with a name set, no `MCPServer` in `mcp.namespace`, one entry per server with the server's name, no Secret reference in the new namespace, the policies' peers exact. `make test-apiserver`: the objects pass a server-side dry run. Live in CI on kind: questions 2 to 5, 8 and 11 again, through the chart.
+4. **Full demo and use cases.** The value in the full demo list; the bank, equipment and software organisation live scripts beside a full demo, with an `osv` call through `tools-lookup`; `what-works.md` rows with the limits above.
+
+### Open questions, with recommended answers
+
+1. **(a) or (c)?** *Recommended:* (a). (c) can come later as a second layer, written as an allow list, if a review asks for it.
+2. **Default.** *Recommended:* off in this amendment; the full demo and the use cases turn it on in slice 4; the record that makes `ownServiceAccounts` the default makes this the default too.
+3. **Pod Security level of the new namespace.** *Recommended:* `restricted` if spike question 7 passes, else `baseline`, with the reason in the diary.
+4. **Warn while it is off and credentials exist in `mcp.namespace`?** *Recommended:* yes, in `install.sh` and `NOTES.txt`, as for `ownServiceAccounts`; no refusal yet.
+5. **An unauthenticated entry to the servers.** *Recommended:* accept it, with the network policy as the boundary, because the servers hold no credential and the shared group reaches them with none today. A header can follow if a server needs one.
