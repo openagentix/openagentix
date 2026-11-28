@@ -224,7 +224,7 @@ An independent review (2026-11-28) confirmed the ToolHive facts in a clean check
 
 ## Amendment 1 (2026-11-28), the proxies of `mcp.servers[]` in a namespace of their own
 
-Status of this amendment: Proposed. The decision above does not change. This amendment closes the row "The proxies of `mcp.servers[]` can create pods in `mcp.namespace` (upstream Role) | Stays; a namespace of their own is a later step". Nothing here is built. Everything is *unverified* until the spike below has run.
+Status of this amendment: Proposed, spike required. The decision above does not change. This amendment closes the row "The proxies of `mcp.servers[]` can create pods in `mcp.namespace` (upstream Role) | Stays; a namespace of their own is a later step". Nothing here is built. Everything is *unverified* until the spike below has run.
 
 ### What is true today
 
@@ -266,7 +266,7 @@ With a name set:
 - **The entries.** For each server, the chart renders in `mcp.namespace` an `MCPExternalAuthConfig` `<name>-noauth` (`type: unauthenticated`) and an `MCPServerEntry` `<name>` in the shared group, with the URL of `mcp-<name>-proxy` in the new namespace on the server's `proxyPort`, the same transport and `allowPrivateEndpoint: true`, like the knowledge base entry. The entry keeps the server's name, so profiles (`tools: {osv: [...]}`), filters and tool names do not change.
 - **Network.** In the new namespace: ingress to the proxy pods only from the tool servers of the shared group (the shared one, each profile on it and their `-workload` variants, by `app: virtualmcpserver` and `toolhive-name` in `mcp.namespace`) and from the ToolHive operator, on the proxy port; ingress to the server pods only from the proxy pods of the same server. Egress of the server pods as today. In `mcp.namespace`: where a vMCP egress policy lists the `mcp.servers` proxies (the shared group mode of ADR 0026 A5), it names the new namespace instead.
 - **Nothing else moves.** Endpoint groups, the diagnostics group, the knowledge base and notify entries, every Secret and every tool server stay in `mcp.namespace`.
-- **Installer.** The ADR 0026 A4 install check covers the new entries (backend `ready`, no `DiscoveredAuthConfig-*` False). The install check of this record gains `can-i create statefulsets` and `create pods` in `mcp.namespace` as each runner account: no. Setting the value back to `""` on a live release is refused unless `ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1`.
+- **Installer.** The ADR 0026 A4 install check covers the new entries (backend `ready`, no `DiscoveredAuthConfig-*` False). The install check of this record gains `can-i create statefulsets` and `create pods` in `mcp.namespace` as each runner account: no. Setting the value back to `""` on a live release is refused unless `ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1`. The install check fails when an `MCPServer` exists in `mcp.namespace` while `mcp.serversNamespace` is set. The refusal to set the value back to `""` reads the live release and stops when it cannot tell.
 - **Default.** With `mcp.serversNamespace: ""`, the chart renders byte for byte what it renders today; a chart test compares the default, quick start and full demo renders.
 
 ### What stays, and what must not be claimed
@@ -276,11 +276,12 @@ After this amendment, with the value set:
 - the runners can still create pods, in their own namespace, which holds no credential;
 - the entry between the shared group and the servers has no credential: the network policy is its boundary, as for the knowledge base and notify entries today;
 - `fetch` still reaches the internet, as today.
+- On a cluster whose network plugin does not enforce NetworkPolicy, every pod can call the proxies, as today; run the install with `CHECK_NETPOL=1 REQUIRE_NETPOL=1`.
 
 Must not be claimed:
 
 - that no platform account can create pods (the runners can, in their own namespace);
-- that the servers' namespace is closed to the internet;
+- that the servers' namespace is closed to the internet or to other services in the cluster (fetch's egress does not change);
 - that the tools namespace has no other way in (operators, anyone who may create pods there, the ToolHive operator);
 - that it covers an `MCPServer` that someone creates by hand in `mcp.namespace`;
 - that the shared group authenticates to the servers.
@@ -308,10 +309,16 @@ On a throwaway kind cluster with its own kubeconfig, ToolHive v0.67.1, the stub 
 8. With the policies on, do a pod in `mcp.namespace` that is not a tool server and a pod in `default` time out against the proxy port, while the tool servers reach it? (expected yes)
 9. Do the discovery and health calls of the entry reach the proxy with no credential, and does the proxy require none? (expected yes)
 10. Does `fetch` reach the internet as before (on a cluster that enforces egress, under the same rules)? (expected yes)
-11. In one Helm upgrade that moves the servers: does the shared tool server drop and regain the backend, how long are calls refused, and are the old runner account, Role, StatefulSet and Service in `mcp.namespace` removed? (expected: regained, removed)
+11. In one Helm upgrade that moves the servers: does the shared tool server drop and regain the backend, how long are calls refused, and are the old runner account, Role, StatefulSet and Service in `mcp.namespace` removed, and while an `MCPServer` and an entry of the same name are both in the group? (expected: regained, removed)
 12. Node memory before and after.
+13. During the upgrade of question 11: the vMCP's log and status while an `MCPServer` and an `MCPServerEntry` of the same name are both in the group, and whether the tool names and Cedar decisions afterwards equal those before.
+14. After the move: `can-i create pods`, `statefulsets`, `deployments`, `jobs` and `daemonsets` in `mcp.namespace` for every ServiceAccount there. Expected: no for all.
+15. `kubectl label --dry-run=server namespace <mcp.namespace> pod-security.kubernetes.io/enforce=baseline` (then `restricted`): the warnings for the running tool server pods. Recorded only, for a later change.
+16. A hand-made `MCPServer` in `mcp.namespace` is reported by the install check.
 
-Stop rule: if question 1, 2, 3 or 5 is answered against the expectation, the chart slice does not start, and this amendment is changed before anything is built.
+Questions 8 and 10 need a network plugin that enforces policy; kindnet's enforcement is partial, so run them on Calico, or record "inconclusive on kindnet".
+
+Stop rule: if question 1, 2, 3, 5 or 13 is answered against the expectation (a name conflict that changes tool names would break profiles), the chart slice does not start, and this amendment is changed before anything is built.
 
 ### Slices
 
