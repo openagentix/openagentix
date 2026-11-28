@@ -1,0 +1,15 @@
+gateway:
+  policy:
+    budgetClasses: [{"name":"bank-agents","tokens":300000,"unit":"Hours","per":"agent"},{"name":"shared-pool","tokens":500000,"unit":"Hours","per":"class"}]
+agents:
+  - name: assistant
+    description: General assistant
+    model: claude-haiku
+    budgetClass: bank-agents
+    systemPrompt: hello
+    tools: []
+  - name: plain
+    description: An agent with no class
+    model: claude-haiku
+    systemPrompt: hello
+    tools: []

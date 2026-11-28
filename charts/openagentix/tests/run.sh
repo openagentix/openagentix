@@ -2559,6 +2559,8 @@ done
 . "$(dirname "$0")/kb-access.sh"   # ADR 0030, slice 3: knowledge.access and mcp.profiles[].knowledgeCollections
 # shellcheck source=charts/openagentix/tests/kb-schema.sh
 . "$(dirname "$0")/kb-schema.sh"   # ADR 0030, slice 5: knowledge.kb.graph.schemas
+# shellcheck source=charts/openagentix/tests/tool-server-accounts.sh
+. "$(dirname "$0")/tool-server-accounts.sh"   # ADR 0031, slice 3: a ServiceAccount, Role and RoleBinding per tool server
 
 echo
 echo "passed=$PASS failed=$FAIL"
