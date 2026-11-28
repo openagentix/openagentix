@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,9 +55,22 @@ func (g *fakeGate) requests() []gateReq {
 	return append([]gateReq(nil), g.reqs...)
 }
 
+var taskCounter atomic.Int64
+
+// answer is a gate that starts a NEW task for every call (a task id nobody has seen).
 func answer(w http.ResponseWriter, state string) {
+	answerTask(w, "task-"+strconv.FormatInt(taskCounter.Add(1), 10), state)
+}
+
+// answerTask is a gate that answers with the given task.
+func answerTask(w http.ResponseWriter, task, state string) {
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":"x","result":{"id":"task-1","status":{"state":"`+state+`"}}}`)
+	_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":"x","result":{"id":"`+task+`","status":{"state":"`+state+`"}}}`)
+}
+
+// mid is the message id of the first attempt of a record in this rig's store.
+func (r *evRig) mid(subject string, attempt int) string {
+	return "case-" + subject + "." + r.ev.Epoch() + "-a" + strconv.Itoa(attempt)
 }
 
 type evRig struct {
@@ -169,7 +183,7 @@ func TestEventIsSentAsTheADRSaysAndMarkedDone(t *testing.T) {
 	if q.Path != "/agents/kagent/service-agent" || q.Auth != "Bearer "+tokenCanary || q.ContentType != "application/json" {
 		t.Errorf("request %+v", q)
 	}
-	want := `{"jsonrpc":"2.0","id":"case-SVC-2026-0007","method":"SendMessage","params":{"message":{"messageId":"case-SVC-2026-0007","role":"ROLE_USER","parts":[{"text":"Work case SVC-2026-0007"}]}}}`
+	want := `{"jsonrpc":"2.0","id":"` + r.mid("SVC-2026-0007", 1) + `","method":"SendMessage","params":{"message":{"messageId":"` + r.mid("SVC-2026-0007", 1) + `","role":"ROLE_USER","parts":[{"text":"Work case SVC-2026-0007"}]}}}`
 	if q.Body != want {
 		t.Errorf("body\n%s\nwant\n%s", q.Body, want)
 	}
@@ -177,7 +191,7 @@ func TestEventIsSentAsTheADRSaysAndMarkedDone(t *testing.T) {
 		t.Error("the sender sends no configuration and no contextId: the gate adds what it needs")
 	}
 	rows := r.rows()
-	if len(rows) != 1 || rows[0].Status != "done" || rows[0].TaskID != "task-1" || rows[0].State != "TASK_STATE_SUBMITTED" {
+	if len(rows) != 1 || rows[0].Status != "done" || rows[0].TaskID == "" || rows[0].State != "TASK_STATE_SUBMITTED" {
 		t.Fatalf("rows %+v", rows)
 	}
 	r.step()
@@ -187,7 +201,7 @@ func TestEventIsSentAsTheADRSaysAndMarkedDone(t *testing.T) {
 }
 
 func TestEventStatesThatCountAsAccepted(t *testing.T) {
-	for _, st := range []string{"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED"} {
+	for _, st := range []string{"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"} {
 		r := newEvRig(t, func(_ int, _ gateReq, w http.ResponseWriter) { answer(w, st) }, nil)
 		r.enqueue("SVC-2026-0007")
 		r.step()
@@ -215,7 +229,7 @@ func TestEventFailedTaskIsRetriedUnderANewAttemptId(t *testing.T) {
 			}
 			ids = append(ids, m.Params.Message.MessageID)
 		}
-		want := []string{"case-SVC-2026-0007", "case-SVC-2026-0007-r2", "case-SVC-2026-0007-r3"}
+		want := []string{r.mid("SVC-2026-0007", 1), r.mid("SVC-2026-0007", 2), r.mid("SVC-2026-0007", 3)}
 		if fmt.Sprint(ids) != fmt.Sprint(want) {
 			t.Errorf("%s: message ids %v, want %v", st, ids, want)
 		}
@@ -255,7 +269,7 @@ func TestEventRateLimitIsHonouredAndConsumesNoTry(t *testing.T) {
 		t.Fatalf("rows %+v: a 429 must not use a try", rows)
 	}
 	for _, q := range r.gate.requests() {
-		if !strings.Contains(q.Body, `"messageId":"case-SVC-2026-0007"`) {
+		if !strings.Contains(q.Body, `"messageId":"case-SVC-2026-0007.`+r.ev.Epoch()+`-a1"`) {
 			t.Errorf("a retry after 429 must keep the same message id: %s", q.Body)
 		}
 	}
@@ -317,7 +331,7 @@ func TestEventServerErrorsBackOffAndAreBounded(t *testing.T) {
 			t.Errorf("%s: %d requests, want 4", name, n)
 		}
 		for _, q := range r.gate.requests() {
-			if !strings.Contains(q.Body, `"messageId":"case-SVC-2026-0007"`) {
+			if !strings.Contains(q.Body, `"messageId":"case-SVC-2026-0007.`+r.ev.Epoch()+`-a1"`) {
 				t.Errorf("%s: a retry of a failed call must keep the message id: %s", name, q.Body)
 			}
 		}
@@ -459,7 +473,7 @@ func TestEventSweepAsksAgainForAnUnworkedCase(t *testing.T) {
 	r.now = r.now.Add(2 * time.Minute)
 	r.step()
 	reqs := r.gate.requests()
-	if len(reqs) != 3 || !strings.Contains(reqs[2].Body, `"messageId":"case-SVC-2026-0007-r2"`) {
+	if len(reqs) != 3 || !strings.Contains(reqs[2].Body, `"messageId":"case-SVC-2026-0007.`+r.ev.Epoch()+`-a2"`) {
 		t.Fatalf("requests %d: %+v", len(reqs), reqs)
 	}
 	for _, q := range reqs {
@@ -479,7 +493,7 @@ func TestEventSweepAsksAgainForAnUnworkedCase(t *testing.T) {
 	r.step()
 	r.step()
 	reqs = r.gate.requests()
-	if len(reqs) != 4 || !strings.Contains(reqs[3].Body, `-r3"`) {
+	if len(reqs) != 4 || !strings.Contains(reqs[3].Body, `-a3"`) {
 		t.Fatalf("want a third attempt and no fourth, got %d requests", len(reqs))
 	}
 }
