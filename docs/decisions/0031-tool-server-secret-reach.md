@@ -224,7 +224,7 @@ An independent review (2026-11-28) confirmed the ToolHive facts in a clean check
 
 ## Amendment 1 (2026-11-28), the proxies of `mcp.servers[]` in a namespace of their own
 
-Status of this amendment: Proposed, spike required. The decision above does not change. This amendment closes the row "The proxies of `mcp.servers[]` can create pods in `mcp.namespace` (upstream Role) | Stays; a namespace of their own is a later step". Nothing here is built. Everything is *unverified* until the spike below has run.
+Status of this amendment: Proposed. The decision above does not change. This amendment closes the row "The proxies of `mcp.servers[]` can create pods in `mcp.namespace` (upstream Role) | Stays; a namespace of their own is a later step". Nothing here is built. A spike answered its questions ("Spike results" below); the chart render, the installer steps and the network policies are *unverified* until the slices are done.
 
 ### What is true today
 
@@ -261,12 +261,12 @@ mcp:
 
 With a name set:
 
-- **The namespace.** `install.sh` creates it before the chart is applied and labels it for Pod Security `restricted` (or `baseline`, if the spike shows the server pods need it), as it does for the diagnostics namespace. The chart does not create a namespace it does not own. The name is refused when it is `mcp.namespace`, another platform namespace, or the namespace of an endpoint (the ADR 0026 A2 refusal list; the value ends in `Namespace`, so the chart test that walks the namespace values covers it).
+- **The namespace.** `install.sh` creates it before the chart is applied and labels it for Pod Security `restricted` (the spike showed the runner and server pods start under it), as it does for the diagnostics namespace. The chart does not create a namespace it does not own. The name is refused when it is `mcp.namespace`, another platform namespace, or the namespace of an endpoint (the ADR 0026 A2 refusal list; the value ends in `Namespace`, so the chart test that walks the namespace values covers it).
 - **The servers.** Each `mcp.servers[]` entry renders its `MCPServer` there, with no `groupRef`, and nothing else of the platform lives there.
 - **The entries.** For each server, the chart renders in `mcp.namespace` an `MCPExternalAuthConfig` `<name>-noauth` (`type: unauthenticated`) and an `MCPServerEntry` `<name>` in the shared group, with the URL of `mcp-<name>-proxy` in the new namespace on the server's `proxyPort`, the same transport and `allowPrivateEndpoint: true`, like the knowledge base entry. The entry keeps the server's name, so profiles (`tools: {osv: [...]}`), filters and tool names do not change.
-- **Network.** In the new namespace: ingress to the proxy pods only from the tool servers of the shared group (the shared one, each profile on it and their `-workload` variants, by `app: virtualmcpserver` and `toolhive-name` in `mcp.namespace`) and from the ToolHive operator, on the proxy port; ingress to the server pods only from the proxy pods of the same server. Egress of the server pods as today. In `mcp.namespace`: where a vMCP egress policy lists the `mcp.servers` proxies (the shared group mode of ADR 0026 A5), it names the new namespace instead.
+- **Network.** Only two things, in the new namespace: (i) an ingress policy that admits, on the proxy port, the tool server pods of the shared group in `mcp.namespace` (the shared one, each profile on it and their `-workload` variants, by `app: virtualmcpserver` and `toolhive-name`) and the ToolHive operator; (ii) the egress of the new namespace's pods as today's servers need it (`fetch` to the internet, `osv` to its API). This amendment adds **no egress policy for the tool servers** beyond what the chart already renders for them: a hand-written set with one in the spike stopped the real tool servers ("Spike results"). Where the chart already renders a tool server egress policy that lists the `mcp.servers` proxies (the shared group mode of ADR 0026 A5), it names the new namespace instead. The chart slice must show the policy set live on a network plugin that enforces policy: the repository's k3s job (`e2e-k3s`), whose plugin enforced ingress and internet egress in `hack/ci/netpol-test.sh`; if that cannot be run, the policy set is named as not proven.
 - **Nothing else moves.** Endpoint groups, the diagnostics group, the knowledge base and notify entries, every Secret and every tool server stay in `mcp.namespace`.
-- **Installer.** The ADR 0026 A4 install check covers the new entries (backend `ready`, no `DiscoveredAuthConfig-*` False). The install check of this record gains `can-i create statefulsets` and `create pods` in `mcp.namespace` as each runner account: no. Setting the value back to `""` on a live release is refused unless `ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1`. The install check fails when an `MCPServer` exists in `mcp.namespace` while `mcp.serversNamespace` is set. The refusal to set the value back to `""` reads the live release and stops when it cannot tell.
+- **Installer.** The ADR 0026 A4 install check covers the new entries (backend `ready`, no `DiscoveredAuthConfig-*` False). The install check of this record gains `can-i create statefulsets` and `create pods` in `mcp.namespace` as each runner account: no. Setting the value back to `""` on a live release is refused unless `ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1`. The install check fails when an `MCPServer` exists in `mcp.namespace` while `mcp.serversNamespace` is set. The refusal to set the value back to `""` reads the live release and stops when it cannot tell. **Right after the upgrade that moves the servers, `install.sh` restarts every tool server whose group holds a moved server**, as it already restarts tool servers for other changes: the spike showed that a tool server running through the move keeps calling the old proxy URL until it restarts.
 - **Default.** With `mcp.serversNamespace: ""`, the chart renders byte for byte what it renders today; a chart test compares the default, quick start and full demo renders.
 
 ### What stays, and what must not be claimed
@@ -284,15 +284,17 @@ Must not be claimed:
 - that the servers' namespace is closed to the internet or to other services in the cluster (fetch's egress does not change);
 - that the tools namespace has no other way in (operators, anyone who may create pods there, the ToolHive operator);
 - that it covers an `MCPServer` that someone creates by hand in `mcp.namespace`;
-- that the shared group authenticates to the servers.
+- that the shared group authenticates to the servers;
+- that the move has no downtime: calls to `fetch` and `osv` fail from the move until the tool servers restart, and with Helm alone until the operator restarts them;
+- that the network policy set is proven, until the chart slice has shown it on a plugin that enforces policy.
 
 ### Cost on an 8 GB single node
 
-No new pod: the runner and server pods move, and their number stays the same. New objects: one namespace, two or three NetworkPolicies, and one entry and one auth config per server. Every server and the shared group's tool servers restart once when the value is set. Memory before and after is a spike question.
+No new pod: the runner and server pods move, and their number stays the same. New objects: one namespace, two or three NetworkPolicies in it, and one entry and one auth config per server. Every server and the shared group's tool servers restart once when the value is set. The spike saw no change of node memory (2.432 GiB before, 2.437 GiB after).
 
 ### Migration
 
-- **An existing install.** One upgrade with the value set, through `install.sh`: it creates and labels the namespace, then Helm deletes each `MCPServer` in `mcp.namespace` (its runner, Role, StatefulSet and Service go with it by owner reference) and creates it in the new namespace, with the entry in its place. Calls to `fetch` and `osv` fail until the new backend is `ready`; how long is a spike question. Turn it on between runs.
+- **An existing install.** One upgrade with the value set, through `install.sh`: it creates and labels the namespace, then Helm deletes each `MCPServer` in `mcp.namespace` (its runner, Role, StatefulSet and Service go with it by owner reference) and creates it in the new namespace, with the entry in its place. Then it restarts every tool server whose group holds a moved server. Calls to `fetch` and `osv` fail from the move until that restart. **With Helm alone** (no `install.sh`), the tool servers keep calling the old URL and those calls keep failing until the operator restarts them (`kubectl rollout restart` of their Deployments). Turn it on between runs.
 - **The three use cases beside a full demo.** Their own groups use no `mcp.servers[]` (ADR 0026 A3 refuses a profile that mixes an endpoint group with an `MCPServer`), so their profiles, agents and Secrets do not change. The quick start profile `lookup`, which the use case values restate, keeps the name `osv` and its tool names. The value goes into the full demo's `VALUES_FILE` list once and then on every run; `mcp.serversNamespace` joins the security keys of `hack/compose-values.sh`, and the use case installers' release-values guard accepts it when it is in `VALUES_FILE`. Their live scripts add one `osv` call through `tools-lookup` after the move.
 
 ### Spike
@@ -320,17 +322,46 @@ Questions 8 and 10 need a network plugin that enforces policy; kindnet's enforce
 
 Stop rule: if question 1, 2, 3, 5 or 13 is answered against the expectation (a name conflict that changes tool names would break profiles), the chart slice does not start, and this amendment is changed before anything is built.
 
+### Spike results
+
+Runs [46175753325](https://github.com/openagentix/openagentix/actions/runs/46175753325), [46176797536](https://github.com/openagentix/openagentix/actions/runs/46176797536), [46177925260](https://github.com/openagentix/openagentix/actions/runs/46177925260) and [46179185561](https://github.com/openagentix/openagentix/actions/runs/46179185561) of the `e2e` workflow (input `adr0031_amendment`, PR #290), which agree; notes in `docs/diary/features/adr-0031-amendment-spike.md`. A kind cluster on a hosted runner, the quick start with `osv`, `fetch` and the profile `lookup`, ToolHive v0.67.1, no paid call. The servers were copied by hand into a namespace labelled Pod Security `restricted`, the entries applied in the shared group, then the old servers deleted. The stop rule held: questions 1, 2, 3, 5 and 13 came out as expected, with 13 as below.
+
+| Question | Answer |
+|---|---|
+| 1 | Yes. Both servers Ready in the new namespace within 10 s, each with `mcp-<name>-proxy` |
+| 2 | Yes. `osv` and `fetch` `ready` on `tools` and `tools-lookup`, during the overlap and after the old servers were deleted (the operator's view; see 13) |
+| 3 | Yes. Tool names and the profile filter unchanged; no tool listed twice |
+| 4 | Partly. `tools/list` worked through all three. Calls through `tools` and `tools-lookup` failed after the move until those tool servers restarted (13). A `-workload` variant made after the move answered a call with a pod-bound token |
+| 5 | Yes. The runner accounts can create StatefulSets and Services only in the new namespace, and read no Secret in either |
+| 6 | No Secret in the new namespace |
+| 7 | Yes. All four pods (two runners, two servers) started under `restricted` |
+| 8 | Inconclusive on kind's plugin, and the spike's hand-written policy set stopped the real tool servers (sessions ended, discovery timed out). The rule at fault was not isolated; the first suspect is that set's egress policy for the tool servers, which allowed only the new namespace and so cut their other backends, DNS, the identity provider and the API server. Pods that are not tool servers did not reach the proxy once the policies were applied |
+| 9 | Yes, before the policies: the proxy needs no credential and the backends were `ready` |
+| 10 | Partly. The `fetch` tool returned a result before and after, but the fetched page text was not confirmed; egress is inconclusive on this plugin |
+| 11 | Partly. The status showed both backends `ready` 0.5 s after the delete, and the old runner objects in `mcp.namespace` were removed; calls through running tool servers failed until they restarted |
+| 12 | Node 2.432 GiB before, 2.437 GiB after |
+| 13 | During the overlap nothing broke: no duplicate tool, no conflict line, decisions identical. After the old servers were removed, tool servers that ran through the move kept calling the **old** proxy URL: the allowed call failed with the backend unavailable until the tool server restarted. After a restart, tool names and both decisions (one allowed, one refused) equal the state before the move |
+| 14 | No for pods, StatefulSets, Deployments, Jobs and DaemonSets, for every account left in `mcp.namespace` |
+| 15 | Server-side dry runs of `baseline` and `restricted` on `mcp.namespace` printed no warning. An input for a later change, not part of this amendment |
+| 16 | A hand-made `MCPServer` in `mcp.namespace` after the move still gets a runner Role that can create pods. It stays a named limit; the install check of "Installer" reports it (not built yet) |
+
+What this changes in the text above: the installer restarts the affected tool servers after the move, and a Helm-only upgrade leaves calls failing until they restart ("Installer", "Migration", "Must not be claimed"); the network part specifies only the new namespace's ingress and egress, with no new tool server egress policy, and must be shown on a plugin that enforces policy ("Network"); Pod Security `restricted` for the new namespace.
+
+**Limits:** one ToolHive version, one single-node kind cluster; kind's plugin enforces only part of NetworkPolicy, so a "reachable" or "works" under a policy proves nothing, and egress was not shown enforced at all; the policy set used was not the one specified here and broke the tool servers; one shared group with `osv` and `fetch` and one profile, with no knowledge base or notify entry and no endpoint group; recovery without a restart was not seen within the test (more than 20 s); the spike applied the entries before deleting the old servers, and a Helm upgrade may order them differently; the fetched page of `fetch` was not read back.
+
 ### Slices
 
 1. **This amendment.** Docs build.
-2. **Spike** (above), with a diary entry; this amendment changed with the results.
-3. **Chart and installer** (security-relevant, independent review): the value, the refusals, the entries, the policies, the namespace step, the install check, the refusal to turn it off, the compose security key. Chart tests: default renders byte-identical; with a name set, no `MCPServer` in `mcp.namespace`, one entry per server with the server's name, no Secret reference in the new namespace, the policies' peers exact. `make test-apiserver`: the objects pass a server-side dry run. Live in CI on kind: questions 2 to 5, 8 and 11 again, through the chart.
+2. **Spike** (done, PR #290; "Spike results"), with a diary entry; this amendment changed with the results.
+3. **Chart and installer** (security-relevant, independent review): the value, the refusals, the entries, the policies, the namespace step, the install check, the refusal to turn it off, the compose security key. Chart tests: default renders byte-identical; with a name set, no `MCPServer` in `mcp.namespace`, one entry per server with the server's name, no Secret reference in the new namespace, the policies' peers exact. `make test-apiserver`: the objects pass a server-side dry run. Live: questions 2 to 5 and 11 again through the chart; calls through `tools` and `tools-lookup` work after the installer's restart, and fail before it (recorded); the policy set of "Network" on the k3s job (`e2e-k3s`), with every backend of every tool server `ready` and a pod that is not a tool server refused, or, if that job cannot run it, named as not proven.
 4. **Full demo and use cases.** The value in the full demo list; the bank, equipment and software organisation live scripts beside a full demo, with an `osv` call through `tools-lookup`; `what-works.md` rows with the limits above.
 
 ### Open questions, with recommended answers
 
+The spike settled the Pod Security level of the new namespace (`restricted`). Still open:
+
 1. **(a) or (c)?** *Recommended:* (a). (c) can come later as a second layer, written as an allow list, if a review asks for it.
 2. **Default.** *Recommended:* off in this amendment; the full demo and the use cases turn it on in slice 4; the record that makes `ownServiceAccounts` the default makes this the default too.
-3. **Pod Security level of the new namespace.** *Recommended:* `restricted` if spike question 7 passes, else `baseline`, with the reason in the diary.
-4. **Warn while it is off and credentials exist in `mcp.namespace`?** *Recommended:* yes, in `install.sh` and `NOTES.txt`, as for `ownServiceAccounts`; no refusal yet.
-5. **An unauthenticated entry to the servers.** *Recommended:* accept it, with the network policy as the boundary, because the servers hold no credential and the shared group reaches them with none today. A header can follow if a server needs one.
+3. **Warn while it is off and credentials exist in `mcp.namespace`?** *Recommended:* yes, in `install.sh` and `NOTES.txt`, as for `ownServiceAccounts`; no refusal yet.
+4. **An unauthenticated entry to the servers.** *Recommended:* accept it, with the network policy as the boundary, because the servers hold no credential and the shared group reaches them with none today. A header can follow if a server needs one.
+5. **The restart after the move.** *Recommended:* `install.sh` restarts the affected tool servers itself, and the docs say that a Helm-only upgrade needs the same restart by hand. A tool server that follows a changed entry URL without a restart is an upstream question, not part of this amendment.
