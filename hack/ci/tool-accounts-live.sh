@@ -251,10 +251,18 @@ WLTOK=""; WLWHY="no running pod with a projected ServiceAccount token volume in 
 if [ -n "$WLUID" ] && [ -n "$WLVOL" ] && [ -n "$WLFILE" ] && [ -n "$WLNODE" ]; then
   WLPATH="/var/lib/kubelet/pods/$WLUID/volumes/kubernetes.io~projected/$WLVOL/$WLFILE"
   if ! command -v docker >/dev/null 2>&1; then WLWHY="docker is not available to the test"
-  elif WLTOK=$(docker exec -u 0 "$WLNODE" cat "$WLPATH" 2>"$TD/wl.err") && [ -n "$WLTOK" ]; then WLWHY=""
   else
-    WLTOK=""
-    WLWHY="docker exec -u 0 $WLNODE cat <kubelet volume of the pod $WLUID, volume $WLVOL, file $WLFILE> failed: $(head -n 2 "$TD/wl.err" | tr '\n' ' ' | cut -c1-240)"
+    # Root on a kind node cannot read another uid's 0600 file (no CAP_DAC_OVERRIDE by default; run 46171920856). In this order: as the owning uid, taken from the file the
+    # kubelet's symlink points to (not hard-coded), then as root of a privileged exec.
+    WLOWN=$(docker exec -u 0 "$WLNODE" stat -c %u "$(dirname "$WLPATH")/..data/$WLFILE" 2>"$TD/wl.err0")
+    WLTOK=""; : > "$TD/wl.err"
+    if [[ "$WLOWN" =~ ^[0-9]+$ ]] && WLTOK=$(docker exec -u "$WLOWN" "$WLNODE" cat "$WLPATH" 2>"$TD/wl.err") && [ -n "$WLTOK" ]; then WLWHY=""; echo "       the token was read as the owning uid $WLOWN"
+    elif WLTOK=$(docker exec --privileged -u 0 "$WLNODE" cat "$WLPATH" 2>>"$TD/wl.err") && [ -n "$WLTOK" ]; then WLWHY=""; echo "       the token was read as root of a privileged exec"
+    else WLTOK=""
+    fi
+  fi
+  if [ -z "$WLTOK" ] && command -v docker >/dev/null 2>&1; then
+    WLWHY="docker exec -u <owning uid '${WLOWN:-unknown}'> and docker exec --privileged -u 0 $WLNODE cat <kubelet volume of the pod $WLUID, volume $WLVOL, file $WLFILE> failed: $(head -n 3 "$TD/wl.err0" "$TD/wl.err" 2>/dev/null | /usr/bin/grep -v '^==>' | tr '\n' ' ' | cut -c1-300)"
     # what the node shows about that directory (names and modes only, no content)
     echo "       the kubelet directory of the pod, as root on the node: $(docker exec -u 0 "$WLNODE" ls -la "$(dirname "$WLPATH")" 2>&1 | tr '\n' ';' | cut -c1-400)"
   fi
