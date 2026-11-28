@@ -448,7 +448,9 @@ if [ "$WITH_BANK" = 1 ]; then
 else
   obs "the bank use case is not installed on this cluster (no tool server tools-disputes): the reverse isolation check (the bank's tool server against the equipment tools) was not run"
 fi
-check "every backend of the group's tool server is still ready after the calls" "$($K get virtualmcpserver -n "$MCPNS" "tools-$PROFILE" -o json | jq -r '[.status.discoveredBackends[]?|select(.status!="ready")|.name]|join(",")')" ""
+# the operator reconciles a backend again a few seconds after the tool servers were restarted (seen once in CI: the backend showed as not ready for 3 seconds, then Successfully reconciled): wait up to 90 s for the answer to be empty, and fail with the last one
+BACKENDS_NOT_READY=x; for _ in $(seq 1 30); do BACKENDS_NOT_READY=$($K get virtualmcpserver -n "$MCPNS" "tools-$PROFILE" -o json | jq -r '[.status.discoveredBackends[]?|select(.status!="ready")|.name]|join(",")'); [ -z "$BACKENDS_NOT_READY" ] && break; sleep 3; done
+check "every backend of the group's tool server is still ready after the calls (settled: up to 90 s)" "$BACKENDS_NOT_READY" ""
 kill $PF $PFS $PFL $PFB 2>/dev/null; PF=""; PFS=""; PFL=""; PFB=""
 if restore_oidc; then ok "the identity settings were put back and every tool server was restarted and is ready"; else bad "the identity settings were NOT restored" "see the lines above: tool servers may still trust the API server tokens until they restart"; fi
 check "after the restore every tool server is Ready again" "$($K get virtualmcpserver -n "$MCPNS" -o json | jq -r '[.items[]|select(([.status.conditions[]?|select(.type=="Ready")|.status]|first // "Unknown")!="True")|.metadata.name]|join(",")')" ""
