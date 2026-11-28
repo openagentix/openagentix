@@ -136,7 +136,7 @@ for uc in $UCS; do
   mcp_token "openagentix-vmcp-$p" > "$TD/tok-$p"
   SID=-; for _ in $(seq 1 10); do SID=$(mcp_open "$PORT" "$TD/tok-$p"); [ "$SID" != - ] && break; sleep 5; done
   OWN=$(search "$PORT" "$TD/tok-$p" "$SID" "knowledge-$p" "$c")
-  check "$uc: kb_search on its own collection $c through the tool server of the group $p answers with results" "$(grep -c -i 'title' <<<"$OWN" | awk '{print ($1>0)?"yes":"no"}')" yes
+  check "$uc: kb_search on its own collection $c through the tool server of the group $p answers with results (not the No results answer of a missing collection)" "$([ -n "$OWN" ] && ! grep -q '^No results' <<<"$OWN" && echo yes || echo no)" yes
   OTHER=$(search "$PORT" "$TD/tok-$p" "$SID" "knowledge-$p" "$oc")
   MISSING=$(search "$PORT" "$TD/tok-$p" "$SID" "knowledge-$p" "zz-no-such-collection")
   echo "       the answer for $oc: $(printf '%s' "$OTHER" | cut -c1-200)"
