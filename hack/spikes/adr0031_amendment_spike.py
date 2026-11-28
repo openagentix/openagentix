@@ -643,6 +643,24 @@ def q16_to_19():
     same = dec["names"] == b["names"] and dec["allowed"].split(":")[0] == b["allowed"].split(":")[0] and dec["refused"].split(":")[0] == b["refused"].split(":")[0]
     rec(16, "decisions-after", "YES" if same else "NO", "the same three requests through tools-lookup after the move and after the old servers were removed", "before: %s\nafter: %s" % (json.dumps(b), json.dumps(dec)),
         "tool names and the allowed and refused decisions are the same as before the move" if same else "DIFFERENT: tool names or a decision changed")
+    if not same:
+        # the tool servers that were running during the move still used the old URL for tool calls: record what a restart does
+        urls = {}
+        for v in ("tools", "tools-lookup"):
+            for pn in [x["metadata"]["name"] for x in kj("get", "pods", "-n", OLD, "-l", "toolhive-name=" + v)["items"]]:
+                rc, out, err = k("logs", "-n", OLD, pn, "--since=10m", "--tail=3000")
+                urls[v] = sorted(set(re.findall(r"http://mcp-(?:osv|fetch)-proxy\.[a-z-]+", out)))
+        for v in ("tools", "tools-lookup"):
+            k("rollout", "restart", "deploy/" + v, "-n", OLD)
+        for v in ("tools", "tools-lookup"):
+            k("rollout", "status", "deploy/" + v, "-n", OLD, "--timeout=240s", timeout=260)
+        wait(lambda: all(backends(v).get("osv") == "ready" for v in ("tools", "tools-lookup")), 120)
+        time.sleep(15)
+        dec2 = decide("tools-lookup", "openagentix-vmcp-lookup")
+        same2 = dec2["names"] == b["names"] and dec2["allowed"].split(":")[0] == b["allowed"].split(":")[0] and dec2["refused"].split(":")[0] == b["refused"].split(":")[0]
+        rec(16, "decisions-after-restart", "YES" if same2 else "NO", "kubectl rollout restart deploy/tools deploy/tools-lookup -n %s, then the same three requests through tools-lookup" % OLD,
+            "URLs of the proxies seen in the logs of the two tool servers in the last 10 minutes, before the restart: %s\nafter the restart: %s" % (urls, json.dumps(dec2)),
+            "after a restart of the tool servers the names and decisions are the same as before the move" if same2 else "still different after a restart")
     # B: every ServiceAccount in the tools namespace
     rows = []
     for sa in [x["metadata"]["name"] for x in kj("get", "serviceaccount", "-n", OLD)["items"]]:
