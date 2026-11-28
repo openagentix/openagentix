@@ -131,6 +131,8 @@ hack/spikes/adr-spikes.sh	guard	-	ADR_SPIKES_CI_CONTEXT
 hack/spikes/adr0027_gate_spike.py	offline	-	-		a library or a step run by a guarded spike script (adr-spikes.sh, toolhive-diagnostics-spike.sh)
 hack/spikes/adr0029_gateway_spike.py	offline	-	-		a library or a step run by a guarded spike script (adr-spikes.sh, toolhive-diagnostics-spike.sh)
 hack/spikes/adr0031_tool_server_spike.py	offline	-	-		a library or a step run by a guarded spike script (adr-spikes.sh, toolhive-diagnostics-spike.sh)
+hack/spikes/adr0031-amendment-spike.sh	guard	-	ADR0031_AMENDMENT_CI_CONTEXT		
+hack/spikes/adr0031_amendment_spike.py	offline	-	-		a library or a step run by a guarded spike script (adr-spikes.sh, toolhive-diagnostics-spike.sh)
 hack/spikes/toolhive_spike.py	offline	-	-		a library or a step run by a guarded spike script (adr-spikes.sh, toolhive-diagnostics-spike.sh)
 hack/spikes/toolhive-diagnostics-spike.sh	own	-	-		creates its own kind cluster with a kubeconfig of its own and checks the context it got (kind-<its cluster>) before it goes on
 hack/trace-turn.sh	user	-	-		reads the traces of one turn
