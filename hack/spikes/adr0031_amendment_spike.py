@@ -689,6 +689,39 @@ def q16_to_19():
     k("delete", "mcpserver", "spike-hand", "-n", OLD, "--ignore-not-found", "--wait=false")
 
 
+def relax_policies():
+    """The hand-written policy set above stopped the tool servers too. Widen it one rule at a time and record which rule it was."""
+    def good(d):
+        return bool(d["names"]) and d["allowed"].startswith("answered") and "unavailable" not in d["allowed"]
+    d0 = decide("tools-lookup", "openagentix-vmcp-lookup")
+    rec(8, "relax-start", "INFO", "the three requests through tools-lookup with the policy set as first applied", json.dumps(d0)[:600])
+    if good(d0):
+        return
+    steps = []
+    # 1: the server pods accept any pod of their namespace
+    for n in SERVERS:
+        apply({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": "spike-allow-server-%s" % n, "namespace": NEW},
+               "spec": {"podSelector": {"matchLabels": {"statefulset.kubernetes.io/pod-name": "%s-0" % n}}, "policyTypes": ["Ingress"], "ingress": [{"from": [{"podSelector": {}}]}]}})
+    time.sleep(60)
+    d1 = decide("tools-lookup", "openagentix-vmcp-lookup")
+    steps.append(("the server pods accept any pod of their own namespace", d1))
+    rec(8, "relax-1", "YES" if good(d1) else "NO", "kubectl apply of spike-allow-server-<name> with ingress from podSelector {} (any pod of %s), 60 s, then the three requests" % NEW, json.dumps(d1)[:600],
+        "the tool servers work again: the rule from the proxy pod to the server pod was the one that stopped them" if good(d1) else "still failing")
+    if good(d1):
+        return
+    # 2: the proxies accept any pod of the tools namespace
+    apply({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": "spike-allow-proxy-ingress", "namespace": NEW},
+           "spec": {"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["mcpserver"]}]}, "policyTypes": ["Ingress"],
+                    "ingress": [{"ports": [{"protocol": "TCP", "port": 8080}], "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": OLD}}}, {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": TH}}}]}]}})
+    time.sleep(60)
+    d2 = decide("tools-lookup", "openagentix-vmcp-lookup")
+    rec(8, "relax-2", "YES" if good(d2) else "NO", "the proxies also accept any pod of %s (and the operator namespace), 60 s, then the three requests" % OLD, json.dumps(d2)[:600],
+        "the tool servers work again: the peer rule from the tool servers to the proxies was the one that stopped them" if good(d2) else "still failing")
+    if not good(d2):
+        pods = kj("get", "pods", "-n", OLD, "-l", "app=virtualmcpserver")["items"]
+        rec(8, "tool-server-pod-labels", "INFO", "labels of the tool server pods in %s" % OLD, json.dumps({p_["metadata"]["name"]: p_["metadata"].get("labels") for p_ in pods})[:900])
+
+
 def finish():
     S["mem1"] = memory()
     rec(12, "memory-after", "INFO", "free -m and docker stats after the move", "before: %s\nafter: %s" % (S.get("mem0"), S["mem1"]))
@@ -699,7 +732,7 @@ def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or not ctx.startswith("kind-"):
         print("refusing to run outside GitHub Actions on a kind cluster (context %r)" % ctx, file=sys.stderr)
         return 2
-    for fn, q in ((setup, "F"), (before, 15), (move, 13), (q_move, 11), (q3_q4, 3), (q16_to_19, 16), (q5_q14, 14), (apply_policies, 8), (q8_q9_q10_q15, 15), (finish, 12)):
+    for fn, q in ((setup, "F"), (before, 15), (move, 13), (q_move, 11), (q3_q4, 3), (q16_to_19, 16), (q5_q14, 14), (apply_policies, 8), (q8_q9_q10_q15, 15), (relax_policies, 8), (finish, 12)):
         guard(fn, q)
     failed = [x for x in R if x["q"] in (1, 2, 3, 5, 16) and x["verdict"] in ("NO", "ERROR")]
     rec("F", "stop-rule", "INFO", "questions 1, 2, 3, 5 and 16 checked for a NO or an ERROR", "%d such record(s): %s" % (len(failed), [x["id"] for x in failed]),
