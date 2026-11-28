@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,13 +44,19 @@ CREATE TABLE IF NOT EXISTS events(
   next_at TEXT NOT NULL, created_at TEXT NOT NULL, sent_at TEXT NOT NULL DEFAULT '',
   task_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', UNIQUE(subject, attempt));
 CREATE INDEX IF NOT EXISTS events_due ON events(status, next_at);
+CREATE TABLE IF NOT EXISTS event_store(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `
 
 // Events is the event outbox. It exists only when the sender is configured: NewEvents makes the table, and nothing else does.
 type Events struct {
 	db    *sql.DB
 	clock Clock
+	epoch string // made once with the store and kept in it: a new store has a new epoch (see messageID)
 }
+
+// Epoch is the id of this store instance. Record ids restart when a store is made again (a reset, a restore, another environment on one platform) and the
+// runtime keeps one run for each message id and user, so the message id carries the epoch.
+func (e *Events) Epoch() string { return e.epoch }
 
 // EventRow is one event: attempt 1 is the first send of a record, later attempts are asked again.
 type EventRow struct {
@@ -69,7 +77,23 @@ func NewEvents(db *sql.DB, clock Clock) (*Events, error) {
 	if _, err := db.Exec(eventSchema); err != nil {
 		return nil, err
 	}
-	return &Events{db: db, clock: clock}, nil
+	var epoch string
+	err := db.QueryRow(`SELECT v FROM event_store WHERE k='epoch'`).Scan(&epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return nil, err
+		}
+		epoch = hex.EncodeToString(b[:])
+		if _, err := db.Exec(`INSERT OR IGNORE INTO event_store(k,v) VALUES('epoch',?)`, epoch); err != nil {
+			return nil, err
+		}
+		err = db.QueryRow(`SELECT v FROM event_store WHERE k='epoch'`).Scan(&epoch)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &Events{db: db, clock: clock, epoch: epoch}, nil
 }
 
 // Enqueue queues the first event of a record, in the caller's transaction. Only an intake route may call it. A record queues once.
@@ -263,12 +287,11 @@ func (s *Sender) sweep(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// MessageID is the id the gate gets: the record id for the first attempt, then -r2, -r3.
-func messageID(x EventRow) string {
-	if x.Attempt <= 1 {
-		return "case-" + x.Subject
-	}
-	return "case-" + x.Subject + "-r" + strconv.Itoa(x.Attempt)
+// messageID is the id the gate gets: case-<record id>.<store epoch>-a<attempt>. The record id stays readable (the audit joins on it); the epoch makes the id
+// unique for this record instance, because the same record id can be issued again by another store; the attempt gives a new run when a case is asked again.
+// 8 random bytes in hex make 16 characters, so the longest id (ZZZ-9999-9999 and a five digit attempt) is 41 characters, inside the gate's 1 to 128 of A-Za-z0-9._:-.
+func messageID(epoch string, x EventRow) string {
+	return "case-" + x.Subject + "." + epoch + "-a" + strconv.Itoa(x.Attempt)
 }
 
 var (
@@ -283,7 +306,7 @@ func (s *Sender) record(ctx context.Context, action, subject, outcome string) {
 // deliver sends one event and records the result. It returns true when the gate asked the sender to slow down.
 func (s *Sender) deliver(ctx context.Context, x EventRow) (slowDown bool) {
 	now := s.clock()
-	mid := messageID(x)
+	mid := messageID(s.ev.epoch, x)
 	type part struct {
 		Text string `json:"text"`
 	}
@@ -348,9 +371,18 @@ func (s *Sender) deliver(ctx context.Context, x EventRow) (slowDown bool) {
 	}
 }
 
-// accepted marks the attempt done. A task that already failed (a repeat of an id returns the first task) is asked again under a new attempt id.
+// accepted marks the attempt done. The runtime answers a repeat of a message id with the first task, so a 2xx alone does not prove that a run started: a task that is
+// already over at submit time (completed, failed, canceled, rejected), or whose id the sender has already seen for another event, is "not started" and the case is
+// asked again under a new attempt id (bounded, as for a failed task).
 func (s *Sender) accepted(ctx context.Context, x EventRow, now time.Time, task, state string) {
-	failed := state == "TASK_STATE_FAILED" || state == "TASK_STATE_CANCELED" || state == "TASK_STATE_REJECTED"
+	failed := state == "TASK_STATE_FAILED" || state == "TASK_STATE_CANCELED" || state == "TASK_STATE_REJECTED" || state == "TASK_STATE_COMPLETED"
+	var seen int
+	if err := s.ev.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE task_id=? AND seq<>?`, task, x.Seq).Scan(&seen); err == nil && seen > 0 {
+		failed = true
+	}
+	if failed && state != "TASK_STATE_FAILED" && state != "TASK_STATE_CANCELED" && state != "TASK_STATE_REJECTED" {
+		s.log.Warn("event answered with a task that did not start", "subject", x.Subject, "attempt", x.Attempt, "state", state)
+	}
 	status := "done"
 	if failed && x.Attempt >= s.cfg.MaxAttempts {
 		status = "dead"

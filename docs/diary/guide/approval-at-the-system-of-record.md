@@ -104,3 +104,10 @@ For an act whose backend has no approval of its own (a chat message, a write to 
 - **The trace link** (ADR 0028, slice 3). The records services return `trace_id: unknown`. Storing the trace id of the proposing call needs the tool server to forward `traceparent` to the endpoint, which is not verified for ToolHive 0.67.1. It waits for the spike that checks it.
 - **A platform reader.** Nothing in the platform reads the convention. The console, `AgentRun` or the evaluation tool will.
 - **A check of a running system.** The platform does not test that a system follows the rules.
+
+## Sending events: the message id (ADR 0027, Amendment 2)
+
+A system of record that starts an agent run by an event calls the A2A gate with a message id, and the runtime keeps one run for each message id and user. So:
+- **a message id must never be reused for a different record instance.** Record ids restart when a store is made again (a reset, a restore from backup, two environments pointed at one platform). Put a store epoch, a random id made once with the store and kept in it, into the message id: `case-<record id>.<epoch>-a<attempt>`. Keep the record id readable so the audit can join on it;
+- one event keeps its message id for its retries (the runtime then protects against a double send), and a new attempt changes only the attempt number;
+- do not trust a 2xx alone: a task that is already over at submit time, or a task id you have already seen for another event, is not a started run, so send again under a new attempt id.

@@ -64,7 +64,8 @@ free_port() { python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1"
 gate_audit() { $K logs -n "$GATE_NS" deploy/a2a-gate --tail=-1 2>/dev/null | jq -cR 'fromjson? | select(.msg=="audit")'; }
 # the audit lines are read once into a file (refresh_ga), then counted: the 200 lines of the event caller for one event id
 refresh_ga() { gate_audit > "$TD/ga.jsonl"; }
-ok_lines() { jq -c --arg c "$CALLER" --arg e "$1" 'select(.caller==$c and .event_id==$e and .status==200)' "$TD/ga.jsonl" | wc -l | tr -d ' '; }
+# the event id is case-<record id>.<store epoch>-a<attempt> (the epoch is new for every store, ADR 0027 Amendment 2): $1 is case-<record id>
+ok_lines() { jq -c --arg c "$CALLER" --arg e "$1" 'select(.caller==$c and (.event_id|startswith($e + ".")) and .status==200)' "$TD/ga.jsonl" | wc -l | tr -d ' '; }
 # wait <seconds> <command...>: poll every 3 s until the command succeeds
 wait_for() { local t=$1 end; shift; end=$(( $(date +%s) + t )); while [ "$(date +%s)" -lt "$end" ]; do "$@" && return 0; sleep 3; done; return 1; }
 
@@ -133,8 +134,8 @@ echo "       case $ID, event id $EV"
 check "the case is new" "$DEDUP" "$([ "$UCN" = equipment ] && echo false || echo '')"
 sent() { refresh_ga; [ "$(ok_lines "$EV")" -ge 1 ]; }
 wait_for "$WAIT" sent; SENT=$?
-check "the gate has an audit line with status 200 for $CALLER and the event id $EV (the record's id)" "$SENT" 0
-LINE=$(gate_audit | jq -c --arg c "$CALLER" --arg e "$EV" 'select(.caller==$c and .event_id==$e and .status==200)' | head -1)
+check "the gate has an audit line with status 200 for $CALLER and the event id $EV (case-<record id>.<store epoch>-a1)" "$SENT" 0
+LINE=$(gate_audit | jq -c --arg c "$CALLER" --arg e "$EV" 'select(.caller==$c and (.event_id|startswith($e + ".")) and .status==200)' | head -1)
 echo "       audit: $(printf '%s' "$LINE" | jq -c 'del(.time,.duration_ms,.user_id)' 2>/dev/null)"
 check "the line names the agent $AGENT, the method SendMessage, and has no reason" "$(printf '%s' "$LINE" | jq -r '[.agent, .rpc, (.reason // "none")] | join(" ")' 2>/dev/null)" "kagent/$AGENT SendMessage none"
 tool_read() { $K logs -n "$RNS" deploy/records --tail=-1 2>/dev/null | jq -cR --arg id "$ID" 'fromjson? | select(.msg=="AUDIT" and .channel=="mcp" and .subject==$id)' | grep -q .; }
@@ -191,11 +192,40 @@ if [ "$UCN" = equipment ]; then
     check "open_proactive_case opened (or returned) a case through the MCP port" "$([ -n "$SWEEP_CASE" ] && echo yes || echo no)" yes
     sleep 25
     gate_audit > "$TD/gate-audit2.jsonl"
-    check "the gate has no event line for that case (event id case-$SWEEP_CASE)" "$(jq -c --arg c "$CALLER" --arg e "case-$SWEEP_CASE" 'select(.caller==$c and .event_id==$e)' "$TD/gate-audit2.jsonl" | wc -l | tr -d ' ')" 0
+    check "the gate has no event line for that case (event id case-$SWEEP_CASE)" "$(jq -c --arg c "$CALLER" --arg e "case-$SWEEP_CASE" 'select(.caller==$c and (.event_id|startswith($e + ".")))' "$TD/gate-audit2.jsonl" | wc -l | tr -d ' ')" 0
     check "and no new 200 line of the event caller at all" "$(jq -c --arg c "$CALLER" 'select(.caller==$c and .status==200)' "$TD/gate-audit2.jsonl" | wc -l | tr -d ' ')" "$before"
   else
     bad "the MCP credential Secret could not be read, so the tool call was not made" ""
   fi
+fi
+
+echo "# a store reset: the record id comes back and a NEW run must start (the message id carries the store epoch, ADR 0027 Amendment 2)"
+refresh_ga
+OLD_IDS=$(jq -r --arg c "$CALLER" --arg p "$EV." 'select(.caller==$c and .status==200 and (.event_id|startswith($p)))|.event_id' "$TD/ga.jsonl" | sort -u)
+check "before the reset the case $ID has one event id" "$(printf '%s\n' "$OLD_IDS" | grep -c .)" 1
+echo "       first event id: $OLD_IDS"
+kill "$PF" 2>/dev/null
+$K delete pod -n "$RNS" -l app=records --wait=true >/dev/null 2>&1
+$K rollout status deployment/records -n "$RNS" --timeout=240s >/dev/null 2>&1; RR=$?
+check "the records pod was replaced and is Ready again (its store, an emptyDir, is new)" "$RR" 0
+RP=$(free_port)
+$K port-forward -n "$RNS" deploy/records "$RP:8081" >/dev/null 2>&1 & PF=$!
+wait_for 90 curl -fsS -m 3 "http://127.0.0.1:$RP/readyz" -o /dev/null; RD=$?
+check "the records REST port answers again" "$RD" 0
+BASE="http://127.0.0.1:$RP"
+SAME=""
+for n in $(seq 21 40); do
+  new_case "$n" || continue
+  if [ "$CASE" = "$ID" ]; then SAME=$n; break; fi
+done
+check "the new store issued the case id $ID again" "$([ -n "$SAME" ] && echo yes || echo no)" yes
+if [ -n "$SAME" ]; then
+  new_epoch_sent() { refresh_ga; jq -r --arg c "$CALLER" --arg p "$EV." 'select(.caller==$c and .status==200 and (.event_id|startswith($p)))|.event_id' "$TD/ga.jsonl" | sort -u | grep -vxF "$OLD_IDS" | grep -q .; }
+  wait_for "$WAIT" new_epoch_sent; NS_=$?
+  check "the gate has a 200 line for the same record id under ANOTHER event id (a new epoch)" "$NS_" 0
+  echo "       event ids of $ID now: $(jq -r --arg c "$CALLER" --arg p "$EV." 'select(.caller==$c and .status==200 and (.event_id|startswith($p)))|.event_id' "$TD/ga.jsonl" | sort -u | tr '\n' ' ')"
+  wait_for "$WAIT" tool_read; TR2=$?
+  check "the agent ran again: the NEW store's audit shows a tool call on $ID (the old run was in the old pod)" "$TR2" 0
 fi
 
 echo "# no message text, no token in any log"
@@ -207,7 +237,7 @@ check "the gate's log holds no \"Work case\" and no planted text" "$(printf '%s'
 check "the records service's log holds no \"Work case\" and no planted text" "$(printf '%s' "$RLOG" | grep -c -e 'Work case' -e "$PLANT")" 0
 check "no line of the stub model that holds \"Work case\" (the message the agent got) holds the planted text" "$(printf '%s' "$SLOG" | grep 'Work case' | grep -c "$PLANT")" 0
 check "no log of the gate or the records service holds a service account token (the shape of a JWT)" "$(printf '%s\n%s' "$GLOG" "$RLOG" | grep -cE 'eyJ[A-Za-z0-9_-]{15,}[.]eyJ[A-Za-z0-9_-]{15,}[.]')" 0
-check "every event line of the caller has an event id of the form case-<record id> or invalid" "$(jq -c --arg c "$CALLER" 'select(.caller==$c)|.event_id' "$TD/gate-audit3.jsonl" | sort -u | grep -vE '^"(invalid|case-[A-Z]{3}-[0-9]{4}-[0-9]{4})"$' | wc -l | tr -d ' ')" 0
+check "every event line of the caller has an event id of the form case-<record id>.<store epoch>-a<attempt> or invalid" "$(jq -c --arg c "$CALLER" 'select(.caller==$c)|.event_id' "$TD/gate-audit3.jsonl" | sort -u | grep -vE '^"(invalid|case-[A-Z]{3}-[0-9]{4}-[0-9]{4}[.][0-9a-f]{16}-a[0-9]+)"$' | wc -l | tr -d ' ')" 0
 
 echo; echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]
