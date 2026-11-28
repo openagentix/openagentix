@@ -39,6 +39,11 @@ for uc in bank equipment; do
   check "$uc: install.sh loads the collection through hack/kb-use-case-load.sh with the schema, and no longer calls the two loaders by hand" "grep -q 'kb-use-case-load' '$UC/$uc/install.sh' && grep -q 'seed/graph/schema.yaml' '$UC/$uc/install.sh' && ! grep -Eq '\"\$KB_INGEST\" \"\$HERE/seed|\"\$KB_GRAPH_LOAD\" \"\$COLLECTION\"' '$UC/$uc/install.sh'"
 done
 
+echo "# the software organisation use case has no knowledge tool: nothing changes for it (ADR 0030, section 9)"
+SW="$UC/software-org"
+check "software-org: no profile lists a knowledge tool, and none lists knowledgeCollections" "[ -z \"\$(yq -r '.mcp.profiles[]?|(.tools.knowledge // empty), (.knowledgeCollections // empty)|tojson' '$SW/values.yaml' '$SW/values-full-demo.yaml' 2>/dev/null)\" ]"
+check "software-org: its values set no knowledge.access" "[ \"\$(yq -r '.knowledge.access // \"none\"' '$SW/values.yaml')\" = none ]"
+
 echo "# the two together (the installers' own composition): two lists, each with its own collection"
 "$COMPOSE" -o "$T/both.yaml" "$QS" "$BANK/values.yaml" "$EQ/values.yaml" 2> "$T/both.err"; rc=$?
 check "the quick start, the bank and the equipment values compose with no refusal" "[ $rc = 0 ]" "$(head -5 "$T/both.err")"

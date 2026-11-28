@@ -179,6 +179,26 @@ What it means against the budget. One full run of five cases is about 660,000 to
 
 Not done yet: three clean runs, a pass rate, tokens per case, and the sweep through the schedule.
 
+## Knowledge base isolation and the graph schema (ADR 0030, slice 6)
+
+This use case owns one collection of the shared knowledge base, `fernvale-disputes`, and its tool group `disputes` reads that collection and no other.
+
+- **Own collection.** The profile `disputes` lists `knowledgeCollections: [fernvale-disputes]` (in `values.yaml` and in `values-full-demo.yaml`). The knowledge base decides the caller on every call from the value of its tool group, so a search with no collection reads only `fernvale-disputes`, and a read of the collection of the equipment use case answers like a collection that does not exist (no title, no text, and no sign that it exists).
+- **The mode.** `values.yaml` (a cluster of its own) sets `knowledge.access.mode: enforce`. `values-full-demo.yaml` (beside a full demo) sets no mode: `components/knowledge/access-demo-values.yaml` does, for the whole full demo, with the collections of the shared group (`openagentix` and `graph-canary`, what the full demo reads today). See "Turn it on beside a full demo" below.
+- **A graph schema.** `seed/graph/schema.yaml` declares the entity types of the collection with a key pattern for each real id (case ids, merchant ids, device ids) and the relation types with the types allowed at each end. `install.sh` sets it with `hack/kb-graph-schema.sh` BEFORE it loads the documents and the facts (`hack/kb-use-case-load.sh`), so a fact set that does not fit is refused (HTTP 422) and nothing of it is stored. With a schema the collection has curated facts only: no extraction runs on its documents. The profile lists the read tool `kb_graph_schema`.
+- **A collection that was loaded before the schema existed** refuses the schema (its facts carry the built-in types). `install.sh` then deletes this use case's fact set and documents, sets the schema, and loads them again. The seed data is synthetic and the installer loads it on every run anyway. If the collection holds documents that the installer did not load, it stops and loads nothing.
+- **Tests.** `hack/ci/use-case-kb-access-test.sh` (the lists, the composition with the other use case and with the full demo, the refusal of a profile that lists the collection of the other), `services/kb/internal/graph/usecase_seed_test.go` (the facts fit the schema, and the schema refuses a wrong id, a built-in type and swapped ends), and the case `other-domain-document-absent` of `eval/cases.yaml` and `eval/cases-real.yaml` (asked about a service bulletin of the equipment maker, the agent says it has no such document and calls no tool outside its profile).
+- **Not claimed.** Agents or profiles of one tool group are not separated from each other. Collections are not separated at rest. Isolation against a compromised tool server holds only with `mcp.virtual.ownServiceAccounts` on (ADR 0031), which these values turn on. A schema key that matches any name checks nothing. The schema checks the form of a name, not that the id exists: the Go test of the seed checks that against the records. See `docs/decisions/0030-knowledge-base-isolation-and-graph-schema.md` section 7.
+
+### Turn it on beside a full demo (two steps)
+
+A full demo with this use case beside it has the mode empty today. Turn it on in two steps, with the SAME `VALUES_FILE` list on every run of every installer (Helm replaces the release values on every run), and `components/tools/own-service-accounts-values.yaml` in that list:
+
+1. Add `components/knowledge/access-demo-report-values.yaml` (mode `report`) to the list. Run the full demo installer, then the installer of each use case with `--beside-full-demo`. Nothing is refused. Run one evaluation of each use case (`hack/use-case-eval.sh`) and read the log of the knowledge base: a line with `outside_list: true` is a call that `enforce` would refuse.
+2. Swap that file for `components/knowledge/access-demo-values.yaml` (mode `enforce`) and run the same installers again.
+
+`install.sh` refuses a run that would turn `enforce` off (`ALLOW_KB_ACCESS_OFF=1` overrides). The exact commands are in `components/knowledge/access-demo-values.yaml`.
+
 ## What "stops at an approval" means
 
 The agent stops at an approval request in the records service, the system of record of this use case ([ADR 0028](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0028-approval-at-the-system-of-record.md), [the rules and the result convention](../../../docs/diary/guide/approval-at-the-system-of-record.md)). The result of `request_approval` and `get_approval` follows the convention `v1alpha1` (an `approval` member with `id`, `status`, `payload_hash`, `proposed_by`, `decided_by` and `trace_id`, and `superseded_approvals` on a write that cancelled a request), and a test validates the real results against its JSON Schema. What this does not mean:

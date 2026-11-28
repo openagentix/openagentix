@@ -26,7 +26,7 @@
 #   9. isolation: the shared tool server pod holds no reference to the header Secret, the answer of `auth can-i` is recorded, a pod in `default` times out
 #      against the records port, and what the egress policy of the group does on this network plugin (recorded: kindnet is not known to enforce egress);
 #  10. the tool servers directly (tools/list and calls with a token of the API server, which the script makes them trust for a while): the group's tool server
-#      lists exactly the 26 tools of the profile (a service tool the profile leaves out, open_proactive_case, is refused), the shared one lists no dealer-records
+#      lists exactly the 27 tools of the profile (a service tool the profile leaves out, open_proactive_case, is refused), the shared one lists no dealer-records
 #      tool and refuses a call, so does the profile of the quick start agent; when the bank use case is installed too (found by its tool server tools-disputes), its tool server lists
 #      no equipment tool and refuses a call, and this one refuses a bank tool.
 # It never prints a token or a header value. Exit 1 when a check fails.
@@ -168,7 +168,7 @@ echo "       calls by tool: $(jq -rs 'group_by(.tool)|map("\(.[0].tool)=\(length
 CALLS=$(jq -s 'length' "$TD/audit.jsonl" 2>/dev/null)
 check "the audit has tool calls: more than zero (a check on an empty audit proves nothing)" "$([ "${CALLS:-0}" -gt 0 ] && echo yes || echo "no: ${CALLS:-0}")" yes
 ALLOWED=$(yq -r --arg ep "$EP" --arg kb "$KBM" '.mcp.profiles[]|select(.name=="dealer")|(.tools[$ep]|map($ep+"_"+.)) + (.tools.knowledge|map($kb+"_"+.))|.[]' "$UC/values.yaml" | sort | tr '\n' ' ')
-check "the profile lists 26 tools (the control for the next check is not empty)" "$(printf '%s' "$ALLOWED" | wc -w | tr -d ' ')" 26
+check "the profile lists 27 tools (the control for the next check is not empty)" "$(printf '%s' "$ALLOWED" | wc -w | tr -d ' ')" 27
 check "the profile lists no tool of the bank use case (no records_* and no knowledge-disputes_*)" "$(printf '%s' "$ALLOWED" | tr ' ' '\n' | grep -Ec '^(records|knowledge-disputes)_')" 0
 check "every tools/call line of the group's tool server names a tool of the profile: ${EP}_* or ${KBM}_* only (all names are read, none is dropped)" "$(jq -rs --arg a "$ALLOWED" '($a|split(" ")|map(select(.!=""))) as $ok | [.[]|select(.tool as $t | $ok|index($t)|not)]|length' "$TD/audit.jsonl" 2>/dev/null)" 0
 check "no audited call is a tool of the bank use case" "$(jq -rs '[.[]|select(.tool|test("^(records|knowledge-disputes)_"))]|length' "$TD/audit.jsonl" 2>/dev/null)" 0
@@ -410,7 +410,7 @@ check "tokens for the three audiences were made" "$([ -s "$TD/tg" ] && [ -s "$TD
 SID_G=-; for _ in $(seq 1 10); do SID_G=$(mcp_open "$GPORT" "$TD/tg"); [ "$SID_G" != - ] && break; sleep 5; done
 LIST_G=$(mcp_call "$GPORT" "$TD/tg" "$SID_G" 2 tools/list '{}' | jq -r '[.result.tools[]?.name]|sort|join(" ")' 2>/dev/null)
 WANT=$(printf '%s' "$ALLOWED" | tr ' ' '\n' | grep . | sort | tr '\n' ' ' | sed 's/ $//')
-check "tools/list on the group's tool server lists exactly the 26 tools of the profile (${EP}_* and ${KBM}_*)" "$LIST_G" "$WANT"
+check "tools/list on the group's tool server lists exactly the 27 tools of the profile (${EP}_* and ${KBM}_*)" "$LIST_G" "$WANT"
 CALL=$(mcp_call "$GPORT" "$TD/tg" "$SID_G" 3 tools/call '{"name":"'"$EP"'_get_case","arguments":{"case_id":"SVC-'"$YEAR"'-0003"}}')
 echo "       the group's tool server answered the call: $(printf '%s' "$CALL" | cut -c1-400)"
 check "a call of ${EP}_get_case through the group's tool server reaches the service with the header and answers a case" "$(jq -r '(.result.isError//false|tostring)+" "+([.result.content[]?.text]|join(" ")|test("SVC-")|tostring)' <<<"$CALL" 2>/dev/null)" "false true"

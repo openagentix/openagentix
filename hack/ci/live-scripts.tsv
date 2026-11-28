@@ -168,3 +168,4 @@ hack/ci/kb-ingest-delete-test.sh	offline	-	-		tests with fakes, fixtures or no c
 hack/ci/kb-use-case-load-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/kb-use-case-load.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/ci/use-case-kb-access-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/use-case-isolation-live.sh	guard	USE_CASE_ISOLATION_LIVE=1	USE_CASE_ISOLATION_CI_CONTEXT		

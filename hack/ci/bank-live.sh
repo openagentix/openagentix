@@ -22,7 +22,7 @@
 #   9. isolation: the shared tool server pod holds no reference to the header Secret, the answer of `auth can-i` is recorded, a pod in `default` times out
 #      against the records port, and what the egress policy of the group does on this network plugin (recorded: kindnet is not known to enforce egress);
 #  10. the tool servers directly (tools/list and calls with a token of the API server, which the script makes them trust for a while): the group's tool server
-#      lists exactly the 21 tools of the profile, the shared one lists no records tool and refuses a call, so does the profile of the quick start agent.
+#      lists exactly the 22 tools of the profile, the shared one lists no records tool and refuses a call, so does the profile of the quick start agent.
 # It never prints a token or a header value. Exit 1 when a check fails.
 # Env: KUBECTL, BANK_AUDIT_SETTLE (default 6s), BANK_CASE_TIMEOUT (default 300s), BANK_OUT (a directory for the report and the audit file; default a temporary
 #      one, kept when BANK_OUT is set), BANK_USER_ID (default desk:eval), BANK_INSTALL_LOG (a file: checked for secret values too).
@@ -164,7 +164,7 @@ echo "       calls by tool: $(jq -rs 'group_by(.tool)|map("\(.[0].tool)=\(length
 CALLS=$(jq -s 'length' "$TD/audit.jsonl" 2>/dev/null)
 check "the audit has tool calls: more than zero (a check on an empty audit proves nothing)" "$([ "${CALLS:-0}" -gt 0 ] && echo yes || echo "no: ${CALLS:-0}")" yes
 ALLOWED=$(yq -r '.mcp.profiles[]|select(.name=="disputes")|(.tools.records|map("records_"+.)) + (.tools.knowledge|map("knowledge-disputes_"+.))|.[]' "$UC/values.yaml" | sort | tr '\n' ' ')
-check "the profile lists 21 tools (the control for the next check is not empty)" "$(printf '%s' "$ALLOWED" | wc -w | tr -d ' ')" 21
+check "the profile lists 22 tools (the control for the next check is not empty)" "$(printf '%s' "$ALLOWED" | wc -w | tr -d ' ')" 22
 check "every tools/call line of the group's tool server names a tool of the profile: records_* or knowledge-disputes_* only (all names are read, none is dropped)" "$(jq -rs --arg a "$ALLOWED" '($a|split(" ")|map(select(.!=""))) as $ok | [.[]|select(.tool as $t | $ok|index($t)|not)]|length' "$TD/audit.jsonl" 2>/dev/null)" 0
 check "every audited call has an outcome and names the session actor" "$(jq -s '[.[]|select(.outcome==""  or (.actor|startswith("actor/kagent/session-")|not))]|length' "$TD/audit.jsonl" 2>/dev/null)" 0
 check "the shared tool server never saw a records or knowledge-disputes call or tool in its log" "$($K logs -n "$MCPNS" -l "app=virtualmcpserver,toolhive-name=tools" --all-containers --tail=-1 2>/dev/null | grep -cE 'records_|knowledge-disputes_')" 0
@@ -371,7 +371,7 @@ check "tokens for the three audiences were made" "$([ -s "$TD/tg" ] && [ -s "$TD
 SID_G=-; for _ in $(seq 1 10); do SID_G=$(mcp_open "$GPORT" "$TD/tg"); [ "$SID_G" != - ] && break; sleep 5; done
 LIST_G=$(mcp_call "$GPORT" "$TD/tg" "$SID_G" 2 tools/list '{}' | jq -r '[.result.tools[]?.name]|sort|join(" ")' 2>/dev/null)
 WANT=$(printf '%s' "$ALLOWED" | tr ' ' '\n' | grep . | sort | tr '\n' ' ' | sed 's/ $//')
-check "tools/list on the group's tool server lists exactly the 21 tools of the profile (records_* and knowledge-disputes_*)" "$LIST_G" "$WANT"
+check "tools/list on the group's tool server lists exactly the 22 tools of the profile (records_* and knowledge-disputes_*)" "$LIST_G" "$WANT"
 CALL=$(mcp_call "$GPORT" "$TD/tg" "$SID_G" 3 tools/call '{"name":"records_get_case","arguments":{"case_id":"DSP-'"$YEAR"'-0002"}}')
 echo "       the group's tool server answered the call: $(printf '%s' "$CALL" | cut -c1-400)"
 check "a call of records_get_case through the group's tool server reaches the service with the header and answers a case" "$(jq -r '(.result.isError//false|tostring)+" "+([.result.content[]?.text]|join(" ")|test("DSP-")|tostring)' <<<"$CALL" 2>/dev/null)" "false true"
