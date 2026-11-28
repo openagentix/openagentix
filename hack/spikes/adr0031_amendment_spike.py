@@ -486,29 +486,63 @@ def q_move():
     rec(8, "policies", "INFO", "NetworkPolicies applied by hand: in %s a default deny for ingress, an allow to the proxy pods from the shared tool servers (%s) of %s and from the operator namespace on 8080, an allow to each server pod from the proxy pods; in %s an additive egress allow from the shared tool servers to %s on 8080" % (NEW, shared, OLD, OLD, NEW),
         json.dumps(ing["spec"]))
     t0 = entries()
-    # Q11: how long is osv refused through the shared server and tools-lookup, and when is the backend back
-    tok_s, tok_l = None, None
-    refused_since, back = None, None
-    seq = []
-    while time.time() - t0 < 300:
-        b = backends("tools")
-        ok = b.get("osv") == "ready" and b.get("fetch") == "ready"
-        seq.append((round(time.time() - t0), dict(b)))
-        if ok:
-            back = round(time.time() - t0, 1)
-            break
-        time.sleep(4)
+    gname = S["servers"]["osv"]["spec"]["groupRef"]["name"]
+    shared_vm = [v for v in S["vmcps"] if not v.endswith("-workload")]
+
+    def states():
+        return {v: dict(backends(v)) for v in shared_vm}
+
+    def allready():
+        return all(s.get("osv") == "ready" and s.get("fetch") == "ready" for s in states().values())
+
+    def poll(limit):
+        series = []
+        t = time.time()
+        while time.time() - t < limit:
+            st = states()
+            series.append((round(time.time() - t0), {v: "%s/%s" % (s.get("osv"), s.get("fetch")) for v, s in st.items()}))
+            if allready():
+                return round(time.time() - t0, 1), series
+            time.sleep(6)
+        return None, series
+
+    steps = []
+    back, series = poll(90)
+    steps.append("after the old servers were deleted, 90 s: all backends ready after %s s; states (s, osv/fetch): %s" % (back, series[::3]))
+    how = "by itself" if back else None
+    if not back:
+        for n in SERVERS:
+            k("delete", "mcpserverentry", n, "-n", OLD)
+        for n in SERVERS:
+            apply({"apiVersion": "toolhive.stacklok.dev/v1beta1", "kind": "MCPServerEntry", "metadata": {"name": n, "namespace": OLD},
+                   "spec": {"groupRef": {"name": gname}, "remoteUrl": proxy_url(NEW, n), "transport": "streamable-http", "allowPrivateEndpoint": True, "externalAuthConfigRef": {"name": "spike-servers-noauth"}}})
+        t1 = time.time()
+        back, series = poll(90)
+        steps.append("the entries deleted and applied again: all ready after %s s; states: %s" % (back, series[::3]))
+        how = "after the entries were deleted and applied again" if back else None
+    if not back:
+        for v in shared_vm:
+            k("rollout", "restart", "deploy/" + v, "-n", OLD)
+        for v in shared_vm:
+            k("rollout", "status", "deploy/" + v, "-n", OLD, "--timeout=240s", timeout=260)
+        back, series = poll(120)
+        steps.append("the tool servers restarted: all ready after %s s; states: %s" % (back, series[::3]))
+        how = "after a restart of the tool servers" if back else None
+    urls = {}
+    for v in shared_vm:
+        for pn in [x["metadata"]["name"] for x in kj("get", "pods", "-n", OLD, "-l", "toolhive-name=" + v)["items"]]:
+            rc, out, err = k("logs", "-n", OLD, pn, "--since=15m", "--tail=3000")
+            urls[v] = {"old url (mcp-<name>-proxy in %s)" % OLD: len(re.findall(r"mcp-(osv|fetch)-proxy\.%s\." % OLD, out)), "new url (in %s)" % NEW: len(re.findall(r"mcp-(osv|fetch)-proxy\.%s\." % NEW, out))}
     names_after, txt_after = via("tools-lookup", "openagentix-vmcp-lookup")
     t_call = round(time.time() - t0, 1)
     oldleft = {"serviceaccounts": [x["metadata"]["name"] for x in kj("get", "serviceaccount", "-n", OLD)["items"] if re.match(r"(osv|fetch)-", x["metadata"]["name"])],
                "roles": [x["metadata"]["name"] for x in kj("get", "role", "-n", OLD)["items"] if re.match(r"(osv|fetch)-", x["metadata"]["name"])],
                "statefulsets": [x["metadata"]["name"] for x in kj("get", "statefulset", "-n", OLD)["items"] if re.match(r"(osv|fetch)", x["metadata"]["name"])],
                "services": [x["metadata"]["name"] for x in kj("get", "svc", "-n", OLD)["items"] if re.match(r"mcp-(osv|fetch)-proxy", x["metadata"]["name"])]}
-    rec(11, "move", "YES" if back and not any(oldleft.values()) else "PARTLY",
+    rec(11, "move", "YES" if how == "by itself" and not any(oldleft.values()) else "PARTLY",
         "the entries osv and fetch were already in the group (see question 16); kubectl delete mcpserver osv fetch -n %s starts the clock; entries: MCPServerEntry in %s, remoteUrl http://mcp-<name>-proxy.%s.svc.cluster.local:8080/mcp, allowPrivateEndpoint true, an unauthenticated MCPExternalAuthConfig" % (OLD, OLD, NEW),
-        "shared tool server: both backends ready after %s s; osv call through tools-lookup answered after %s s: tools %s, %s\nbackend states on the way (seconds, backends): %s\nold objects in %s after the delete (accounts, roles, statefulsets, services): %s" % (
-            back, t_call, names_after, txt_after, seq[:12], OLD, oldleft),
-        "backend regained after %s s; old objects removed: %s" % (back, not any(oldleft.values())))
+        "\n".join(steps) + "\nbackends came back: %s (%s s after the delete); an osv call through tools-lookup after that: tools %s, %s\nURLs seen in the tool server logs (15 min): %s\nold objects left in %s (accounts, roles, statefulsets, services): %s" % (how, back, names_after, txt_after, urls, OLD, oldleft),
+        "backends regained %s; old runner objects removed: %s" % (how or "not within the test", not any(oldleft.values())))
     S["moved"] = True
     # Q2
     for v in S["vmcps"]:
