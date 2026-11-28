@@ -178,7 +178,12 @@ GR=$(KB_GRAPH_LOAD_DRY_RUN=1 "$ROOT/hack/kb-graph-load.sh" kestrel-service kestr
 check "kb-graph-load reads the facts (dry run)" "[ $GR_RC = 0 ]" "$GR"
 yq -c . "$HERE/seed/graph/service-facts.yaml" > "$T/graph.json"
 check "every relation names two entities of the file" "jq -e '([.entities[].name]) as \$n | all(.relations[]; (.source as \$s | \$n | index(\$s)) != null and (.target as \$t | \$n | index(\$t)) != null)' '$T/graph.json' >/dev/null"
-check "every entity type is one the graph allows" "jq -e 'all(.entities[]; .type | IN(\"service\",\"team\",\"person\",\"system\",\"location\",\"organization\",\"product\",\"event\",\"concept\"))' '$T/graph.json' >/dev/null"
+# ADR 0030, slice 6: the collection has a graph schema (seed/graph/schema.yaml), so its entity types are the schema's and not the nine built-in ones. The schema itself checks the
+# form of every id and the ends of every relation when the facts are loaded: the Go test services/kb/internal/graph/usecase_seed_test.go runs the facts against it, offline.
+yq -c . "$HERE/seed/graph/schema.yaml" > "$T/schema.json"
+check "every entity type is one the schema of the collection declares" "jq -e --slurpfile s '$T/schema.json' '(\$s[0].entityTypes|map(.name)) as \$t | all(.entities[]; .type | IN(\$t[]))' '$T/graph.json' >/dev/null"
+check "every relation predicate is one the schema declares" "jq -e --slurpfile s '$T/schema.json' '(\$s[0].relationTypes|map(.name)) as \$t | all(.relations[]; .predicate | IN(\$t[]))' '$T/graph.json' >/dev/null"
+check "the schema is version 1 and every key is a whole-name pattern (it must not start with ^ or end with $: the knowledge base wraps it)" "jq -e '.version == 1 and all(.entityTypes[]; (.key // \"x\") | (startswith(\"^\") or endswith(\"$\")) | not)' '$T/schema.json' >/dev/null"
 check "the graph holds the supersession: the fitted part P-10006 is superseded by P-10361" "jq -e 'any(.relations[]; .source==\"Part P-10006\" and .predicate==\"superseded_by\" and .target==\"Part P-10361\")' '$T/graph.json' >/dev/null"
 
 echo "# the seed matches the records service (the facts the scenarios and the documents rely on)"

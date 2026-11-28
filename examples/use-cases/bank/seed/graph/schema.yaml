@@ -1,0 +1,23 @@
+# Graph schema of the collection fernvale-disputes (ADR 0030, slice 6). Invented bank, synthetic data. Set by install.sh with hack/kb-graph-schema.sh BEFORE the
+# documents and the facts are loaded; a fact set that does not fit is refused (422) and nothing of it is stored. The keys fit the ids of the records service
+# (examples/use-cases/records): a case id has the year and four digits, a merchant starts with its id, a device is the hashed fingerprint. A key is not checked on
+# aliases (short ids such as M-560 are aliases of the full name). The schema checks the form of a name; the test internal/bank/graphseed_test.go checks that
+# an id exists in the records seed. Change it in steps (see hack/kb-graph-schema.sh): a version must be higher than the stored one.
+version: 1
+entityTypes:
+  - {name: case, key: "Case DSP-[0-9]{4}-[0-9]{4}", description: "A dispute case of the records service"}
+  - {name: merchant, key: "M-[0-9]{3} .+", description: "A merchant, named with its id"}
+  - {name: device, key: "Device dev-[0-9a-f]{8}", description: "A hashed device fingerprint"}
+  - {name: reason_code, description: "A scheme reason code, by its name"}
+  - {name: evidence_kind, description: "A kind of evidence a reason code needs"}
+  - {name: rule, description: "A policy or scheme rule"}
+  - {name: pattern, description: "A fraud pattern"}
+  - {name: role, description: "A desk role that approves"}
+relationTypes:
+  - {name: disputes_charge_at, from: [case], to: [merchant]}
+  - {name: has_reason_code, from: [case], to: [reason_code]}
+  - {name: seen_on_device, from: [case], to: [device]}
+  - {name: shows_pattern, from: [device, merchant], to: [pattern]}
+  - {name: requires_evidence, from: [reason_code], to: [evidence_kind]}
+  - {name: applies_to, from: [rule], to: [reason_code]}
+  - {name: approved_by, from: [rule], to: [role]}

@@ -107,6 +107,9 @@ def secpfx: [
   "mcp.virtual.codeMode.enabled","mcp.egress.allow","observability.capture.content","gateway.policy","agents[].egress","knowledge.access","mcp.virtual.ownServiceAccounts"];
 # The one security key that a later file may turn ON (it narrows what the tool servers may read, ADR 0031) and never off, with or without --later-wins.
 def ratchetp($p): $p == "mcp.virtual.ownServiceAccounts";
+# knowledge.access.mode (ADR 0030, slice 6) is a ladder: "" (off) < report < enforce. A later file may go up (a use case that owns its collection sets enforce) and never down
+def modep($p): $p == "knowledge.access.mode";
+def moderank($v): if $v == "enforce" then 2 elif $v == "report" then 1 elif $v == "" then 0 else null end;
 def isobj: type == "object";
 def isarr: type == "array";
 def pj($ps): $ps | join(".");
@@ -256,6 +259,7 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
                     (try ($base[0] | getpath($lps)) catch null) as $d
                     | if $d == $lv then .
                       elif ratchetp($lp) and $lv == true then .st.rep += ["turned on security key " + $lp + " (chart default false -> true, from " + $fb + "): a later file may turn it on, never off"]
+                      elif modep($lp) and (moderank($lv) // 0) > 0 then .st.rep += ["turned on security key " + $lp + " (chart default empty -> " + ($lv | tojson) + ", from " + $fb + "): a later file may turn it up (report, enforce), never down"]
                       else ($h2 or any($lps[]; hidekey(.))) as $hh
                         | (if $d == null then "(not set in the chart)" else showv($hh; $d) end) as $ds
                         | if $lw then .st.rep += ["changed security key " + $lp + ": " + $ds + " -> " + showv($hh; $lv) + " (chart default -> " + $fb + ")"]
@@ -273,6 +277,10 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
           {v: $a, st: ($st | .err += ["refused: " + $fb + " turns security key " + $p + " off (" + $fa + ": true; " + $fb + ": " + ($b | tojson) + "). A later file may turn it on, never off, and --later-wins does not change that. Leave the file that sets it false out of the list."])}
         elif ratchetp($p) and ($b == true) then
           {v: $b, st: ($st | .src[$p] = $fb | .rep += ["turned on security key " + $p + " (" + $fa + ": " + ($a | tojson) + " -> true, from " + $fb + "): a later file may turn it on, never off"])}
+        elif modep($p) and moderank($a) != null and moderank($b) != null and moderank($b) < moderank($a) then
+          {v: $a, st: ($st | .err += ["refused: " + $fb + " turns security key " + $p + " down (" + $fa + ": " + ($a | tojson) + "; " + $fb + ": " + ($b | tojson) + "). A later file may turn it up (report, enforce), never down, and --later-wins does not change that. Leave the file that lowers it out of the list."])}
+        elif modep($p) and moderank($a) != null and moderank($b) != null then
+          {v: $b, st: ($st | .src[$p] = $fb | .rep += ["turned up security key " + $p + " (" + $fa + ": " + ($a | tojson) + " -> " + ($b | tojson) + ", from " + $fb + "): a later file may turn it up, never down"])}
         elif $s and ($lw | not) then
           {v: $a, st: ($st | .err += ["refused: " + $fb + " changes security key " + $p + " (" + $fa + ": " + showv($h; $a) + "; " + $fb + ": " + showv($h; $b) + "). Give --later-wins to take the later value."])}
         else

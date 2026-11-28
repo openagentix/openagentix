@@ -86,6 +86,8 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/compose-reader-test.sh
 	hack/ci/kb-graph-schema-test.sh
 	hack/ci/kb-graph-load-test.sh
+	hack/ci/kb-ingest-delete-test.sh
+	hack/ci/kb-use-case-load-test.sh
 	hack/ci/endpoints-check-test.sh
 	hack/ci/tool-accounts-check-test.sh
 	hack/ci/recovery-test-test.sh
@@ -102,6 +104,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/events-live-test.sh
 	hack/ci/use-case-classes-test.sh
 	hack/ci/also-compose-cross-test.sh
+	hack/ci/use-case-kb-access-test.sh
 	hack/ci/live-sweep-test.sh
 	hack/ci/use-case-class-live-test.sh
 	python3 -m unittest discover -s components/bench -p 'test_*.py'

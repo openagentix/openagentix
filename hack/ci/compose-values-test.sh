@@ -182,7 +182,7 @@ sec controlPlane.policy.memory.allow 'false' 'true'
 sec controlPlane.policy.allowedRuntimes '["builtin"]' '["builtin","container"]'
 sec controlPlane.policy.runtimes.container.images '["registry.local/oa/"]' '["registry.example/"]'
 sec controlPlane.containerAgents.toolProfiles '["a"]' '["a","b"]'
-sec knowledge.access.mode '"enforce"' '""'
+# knowledge.access.mode is a ladder that a later file may go up and never down: its own cases are below (ADR 0030, slice 6)
 sec knowledge.access.sharedGroupCollections '["a"]' '["a","b"]'
 sec networkPolicy.enabled 'true' 'false'
 
@@ -577,6 +577,47 @@ run "$QS" "$BANK" "$OWN"
 check "the quick start, the bank values and the platform switch file compose: exit 0, switch on" "[ $RC = 0 ] && out_has '.mcp.virtual.ownServiceAccounts == true and (.mcp.profiles|map(.name)) == [\"lookup\",\"disputes\"]'" "$(cat "$T/err")"
 run "$QS" "$OWN" "$BANK"
 check "the order of the switch file in the list does not matter to the result" "[ $RC = 0 ] && out_has '.mcp.virtual.ownServiceAccounts == true'" "$(cat "$T/err")"
+
+echo "# knowledge.access.mode (ADR 0030, slice 6): a later file may turn it up (empty, report, enforce) and never down"
+w km-none.yaml <<'EOF'
+knowledge: {enabled: true}
+EOF
+w km-report.yaml <<'EOF'
+knowledge: {access: {mode: report}}
+EOF
+w km-enforce.yaml <<'EOF'
+knowledge: {access: {mode: enforce}}
+EOF
+w km-empty.yaml <<'EOF'
+knowledge: {access: {mode: ""}}
+EOF
+run "$T/km-none.yaml" "$T/km-enforce.yaml"
+check "a later file sets enforce (no earlier file sets it; the chart default is empty): composed, exit 0, reported" "[ $RC = 0 ] && out_has '.knowledge.access.mode == \"enforce\"' && grep -q 'turned on security key knowledge.access.mode' '$T/err' && grep -q 'km-enforce.yaml' '$T/err'" "$(cat "$T/err")"
+run "$T/km-none.yaml" "$T/km-report.yaml"
+check "a later file sets report: composed, reported" "[ $RC = 0 ] && out_has '.knowledge.access.mode == \"report\"' && grep -q 'turned on security key knowledge.access.mode' '$T/err'" "$(cat "$T/err")"
+run "$T/km-report.yaml" "$T/km-enforce.yaml"
+check "report then enforce: composed enforce, reported" "[ $RC = 0 ] && out_has '.knowledge.access.mode == \"enforce\"' && grep -q 'turned up security key knowledge.access.mode' '$T/err'" "$(cat "$T/err")"
+run "$T/km-enforce.yaml" "$T/km-report.yaml"
+check "enforce then report: refused, exit 1, nothing written" "[ $RC = 1 ] && [ ! -s '$T/out' ] && grep -q 'turns security key knowledge.access.mode down' '$T/err'" "$(cat "$T/err")"
+run --later-wins "$T/km-enforce.yaml" "$T/km-empty.yaml"
+check "--later-wins does not turn it down either: refused, exit 1" "[ $RC = 1 ] && [ ! -s '$T/out' ] && grep -q 'does not change that' '$T/err'" "$(cat "$T/err")"
+run "$T/km-enforce.yaml" "$T/km-none.yaml"
+check "a later file that does not mention it keeps it" "[ $RC = 0 ] && out_has '.knowledge.access.mode == \"enforce\"'"
+run "$T/km-enforce.yaml" "$T/km-enforce.yaml"
+check "enforce then enforce: composed, no report about it" "[ $RC = 0 ] && ! grep -q 'turned' '$T/err'"
+w km-bad.yaml <<'EOF'
+knowledge: {access: {mode: strict}}
+EOF
+run "$T/km-none.yaml" "$T/km-bad.yaml"
+check "a value that is no mode is still a refused change of a security key" "[ $RC = 1 ] && grep -q 'knowledge.access.mode' '$T/err'" "$(cat "$T/err")"
+w km-shared.yaml <<'EOF'
+knowledge: {access: {mode: enforce, sharedGroupCollections: [openagentix]}}
+EOF
+w km-shared2.yaml <<'EOF'
+knowledge: {access: {mode: enforce, sharedGroupCollections: [openagentix, other]}}
+EOF
+run "$T/km-shared.yaml" "$T/km-shared2.yaml"
+check "the shared group's list stays a security key: a later file that changes it is refused without --later-wins" "[ $RC = 1 ] && grep -q 'sharedGroupCollections' '$T/err'" "$(cat "$T/err")"
 
 echo "# plain English, no personal data"
 check "no em dash in the script or in this test" "! grep -l \$'\xe2\x80\x94' '$SCRIPT' '$ROOT/hack/ci/compose-values-test.sh'"

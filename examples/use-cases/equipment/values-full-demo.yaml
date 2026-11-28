@@ -11,6 +11,13 @@
 # The agent reads case text with the full demo's model, which is a real model: read the README, "The first real-model run", first.
 # Read the memory note in the README before you use it on a 6 CPU / 8 GB node: a second profile tool server is added.
 
+# ADR 0030 slice 6: the schema routes and the tool kb_graph_schema, for the schema of this use case's collection (install.sh sets it before it loads anything).
+# The mode and the shared group's list are NOT here: components/knowledge/access-demo-values.yaml sets them for the whole full demo.
+knowledge:
+  kb:
+    graph:
+      schemas: {enabled: true}
+
 mcp:
   endpoints:
     - name: dealer-records
@@ -24,11 +31,14 @@ mcp:
   profiles:
     - name: dealer
       codeMode: false
+      # ADR 0030 slice 6: this profile (the tool group dealer) reads its own collection and no other. The knowledge base enforces it when knowledge.access.mode is set
+      # (below for a use case of its own, components/knowledge/access-demo-values.yaml beside a full demo).
+      knowledgeCollections: [kestrel-service]
       tools:
         dealer-records: [get_case, list_open_cases, get_machine, get_telemetry, check_warranty, get_fault_code, get_part, get_stock, list_free_slots,
                          list_fleet_trends, set_diagnosis, create_work_order, draft_parts_order, draft_warranty_claim, draft_customer_notice, propose_slot,
                          set_timer, escalate_to_person, request_approval, get_approval]
-        knowledge: [kb_search, kb_get_document, kb_list_collections, kb_graph_search, kb_graph_entity, kb_graph_paths]
+        knowledge: [kb_search, kb_get_document, kb_list_collections, kb_graph_search, kb_graph_entity, kb_graph_paths, kb_graph_schema]
 
 # The budget class of the service agent (ADR 0029). 800,000 tokens an hour for this agent's key. A measured seven-case run on a real model used about 440,000 to
 # 660,000 tokens (about 63,000 to 94,000 a case), so one full run fits and a loop is stopped inside the second: about 8 to 12 cases an hour. It is a soft limit, not a

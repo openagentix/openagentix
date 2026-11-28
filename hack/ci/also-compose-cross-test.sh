@@ -40,7 +40,7 @@ esac
 exit 0
 EOF
 for t in docker kind; do printf '#!/usr/bin/env bash\necho "%s $*" >> "$FAKE_LOG/calls"\nexit 0\n' "$t" > "$BIN/$t"; done
-for t in kb-ingest kb-graph-load; do printf '#!/usr/bin/env bash\necho "%s $*" >> "$FAKE_LOG/calls"\nexit 0\n' "$t" > "$BIN/$t"; done
+for t in kb-ingest kb-graph-load kb-graph-schema; do printf '#!/usr/bin/env bash\necho "%s $*" >> "$FAKE_LOG/calls"\nexit 0\n' "$t" > "$BIN/$t"; done
 cat > "$BIN/platform-install" <<'EOF'
 #!/usr/bin/env bash
 echo "platform-install" >> "$FAKE_LOG/calls"
@@ -49,7 +49,7 @@ exit 0
 EOF
 chmod +x "$BIN"/*
 
-FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml"
+FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/knowledge/access-demo-values.yaml"
 KEYS='{"controlPlane":{"sourceHash":"x","apiServerCIDRs":["172.18.0.0/24"]},"diagnostics":{"sourceHash":"abc","apiServerCIDRs":["172.18.0.0/24"],"image":{"tag":"dev"}},"knowledge":{"kb":{"sourceHash":"d","image":{"tag":"dev-1"}}},"notify":{"requireReady":false}}'
 USECASES="bank equipment software-org"
 CALLER_OF() { case "$1" in bank) echo fernvale-case-events;; equipment) echo kestrel-fault-events;; esac; }
@@ -59,7 +59,7 @@ optional_files() { # optional_files <use case>: the optional values files of a u
 }
 run() { # run <use case> <extra env...> : the installer of that use case beside the full demo, with the fakes; output in $LOG/out
   local uc=$1; shift
-  ( cd "$ROOT" && env "$@" FAKE_LOG="$LOG" KUBECTL="$BIN/kubectl" HELM="$BIN/helm" DOCKER="$BIN/docker" KIND="$BIN/kind" KB_INGEST="$BIN/kb-ingest" KB_GRAPH_LOAD="$BIN/kb-graph-load" \
+  ( cd "$ROOT" && env "$@" FAKE_LOG="$LOG" KUBECTL="$BIN/kubectl" HELM="$BIN/helm" DOCKER="$BIN/docker" KIND="$BIN/kind" KB_INGEST="$BIN/kb-ingest" KB_GRAPH_LOAD="$BIN/kb-graph-load" KB_GRAPH_SCHEMA="$BIN/kb-graph-schema" \
       PLATFORM_INSTALL="$BIN/platform-install" PATH="$BIN:$PATH" CLUSTER=openagentix VALUES_FILE="$FDLIST" bash "$UC/$uc/install.sh" --beside-full-demo > "$LOG/out" 2>&1 )
 }
 
@@ -82,6 +82,9 @@ for uc in $USECASES; do
   done
   if [ "$EV" = 1 ]; then check "$uc: its own event caller $(CALLER_OF "$uc") is in the composed values (EVENTS=1)" "yq -e '$names | index(\"$(CALLER_OF "$uc")\") != null' '$LOG/platform-values.yaml' >/dev/null"; fi
   check "$uc: the composed values hold one class for each of the three use cases" "[ \"\$(yq -r '.gateway.policy.budgetClasses | length' '$LOG/platform-values.yaml')\" = 3 ]"
+  # ADR 0030, slice 6: the access file of the full demo sets the mode and the shared group's collections; each use case beside it keeps its profile's own collection
+  check "$uc: the composed values hold the mode enforce and the shared group's collections of the full demo (components/knowledge/access-demo-values.yaml)" "[ \"\$(yq -r '.knowledge.access.mode' '$LOG/platform-values.yaml')\" = enforce ] && [ \"\$(yq -c '.knowledge.access.sharedGroupCollections' '$LOG/platform-values.yaml')\" = '[\"openagentix\",\"graph-canary\"]' ]"
+  check "$uc: the composed values hold the own collection of each use case on its profile, and nothing else on them" "[ \"\$(yq -c '[.mcp.profiles[]|select(.knowledgeCollections != null)|{(.name): .knowledgeCollections}]|add|to_entries|sort_by(.key)|from_entries' '$LOG/platform-values.yaml')\" = '{\"dealer\":[\"kestrel-service\"],\"disputes\":[\"fernvale-disputes\"]}' ]" "$(yq -c '[.mcp.profiles[]|select(.knowledgeCollections != null)|{(.name): .knowledgeCollections}]|add|to_entries|sort_by(.key)|from_entries' "$LOG/platform-values.yaml")"
   yq . "$LOG/platform-values.yaml" > "$TMP/composed.json"
   jq -c ". * $KEYS" "$TMP/composed.json" > "$TMP/release.json"
   rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"

@@ -31,12 +31,19 @@
 
 knowledge:
   enabled: true
+  # ADR 0030 slice 6: each tool group reads only its own collection. This file sets the mode for a use case installed on its own cluster (a new cluster, so there is
+  # no step before it). The files for a full demo (values-full-demo.yaml) do not set it: components/knowledge/access-demo-values.yaml does, and turns it on in two steps.
+  # No tool group of this install other than the use case's has a knowledge base entry, so the shared group's list is empty.
+  access:
+    mode: enforce
   kb:
     graph:
       enabled: true
       # The quick start has one gateway model. The graph here is loaded from hand-written facts (seed/graph), no model reads the
       # documents, but the kb still starts its extraction worker with this model name when documents are ingested.
       extractModel: quickstart-model
+      # ADR 0030 slice 6: the collection of this use case has a graph schema (seed/graph/schema.yaml), set by install.sh before it loads anything.
+      schemas: {enabled: true}
 
 mcp:
   virtual:
@@ -60,11 +67,14 @@ mcp:
         osv: [query_vulnerability]
     - name: disputes
       codeMode: false
+      # ADR 0030 slice 6: this profile (the tool group disputes) reads its own collection and no other. The knowledge base enforces it when knowledge.access.mode is set
+      # (below for a use case of its own, components/knowledge/access-demo-values.yaml beside a full demo).
+      knowledgeCollections: [fernvale-disputes]
       tools:
         records: [get_case, list_open_cases, list_transactions, get_card_status, get_merchant_history, find_linked_cases,
                   list_fired_timers, attach_evidence, set_route, set_case_status, draft_letter, draft_chargeback, set_timer,
                   request_approval, get_approval]
-        knowledge: [kb_search, kb_get_document, kb_list_collections, kb_graph_search, kb_graph_entity, kb_graph_paths]
+        knowledge: [kb_search, kb_get_document, kb_list_collections, kb_graph_search, kb_graph_entity, kb_graph_paths, kb_graph_schema]
 
 # The budget class of the dispute agent (ADR 0029). 800,000 tokens an hour for this agent's key. A measured five-case run on a real model used about 540,000 to
 # 670,000 tokens (100,000 to 180,000 a case), so one full run fits and a loop is stopped inside the second: about 4 to 8 cases an hour. It is a soft limit, not a

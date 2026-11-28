@@ -67,6 +67,8 @@ PLATFORM_INSTALL=${PLATFORM_INSTALL:-$ROOT/install.sh}
 COMPOSE=${COMPOSE:-$ROOT/hack/compose-values.sh}
 KB_INGEST=${KB_INGEST:-$ROOT/hack/kb-ingest.sh}
 KB_GRAPH_LOAD=${KB_GRAPH_LOAD:-$ROOT/hack/kb-graph-load.sh}
+KB_GRAPH_SCHEMA=${KB_GRAPH_SCHEMA:-$ROOT/hack/kb-graph-schema.sh}
+KB_USE_CASE_LOAD=${KB_USE_CASE_LOAD:-$ROOT/hack/kb-use-case-load.sh}
 NS=fernvale-records
 MCPNS=mcp-tools
 COLLECTION=fernvale-disputes
@@ -367,10 +369,11 @@ fi
 # ---- 8. the desk caller, the knowledge base and the graph -------------------------------------------------------------------------
 "${KC[@]}" create serviceaccount disputes-desk -n "$DESK_NS" --dry-run=client -o yaml | "${KC[@]}" apply -f - >/dev/null
 say "ServiceAccount $DESK_NS/disputes-desk is ready (the caller rule is in values.yaml)"
-say "loading the documents into the collection $COLLECTION"
-KUBECTL="$KUBECTL" KUBE_CONTEXT="$KUBE_CONTEXT" "$KB_INGEST" "$HERE/seed/kb" "$COLLECTION"
-say "loading the graph facts into the fact set $FACTSET"
-KUBECTL="$KUBECTL" KUBE_CONTEXT="$KUBE_CONTEXT" "$KB_GRAPH_LOAD" "$COLLECTION" "$FACTSET" "$HERE/seed/graph/dispute-facts.yaml"
+# ADR 0030, section 9: the graph schema comes first, then the documents, then the facts. A collection that was loaded before the schema existed is emptied of this use
+# case's documents and fact set, gets the schema, and is loaded again (the seed data is synthetic). hack/kb-use-case-load.sh does the steps in that order.
+say "setting the graph schema of the collection $COLLECTION, then loading its documents and the fact set $FACTSET"
+KUBECTL="$KUBECTL" KUBE_CONTEXT="$KUBE_CONTEXT" KB_GRAPH_SCHEMA="$KB_GRAPH_SCHEMA" KB_INGEST="$KB_INGEST" KB_GRAPH_LOAD="$KB_GRAPH_LOAD" \
+  "$KB_USE_CASE_LOAD" "$COLLECTION" "$FACTSET" "$HERE/seed/kb" "$HERE/seed/graph/dispute-facts.yaml" "$HERE/seed/graph/schema.yaml"
 
 # ---- 9. scenarios for the stub model: checked, not made --------------------------------------------------------------------------
 # The chart ships them (STUB_SCENARIOS on the platform install, ADR 0026): the ConfigMap stub-model-scenarios and the mount belong to the release.

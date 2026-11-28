@@ -16,6 +16,8 @@
 # Env: KB_NAMESPACE=openagentix-knowledge  KB_SERVICE=kb  KB_ADMIN_SECRET=kb-admin  KB_ADMIN_KEY=KB_ADMIN_TOKEN
 #      KB_URL (e.g. http://kb.openagentix-knowledge.svc.cluster.local:8080)  KB_ADMIN_TOKEN (with KB_URL)
 #      KUBECTL=kubectl  KUBE_CONTEXT (optional)  KB_INGEST_DRY_RUN=1 (list ids and titles, contact nothing)
+#      KB_INGEST_DELETE=1 (delete the documents that the directory would load, by the same ids, and load nothing: the use case installers empty a collection
+#      with it before they set a graph schema on a collection that was loaded without one, ADR 0030 section 9; a document that is not there is not a failure)
 set -euo pipefail
 
 DIR=${1:-}; COLLECTION=${2:-openagentix}
@@ -25,7 +27,7 @@ DIR=${1:-}; COLLECTION=${2:-openagentix}
 NS=${KB_NAMESPACE:-openagentix-knowledge}; SVC=${KB_SERVICE:-kb}
 SECRET=${KB_ADMIN_SECRET:-kb-admin}; SKEY=${KB_ADMIN_KEY:-KB_ADMIN_TOKEN}
 K=${KUBECTL:-kubectl}; KARGS=(); [ -z "${KUBE_CONTEXT:-}" ] || KARGS+=(--context "$KUBE_CONTEXT")
-DRY=${KB_INGEST_DRY_RUN:-0}
+DRY=${KB_INGEST_DRY_RUN:-0}; DEL=${KB_INGEST_DELETE:-0}
 for c in jq curl; do command -v "$c" >/dev/null || { echo "ERROR: $c is required" >&2; exit 1; }; done
 
 files=()
@@ -88,6 +90,19 @@ for _ in $(seq 1 30); do curl -fsS -m 3 "$KB_URL/readyz" >/dev/null 2>&1 && brea
 curl -fsS -m 3 "$KB_URL/readyz" >/dev/null || { echo "ERROR: kb at $KB_URL is not ready" >&2; exit 1; }
 
 ok=0; failed=0
+if [ "$DEL" = 1 ]; then
+  for i in "${!files[@]}"; do
+    enc=$(jq -rn --arg v "${ids[$i]}" '$v|@uri')
+    code=$(curl -sS -m 60 -o /dev/null -w '%{http_code}' -X DELETE -K <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN") "$KB_URL/v1/collections/$COLLECTION/documents/$enc") || code=000
+    case $code in
+      200|204|404) ok=$((ok+1)); printf 'delete %s/%s\n' "$COLLECTION" "${ids[$i]}" ;;
+      *) failed=$((failed+1)); printf 'FAILED %s/%s  http %s\n' "$COLLECTION" "${ids[$i]}" "$code" >&2 ;;
+    esac
+  done
+  echo "deleted $ok document(s) of collection '$COLLECTION', $failed failed"
+  [ "$failed" -eq 0 ]
+  exit
+fi
 for i in "${!files[@]}"; do
   f=${files[$i]}; id=${ids[$i]}; title=$(doc_title "$f")
   if ! grep -q '[^[:space:]]' "$f"; then echo "skip   $COLLECTION/$id (blank)"; continue; fi
