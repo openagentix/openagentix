@@ -140,7 +140,11 @@ type SenderConfig struct {
 	MaxAttempts   int           // attempts per record, the first included (default 3)
 	MaxTries      int           // failed calls of one attempt before it is given up (default 8)
 	// Unworked returns the ids of the cases that are still unworked and were opened at least olderThan ago. Only a record that has an event is asked.
-	Unworked   func(ctx context.Context, olderThan time.Duration) ([]string, error)
+	Unworked func(ctx context.Context, olderThan time.Duration) ([]string, error)
+	// Moved says whether the case has left its initial state (its version changed or it is no longer open): the agent has worked on it. It is asked only when a
+	// NEW task is already over at submit time, to tell a real run that finished before the gate answered from an old run that the runtime returned again. Without
+	// it, or when it fails, a task that is over at submit time is taken as not started (the safe side: the case is asked again).
+	Moved      func(ctx context.Context, subject string) (bool, error)
 	HTTPClient *http.Client
 }
 
@@ -375,10 +379,21 @@ func (s *Sender) deliver(ctx context.Context, x EventRow) (slowDown bool) {
 // already over at submit time (completed, failed, canceled, rejected), or whose id the sender has already seen for another event, is "not started" and the case is
 // asked again under a new attempt id (bounded, as for a failed task).
 func (s *Sender) accepted(ctx context.Context, x EventRow, now time.Time, task, state string) {
-	failed := state == "TASK_STATE_FAILED" || state == "TASK_STATE_CANCELED" || state == "TASK_STATE_REJECTED" || state == "TASK_STATE_COMPLETED"
+	failed := state == "TASK_STATE_FAILED" || state == "TASK_STATE_CANCELED" || state == "TASK_STATE_REJECTED"
 	var seen int
-	if err := s.ev.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE task_id=? AND seq<>?`, task, x.Seq).Scan(&seen); err == nil && seen > 0 {
-		failed = true
+	seenBefore := s.ev.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE task_id=? AND seq<>?`, task, x.Seq).Scan(&seen) == nil && seen > 0
+	if seenBefore {
+		failed = true // the runtime returned a task that it gave for another event: an old run, not this one
+	} else if state == "TASK_STATE_COMPLETED" {
+		// A new task that is already over: a real run can finish before the gate answers. If the case has moved on since the event was queued, the run did its
+		// work and the event is delivered. Only a case that is unchanged says that no run started (an old task under a reused id).
+		moved := false
+		if s.cfg.Moved != nil {
+			if m, err := s.cfg.Moved(ctx, x.Subject); err == nil {
+				moved = m
+			}
+		}
+		failed = !moved
 	}
 	if failed && state != "TASK_STATE_FAILED" && state != "TASK_STATE_CANCELED" && state != "TASK_STATE_REJECTED" {
 		s.log.Warn("event answered with a task that did not start", "subject", x.Subject, "attempt", x.Attempt, "state", state)

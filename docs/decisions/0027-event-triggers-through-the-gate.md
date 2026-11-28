@@ -300,7 +300,7 @@ What was found: on a real-model run the equipment records store was reset (its e
 The fix, in the sender only (no chart value, no gate change, the gate's message id rule of 1 to 128 of A-Za-z0-9._:- still holds, the longest id is 41 characters):
 - the records store makes a random epoch once, with the store, and keeps it in the store; a new store has a new epoch. The record id stays readable in the id, so the audit join on `case-<record id>` is a prefix match;
 - one event keeps its id for its retries, so the runtime's de-duplication still protects against a double send of one event;
-- the sender no longer trusts a 2xx alone: an answer whose task is already in a terminal state at submit time, or whose task id the sender has already seen for another event, is "not started", is logged without any text, and is asked again under a new attempt id, bounded as for a failed task;
+- the sender no longer trusts a 2xx alone: an answer whose task is already in a terminal state at submit time, or whose task id the sender has already seen for another event, is "not started" (except a NEW task that is completed at submit time while the case has moved on since the event was queued: a real run can finish that fast, so the event is delivered; the records service tells whether the case is still in its initial state, open at version 1), is logged without any text, and is asked again under a new attempt id, bounded as for a failed task;
 - the sweep for unworked cases already covers an event that was marked delivered while the case never changed: it asks again after the set time, and a test now says so.
 
 The rule for every system of record that sends events: **a message id must never be reused for a different record instance.**

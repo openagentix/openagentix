@@ -75,6 +75,20 @@ func (d *Domain) Ready(ctx context.Context) error {
 // transaction. Without it nothing is queued and the store has no events table.
 func (d *Domain) SetEvents(ev *core.Events) { d.svc.events = ev }
 
+// Moved says whether a case has left its initial state: it is no longer open, or its version changed (the agent worked on it). An unknown case has not moved.
+func (d *Domain) Moved(ctx context.Context, id string) (bool, error) {
+	var status string
+	var version int
+	err := d.db.QueryRowContext(ctx, `SELECT status, version FROM service_cases WHERE id=?`, id).Scan(&status, &version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return status != "open" || version > 1, nil
+}
+
 // Unworked lists the cases that are still open (the agent has not moved them on) and were opened at least olderThan ago, oldest first.
 func (d *Domain) Unworked(ctx context.Context, olderThan time.Duration) ([]string, error) {
 	rows, err := d.db.QueryContext(ctx, `SELECT id FROM service_cases WHERE status='open' AND opened_at<=? ORDER BY id LIMIT 200`, core.FormatTime(d.clock().Add(-olderThan)))

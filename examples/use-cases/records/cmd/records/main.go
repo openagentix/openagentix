@@ -34,6 +34,7 @@ type served interface {
 	FireDue(ctx context.Context) (int, error)
 	SetEvents(ev *core.Events)
 	Unworked(ctx context.Context, olderThan time.Duration) ([]string, error)
+	Moved(ctx context.Context, id string) (bool, error)
 }
 
 // version and defaultDomain are stamped at build time (-ldflags "-X main.version=... -X main.defaultDomain=bank").
@@ -190,7 +191,7 @@ func eventSender(getenv func(string) string, d served, db *sql.DB, log *slog.Log
 	if url == "" && tokenFile == "" {
 		return nil, nil
 	}
-	cfg := core.SenderConfig{URL: url, TokenFile: tokenFile, Unworked: d.Unworked}
+	cfg := core.SenderConfig{URL: url, TokenFile: tokenFile, Unworked: d.Unworked, Moved: d.Moved}
 	if v := getenv("RECORDS_EVENT_UNWORKED_AFTER"); v != "" {
 		dur, err := time.ParseDuration(v)
 		if err != nil || dur < time.Minute || dur > 24*time.Hour {
