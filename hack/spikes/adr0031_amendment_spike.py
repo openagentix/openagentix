@@ -702,7 +702,7 @@ def relax_policies():
     for n in SERVERS:
         apply({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": "spike-allow-server-%s" % n, "namespace": NEW},
                "spec": {"podSelector": {"matchLabels": {"statefulset.kubernetes.io/pod-name": "%s-0" % n}}, "policyTypes": ["Ingress"], "ingress": [{"from": [{"podSelector": {}}]}]}})
-    time.sleep(60)
+    time.sleep(100)
     d1 = decide("tools-lookup", "openagentix-vmcp-lookup")
     steps.append(("the server pods accept any pod of their own namespace", d1))
     rec(8, "relax-1", "YES" if good(d1) else "NO", "kubectl apply of spike-allow-server-<name> with ingress from podSelector {} (any pod of %s), 60 s, then the three requests" % NEW, json.dumps(d1)[:600],
@@ -713,11 +713,19 @@ def relax_policies():
     apply({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": "spike-allow-proxy-ingress", "namespace": NEW},
            "spec": {"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["mcpserver"]}]}, "policyTypes": ["Ingress"],
                     "ingress": [{"ports": [{"protocol": "TCP", "port": 8080}], "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": OLD}}}, {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": TH}}}]}]}})
-    time.sleep(60)
+    time.sleep(100)
     d2 = decide("tools-lookup", "openagentix-vmcp-lookup")
     rec(8, "relax-2", "YES" if good(d2) else "NO", "the proxies also accept any pod of %s (and the operator namespace), 60 s, then the three requests" % OLD, json.dumps(d2)[:600],
         "the tool servers work again: the peer rule from the tool servers to the proxies was the one that stopped them" if good(d2) else "still failing")
     if not good(d2):
+        # a probe with every label of the real tool server pods, and the policies that select them
+        full = {"app": "virtualmcpserver", "app.kubernetes.io/instance": "tools", "app.kubernetes.io/name": "virtualmcpserver", "toolhive": "true", "toolhive-name": "tools"}
+        r = probe(OLD, full, proxy_url(NEW, "fetch"), "spike-probe-full")
+        sel = []
+        for np_ in kj("get", "networkpolicy", "-n", OLD)["items"]:
+            sp = np_["spec"]
+            sel.append("%s: podSelector %s, types %s, egress rules %d" % (np_["metadata"]["name"], json.dumps(sp.get("podSelector")), sp.get("policyTypes"), len(sp.get("egress") or [])))
+        rec(8, "probe-with-all-labels", "INFO", "a probe pod in %s with all the labels of the shared tool server pod calls the fetch proxy (initialize, then a tool call)" % OLD, "%s\nNetworkPolicies in %s: %s" % (r, OLD, " | ".join(sel)))
         pods = kj("get", "pods", "-n", OLD, "-l", "app=virtualmcpserver")["items"]
         rec(8, "tool-server-pod-labels", "INFO", "labels of the tool server pods in %s" % OLD, json.dumps({p_["metadata"]["name"]: p_["metadata"].get("labels") for p_ in pods})[:900])
 

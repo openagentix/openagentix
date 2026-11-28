@@ -15,6 +15,8 @@ OUT=${SPIKE_OUT:-$PWD/spike-out}; mkdir -p "$OUT"; export SPIKE_OUT="$OUT"
 rc=0
 timeout 3000 python3 -I "$here/adr0031_amendment_spike.py" || rc=$?
 kubectl get pods,svc,networkpolicy,mcpserver,mcpserverentry -A -o wide > "$OUT/objects.txt" 2>&1 || true
+kubectl get networkpolicy -n mcp-tools -o yaml > "$OUT/networkpolicies-mcp-tools.yaml" 2>&1 || true
+kubectl get networkpolicy -n spike-mcp-servers -o yaml > "$OUT/networkpolicies-servers.yaml" 2>&1 || true
 kubectl get events -n spike-mcp-servers --sort-by=.lastTimestamp > "$OUT/events-servers-namespace.txt" 2>&1 || true
 kubectl logs -n toolhive-system deploy/toolhive-operator --tail=3000 > "$OUT/log-operator.txt" 2>&1 || true
 for d in tools tools-lookup tools-lookup-cm tools-lookup-workload; do kubectl logs -n mcp-tools "deploy/$d" --all-containers --tail=1500 > "$OUT/log-$d.txt" 2>&1 || true; done
