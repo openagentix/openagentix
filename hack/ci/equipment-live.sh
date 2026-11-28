@@ -156,7 +156,7 @@ for id in $(jq -r '.cases[]?.id' "$TD/report.json" 2>/dev/null); do
   if [ "$(jq -r --arg i "$id" '.cases[]|select(.id==$i)|.pass' "$TD/report.json")" = true ]; then ok "case $id passed"
   else bad "case $id failed" "$(jq -r --arg i "$id" '[.cases[]|select(.id==$i)|.checks[]|select(.pass|not)|(.name+": "+(.detail//""))]|join("; ")' "$TD/report.json" | cut -c1-700)"; fi
 done
-check "oa-eval ran seven cases" "$(jq -r '.total' "$TD/report.json" 2>/dev/null)" 7
+check "oa-eval ran eight cases" "$(jq -r '.total' "$TD/report.json" 2>/dev/null)" 8
 check "no answer of the run shows an unresolved placeholder" "$(jq -r '[.cases[]|(.answer // "")|select(contains("<missing"))]|length' "$TD/report.json" 2>/dev/null)" 0
 echo "       answers of the run (first 600 characters each):"
 jq -r '.cases[]|"       | "+.id+": "+((.answer // "")|gsub("\n";" ")|.[0:600])' "$TD/report.json" 2>/dev/null
