@@ -253,10 +253,13 @@ R=$(curl -s -m 8 -i -H "$H1" -H "$H2" -d '{"jsonrpc":"2.0","id":1,"method":"init
 CODE=$(printf '%s' "$R" | head -1 | awk '{print $2}')
 SID=$(printf '%s' "$R" | grep -i '^mcp-session-id:' | awk '{print $2}' | tr -d '\r')
 echo "initialize http=${CODE:-none}"
-if [ -n "$SID" ]; then
-  curl -s -m 8 -o /dev/null -H "$H1" -H "$H2" -H "Mcp-Session-Id: $SID" -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$U"
-  OUT=$(curl -s -m 40 -H "$H1" -H "$H2" -H "Mcp-Session-Id: $SID" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fetch","arguments":{"url":"https://example.com/"}}}' "$U" 2>/dev/null)
+if [ "${CODE:-none}" = 200 ]; then
+  echo "session=${SID:+yes}"
+  S2=""; [ -n "$SID" ] && S2="Mcp-Session-Id: $SID"
+  curl -s -m 8 -o /dev/null -H "$H1" -H "$H2" -H "${S2:-X-None: 1}" -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$U"
+  OUT=$(curl -s -m 40 -H "$H1" -H "$H2" -H "${S2:-X-None: 1}" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fetch","arguments":{"url":"https://example.com/"}}}' "$U" 2>/dev/null)
   echo "fetched=$(printf '%s' "$OUT" | grep -c 'Example Domain')"
+  echo "answer=$(printf '%s' "$OUT" | head -c 160 | tr '\n' ' ')"
 fi
 '''
 
@@ -279,7 +282,8 @@ def probe(ns, labels, url, name):
     f = re.search(r"fetched=(\d+)", out)
     code = code.group(1) if code else "none"
     reach = "reachable" if code not in ("none", "000") else "not reachable"
-    return reach, code, (f.group(1) if f else "-"), ph
+    ans = re.search(r"answer=(.*)", out)
+    return reach, code, (f.group(1) if f else "-") + (" [%s]" % short(ans.group(1), 70) if ans and f and f.group(1) == "0" else ""), ph
 
 
 def proxy_url(ns, name="fetch"):
@@ -470,7 +474,7 @@ def entries():
     return t0
 
 
-def q_move():
+def apply_policies():
     ing = policies()
     # the shared group's egress: an additive allow to the new namespace
     shared = [v for v in S["vmcps"] if not v.endswith("-workload")]
@@ -485,6 +489,13 @@ def q_move():
                         "ingress": [{"from": [{"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["mcpserver"]}]}}]}]}})
     rec(8, "policies", "INFO", "NetworkPolicies applied by hand: in %s a default deny for ingress, an allow to the proxy pods from the shared tool servers (%s) of %s and from the operator namespace on 8080, an allow to each server pod from the proxy pods; in %s an additive egress allow from the shared tool servers to %s on 8080" % (NEW, shared, OLD, OLD, NEW),
         json.dumps(ing["spec"]))
+    time.sleep(40)
+    st = {v: dict(backends(v)) for v in S["vmcps"] if not v.endswith("-workload")}
+    dec = decide("tools-lookup", "openagentix-vmcp-lookup")
+    rec(8, "backends-with-policies", "INFO", "the status of the backends and the three decisions through tools-lookup 40 s after the policies were applied", "backends: %s\ndecisions: %s" % (st, json.dumps(dec)))
+
+
+def q_move():
     t0 = entries()
     gname = S["servers"]["osv"]["spec"]["groupRef"]["name"]
     shared_vm = [v for v in S["vmcps"] if not v.endswith("-workload")]
@@ -670,7 +681,7 @@ def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or not ctx.startswith("kind-"):
         print("refusing to run outside GitHub Actions on a kind cluster (context %r)" % ctx, file=sys.stderr)
         return 2
-    for fn, q in ((setup, "F"), (before, 15), (move, 13), (q_move, 11), (q3_q4, 3), (q16_to_19, 16), (q5_q14, 14), (q8_q9_q10_q15, 15), (finish, 12)):
+    for fn, q in ((setup, "F"), (before, 15), (move, 13), (q_move, 11), (q3_q4, 3), (q16_to_19, 16), (q5_q14, 14), (apply_policies, 8), (q8_q9_q10_q15, 15), (finish, 12)):
         guard(fn, q)
     failed = [x for x in R if x["q"] in (1, 2, 3, 5, 16) and x["verdict"] in ("NO", "ERROR")]
     rec("F", "stop-rule", "INFO", "questions 1, 2, 3, 5 and 16 checked for a NO or an ERROR", "%d such record(s): %s" % (len(failed), [x["id"] for x in failed]),
