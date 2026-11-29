@@ -224,7 +224,7 @@ An independent review (2026-11-28) confirmed the ToolHive facts in a clean check
 
 ## Amendment 1 (2026-11-28), the proxies of `mcp.servers[]` in a namespace of their own
 
-Status of this amendment: Proposed. The decision above does not change. This amendment closes the row "The proxies of `mcp.servers[]` can create pods in `mcp.namespace` (upstream Role) | Stays; a namespace of their own is a later step". Nothing here is built. A spike answered its questions ("Spike results" below); the chart render, the installer steps and the network policies are *unverified* until the slices are done.
+Status of this amendment: Accepted (2026-11-29). The 7-day review period was waived by the maintainer on 2026-11-29; an independent review was done and its changes are in this text. The owner's decisions on the open questions are at the end of this amendment, under "Decisions on the open questions". The decision above does not change. This amendment closes the row "The proxies of `mcp.servers[]` can create pods in `mcp.namespace` (upstream Role) | Stays; a namespace of their own is a later step". Nothing here is built. A spike answered its questions ("Spike results" below); the chart render, the installer steps and the network policies are *unverified* until the slices are done.
 
 ### What is true today
 
@@ -357,12 +357,12 @@ What this changes in the text above: the installer restarts the affected tool se
 3. **Chart and installer** (security-relevant, independent review): the value, the refusals, the entries, the policies, the namespace step, the install check, the refusal to turn it off, the compose security key. Chart tests: default renders byte-identical; with a name set, no `MCPServer` in `mcp.namespace`, one entry per server with the server's name, no Secret reference in the new namespace, the policies' peers exact. `make test-apiserver`: the objects pass a server-side dry run. Live: questions 2 to 5 and 11 again through the chart; calls through `tools` and `tools-lookup` work after the installer's restart, and fail before it (recorded); the policy set of "Network" on the k3s job (`e2e-k3s`), with every backend of every tool server `ready` and a pod that is not a tool server refused, or, if that job cannot run it, named as not proven.
 4. **Full demo and use cases.** The value in the full demo list; the bank, equipment and software organisation live scripts beside a full demo, with an `osv` call through `tools-lookup`; `what-works.md` rows with the limits above.
 
-### Open questions, with recommended answers
+### Decisions on the open questions
 
-The spike settled the Pod Security level of the new namespace (`restricted`). Still open:
+These were the open questions of the proposed amendment. The spike settled the Pod Security level of the new namespace (`restricted`). The owner decided the rest on 2026-11-29, taking every recommended answer, as below.
 
-1. **(a) or (c)?** *Recommended:* (a). (c) can come later as a second layer, written as an allow list, if a review asks for it.
-2. **Default.** *Recommended:* off in this amendment; the full demo and the use cases turn it on in slice 4; the record that makes `ownServiceAccounts` the default makes this the default too.
-3. **Warn while it is off and credentials exist in `mcp.namespace`?** *Recommended:* yes, in `install.sh` and `NOTES.txt`, as for `ownServiceAccounts`; no refusal yet.
-4. **An unauthenticated entry to the servers.** *Recommended:* accept it, with the network policy as the boundary, because the servers hold no credential and the shared group reaches them with none today. A header can follow if a server needs one.
-5. **The restart after the move.** *Recommended:* `install.sh` restarts the affected tool servers itself, and the docs say that a Helm-only upgrade needs the same restart by hand. A tool server that follows a changed entry URL without a restart is an upstream question, not part of this amendment.
+1. **(a) or (c)?** Decided, as recommended: (a). (c) can come later as a second layer, written as an allow list, if a review asks for it.
+2. **Default.** Decided, as recommended: off in this amendment; the full demo and the use cases turn it on in slice 4; the record that makes `ownServiceAccounts` the default makes this the default too.
+3. **Warn while it is off and credentials exist in `mcp.namespace`?** Decided, as recommended: yes, in `install.sh` and `NOTES.txt`, as for `ownServiceAccounts`; no refusal yet.
+4. **An unauthenticated entry to the servers.** Decided, as recommended: accepted, with the network policy as the boundary, because the servers hold no credential and the shared group reaches them with none today. A header can follow if a server needs one.
+5. **The restart after the move.** Decided, as recommended: `install.sh` restarts the affected tool servers itself, and the docs tell Helm-only users to do the same restart by hand. A tool server that follows a changed entry URL without a restart is an upstream question, not part of this amendment.
