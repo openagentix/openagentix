@@ -11,6 +11,10 @@ OpenAgentix is an open-source (Apache-2.0), Kubernetes-native control plane for 
 - **Known callers and an audit trail.** A gate checks who calls an agent over the A2A protocol and which user they may speak for, and writes one audit line per request. Tool calls are audited too.
 - **Agents as Kubernetes resources.** A short `AgentDefinition` is checked against a platform policy. If it breaks a rule, it is refused with a reason and nothing is created. Keep it in Git and apply it like any manifest.
 - **Bring your own agent.** Besides agents described in an `AgentDefinition`, you can run your own container that speaks A2A 1.0, built with any framework, under the same key, budget, gate and tool profile (opt-in; proven in CI on kind, see the limits in [what works](docs/diary/what-works.md)).
+- **A system of record can start an agent run.** An event caller on the A2A gate sends one short text per record, with a rate limit and an audit line (opt-in; proven on kind in CI with the stub model). [How to](docs/diary/guide/start-an-agent-from-an-event.md).
+- **Token budgets by class.** Give some agents a smaller or larger budget, or one shared budget, in the one gateway policy (opt-in). [How to](docs/diary/guide/give-an-agent-a-token-budget.md).
+- **Your own tools, with limits.** Put an MCP service that already runs into a tool group of its own ([how to](docs/diary/guide/add-your-own-tool-endpoint.md)), fence knowledge base collections per tool group ([how to](docs/diary/guide/isolate-knowledge-and-set-a-graph-schema.md)), run tool servers that cannot read Secrets ([how to](docs/diary/guide/tool-servers-without-secret-reach.md)), and give a diagnostic agent read-only cluster tools ([how to](docs/diary/guide/read-only-cluster-diagnostics.md)). All opt-in, each with limits on its page.
+- **Approval stays in your system of record.** The platform holds no approval of its own. It gives a result convention and rules for an approval point ([page](docs/diary/guide/approval-at-the-system-of-record.md)).
 - **One shared stack instead of one per team.** Runtime, model gateway, MCP gateway, telemetry and a web console come from one install. They are existing open-source projects behind adapters, on open standards (MCP, A2A, OpenTelemetry).
 
 ```mermaid
@@ -48,12 +52,14 @@ The installer ends with a summary: how long it took, which model is active, and 
 - Not run yet: EKS, AKS, OpenShift, several nodes, load. The `platform: openshift` manifests are built and tested offline only ([OpenShift](docs/diary/guide/openshift.md)).
 - Agents run on kagent with Agent Substrate (gVisor sandboxes). Bring your own A2A agent (a digest-pinned container) is proven in CI on kind only, off by default.
 - Release signing, SBOM and provenance are built but unproven until a real tag runs.
-- Not built yet: human approval, one identity per agent for every call, budgets in money (budgets are in tokens), a Slack channel proven on a real workspace.
+- Not built yet: an approval held by the platform (approval is decided in the system of record, ADR 0028), one identity per agent for every call, budgets in money (budgets are in tokens), a Slack channel proven on a real workspace.
 - Demo-grade parts: development databases, one replica of most services.
 
 **Get involved:** [your first contribution in an hour](docs/diary/guide/first-contribution.md) · [good first issues](https://github.com/openagentix/openagentix/labels/good%20first%20issue) · [Discussions](https://github.com/openagentix/openagentix/discussions) · using or evaluating it? Add a row to [ADOPTERS.md](ADOPTERS.md) (evaluating counts), or tell us in [Show and tell](https://github.com/openagentix/openagentix/discussions/categories/show-and-tell).
 
 **Read next:** [Why OpenAgentix](docs/diary/guide/why.md) · [Concepts](docs/diary/guide/concepts.md) · [Quick start](docs/diary/guide/quick-start.md) · [Built with](docs/diary/guide/built-with.md) · [Use cases](docs/diary/guide/use-cases.md) · [FAQ](docs/diary/guide/faq.md) · [API reference](docs/diary/reference/index.md) · [What works](docs/diary/what-works.md) · [Docs site](https://openagentix.github.io/openagentix/) · [Roadmap](docs/roadmap.md)
+
+**Sample use cases.** Three worked examples with synthetic data are in [`examples/use-cases/`](examples/use-cases/): a bank dispute agent, an equipment service agent and a pod root-cause agent for a software organisation, on a small records service. They run with the stub model in CI and were run a few times on a real model by hand (small samples, see [what works](docs/diary/what-works.md)). Page: [Use cases](docs/diary/guide/use-cases.md). The evaluation tool is described in [Write an evaluation set](docs/diary/guide/write-an-evaluation-set.md).
 
 ---
 
@@ -152,6 +158,12 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export TELEGRAM_BOT_TOKEN=123456:ABC...
 export TELEGRAM_ALLOWED_CHAT_IDS=111111111       # required: the bridge refuses to start without it
 ./install.sh
+```
+
+The command above installs the base demo. The full demo with every optional part on passes the values files of the components (this is the list CLAUDE.md holds; pass the same list on every run):
+
+```sh
+VALUES_FILE="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml" ./install.sh
 ```
 
 A cold install from an empty cluster (images already in the local Docker cache) took about 10 minutes (604 s) on a 5 CPU / 7.7 GiB VM; allow longer when every image has to be pulled. With every demo values file (channels, schedules, notify, observability, knowledge graph, governance) a fresh install on 2026-11-25 took about 23 minutes on a 6 CPU / 8 GiB VM. If a required variable is missing the script says which one and changes nothing. Re-running is safe.
@@ -633,7 +645,7 @@ mcp:
 
 A small edge: after a repair of the bearer Secrets, the server sees the new value only when the kubelet has refreshed the mounted Secret (about a minute). So `install.sh` first waits, bounded, until the server answers 200 to the new value, and only then restarts the vMCPs of the group, which hold the value as an environment value. If the server never takes it within the bound, the installer says so and restarts them anyway.
 
-What is proven: the chart, the admission policy and the installer steps are tested offline and the policy on a real API server in CI. A live check runs on request (`e2e` workflow, input `diagnostics`). Its first result: on kind with Kubernetes 1.37 the server does not become Ready, because its rights check calls a default read of `clustertrustbundles` forbidden (see the diary page). It also makes real calls through the gateways with tokens of the API server (tools/list, a call, a call refused on the shared tool server) and checks that a pod in another namespace times out. Not proven: a root-cause run by an agent (slice 5 of the ADR). More in [the diagnostics page of the diary](docs/diary/features/diagnostics.md).
+What is proven: the chart, the admission policy and the installer steps are tested offline and the policy on a real API server in CI. A live check runs on request (`e2e` workflow, input `diagnostics`). It makes real calls through the gateways with tokens of the API server (tools/list, a call, a call refused on the shared tool server) and checks that a pod in another namespace times out. Its first run failed because the rights check refused a default read of `clustertrustbundles`; the fix is merged and that live check is not recorded again in the table of what works. A root-cause run by an agent is proven only in the software-org use case, with the stub model scripting the run. How to turn it on: [Read-only cluster diagnostics](docs/diary/guide/read-only-cluster-diagnostics.md). More in [the diagnostics page of the diary](docs/diary/features/diagnostics.md).
 
 ## MCP endpoints that already run (opt-in)
 
@@ -771,6 +783,11 @@ services/console/               Go API of the web console, with the built app em
 services/a2a-gate/              Go A2A gate: caller authentication, caller rules, audit lines
 services/stub-model/            Go scripted stub model for the keyless quick start
 services/diagnostics/          Go read-only tool servers for diagnostic agents (today: cluster-read; ADR 0025)
+examples/use-cases/             three sample use cases (bank, equipment, software-org) and the records service they use; each has a README, values, an evaluation set and tests
+tools/oa-eval/                  Go evaluation and replay tool for an evaluation set (module tools/oa-eval)
+tools/a2a-conform/              Go conformance checker for a container agent
+hack/use-case-eval.sh           run a use case's real-model evaluation set several times, with pass rates and tokens (kind only)
+hack/compose-values.sh          merge Helm values files by entry name (ADR 0026)
 console/                        SvelteKit single-page app of the console
 components/control-plane/       demo values and an example AgentDefinition
 components/quickstart/          the quick start profile (values.yaml), its AgentDefinition, model choice (model.sh) and offline tests
