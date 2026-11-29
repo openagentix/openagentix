@@ -225,38 +225,65 @@ LIST=$(mcp_call $P3 "$TD/l" "$SID" 2 tools/list '{}' | jq -r '[.result.tools[]?.
 check "shared group: tools/list on the profile lookup lists its one tool" "$LIST" "osv_query_vulnerability"
 echo "# the -workload variant (ADR 0019): a pod-bound token with its audience is accepted, another audience is refused, a token that is not pod-bound lists no tool"
 # In the workload namespace only the control plane may give a pod a projected token, and only the kubelet may request one (admission policies of the chart), so a probe pod
-# cannot be made there. The sample container agent (QUICKSTART_BYO) is such a pod: its kubelet-written token with the audience of tools-lookup-workload is read from the
-# kind node (docker exec), used through a port-forward and never printed. The wrong-audience and the foreign-subject tokens are made for the default account of the tools namespace.
+# cannot be made there, and the sample agent's image has no cat. The sample container agent (QUICKSTART_BYO) is such a pod: its kubelet-written token with the audience of
+# tools-lookup-workload is read as root on the kind node (docker exec -u 0), from the kubelet's projected volume of that pod, with the pod uid and the volume name taken from the
+# pod spec. It is the only route. The token is held in a shell variable, goes to curl through a process substitution, and is never written to a file or printed. The
+# wrong-audience and the foreign-subject tokens are made for the default account of the tools namespace.
 WLNS=${WORKLOAD_NAMESPACE:-openagentix-workloads}
 WLAUD=openagentix-vmcp-lookup-workload
-WLJ=$($K get pods -n "$WLNS" -o json 2>/dev/null | jq -c '[.items[]|select(.status.phase=="Running" and ([.spec.volumes[]?.name]|index("mcp-token")!=null))][0]' 2>/dev/null)
+mcp_postv() {  # mcp_postv <port> <token> <session id or -> <json>: like mcp_post, the token as a value (only the response headers go to a file, and they hold no token)
+  local port=$1 tok=$2 sid=$3 body=$4 out hdr=()
+  [ "$sid" = - ] || hdr=(-H "Mcp-Session-Id: $sid")
+  out=$(curl -s -m 30 -D "$TD/wl.h" -K <(printf 'header = "Authorization: Bearer %s"\n' "$tok") -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' ${hdr[@]+"${hdr[@]}"} -d "$body" "http://127.0.0.1:$port/mcp" 2>/dev/null)
+  if grep -q '^data:' <<<"$out"; then sed -n 's/^data: *//p' <<<"$out" | tail -1; else printf '%s' "$out"; fi
+}
+mcp_openv() {  # mcp_openv <port> <token>: prints the session id, or -
+  mcp_postv "$1" "$2" - '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ta-live","version":"0"}}}' >/dev/null
+  local sid; sid=$(grep -i '^mcp-session-id:' "$TD/wl.h" | tr -d '\r' | awk '{print $2}')
+  [ -z "$sid" ] || mcp_postv "$1" "$2" "$sid" '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
+  printf '%s' "${sid:--}"
+}
+WLJ=$($K get pods -n "$WLNS" -o json 2>/dev/null | jq -c '[.items[]|select(.status.phase=="Running" and ([.spec.volumes[]?|select(.projected.sources[]?.serviceAccountToken != null)]|length>0))][0]' 2>/dev/null)
 WLUID=$(jq -r '.metadata.uid // empty' <<<"$WLJ" 2>/dev/null); WLNODE=$(jq -r '.spec.nodeName // empty' <<<"$WLJ" 2>/dev/null)
-WLNAME=$(jq -r '.metadata.name // empty' <<<"$WLJ" 2>/dev/null); WLDIR=$(jq -r '[.spec.containers[0].volumeMounts[]?|select(.name=="mcp-token")|.mountPath][0] // empty' <<<"$WLJ" 2>/dev/null)
-WLGOT=no
-if [ -n "$WLUID" ]; then
-  # first the way a user would (the agent's own image may have cat), then the kubelet's file on the kind node, as root
-  if [ -n "$WLDIR" ] && $K exec -n "$WLNS" "$WLNAME" -- cat "$WLDIR/token" > "$TD/wl-ok" 2>"$TD/wl.err" && [ -s "$TD/wl-ok" ]; then WLGOT=yes
-  elif command -v docker >/dev/null 2>&1 && docker exec -u 0 "$WLNODE" cat "/var/lib/kubelet/pods/$WLUID/volumes/kubernetes.io~projected/mcp-token/token" > "$TD/wl-ok" 2>>"$TD/wl.err" && [ -s "$TD/wl-ok" ]; then WLGOT=yes
+WLVOL=$(jq -r '[.spec.volumes[]?|select(.projected.sources[]?.serviceAccountToken != null)|.name][0] // empty' <<<"$WLJ" 2>/dev/null)
+WLFILE=$(jq -r '[.spec.volumes[]?|select(.projected.sources[]?.serviceAccountToken != null)|.projected.sources[]?.serviceAccountToken.path][0] // empty' <<<"$WLJ" 2>/dev/null)
+WLTOK=""; WLWHY="no running pod with a projected ServiceAccount token volume in $WLNS"
+if [ -n "$WLUID" ] && [ -n "$WLVOL" ] && [ -n "$WLFILE" ] && [ -n "$WLNODE" ]; then
+  WLPATH="/var/lib/kubelet/pods/$WLUID/volumes/kubernetes.io~projected/$WLVOL/$WLFILE"
+  if ! command -v docker >/dev/null 2>&1; then WLWHY="docker is not available to the test"
+  else
+    # Root on a kind node cannot read another uid's 0600 file (no CAP_DAC_OVERRIDE by default; run 46171920856). In this order: as the owning uid, taken from the file the
+    # kubelet's symlink points to (not hard-coded), then as root of a privileged exec.
+    WLOWN=$(docker exec -u 0 "$WLNODE" stat -c %u "$(dirname "$WLPATH")/..data/$WLFILE" 2>"$TD/wl.err0")
+    WLTOK=""; : > "$TD/wl.err"
+    if [[ "$WLOWN" =~ ^[0-9]+$ ]] && WLTOK=$(docker exec -u "$WLOWN" "$WLNODE" cat "$WLPATH" 2>"$TD/wl.err") && [ -n "$WLTOK" ]; then WLWHY=""; echo "       the token was read as the owning uid $WLOWN"
+    elif WLTOK=$(docker exec --privileged -u 0 "$WLNODE" cat "$WLPATH" 2>>"$TD/wl.err") && [ -n "$WLTOK" ]; then WLWHY=""; echo "       the token was read as root of a privileged exec"
+    else WLTOK=""
+    fi
+  fi
+  if [ -z "$WLTOK" ] && command -v docker >/dev/null 2>&1; then
+    WLWHY="docker exec -u <owning uid '${WLOWN:-unknown}'> and docker exec --privileged -u 0 $WLNODE cat <kubelet volume of the pod $WLUID, volume $WLVOL, file $WLFILE> failed: $(head -n 3 "$TD/wl.err0" "$TD/wl.err" 2>/dev/null | /usr/bin/grep -v '^==>' | tr '\n' ' ' | cut -c1-300)"
+    # what the node shows about that directory (names and modes only, no content)
+    echo "       the kubelet directory of the pod, as root on the node: $(docker exec -u 0 "$WLNODE" ls -la "$(dirname "$WLPATH")" 2>&1 | tr '\n' ';' | cut -c1-400)"
   fi
 fi
-if [ "$WLGOT" = yes ]; then
-  $K create token default -n "$MCPNS" --audience openagentix-not-this-one --duration 10m > "$TD/wl-other" 2>/dev/null
+if [ -n "$WLTOK" ]; then
+  WLOTHER=$($K create token default -n "$MCPNS" --audience openagentix-not-this-one --duration 10m 2>/dev/null)
+  WLNOBOUND=$($K create token default -n "$MCPNS" --audience "$WLAUD" --duration 10m 2>/dev/null)
   P4=$((P1 + 3)); $K port-forward -n "$MCPNS" svc/vmcp-tools-lookup-workload "$P4:4483" >/dev/null 2>&1 & PF4=$!
   sleep 4
-  SIDW=-; for _ in $(seq 1 12); do SIDW=$(mcp_open $P4 "$TD/wl-ok"); [ "$SIDW" != - ] && break; sleep 5; done
+  SIDW=-; for _ in $(seq 1 12); do SIDW=$(mcp_openv $P4 "$WLTOK"); [ "$SIDW" != - ] && break; sleep 5; done
   check "tools-lookup-workload: the pod-bound token of the sample container agent, with the audience of the variant, opens a session" "$([ "$SIDW" != - ] && echo yes || echo no)" yes
-  check "tools-lookup-workload: ... and tools/list lists the tool of the profile" "$(mcp_call $P4 "$TD/wl-ok" "$SIDW" 2 tools/list '{}' | jq -r '[.result.tools[]?.name]|sort|join(" ")' 2>/dev/null)" "osv_query_vulnerability"
-  check "tools-lookup-workload: a token of another audience is refused (HTTP 401)" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$TD/wl-other")") -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ta-live","version":"0"}}}' "http://127.0.0.1:$P4/mcp")" 401
-  $K create token default -n "$MCPNS" --audience "$WLAUD" --duration 10m > "$TD/wl-nobound" 2>/dev/null
-  SIDN=-; for _ in $(seq 1 6); do SIDN=$(mcp_open $P4 "$TD/wl-nobound"); [ "$SIDN" != - ] && break; sleep 3; done
-  check "tools-lookup-workload: a token with the right audience from outside the workload namespace (not pod-bound) lists no tool" "$([ "$SIDN" = - ] && echo none || mcp_call $P4 "$TD/wl-nobound" "$SIDN" 2 tools/list '{}' | jq -r '[.result.tools[]?]|length' 2>/dev/null)" "$([ "$SIDN" = - ] && echo none || echo 0)"
+  check "tools-lookup-workload: ... and tools/list lists the tool of the profile" "$(mcp_postv $P4 "$WLTOK" "$SIDW" '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | jq -r '[.result.tools[]?.name]|sort|join(" ")' 2>/dev/null)" "osv_query_vulnerability"
+  check "tools-lookup-workload: a token of another audience is refused (HTTP 401)" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$WLOTHER") -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ta-live","version":"0"}}}' "http://127.0.0.1:$P4/mcp")" 401
+  SIDN=-; for _ in $(seq 1 6); do SIDN=$(mcp_openv $P4 "$WLNOBOUND"); [ "$SIDN" != - ] && break; sleep 3; done
+  check "tools-lookup-workload: a token with the right audience that is not bound to a pod of the workload namespace lists no tool" "$([ "$SIDN" = - ] && echo none || mcp_postv $P4 "$WLNOBOUND" "$SIDN" '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | jq -r '[.result.tools[]?]|length' 2>/dev/null)" "$([ "$SIDN" = - ] && echo none || echo 0)"
   kill $PF4 2>/dev/null; PF4=""
 else
-  # Not a pass and not a failure: the agent's image has no cat and the kubelet's file on the node is not readable from the test. What the spike showed (ADR 0031, question 6)
-  # is not repeated through the chart here. Said in the output, and in the job summary (it greps NOT RUN).
-  printf '  NOT RUN  tools-lookup-workload: acceptance of a pod-bound token and refusal of another audience under the chart account: the token of a container agent pod could not be read from the test (%s)\n' "$(head -n 1 "$TD/wl.err" 2>/dev/null | cut -c1-160)"
+  # Not a pass and not a failure: the kubelet's file could not be read from the test. Said in the output and in the job summary (it greps NOT RUN).
+  printf '  NOT RUN  tools-lookup-workload: acceptance of a pod-bound token and refusal of another audience under the chart account: the token of a container agent pod could not be read from the test (%s)\n' "$WLWHY"
 fi
-rm -f "$TD/wl-ok" "$TD/wl-other" "$TD/wl-nobound"
+unset WLTOK WLOTHER WLNOBOUND
 
 echo "# after the calls: every backend still ready, still no forbidden line"
 all_backends

@@ -97,6 +97,10 @@ on:
         description: 'Run the live proof of the knowledge base isolation (ADR 0030, slice 3, issue #272) instead of the profiles: the quick start plus hack/ci/kb-access-ci-values.yaml (two tool groups of their own, each with its own collection), installed with no mode, then report, then enforce, the stub model'
         type: boolean
         default: false
+      adr0031_amendment:
+        description: 'Run the design spike of Amendment 1 of ADR 0031 (the servers of mcp.servers[] in a namespace of their own, issue #229, hack/spikes/adr0031-amendment-spike.sh) instead of the profiles: the quick start plus hack/spikes/adr0031-amendment-values.yaml. It observes a throwaway cluster and never gates a merge'
+        type: boolean
+        default: false
       adr0031:
         description: 'Run the design spike of ADR 0031 (tool servers that cannot read Secrets, issue #229, hack/spikes/adr0031_tool_server_spike.py) instead of the profiles: the endpoints cluster of the endpoints job, then the spike. It observes a throwaway cluster and never gates a merge'
         type: boolean
@@ -1384,3 +1388,51 @@ jobs:
           name: kind-logs-kb-access
           path: kind-logs
           retention-days: 7
+
+  # Opt-in (workflow_dispatch with the input `adr0031_amendment`): the spike of Amendment 1 of ADR 0031 (issue #229). The quick start with `fetch` and `osv`, then
+  # hack/spikes/adr0031-amendment-spike.sh moves the two MCPServers to a namespace of their own by hand and records what ToolHive 0.67.1 does. It changes the
+  # throwaway cluster only and refuses to run anywhere else. Notes: docs/diary/features/.
+  e2e-adr0031-amendment-spike:
+    name: e2e (adr 0031 amendment spike, servers namespace)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.adr0031_amendment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: install (PROFILE=quickstart plus the spike values, no key, no token)
+        env:
+          PROFILE: quickstart
+          VALUES_FILE: hack/spikes/adr0031-amendment-values.yaml
+          AGENT_WAIT: 300s
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install.log
+      - name: spike
+        env:
+          SPIKE_OUT: ${{ github.workspace }}/spike-out
+        run: |
+          set -o pipefail
+          hack/spikes/adr0031-amendment-spike.sh 2>&1 | tee spike.log
+      - name: diagnostics
+        if: always()
+        run: |
+          mkdir -p spike-out
+          kubectl get pods -A -o wide > spike-out/pods.txt 2>&1 || true
+          kubectl get virtualmcpserver -n mcp-tools -o yaml > spike-out/vmcp.yaml 2>&1 || true
+      - name: upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: adr0031-amendment-spike
+          path: |
+            spike-out/
+            spike.log
+            install.log
+          if-no-files-found: ignore
+          retention-days: 30
