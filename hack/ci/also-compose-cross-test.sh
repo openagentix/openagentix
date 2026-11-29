@@ -98,5 +98,30 @@ for uc in $USECASES; do
   done
 done
 
+
+# The documented two steps for a cluster that has the full demo and the three use cases (ADR 0030, slice 6, review M2): never ./install.sh alone (the release-values guard refuses it,
+# and ALLOW_VALUE_REMOVAL=1 would drop the use cases); each use case installer runs with VALUES_FILE = the eleven full demo files and the access file, --beside-full-demo, and
+# ALSO_COMPOSE naming the other use cases' files (and with EVENTS=1 their values-events.yaml). Step 1 with the report file, step 2 with the enforce file. Every run passes the
+# release-values guard, the kb mode guard and the tool accounts check (the fakes answer for them), and nothing of the release is dropped.
+echo "# the documented two steps: report, then enforce, on a release that holds the three use cases"
+FD11="${FDLIST% components/knowledge/access-demo-values.yaml} components/tools/own-service-accounts-values.yaml"
+check "the list of the full demo has eleven files and ends with the tool server accounts file" "[ \"\$(printf '%s\n' \$FD11 | wc -l | tr -d ' ')\" = 11 ] && [ \"\${FD11##* }\" = components/tools/own-service-accounts-values.yaml ]"
+jq 'del(.knowledge.access)' "$TMP/release.json" > "$TMP/release-step.json"
+for step in report enforce; do
+  case $step in report) AF=components/knowledge/access-demo-report-values.yaml;; enforce) AF=components/knowledge/access-demo-values.yaml;; esac
+  FDLIST="$FD11 $AF"
+  for uc in $USECASES; do
+    ALSO=""
+    for o in $USECASES; do [ "$o" = "$uc" ] || ALSO="$ALSO $(optional_files "$o" | tr '\n' ' ')"; done
+    ALSO=$(printf '%s' "$ALSO" | xargs)
+    EV=0; [ "$uc" = software-org ] || EV=1
+    rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release-step.json" "$LOG/release.json"
+    run "$uc" EVENTS=$EV ALSO_COMPOSE="$ALSO"; rc=$?
+    check "step $step, $uc: accepted (release-values guard, mode guard, tool accounts), the platform installer ran once" "[ $rc = 0 ] && [ \"\$(grep -c '^platform-install' '$LOG/calls')\" = 1 ]" "rc=$rc $(tail -4 "$LOG/out")"
+    check "step $step, $uc: the composed values hold the mode $step and the three use cases (nothing of the release is dropped)" "[ \"\$(yq -r '.knowledge.access.mode' '$LOG/platform-values.yaml')\" = $step ] && yq -e '[.agents[].name] | (index(\"dispute-agent\") != null) and (index(\"service-agent\") != null) and (index(\"pod-rca\") != null)' '$LOG/platform-values.yaml' >/dev/null" "$(yq -c '[.agents[].name]' "$LOG/platform-values.yaml")"
+    yq . "$LOG/platform-values.yaml" | jq -c ". * $KEYS" > "$TMP/release-step.json"
+  done
+done
+check "the access files and the READMEs never tell to run a bare ./install.sh on such a cluster" "! grep -Eq '^[^#]*VALUES_FILE=\"[^\"]*\" ./install.sh' '$ROOT/components/knowledge/access-demo-values.yaml' '$ROOT/components/knowledge/access-demo-report-values.yaml' '$UC/bank/README.md' '$UC/equipment/README.md'"
 echo; echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

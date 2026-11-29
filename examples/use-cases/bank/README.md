@@ -192,12 +192,28 @@ This use case owns one collection of the shared knowledge base, `fernvale-disput
 
 ### Turn it on beside a full demo (two steps)
 
-A full demo with this use case beside it has the mode empty today. Turn it on in two steps, with the SAME `VALUES_FILE` list on every run of every installer (Helm replaces the release values on every run), and `components/tools/own-service-accounts-values.yaml` in that list:
+A full demo with the use cases beside it has the mode empty today. Use only the use case installers, with the SAME `VALUES_FILE` list on every run (Helm replaces the release values on every run):
 
-1. Add `components/knowledge/access-demo-report-values.yaml` (mode `report`) to the list. Run the full demo installer, then the installer of each use case with `--beside-full-demo`. Nothing is refused. Run one evaluation of each use case (`hack/use-case-eval.sh`) and read the log of the knowledge base: a line with `outside_list: true` is a call that `enforce` would refuse.
-2. Swap that file for `components/knowledge/access-demo-values.yaml` (mode `enforce`) and run the same installers again.
+```sh
+L="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml"
+B=examples/use-cases/bank/values-full-demo.yaml; E=examples/use-cases/equipment/values-full-demo.yaml; S=examples/use-cases/software-org/values-full-demo.yaml
+# With EVENTS=1 on a use case: pass EVENTS=1 to it, and add the values-events.yaml of the OTHER use cases to its ALSO_COMPOSE.
 
-`install.sh` refuses a run that would turn `enforce` off (`ALLOW_KB_ACCESS_OFF=1` overrides). The exact commands are in `components/knowledge/access-demo-values.yaml`.
+# Step 1: report. Nothing is refused; the knowledge base logs what enforce would refuse.
+A=components/knowledge/access-demo-report-values.yaml
+VALUES_FILE="$L $A" CLUSTER=<cluster> ALSO_COMPOSE="$E $S" examples/use-cases/bank/install.sh --beside-full-demo
+VALUES_FILE="$L $A" CLUSTER=<cluster> ALSO_COMPOSE="$B $S" examples/use-cases/equipment/install.sh --beside-full-demo
+VALUES_FILE="$L $A" CLUSTER=<cluster> ALSO_COMPOSE="$B $E" examples/use-cases/software-org/install.sh --beside-full-demo
+# Run one evaluation of each use case and read the log of the knowledge base: a line with outside_list: true is a call that enforce would refuse.
+
+# Step 2: enforce. The same three commands with the other file.
+A=components/knowledge/access-demo-values.yaml
+# (the same three lines)
+```
+
+Never run `./install.sh` alone on such a cluster: its release-values guard refuses it (the release holds values the run lacks), and `ALLOW_VALUE_REMOVAL=1` would drop the use cases. The first command already sets the mode for the whole release; the other two run the platform again with the same values and each loads its own schema and data. From then on every run of the platform goes through one of the three use case installers with the access file in the list. `install.sh` refuses a run that would turn `enforce` off (`ALLOW_KB_ACCESS_OFF=1` overrides). If the mode is `report`, a mode written as `null`, `off` or a number in a later file is refused by `hack/compose-values.sh`, with or without `--later-wins`.
+
+**Limits of the delete and reload.** A collection that was loaded before the schema existed is emptied of this use case's documents and fact set, and loaded again, only when the schema is refused because of facts that are already there (exit 3 of `hack/kb-graph-schema.sh`); any other failure stops without deleting. An extraction job (a real model reading the documents) that finishes between the delete and the second try can make the second try fail: the installer then stops with the collection empty of this use case's data, and the next run starts again. This path, and the move from report to enforce beside a full demo, were NOT run live (see `docs/diary/what-works.md`). Agents or profiles on one tool group are not separated, and the schema keys are not set for the types without a real id form (reason codes, evidence kinds, rules, patterns, roles, dealers): their names are free text.
 
 ## What "stops at an approval" means
 
