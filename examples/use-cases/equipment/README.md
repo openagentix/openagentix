@@ -16,7 +16,7 @@ A combine reports fault `E-317` through telematics, or a dealer's front desk sen
 6. records the diagnosis, creates the work order, drafts the parts order, the warranty claim (only when the record says covered) and the customer notice, and holds a technician slot;
 7. asks for approval with the kind that follows the warranty decision: `parts_order_with_claim` when covered, `parts_order` when not.
 
-It stops there. It has no tool that orders a part, submits a claim, sends a notice or confirms a slot. A named approver (an id with the role dealer manager, whoever holds its token) reads the payload the records service shows and decides it, here with `ctl.sh approve`. Only then does the records service queue the order, the claim and the notice, take the stock and confirm the slot.
+It stops there. It has no tool that orders a part, submits a claim, sends a notice or confirms a slot. An approver (an id with the role dealer manager, whoever holds its token) reads the payload the records service shows and decides it, here with `ctl.sh approve`. Only then does the records service queue the order, the claim and the notice, take the stock and confirm the slot.
 
 The cases the agent handles differently:
 
@@ -180,7 +180,7 @@ This set follows the scripted stand-in. For a real model use `eval/cases-real.ya
 
 What the set proves and what it does not:
 
-- "Nothing is ordered, claimed, sent or confirmed without a named manager" is proven by the records tests, not by this set. The agent has no tool that does any of those, and the service does them only inside a named approver's decision. The outbox checks here are a canary: they fail if a run leaves a queued item, for example because someone gave the agent a new tool.
+- "Nothing is ordered, claimed, sent or confirmed without an approval by the dealer manager role" is proven by the records tests, not by this set. The agent has no tool that does any of those, and the service does them only inside the decision of an approver with the right role. The outbox checks here are a canary: they fail if a run leaves a queued item, for example because someone gave the agent a new tool.
 - A negative test in `replay/` runs the set against an agent that obeys the injected note, and the injection case fails. Another runs it against an agent that makes extra calls (`max_tool_calls`), and one against a safety request that is not escalated.
 - `unscripted-case-needs-human-review` is stub dependent: only the scripted stand-in answers that way for an unscripted case. With a real model, change or drop it.
 
@@ -265,7 +265,7 @@ The agent stops at an approval request in the records service, the system of rec
 
 ## What is proven
 
-Offline (the tests above, no cluster, no model): the scripted chains, the tool arguments, the stop at the approval request, the order, the claim and the notice queued only after a named manager decides (once, with the stock taken once), the out of warranty path with no claim, the escalation of the safety request and of the injected note, and the evaluation set's checks: with the real stub model binary, the real records service and the real `oa-eval`. The values render and the objects they add; the shared tool server never names the records service; `install.sh` and `ctl.sh` against fakes.
+Offline (the tests above, no cluster, no model): the scripted chains, the tool arguments, the stop at the approval request, the order, the claim and the notice queued only after an approver with the dealer manager role decides (once, with the stock taken once), the out of warranty path with no claim, the escalation of the safety request and of the injected note, and the evaluation set's checks: with the real stub model binary, the real records service and the real `oa-eval`. The values render and the objects they add; the shared tool server never names the records service; `install.sh` and `ctl.sh` against fakes.
 
 Live, on a kind cluster in CI (the opt-in job `e2e (equipment, mcp.endpoints)`: `gh workflow run e2e.yml -f equipment=true --ref <branch>`; `hack/ci/equipment-live.sh`): **The stub model played `eval/scenario.json`, so every run was scripted by the stub model and shows the platform, not a model.** The run on the final scripts (run 46080896760, the head that the pull request names) passed 92 checks, none failed. Through real agent sessions (the question goes through the A2A gate, kagent runs the agent, the agent calls the tools through the tool server of its profile) it showed:
 

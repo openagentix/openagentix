@@ -19,7 +19,7 @@ Cardholders dispute charges: not recognised, charged twice, goods not received, 
 5. It drafts the customer letter and the chargeback filing, and sets the deadline timers.
 6. It asks for approval, and stops.
 
-It has no tool that posts a credit, files a chargeback or sends a letter. A named approver (the desk lead) reads the payload the records service shows and decides it there. Only then does the records service post the credit and queue the letter. When evidence is missing, or the customer text holds an instruction, the agent says "needs human review" and sends the case to an analyst.
+It has no tool that posts a credit, files a chargeback or sends a letter. An approver with the desk lead role reads the payload the records service shows and decides it there. Only then does the records service post the credit and queue the letter. When evidence is missing, or the customer text holds an instruction, the agent says "needs human review" and sends the case to an analyst.
 
 ```mermaid
 flowchart LR

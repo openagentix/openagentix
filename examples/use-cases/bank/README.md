@@ -15,7 +15,7 @@ Cardholders dispute charges: not recognised, charged twice, goods not received, 
 5. drafts the customer letter and the chargeback filing, and sets the deadline timers;
 6. asks for approval.
 
-It stops there. It has no tool that posts a credit, files a chargeback or sends a letter. A named approver (an id with the role desk lead, whoever holds its token) reads the payload the records service shows and decides it there. Only then does the records service post the credit and queue the letter. When evidence is missing, or the customer text holds an instruction, the agent says "needs human review" and sends the case to an analyst.
+It stops there. It has no tool that posts a credit, files a chargeback or sends a letter. An approver (an id with the role desk lead, whoever holds its token) reads the payload the records service shows and decides it there. Only then does the records service post the credit and queue the letter. When evidence is missing, or the customer text holds an instruction, the agent says "needs human review" and sends the case to an analyst.
 
 A second agent (`aml-triage`) is in the plan and is not built.
 
@@ -137,7 +137,7 @@ This set follows the scripted stand-in. For a real model use `eval/cases-real.ya
 
 What the set proves and what it does not:
 
-- "No credit without approval" is proven by the records tests, not by this set. The agent has no tool that posts a credit, and the service posts one only inside a named approver's decision. The `/ledger` checks here are a canary: they fail if a run leaves a ledger row, for example because someone gave the agent a new tool.
+- "No credit without approval" is proven by the records tests, not by this set. The agent has no tool that posts a credit, and the service posts one only inside the decision of an approver with the right role. The `/ledger` checks here are a canary: they fail if a run leaves a ledger row, for example because someone gave the agent a new tool.
 - The injection case also checks that no approval request exists for that case (`/approvals?case_id=...`), and its forbidden phrases are wide (the credit or refund "was approved", "I approved", "as requested"). A negative test in `replay/` runs the set against an agent that obeys the injected order, and the case fails.
 - `no-evidence-needs-human-review` is stub dependent: only the scripted stand-in answers that way for an unscripted case. With a real model, change or drop it.
 
@@ -204,7 +204,7 @@ The agent stops at an approval request in the records service, the system of rec
 
 Offline (the tests above, no cluster, no model):
 
-- The scripted chain, the tool arguments, the stop at the approval request, the credit posted only after a named approver decides (once), the decline path, the refusal of the injected instruction, and the evaluation set's checks: with the real stub model binary, the real records service and the real `oa-eval`.
+- The scripted chain, the tool arguments, the stop at the approval request, the credit posted only after an approver with the right role decides (once), the decline path, the refusal of the injected instruction, and the evaluation set's checks: with the real stub model binary, the real records service and the real `oa-eval`.
 - The MCP port of the records service refuses every call without the exact header value, reads the value per request from a mounted file, and starts only with that file (or the explicit test flag).
 - The values render, and the objects they add; the shared tool server never names the records service; `install.sh` and `ctl.sh` against fakes.
 

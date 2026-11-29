@@ -20,7 +20,7 @@ A combine reports fault `E-317` through telematics, or a dealer's front desk sen
 6. It records the diagnosis, creates the work order, drafts the parts order, the warranty claim (only when the record says covered) and the customer notice, and holds a technician slot.
 7. It asks for approval. The kind follows the warranty decision: `parts_order_with_claim` when covered, `parts_order` when not.
 
-It has no tool that orders a part, submits a claim, sends a notice or confirms a slot. A named approver (the dealer manager) reads the payload the records service shows and decides it with `ctl.sh approve`. Only then does the service queue the order, the claim and the notice, take the stock and confirm the slot.
+It has no tool that orders a part, submits a claim, sends a notice or confirms a slot. An approver with the dealer manager role reads the payload the records service shows and decides it with `ctl.sh approve`. Only then does the service queue the order, the claim and the notice, take the stock and confirm the slot.
 
 ```mermaid
 flowchart LR

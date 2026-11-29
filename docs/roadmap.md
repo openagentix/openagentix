@@ -74,7 +74,7 @@ Not better:
 
 ## Where release 0.3 stands (2026-11-29)
 
-Read against the tracking issue [#65](https://github.com/openagentix/openagentix/issues/65) and [what works](diary/what-works.md). Nothing here is a release promise.
+Read against the tracking issue [#65](https://github.com/openagentix/openagentix/issues/65) and `docs/diary/what-works.md`. Nothing here is a release promise.
 
 Done, with the limits on the pages named:
 

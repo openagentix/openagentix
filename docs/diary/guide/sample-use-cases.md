@@ -16,7 +16,7 @@ A use case has three parts.
 
 1. **A trigger.** A person asks the agent, or a system event starts it (a new dispute, a machine fault).
 2. **Work across several systems through tools.** The agent reads a system of record, a knowledge base and, for the root-cause agent, the cluster itself. It reaches each one only through the tools of its tool profile.
-3. **An action held for a person.** In the bank and equipment cases the agent has no tool that posts a credit, orders a part or sends a letter. It asks for an approval at the system of record. A named approver decides there. The root-cause agent has no write tool at all.
+3. **An action held for a person.** In the bank and equipment cases the agent has no tool that posts a credit, orders a part or sends a letter. It asks for an approval at the system of record. An approver with the right role decides there. The root-cause agent has no write tool at all.
 
 ## The three at a glance
 
@@ -104,7 +104,7 @@ Rules for this:
 What is proven, from [what works](../what-works.md):
 
 - Each use case ran on a kind cluster in CI through real agent sessions: the question goes through the A2A gate, the runtime runs the agent, and the agent calls tools through the tool server of its profile. The checks passed.
-- The bank and equipment agents stop at an approval request. Only a named approver's decision posts the credit or queues the order. The records tests prove that, not the evaluation sets.
+- The bank and equipment agents stop at an approval request. Only the decision of an approver with the right role posts the credit or queues the order. The records tests prove that, not the evaluation sets.
 - The shared tool server never lists a records tool, and each records tool server refuses the other use case's tools.
 - Event triggers started a real-model run by themselves, once per use case.
 - The budget class was seen enforcing on a real model (a run was stopped with HTTP 429).

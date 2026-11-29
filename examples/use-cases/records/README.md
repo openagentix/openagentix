@@ -12,7 +12,7 @@ not yet used by an agent, and not yet run on a cluster. See "What is not proven"
 - A REST API on port 8081, shaped like a small subset of a core banking API (`/clients`, `/savingsaccounts/{id}/transactions`,
   `/cards`, `/merchants/{id}/history`) plus `/cases`, `/approvals`, `/timers`, `/outbox`, `/ledger`.
 - An MCP endpoint on port 8080 at `/mcp` (streamable HTTP, stateless). Register it with the platform's tool mechanism.
-- An approval queue. The agent proposes an act. A named approver decides it over an authenticated REST call. Only
+- An approval queue. The agent proposes an act. An approver with the right role decides it over an authenticated REST call. Only
   then does the act run.
 - Deadline timers. A due timer is marked `fired`. A sweep (a scheduled agent run) picks it up.
 - A mock outbox for letters and scheme filings. Nothing leaves the cluster.
@@ -30,7 +30,7 @@ not yet used by an agent, and not yet run on a cluster. See "What is not proven"
    chargeback) must exist. The amount cannot exceed the disputed amount. The case becomes `pending_approval` in the
    same transaction as the proposal. A credit is refused when an earlier case already credited the transaction
    or when the account is not active.
-5. A named approver with the role `desk-lead` reads `GET /approvals/{id}`. The reply holds the frozen `payload`
+5. An approver with the role `desk-lead` reads `GET /approvals/{id}`. The reply holds the frozen `payload`
    (route, amount, reason, the letter text, the filing text, the case version, earlier credits) and
    `payload_hash`, which is the SHA-256 of that payload text. The approver calls `POST /approvals/{id}/approve`
    with a token and that `payload_hash`. In one transaction the service posts the provisional credit (only for the
@@ -46,7 +46,7 @@ made the proposal (with their own token) cannot decide it.
 | Rule | How |
 |---|---|
 | No tool moves money or sends a letter | The MCP tools are listed in `internal/bank/tools.go`. A test fails if a tool name contains approve, post, credit, send, execute, release or ledger |
-| Deciding needs a named approver id (whoever holds its token, not a verified person) | `POST /approvals/{id}/approve` and `/reject` need `Authorization: Bearer <token>`. Tokens are checked in constant time against SHA-256 hashes in a file. With no file, nobody can decide |
+| Deciding needs an approver id (whoever holds its token, not a verified person) | `POST /approvals/{id}/approve` and `/reject` need `Authorization: Bearer <token>`. Tokens are checked in constant time against SHA-256 hashes in a file. With no file, nobody can decide |
 | The approver approves the text they fetched (a matching hash does not show that a person read it) | `GET /approvals/{id}` returns the exact payload the hash covers, frozen at proposal. The approve call must send that hash, and the payload computed from the record now must still hash the same, with the same case version |
 | Only approved drafts leave | Execute queues the kinds in the payload (letter; filing only on the chargeback routes) and discards the rest |
 | No double credit | A credit is refused when the transaction already has a credit, so credits per transaction never exceed one case's disputed amount. A closed or blocked account gets no credit |
