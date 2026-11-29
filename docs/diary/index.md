@@ -30,7 +30,7 @@ OpenAgentix is an open-source (Apache-2.0), Kubernetes-native control plane for 
 
 Built with Agent Substrate, kagent, agentgateway, MCP and ToolHive, A2A, OpenTelemetry, VictoriaMetrics, Jaeger, Gateway API, PostgreSQL with pgvector and Agent Kourier: see [Built with](/guide/built-with).
 
-Read more: [Why OpenAgentix](/guide/why), [Concepts](/guide/concepts), [Use cases](/guide/use-cases), [FAQ](/guide/faq).
+Read more: [Why OpenAgentix](/guide/why), [Concepts](/guide/concepts), [Use cases](/guide/use-cases), [Sample use cases](/guide/sample-use-cases), [FAQ](/guide/faq).
 
 ## Try it
 
