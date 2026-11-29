@@ -20,7 +20,7 @@
 # Env: KB_NAMESPACE=openagentix-knowledge  KB_SERVICE=kb  KB_ADMIN_SECRET=kb-admin  KB_ADMIN_KEY=KB_ADMIN_TOKEN
 #      KB_URL  KB_ADMIN_TOKEN  KUBECTL=kubectl  KUBE_CONTEXT (optional)
 #      KB_GRAPH_SCHEMA_DRY_RUN=1 (convert and count, contact nothing)   KB_GRAPH_SCHEMA_DELETE=1 (delete the schema instead; the facts stay; the file is not read)
-# Exit: 0 done, 1 the server refused or could not be reached, 2 usage or environment problem.
+# Exit: 0 done, 1 the server refused or could not be reached, 2 usage or environment problem, 3 the collection holds facts that do not fit the schema.
 set -euo pipefail
 
 COLLECTION=${1:-}; FILE=${2:-}
@@ -111,7 +111,10 @@ case $code in
   404) if [ "$DELETE" = 1 ]; then echo "the collection $COLLECTION has no graph schema"; exit 1; fi
        echo "ERROR: http 404: the kb has no graph schema route; is it enabled (knowledge.kb.graph.schemas.enabled)?" >&2; exit 1 ;;
   401|403) echo "ERROR: http $code: the admin token was refused" >&2; exit 1 ;;
-  409|422) echo "ERROR: http $code: the schema was NOT stored: $(violations)" >&2; exit 1 ;;
+  409|422) echo "ERROR: http $code: the schema was NOT stored: $(violations)" >&2
+       # exit 3: the answer lists violations, that is facts that already are in the collection and do not fit (hack/kb-use-case-load.sh deletes and reloads only on this one); any other refusal (a version that is not higher) is exit 1
+       if jq -e '(.violations // []) | length > 0' "$RESP" >/dev/null 2>&1; then exit 3; fi
+       exit 1 ;;
   400|413) echo "ERROR: http $code: $(jq -r '.error // "rejected"' "$RESP" 2>/dev/null || echo rejected)" >&2; exit 1 ;;
   *) echo "ERROR: http $code" >&2; exit 1 ;;
 esac

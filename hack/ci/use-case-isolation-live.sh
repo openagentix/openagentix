@@ -141,6 +141,7 @@ for uc in $UCS; do
   MISSING=$(search "$PORT" "$TD/tok-$p" "$SID" "knowledge-$p" "zz-no-such-collection")
   echo "       the answer for $oc: $(printf '%s' "$OTHER" | cut -c1-200)"
   check "$uc: the answer for the collection of the other use case ($oc) is the answer for a collection that does not exist, byte for byte once the names are replaced" "$(printf '%s' "$OTHER" | sed "s/$oc/COLL/g")" "$(printf '%s' "$MISSING" | sed 's/zz-no-such-collection/COLL/g')"
+  check "$uc: the answer for a missing collection is the knowledge base's own answer (it starts with No results), so two empty answers or two identical errors do not pass" "$(printf '%s' "$MISSING" | grep -c '^No results')/$(printf '%s' "$OTHER" | grep -c '^No results')" 1/1
   check "$uc: and it holds no document title or text of the other use case" "$(printf '%s' "$OTHER" | grep -Eic "$(uc_leak "$uc")")" 0
   NOCOLL=$(mcp_call "$PORT" "$TD/tok-$p" "$SID" 8 tools/call "{\"name\":\"knowledge-${p}_kb_search\",\"arguments\":{\"query\":\"policy rule bulletin credit warranty\",\"top_k\":10}}" | jq -r '[.result.content[]?.text]|join(" ")' 2>/dev/null)
   check "$uc: a search with no collection returns nothing of the other use case" "$(printf '%s' "$NOCOLL" | grep -Eic "$(uc_leak "$uc")")" 0
@@ -154,7 +155,7 @@ LEAK=0
 for v in $($K get secret kb-callers -n "$KBNS" -o json 2>/dev/null | jq -r '.data|to_entries[]|.value'); do
   val=$(printf '%s' "$v" | base64 -d 2>/dev/null | sed 's/^Bearer //')
   [ -n "$val" ] || continue
-  LEAK=$((LEAK + $($K logs -n "$KBNS" deploy/kb --all-containers --tail=4000 2>/dev/null | grep -cF -- "$val")))
+  LEAK=$((LEAK + $($K logs -n "$KBNS" deploy/kb --all-containers --tail=4000 2>/dev/null | grep -cFf <(printf '%s\n' "$val"))))   # the value is read from a descriptor, never from a command line
 done
 check "no caller value is in the log of the knowledge base" "$LEAK" 0
 check "no document text of the seeds is in a log line of the knowledge base" "$($K logs -n "$KBNS" deploy/kb --all-containers --tail=4000 2>/dev/null | grep -Eic 'Ficticard Scheme Dispute Rules|Hydraulic pump seal|coolant temperature high')" 0

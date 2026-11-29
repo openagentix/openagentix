@@ -619,6 +619,28 @@ EOF
 run "$T/km-shared.yaml" "$T/km-shared2.yaml"
 check "the shared group's list stays a security key: a later file that changes it is refused without --later-wins" "[ $RC = 1 ] && grep -q 'sharedGroupCollections' '$T/err'" "$(cat "$T/err")"
 
+for v in 'knowledge: {access: {mode: null}}' 'knowledge: {access: null}' 'knowledge: null' 'knowledge: {access: {mode: off}}' 'knowledge: {access: {mode: 1}}' 'knowledge: {access: {mode: [enforce]}}'; do
+  printf '%s\n' "$v" > "$T/km-lose.yaml"
+  run --later-wins "$T/km-enforce.yaml" "$T/km-lose.yaml"
+  check "a later file '$v' cannot remove an earlier enforce, with --later-wins: refused, exit 1, nothing written" "[ $RC = 1 ] && [ ! -s '$T/out' ] && grep -q 'knowledge.access.mode' '$T/err'" "rc=$RC $(cat "$T/err")"
+  run --later-wins "$T/km-report.yaml" "$T/km-lose.yaml"
+  check "... and an earlier report: refused too" "[ $RC = 1 ] && [ ! -s '$T/out' ]" "rc=$RC $(cat "$T/err")"
+done
+run "$T/km-enforce.yaml" "$T/km-none.yaml" "$T/km-enforce.yaml"
+check "enforce, a file that does not mention it, enforce again: composed" "[ $RC = 0 ] && out_has '.knowledge.access.mode == \"enforce\"'"
+# L5: with --later-wins, a collection added to the list of a profile or of the shared group is called out as security relevant
+w kc-a.yaml <<'EOF'
+knowledge: {access: {mode: enforce, sharedGroupCollections: [openagentix]}}
+mcp: {profiles: [{name: disputes, knowledgeCollections: [fernvale-disputes]}]}
+EOF
+w kc-b.yaml <<'EOF'
+knowledge: {access: {mode: enforce, sharedGroupCollections: [openagentix, secret-docs]}}
+mcp: {profiles: [{name: disputes, knowledgeCollections: [fernvale-disputes, kestrel-service]}]}
+EOF
+run --later-wins "$T/kc-a.yaml" "$T/kc-b.yaml"
+check "with --later-wins a collection added to a profile's knowledgeCollections is SECURITY-RELEVANT in the report, naming it" "[ $RC = 0 ] && grep -q 'SECURITY-RELEVANT.*kestrel-service' '$T/err'" "rc=$RC $(cat "$T/err" | head -8)"
+check "with --later-wins a collection added to the shared group's list is SECURITY-RELEVANT in the report, naming it" "grep -q 'SECURITY-RELEVANT.*secret-docs' '$T/err'" "$(cat "$T/err" | head -8)"
+
 echo "# plain English, no personal data"
 check "no em dash in the script or in this test" "! grep -l \$'\xe2\x80\x94' '$SCRIPT' '$ROOT/hack/ci/compose-values-test.sh'"
 if command -v shellcheck >/dev/null; then check "shellcheck (warning level)" "shellcheck -S warning '$SCRIPT'"; fi

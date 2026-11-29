@@ -307,6 +307,23 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
     | ([$fs[] | select((try (.doc.mcp.virtual.ownServiceAccounts) catch null) == true) | .file] | first) as $onf
     | ($f.v | (try (.mcp.virtual.ownServiceAccounts) catch null)) as $res
     | (if $onf != null and $res != true then ["refused: " + $onf + " sets mcp.virtual.ownServiceAccounts to true, and the composed result does not have it on (a later file replaced a parent of the key, or set it to something else). A later file may turn this switch on and never off, with or without --later-wins. Leave out the file that removes it."] else [] end) as $e4
+    # ADR 0030 (review of slice 6): the mode ladder is checked on the COMPOSED result, whatever the way a later file lowers it (a null, a parent set to null, a boolean such as the
+    # unquoted off, a number, a list), with or without --later-wins: if any file set report or enforce, the result must be a valid mode that is not lower.
+    | ([$fs[] | (try (.doc.knowledge.access.mode) catch null) as $m | select(moderank($m) != null and moderank($m) > 0) | {file: .file, r: moderank($m)}] | sort_by(.r) | last) as $hi
+    | ($f.v | (try (.knowledge.access.mode) catch null)) as $rm
+    | (if $hi != null and (moderank($rm) == null or moderank($rm) < $hi.r) then ["refused: " + $hi.file + " sets knowledge.access.mode to " + (if $hi.r == 2 then "enforce" else "report" end) + ", and the composed result does not have that mode or a higher one (a later file set it to a lower or invalid value, or replaced a parent of the key). A later file may turn the mode up and never down, with or without --later-wins. Leave out the file that lowers it."] else [] end) as $e6
+    # a collection added to a profile that already lists others, or to the shared group list, widens who may read it: reported, also with --later-wins
+    | ([ range(1; ($fs | length)) as $i | $fs[$i] as $cur | $fs[0:$i] as $prev
+         | ( ( (($cur.doc.mcp.profiles // []) | if type == "array" then . else [] end | map(select(type == "object")) | .[] | select((.knowledgeCollections | type) == "array") | . as $p
+              | ([$prev[] | ((try (.doc.mcp.profiles) catch []) // []) | if type == "array" then . else [] end | .[] | select(type == "object" and .name == $p.name) | (.knowledgeCollections // []) | if type == "array" then .[] else empty end] | unique) as $old
+              | select(($old | length) > 0)
+              | ($p.knowledgeCollections - $old)[] as $c
+              | "SECURITY-RELEVANT: " + $cur.file + " widens the profile " + $p.name + " to read the collection " + $c + " (an earlier file listed " + ($old | join(", ")) + ")" ) ),
+             ( (try ($cur.doc.knowledge.access.sharedGroupCollections) catch null) as $sl | select(($sl | type) == "array")
+              | ([$prev[] | (try (.doc.knowledge.access.sharedGroupCollections) catch null) | select(type == "array") | .[]] | unique) as $old
+              | select(($old | length) > 0)
+              | ($sl - $old)[] as $c
+              | "SECURITY-RELEVANT: " + $cur.file + " widens the shared group list by the collection " + $c ) ) ]) as $widen
     # ADR 0030: a profile that a later file adds, with knowledgeCollections naming a collection that a profile or the shared group of an EARLIER file already reads, gives a new reader
     # access to it. The collection is "owned" by the file in which it first appears; a later file that adds a reader of it is called out and, without --later-wins, refused.
     | ($ps | map(.file)) as $order
@@ -324,7 +341,7 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
            | {file: $pf, msg: ($pf + " adds the profile " + $p.name + ", which may read the collection " + $c + ", and " + ($others | join(" and ")) + " of an earlier file already reads it. A new reader of a collection is a change of who may read it, so it is only accepted in the file where the collection first appears")} ]) as $rd
     | ([$rd[] | "SECURITY-RELEVANT: " + .msg]) as $rdnote
     | ($rdnote | map("refused: " + . + ". Give --later-wins to take it.")) as $e5
-    | {result: $f.v, report: ($f.st.rep + $rdnote), errors: ($e1 + $f.st.err + $e2 + $e3 + $e4 + (if $lw then [] else $e5 end))}
+    | {result: $f.v, report: ($f.st.rep + $rdnote + $widen), errors: ($e1 + $f.st.err + $e2 + $e3 + $e4 + $e6 + (if $lw then [] else $e5 end))}
   end
 JQ
 

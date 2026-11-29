@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ingest a directory of markdown files into a knowledge base collection through the kb admin API.
 #
-#   hack/kb-ingest.sh <dir> [collection]          default collection: openagentix
+#   hack/kb-ingest.sh <dir> [collection [--delete]]   default collection: openagentix
 #
 # - Idempotent: every file becomes one PUT /v1/collections/<collection>/documents/<id>, which replaces that
 #   document's chunks. Re-running leaves exactly one copy of each document.
@@ -16,18 +16,19 @@
 # Env: KB_NAMESPACE=openagentix-knowledge  KB_SERVICE=kb  KB_ADMIN_SECRET=kb-admin  KB_ADMIN_KEY=KB_ADMIN_TOKEN
 #      KB_URL (e.g. http://kb.openagentix-knowledge.svc.cluster.local:8080)  KB_ADMIN_TOKEN (with KB_URL)
 #      KUBECTL=kubectl  KUBE_CONTEXT (optional)  KB_INGEST_DRY_RUN=1 (list ids and titles, contact nothing)
-#      KB_INGEST_DELETE=1 (delete the documents that the directory would load, by the same ids, and load nothing: the use case installers empty a collection
+#      the third argument --delete (a flag, never an environment variable: an exported variable must not turn the loads of the platform installer into deletes) deletes the documents that the directory would load, by the same ids, and load nothing: the use case installers empty a collection
 #      with it before they set a graph schema on a collection that was loaded without one, ADR 0030 section 9; a document that is not there is not a failure)
 set -euo pipefail
 
-DIR=${1:-}; COLLECTION=${2:-openagentix}
+DIR=${1:-}; COLLECTION=${2:-openagentix}; DELFLAG=${3:-}
+[ -z "$DELFLAG" ] || [ "$DELFLAG" = --delete ] || { echo "usage: $0 <dir-with-markdown> [collection [--delete]]" >&2; exit 2; }
 [ -n "$DIR" ] && [ -d "$DIR" ] || { echo "usage: $0 <dir-with-markdown> [collection]" >&2; exit 2; }
 [[ "$COLLECTION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || { echo "ERROR: invalid collection name '$COLLECTION'" >&2; exit 2; }
 
 NS=${KB_NAMESPACE:-openagentix-knowledge}; SVC=${KB_SERVICE:-kb}
 SECRET=${KB_ADMIN_SECRET:-kb-admin}; SKEY=${KB_ADMIN_KEY:-KB_ADMIN_TOKEN}
 K=${KUBECTL:-kubectl}; KARGS=(); [ -z "${KUBE_CONTEXT:-}" ] || KARGS+=(--context "$KUBE_CONTEXT")
-DRY=${KB_INGEST_DRY_RUN:-0}; DEL=${KB_INGEST_DELETE:-0}
+DRY=${KB_INGEST_DRY_RUN:-0}; DEL=0; [ "$DELFLAG" = --delete ] && DEL=1
 for c in jq curl; do command -v "$c" >/dev/null || { echo "ERROR: $c is required" >&2; exit 1; }; done
 
 files=()

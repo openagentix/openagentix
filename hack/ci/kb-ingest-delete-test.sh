@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for KB_INGEST_DELETE=1 of hack/kb-ingest.sh (ADR 0030, section 9): it deletes the documents that the directory would load, by the same ids, and loads
+# Tests for the flag --delete of hack/kb-ingest.sh (a flag, never an environment variable: an exported variable must not turn the loads of the platform installer into deletes) (ADR 0030, section 9): it deletes the documents that the directory would load, by the same ids, and loads
 # nothing. The use case installers use it to empty a collection that was loaded before its graph schema existed. A fake `curl` records the calls (no cluster).
 # The admin token is a canary, so that every recorded call and every line of output can be searched for it.
 set -u
@@ -25,7 +25,7 @@ if [ "\$want_code" = 1 ]; then printf '%s' "\${FAKE_CODE:-204}"; fi
 exit 0
 EOS
 chmod +x "$D/bin/curl"
-run() { : > "$D/calls"; PATH="$D/bin:$PATH" KB_URL=http://kb.test:8080 KB_ADMIN_TOKEN=$CANARY KB_INGEST_DELETE=1 bash hack/kb-ingest.sh "$D/docs" kg 2>&1; echo "exit=$?"; }
+run() { : > "$D/calls"; PATH="$D/bin:$PATH" KB_URL=http://kb.test:8080 KB_ADMIN_TOKEN=$CANARY bash hack/kb-ingest.sh "$D/docs" kg --delete 2>&1; echo "exit=$?"; }
 
 OUT=$(run)
 t "it deletes each document by its id" "$(/usr/bin/grep -c -- '-X DELETE .*/v1/collections/kg/documents/alpha$' "$D/calls")/$(/usr/bin/grep -c -- '-X DELETE .*/v1/collections/kg/documents/sub%3Abeta$' "$D/calls")" 1/1
@@ -39,4 +39,6 @@ OUT=$(FAKE_CODE=500 run)
 t "any other answer is a failure, exit 1" "$(/usr/bin/grep -c '^exit=1$' <<<"$OUT")" 1
 : > "$D/calls"; OUT=$(PATH="$D/bin:$PATH" KB_URL=http://kb.test:8080 KB_ADMIN_TOKEN=$CANARY bash hack/kb-ingest.sh "$D/docs" kg 2>&1)
 t "without the variable it still puts" "$(/usr/bin/grep -c -- '-X PUT' "$D/calls")" 2
+: > "$D/calls"; OUT=$(PATH="$D/bin:$PATH" KB_URL=http://kb.test:8080 KB_ADMIN_TOKEN=$CANARY KB_INGEST_DELETE=1 KB_GRAPH_LOAD_DELETE=1 bash hack/kb-ingest.sh "$D/docs" kg 2>&1)
+t "an exported KB_INGEST_DELETE=1 does not delete: the loads of the platform installer still put" "$(/usr/bin/grep -c -- '-X PUT' "$D/calls")/$(/usr/bin/grep -c -- '-X DELETE' "$D/calls")" 2/0
 exit "$F"
