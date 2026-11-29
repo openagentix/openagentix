@@ -1,0 +1,48 @@
+---
+title: Tool servers that cannot read Secrets
+sidebar_position: 9.73
+description: How to run every tool server under an account with no right on Secrets, with mcp.virtual.ownServiceAccounts. The value, the commands, a check, the limits and the ADR.
+---
+
+# Tool servers that cannot read Secrets
+
+By default the tool group operator makes the account of each tool server, and that account can get, list and watch every Secret in the tools namespace (`mcp.namespace`, `mcp-tools` by default). So one tool server could read the header credential of another. [ADR 0031](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0031-tool-server-secret-reach.md) adds an opt-in that closes this reach.
+
+## Turn it on
+
+```yaml
+mcp:
+  virtual:
+    ownServiceAccounts: true     # default false
+```
+
+Or add `components/tools/own-service-accounts-values.yaml` to the `VALUES_FILE` list. The full demo list in the [README](https://github.com/openagentix/openagentix#full-demo-install) includes it.
+
+With it on, the chart writes a ServiceAccount, a Role with no right on Secrets and a RoleBinding named `openagentix-<tool server>` for every tool server it renders, and names the account in the tool server's spec. The header credentials of `mcp.endpoints` still reach the pods as environment values from Secret references, which the kubelet resolves. The pod never reads a Secret through the API.
+
+Turn it on between runs: every tool server restarts once. It is a platform switch. Keep it in the `VALUES_FILE` list of every later run, the use case installers included (`--beside-full-demo`, `ALSO_COMPOSE`). `hack/compose-values.sh` lets a later file turn it on and never off.
+
+## What the installer does for you
+
+- It asks `kubectl auth can-i` for each account and stops the install when one can get or list Secrets or create pods, StatefulSets or Deployments.
+- It checks that every backend of every tool server is ready, because a missing right shows as a dropped backend, not as a tool server that is not Ready.
+- It removes the old operator accounts only after the Deployment runs under the new one.
+- It refuses to turn the value from true to false on a live release unless `ALLOW_TOOL_SECRET_READ=1`. A plain `helm upgrade` does not refuse.
+
+## Check that it works
+
+```sh
+kubectl auth can-i get secrets -n mcp-tools --as=system:serviceaccount:mcp-tools:openagentix-tools    # expect: no
+kubectl get serviceaccount,role,rolebinding -n mcp-tools | grep openagentix-
+```
+
+The tool server names depend on your profiles (`tools`, `tools-<profile>`, `tools-<profile>-workload`). The CI job `e2e (tool server accounts)` (input `tool_accounts`, `hack/ci/tool-accounts-live.sh`) runs the installer five times as a user would (off, on, refused, back-off and more; see the feature page).
+
+## Limits
+
+- It does not close the namespace. The ToolHive operator, people with rights in the namespace, pods created there and the proxies of `mcp.servers[]` can still read or reach the credentials. The header value stays an environment value of every pod of the tool group.
+- Entries whose auth type reads a Secret at run time (`tokenExchange`, `headerInjection`, `xaa` in ToolHive 0.67.1) are refused while it is on.
+- **ADR 0031 Amendment 1 is accepted but not built.** It would move the proxies of `mcp.servers[]` into a namespace of their own. Today they stay in `mcp.namespace`. Do not rely on it.
+- Proven on one kind cluster in CI. See [what works](../what-works.md).
+
+More: [Tool server accounts](../features/tool-server-accounts.md).

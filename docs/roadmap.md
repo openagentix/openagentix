@@ -72,6 +72,25 @@ Not better:
 3. Off by default, deny by default, no content capture by default.
 4. Nothing counts as done until it is proven on a cluster and the limits are written down.
 
+## Where release 0.3 stands (2026-11-29)
+
+Read against the tracking issue [#65](https://github.com/openagentix/openagentix/issues/65) and `docs/diary/what-works.md`. Nothing here is a release promise.
+
+Done, with the limits on the pages named:
+
+- The control plane, the admission guard and the console are on `main`, and the CRD and the guard are tested on a real API server in CI. The quick start with no key and no chat token runs in CI on kind and k3s. Bring your own A2A agent is proven in CI on kind, and with tools through a profile on kind and k3s (limits in what works).
+- The installer runs on an existing remote cluster (`CLUSTER_TYPE=remote`). The quick start ran once on GKE by hand. EKS, AKS and OpenShift were not run.
+- CI covers an upgrade from v0.2.0, install twice and reinstall, recovery after a node restart and a nightly flake sweep. The release workflow, signing and SBOM are built and unproven until a real tag runs.
+- Governed runs beyond the first plan, each opt-in and each proven on one kind cluster in CI: read-only cluster tools for diagnostic agents (ADR 0025), tool endpoints that already run (ADR 0026), event callers on the A2A gate (ADR 0027), budget classes (ADR 0029), knowledge base isolation and graph schemas (ADR 0030), and tool servers with no right on Secrets (ADR 0031, first part).
+- Approval stays in the system of record that owns the act (ADR 0028). The platform gives a result convention and rules for an approval point, and does not hold tool calls. So the "approvals" item of the managed platforms is not on the platform's list of work. What is not built: the trace link between a proposing call and the approval record.
+- Three sample use cases (bank, equipment, software organisation) run with the stub model in CI and a few times on a real model by hand, in small samples.
+
+Not done:
+
+- Still open in the tracking issue: the proof of the control plane and console end to end on a cluster (#1), `AgentAccess` as a resource (#3), `Schedule` as a resource (#4), the release workflow and signed artefacts proven by a real tag (#6, #7) and the second security review (#10), and the `CHANGELOG.md` section for 0.3 with upgrade notes.
+- ADR 0031 Amendment 1 (the proxies of `mcp.servers[]` in a namespace of their own) is accepted and not built.
+- No steady pass rate on a real model for the bank and equipment use cases, no run on EKS, AKS or OpenShift, no run with more than one node, and no load test.
+
 ## Releases
 
 > **Current plan: [ADR 0013](decisions/0013-focus-and-runtime-neutrality.md)** (2026-11-25). One focus, governed agent runs for platform teams; bring your own A2A agent in 0.3; identity adopted in 0.4. The table below is the earlier, wider plan; items not in ADR 0013 are postponed to the Backlog.
