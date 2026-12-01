@@ -118,10 +118,10 @@ jobs:
         run: |
           kind create cluster --name "$CLUSTER" --config hack/kind-config-drain.yaml --wait 180s
           kubectl get nodes -o wide
+      # No sample container agent (QUICKSTART_BYO): its image comes from the local registry, which the workers of this cluster do not use (run 46703726406: ImagePullBackOff)
       - name: install (PROFILE=quickstart, no key, no token)
         env:
           PROFILE: quickstart
-          QUICKSTART_BYO: "1"
           AGENT_WAIT: 300s
           NODE_SETTINGS: daemonset   # the runtime's node sysctls on every node
         run: |
@@ -129,7 +129,6 @@ jobs:
           ./install.sh 2>&1 | tee install.log
       - name: stop a worker and measure the recovery
         env:
-          SMOKE_BYO: "1"
           NODEFAIL_BUDGET: ${{ github.event.inputs.node_budget || '900' }}
           NODEFAIL_SUMMARY: ${{ github.workspace }}/node-failure-summary.md
         run: |
