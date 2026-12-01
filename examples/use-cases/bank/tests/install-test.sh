@@ -36,6 +36,7 @@ case "$*" in
     case "$n" in records-approvers) f=secret_a;; records-approver-token) f=secret_t;; records-mcp-expected) f=secret_e;; records-mcp-auth) f=secret_m;; *) f=none;; esac
     if [ -f "$FAKE_LOG/$f" ]; then echo "secret/$n"; exit 0; fi
     echo "Error from server (NotFound): secrets \"$n\" not found" >&2; exit 1 ;;
+  *"-l app=records"*"startTime"*) printf '%s' "${FAKE_RECORDS_START-2026-11-30T10:00:00Z}"; exit 0 ;;
   *"get deployment stub-model"*) [ -n "${FAKE_STUB:-}" ] && exit 0 || exit 1 ;;
   *"get configmap stub-model-scenarios"*) case "${FAKE_SCENARIOS:-}" in "") exit 1 ;; wrongkey) echo '{"data":{"other.json":"{}"}}' ;; *) echo '{"data":{"scenario.json":"{}"}}' ;; esac; exit 0 ;;
   *"delete secret"*) rm -f "$FAKE_LOG/secret_a" "$FAKE_LOG/secret_t" "$FAKE_LOG/secret_e" "$FAKE_LOG/secret_m" ;;
@@ -66,6 +67,13 @@ done
 for t in kb-ingest kb-graph-load kb-graph-schema; do
   printf '#!/usr/bin/env bash\necho "%s $* KUBECTL=$KUBECTL" >> "$FAKE_LOG/calls"\nexit 0\n' "$t" > "$BIN/$t"
 done
+# the fake graph loader keeps the fact file it is given (its third argument), to show which case year the install loads
+cat > "$BIN/kb-graph-load" <<'EOF2'
+#!/usr/bin/env bash
+echo "kb-graph-load $* KUBECTL=$KUBECTL" >> "$FAKE_LOG/calls"
+[ -f "${3:-}" ] && cp "$3" "$FAKE_LOG/loaded-facts.yaml"
+exit 0
+EOF2
 # fake platform installer: records the environment it is given and the values file it is given (a copy), and the order of calls
 cat > "$BIN/platform-install" <<'EOF'
 #!/usr/bin/env bash
@@ -111,6 +119,7 @@ check "no provider key reaches the platform installer (the stub answers: a scrip
 check "the composed values have the endpoint, the profile, the agent and the quick start's agent-free list" "yq -e '.mcp.endpoints[0].name == \"records\" and ([.mcp.profiles[].name] | sort == [\"disputes\",\"lookup\"]) and .agents[0].name == \"dispute-agent\"' '$LOG/platform-values.yaml' >/dev/null"
 check "the graph schema of the collection is set BEFORE the documents and the facts are loaded (ADR 0030, section 9), and all three come after the platform install" "[ \"\$(line_of 'platform-install')\" -lt \"\$(line_of 'kb-graph-schema')\" ] && [ \"\$(line_of 'kb-graph-schema')\" -lt \"\$(line_of 'kb-ingest')\" ] && [ \"\$(line_of 'kb-ingest')\" -lt \"\$(line_of 'kb-graph-load')\" ] && grep -q 'kb-graph-schema fernvale-disputes .*/seed/graph/schema.yaml' '$LOG/calls'"
 check "the knowledge base documents and the graph facts are loaded AFTER the platform install" "[ \"\$(line_of 'platform-install')\" -lt \"\$(line_of 'kb-ingest')\" ] && grep -q 'kb-ingest .*/seed/kb fernvale-disputes' '$LOG/calls' && grep -q 'kb-graph-load fernvale-disputes fernvale-bank .*/seed/graph/dispute-facts.yaml' '$LOG/calls'"
+check "the facts that are loaded name the cases of the year the records pod started (2026 here)" "grep -q 'Case DSP-2026-0001' '$LOG/loaded-facts.yaml' && ! grep -q 'DSP-2027-' '$LOG/loaded-facts.yaml'"
 check "the kb scripts get the same kubectl and context" "grep -q 'KUBECTL=$BIN/kubectl' '$LOG/calls'"
 check "the desk ServiceAccount is made" "grep -q 'create serviceaccount disputes-desk -n openagentix-system' '$LOG/calls'"
 check "the script makes no MCPServerEntry, no registration and no patch of the stub model (the chart does it)" "! grep -Eq 'patch|mcpserverentry|tool-registration|create configmap' '$LOG/calls' | grep -v delete; ! grep -E 'patch|tool-registration|create configmap' '$LOG/calls' | grep -q ."
@@ -124,6 +133,16 @@ FAKE_STUB=1 run; rc=$?
 check "exits 0" "[ $rc = 0 ]" "exit $rc: $(tail -5 "$LOG/out")"
 check "the Secrets are not made again, and nothing is restarted" "! grep -q 'create secret' '$LOG/calls' && ! grep -q 'delete secret' '$LOG/calls' && ! grep -q 'rollout restart' '$LOG/calls'"
 check "the output says they exist" "grep -q 'Secrets exist' '$LOG/out'"
+
+echo "# issue 293: a records pod that started in 2027 seeds DSP-2027-NNNN, so the facts must name those cases (the file in the repository says 2026)"
+reset
+FAKE_STUB=1 FAKE_RECORDS_START=2027-01-04T08:30:00Z run; rc=$?
+check "exits 0" "[ $rc = 0 ]" "exit $rc: $(tail -5 "$LOG/out")"
+check "the facts that are loaded name DSP-2027 cases, and none of 2026" "grep -q 'Case DSP-2027-0001' '$LOG/loaded-facts.yaml' && grep -q 'Case DSP-2027-0010' '$LOG/loaded-facts.yaml' && ! grep -q 'DSP-2026-' '$LOG/loaded-facts.yaml'"
+check "the facts that are loaded differ from the repository file only in the case year" "sed 's/DSP-2027-/DSP-2026-/g' '$LOG/loaded-facts.yaml' | cmp -s - '$HERE/seed/graph/dispute-facts.yaml'"
+reset
+FAKE_STUB=1 FAKE_RECORDS_START= run; rc=$?
+check "a records pod whose start time cannot be read stops the install before the graph is loaded (the year is not guessed)" "[ $rc != 0 ] && ! grep -q '^kb-graph-load' '$LOG/calls' && grep -q 'start time' '$LOG/out'" "exit $rc: $(tail -3 "$LOG/out")"
 
 echo "# the event sender (EVENTS, ADR 0027): off by default, on with EVENTS=1, the same on a second run"
 reset
