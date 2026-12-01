@@ -338,7 +338,7 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
     # access to it. The collection is "owned" by the file in which it first appears; a later file that adds a reader of it is called out and, without --later-wins, refused.
     | ([$fs[] | select((try (.doc.mcp.serversNamespace) catch null) | isname(.)) | .file] | first) as $onn
     | ($f.v | (try (.mcp.serversNamespace) catch null)) as $resn
-    | (if $onn != null and (isname($resn) | not) then ["refused: " + $onn + " sets mcp.serversNamespace to a namespace name, and the composed result does not have one (a later file replaced a parent of the key, or set it to something else). A later file may name the servers namespace and never empty it, with or without --later-wins. Leave out the file that removes it."] else [] end) as $e6
+    | (if $onn != null and (isname($resn) | not) then ["refused: " + $onn + " sets mcp.serversNamespace to a namespace name, and the composed result does not have one (a later file replaced a parent of the key, or set it to something else). A later file may name the servers namespace and never empty it, with or without --later-wins. Leave out the file that removes it."] else [] end) as $e7
     | ($ps | map(.file)) as $order
     | ((($f.v.mcp.profiles // []) | map(select(((.knowledgeCollections // []) | type) == "array" and ((.knowledgeCollections // []) | length) > 0))) as $kp
        | def srcof($keys): ([$keys[] | $f.st.src[.] | select(. != null)] | first) // $order[0];
@@ -354,7 +354,7 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
            | {file: $pf, msg: ($pf + " adds the profile " + $p.name + ", which may read the collection " + $c + ", and " + ($others | join(" and ")) + " of an earlier file already reads it. A new reader of a collection is a change of who may read it, so it is only accepted in the file where the collection first appears")} ]) as $rd
     | ([$rd[] | "SECURITY-RELEVANT: " + .msg]) as $rdnote
     | ($rdnote | map("refused: " + . + ". Give --later-wins to take it.")) as $e5
-    | {result: $f.v, report: ($f.st.rep + $rdnote + $widen), errors: ($e1 + $f.st.err + $e2 + $e3 + $e4 + $e6 + (if $lw then [] else $e5 end))}
+    | {result: $f.v, report: ($f.st.rep + $rdnote + $widen), errors: ($e1 + $f.st.err + $e2 + $e3 + $e4 + $e6 + $e7 + (if $lw then [] else $e5 end))}
   end
 JQ
 

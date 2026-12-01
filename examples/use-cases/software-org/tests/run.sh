@@ -32,6 +32,9 @@ check "the quick start still renders" "[ $QS_RC = 0 ]" "$(cat "$T/qs.err")"
 check "the quick start plus the software-org values render" "[ $SWO_RC = 0 ]" "$(cat "$T/swo.err")"
 ids "$T/qs.yaml" > "$T/qs.ids"; ids "$T/swo.yaml" > "$T/swo.ids"
 comm -13 "$T/qs.ids" "$T/swo.ids" > "$T/added.ids"; comm -23 "$T/qs.ids" "$T/swo.ids" > "$T/removed.ids"
+# ADR 0031 Amendment 1: the use case values set mcp.serversNamespace, so the MCPServer object osv of the quick start leaves the tools namespace; they are checked below to be in the new one, and nothing else may go
+grep -vE '^MCPServer mcp-tools osv$' "$T/removed.ids" > "$T/removed.rest" || true; mv "$T/removed.rest" "$T/removed.ids"
+check "the quick start server osv moved to the servers namespace (it is added there, and the entries of the same names are added in the tools namespace)" "[ \"\$(grep -cE '^MCPServer openagentix-mcp-servers osv$|^MCPServerEntry mcp-tools osv$' '$T/added.ids')\" = 2 ]" "$(grep -E 'fetch|osv' "$T/added.ids" | tr '\n' ';')"
 check "the values remove no object of the quick start (only additions)" "[ ! -s '$T/removed.ids' ]" "$(cat "$T/removed.ids")"
 for want in "Agent kagent pod-rca" "AgentTemplate kagent pod-rca-template" "ModelConfig kagent gateway-pod-rca" "Harness kagent pod-rca-harness" \
             "Deployment openagentix-diagnostics cluster-read" "MCPGroup mcp-tools diagnostics" "MCPServerEntry mcp-tools cluster-read" \

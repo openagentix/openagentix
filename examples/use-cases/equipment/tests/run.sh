@@ -31,6 +31,9 @@ check "the quick start still renders" "[ $QS_RC = 0 ]" "$(cat "$T/qs.err")"
 check "the quick start plus the equipment values render" "[ $EQ_RC = 0 ]" "$(cat "$T/eq.err")"
 ids "$T/qs.yaml" > "$T/qs.ids"; ids "$T/eq.yaml" > "$T/eq.ids"
 comm -13 "$T/qs.ids" "$T/eq.ids" > "$T/added.ids"; comm -23 "$T/qs.ids" "$T/eq.ids" > "$T/removed.ids"
+# ADR 0031 Amendment 1: the use case values set mcp.serversNamespace, so the MCPServer object osv of the quick start leaves the tools namespace; they are checked below to be in the new one, and nothing else may go
+grep -vE '^MCPServer mcp-tools osv$' "$T/removed.ids" > "$T/removed.rest" || true; mv "$T/removed.rest" "$T/removed.ids"
+check "the quick start server osv moved to the servers namespace (it is added there, and the entries of the same names are added in the tools namespace)" "[ \"\$(grep -cE '^MCPServer openagentix-mcp-servers osv$|^MCPServerEntry mcp-tools osv$' '$T/added.ids')\" = 2 ]" "$(grep -E 'fetch|osv' "$T/added.ids" | tr '\n' ';')"
 check "the values remove no object of the quick start" "[ ! -s '$T/removed.ids' ]" "$(cat "$T/removed.ids")"
 # ADR 0031: the use case turns the switch on, so every tool server names an account of the chart and has a ServiceAccount, a Role and a RoleBinding
 yq -r 'select(.kind=="VirtualMCPServer")|.metadata.name+" "+(.spec.serviceAccount // "none")' "$T/eq.yaml" | sort > "$T/tsa.vmcps"

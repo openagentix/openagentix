@@ -49,7 +49,7 @@ exit 0
 EOF
 chmod +x "$BIN"/*
 
-FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/knowledge/access-demo-values.yaml components/tools/servers-namespace-values.yaml"
+FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml components/tools/servers-namespace-values.yaml components/knowledge/access-demo-values.yaml"
 KEYS='{"controlPlane":{"sourceHash":"x","apiServerCIDRs":["172.18.0.0/24"]},"diagnostics":{"sourceHash":"abc","apiServerCIDRs":["172.18.0.0/24"],"image":{"tag":"dev"}},"knowledge":{"kb":{"sourceHash":"d","image":{"tag":"dev-1"}}},"notify":{"requireReady":false}}'
 USECASES="bank equipment software-org"
 FDUSE=$FDLIST
@@ -112,16 +112,16 @@ done
 
 
 # The documented two steps for a cluster that has the full demo and the three use cases (ADR 0030, slice 6, review M2): never ./install.sh alone (the release-values guard refuses it,
-# and ALLOW_VALUE_REMOVAL=1 would drop the use cases); each use case installer runs with VALUES_FILE = the eleven full demo files and the access file, --beside-full-demo, and
+# and ALLOW_VALUE_REMOVAL=1 would drop the use cases); each use case installer runs with VALUES_FILE = the twelve full demo files and the access file, --beside-full-demo, and
 # ALSO_COMPOSE naming the other use cases' files (and with EVENTS=1 their values-events.yaml). Step 1 with the report file, step 2 with the enforce file. Every run passes the
 # release-values guard, the kb mode guard and the tool accounts check (the fakes answer for them), and nothing of the release is dropped.
 echo "# the documented two steps: report, then enforce, on a release that holds the three use cases"
-FD11="${FDLIST% components/knowledge/access-demo-values.yaml} components/tools/own-service-accounts-values.yaml"
-check "the list of the full demo has eleven files and ends with the tool server accounts file" "[ \"\$(printf '%s\n' \$FD11 | wc -l | tr -d ' ')\" = 11 ] && [ \"\${FD11##* }\" = components/tools/own-service-accounts-values.yaml ]"
+FD12="${FDLIST% components/knowledge/access-demo-values.yaml}"
+check "the list of the full demo has twelve files and ends with the servers namespace file after the tool server accounts file" "[ \"\$(printf '%s\n' \$FD12 | wc -l | tr -d ' ')\" = 12 ] && [ \"\${FD12##* }\" = components/tools/servers-namespace-values.yaml ] && printf '%s\n' \$FD12 | grep -qx components/tools/own-service-accounts-values.yaml"
 jq 'del(.knowledge.access)' "$TMP/release.json" > "$TMP/release-step.json"
 for step in report enforce; do
   case $step in report) AF=components/knowledge/access-demo-report-values.yaml;; enforce) AF=components/knowledge/access-demo-values.yaml;; esac
-  FDLIST="$FD11 $AF"
+  FDLIST="$FD12 $AF"; FDUSE=$FDLIST
   for uc in $USECASES; do
     ALSO=""
     for o in $USECASES; do [ "$o" = "$uc" ] || ALSO="$ALSO $(optional_files "$o" | tr '\n' ' ')"; done
