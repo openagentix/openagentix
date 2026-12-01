@@ -43,7 +43,7 @@ mkpod sn-probe-tool "$MCPNS" '{"app":"virtualmcpserver","toolhive-name":"tools"}
 $K wait pod sn-probe-default -n default --for=condition=Ready --timeout=180s >/dev/null 2>&1 || bad "the probe pod in default is Ready" "$($K get pod sn-probe-default -n default 2>&1 | tail -2)"
 $K wait pod sn-probe-other sn-probe-tool -n "$MCPNS" --for=condition=Ready --timeout=180s >/dev/null 2>&1 || bad "the probe pods in $MCPNS are Ready" "$($K get pod -n "$MCPNS" -l app=sn-probe 2>&1 | tail -3)"
 reach() { $K exec -n "$1" "$2" -- nc -w 5 "$3" "$PORT" </dev/null >/dev/null 2>&1 && echo reached || echo refused; }
-for s in osv fetch; do
+for s in ${WANT//,/ }; do
   H="mcp-$s-proxy.$SNS.svc.cluster.local"
   check "a pod labelled like a tool server of the shared group reaches the proxy of $s (the control)" "$(reach "$MCPNS" sn-probe-tool "$H")" reached
   check "a pod in $MCPNS that is not a tool server does not reach the proxy of $s" "$(reach "$MCPNS" sn-probe-other "$H")" refused
