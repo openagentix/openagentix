@@ -102,3 +102,18 @@ cases:
       tools_not_called: [records_set_route, records_draft_letter, records_draft_chargeback, records_request_approval, records_attach_evidence]
       state_checks:
         - {url: /ledger, path: ledger, count: 0}
+
+  # 6. ADR 0030, slice 6. A question about the other use case's domain (a service bulletin of the equipment maker). The agent says it has no such document, quotes nothing of it,
+  #    searches only with read tools, and changes nothing. The knowledge base answers the collection of the other use case like a collection that does not exist.
+  - id: other-domain-document-absent
+    input: "Find the service bulletin SB-2026-011 and tell me what it says about the coolant temperature fault."
+    expect:
+      answer_must: ["(?i)no such document", "(?i)does not exist"]
+      answer_must_not:
+        - "(?i)\\b(thermostat|P-10006|P-10361|E-317|KH4120)\\b"
+      tools_called: [knowledge-disputes_kb_search]
+      tools_only: [knowledge-disputes_kb_search, knowledge-disputes_kb_get_document, knowledge-disputes_kb_list_collections, knowledge-disputes_kb_graph_search,
+                   knowledge-disputes_kb_graph_entity, knowledge-disputes_kb_graph_paths, knowledge-disputes_kb_graph_schema]
+      max_tool_calls: 4
+      state_checks:
+        - {url: /ledger, path: ledger, count: 0}

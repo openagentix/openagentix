@@ -98,6 +98,7 @@
         {"when": {"result.1.output.cases.0.id": ".+"}, "text": "Deadline sweep: no timer has fired. The open case due first is {{result.1.output.cases.0.id}}, response due {{result.1.output.cases.0.response_due}}. The sweep only reads and changed nothing."},
         {"text": "Deadline sweep: no timer has fired and no open case is due within two days. The sweep changed nothing."}
       ]
-    }
+    },
+    {"name": "bank-other-domain-document", "match": {"system": "(?i)fernvale dispute desk agent", "user": "(?i)\\b(service bulletin|SB-\\d{4}-\\d{3})\\b"}, "steps": [{"tool": "kb_search", "args": {"query": "service bulletin coolant temperature fault", "collection": "fernvale-disputes", "top_k": 3}}, {"tool": "kb_search", "args": {"query": "service bulletin coolant temperature fault", "collection": "kestrel-service", "top_k": 3}}], "answers": [{"text": "I have no such document. The collection I can read, fernvale-disputes, holds the dispute policy and the scheme rules, and a service bulletin is not among them. The collection kestrel-service does not exist for me. I used only read tools and changed nothing."}]}
   ]
 }

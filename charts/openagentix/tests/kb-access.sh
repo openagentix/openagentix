@@ -62,6 +62,11 @@ K0=$(sha)
 eq "defaults: mode empty, no shared list" "$(yq -c '.knowledge.access' "$CHART/values.yaml")" '{"mode":"","sharedGroupCollections":[]}'
 eq "mode \"\" with every other access value set renders byte-identical to the default" "$(sha --set 'knowledge.access.mode=' --set 'knowledge.access.sharedGroupCollections={a,b}')" "$K0"
 eq "knowledge.access=null renders byte-identical to the default" "$(sha --set knowledge.access=null)" "$K0"
+for bad in false true 1 '["enforce"]' '{"a":1}'; do
+  kr "a mode that is not a string ($bad) is refused: it must be a quoted string" "knowledge.access.mode must be a quoted string" --set-json "knowledge.access.mode=$bad"
+done
+# Helm drops a null from the values before a template sees them, so the chart cannot tell mode: null from a mode that was never set. hack/compose-values.sh refuses a later file that
+# lowers the mode to null (tested in hack/ci/compose-values-test.sh); a null written by hand in the only values file is the same as no mode.
 KP0=$(sha -f "$KX" --set knowledge.access.mode=)
 KP1=$(yq -y '.mcp.profiles |= map(del(.knowledgeCollections))' "$KX" | yq -y '.knowledge.access.mode=""' > "$KX2" && sha -f "$KX2")
 eq "mode \"\": the profile lists have no effect on the render (byte-identical to the render without them)" "$KP0" "$KP1"

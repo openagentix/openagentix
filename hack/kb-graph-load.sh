@@ -10,7 +10,7 @@
 # - Idempotent: one PUT /v1/collections/<collection>/graph/factsets/<factset-id>, which replaces that fact set atomically.
 #   The same file twice changes nothing; a changed file removes the facts that are no longer in it. Facts of the same
 #   collection that came from documents, or from another fact set, are not touched. To remove a fact set:
-#   curl -X DELETE .../graph/factsets/<id> (same auth), or KB_GRAPH_LOAD_DELETE=1 with this script (the file is then not read).
+#   curl -X DELETE .../graph/factsets/<id> (same auth), or a fourth argument --delete with this script (the file is then not read).
 # - YAML is converted to JSON with `yq` (the jq wrapper `yq -c .`, or the Go `yq -o=json -I=0 .`); the script stops with a
 #   clear message when yq is missing. JSON needs only jq.
 # - Transport and auth are those of hack/kb-ingest.sh: `kubectl port-forward` to the kb Service, the admin token read from the
@@ -20,12 +20,12 @@
 #
 # Env: KB_NAMESPACE=openagentix-knowledge  KB_SERVICE=kb  KB_ADMIN_SECRET=kb-admin  KB_ADMIN_KEY=KB_ADMIN_TOKEN
 #      KB_URL  KB_ADMIN_TOKEN  KUBECTL=kubectl  KUBE_CONTEXT (optional)
-#      KB_GRAPH_LOAD_DRY_RUN=1 (convert and count, contact nothing)   KB_GRAPH_LOAD_DELETE=1 (delete the fact set instead)
+#      KB_GRAPH_LOAD_DRY_RUN=1 (convert and count, contact nothing)   a fourth argument --delete (delete the fact set instead)
 # Exit: 0 done, 1 the server refused or could not be reached, 2 usage or environment problem.
 set -euo pipefail
 
 COLLECTION=${1:-}; ID=${2:-}; FILE=${3:-}
-DELETE=${KB_GRAPH_LOAD_DELETE:-0}
+DELETE=0; [ "${4:-}" = --delete ] && DELETE=1   # a flag, not an environment variable: an exported variable must not turn a load into a delete
 usage(){ echo "usage: $0 <collection> <factset-id> <file.yaml|file.json>" >&2; exit 2; }
 [ -n "$COLLECTION" ] && [ -n "$ID" ] || usage
 [[ "$COLLECTION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || { echo "ERROR: invalid collection name '$COLLECTION'" >&2; exit 2; }

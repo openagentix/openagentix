@@ -112,6 +112,9 @@ def ratchetp($p): $p == "mcp.virtual.ownServiceAccounts";
 # ADR 0031 Amendment 1: mcp.serversNamespace goes from "" to a name, never back, and never to something that is not a name
 def ratchetn($p): $p == "mcp.serversNamespace";
 def isname($v): ($v | type) == "string" and $v != "";
+# knowledge.access.mode (ADR 0030, slice 6) is a ladder: "" (off) < report < enforce. A later file may go up (a use case that owns its collection sets enforce) and never down
+def modep($p): $p == "knowledge.access.mode";
+def moderank($v): if $v == "enforce" then 2 elif $v == "report" then 1 elif $v == "" then 0 else null end;
 def isobj: type == "object";
 def isarr: type == "array";
 def pj($ps): $ps | join(".");
@@ -262,6 +265,7 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
                     | if $d == $lv then .
                       elif ratchetp($lp) and $lv == true then .st.rep += ["turned on security key " + $lp + " (chart default false -> true, from " + $fb + "): a later file may turn it on, never off"]
                       elif ratchetn($lp) and isname($lv) then .st.rep += ["turned on security key " + $lp + " (chart default \"\" -> " + ($lv | tojson) + ", from " + $fb + "): the MCP servers move to that namespace; a later file may name it, never empty it"]
+                      elif modep($lp) and (moderank($lv) // 0) > 0 then .st.rep += ["turned on security key " + $lp + " (chart default empty -> " + ($lv | tojson) + ", from " + $fb + "): a later file may turn it up (report, enforce), never down"]
                       else ($h2 or any($lps[]; hidekey(.))) as $hh
                         | (if $d == null then "(not set in the chart)" else showv($hh; $d) end) as $ds
                         | if $lw then .st.rep += ["changed security key " + $lp + ": " + $ds + " -> " + showv($hh; $lv) + " (chart default -> " + $fb + ")"]
@@ -283,6 +287,10 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
           {v: $b, st: ($st | .src[$p] = $fb | .rep += ["turned on security key " + $p + " (" + $fa + ": " + ($a | tojson) + " -> " + ($b | tojson) + ", from " + $fb + "): the MCP servers move to that namespace; a later file may name it, never empty it"])}
         elif ratchetp($p) and ($b == true) then
           {v: $b, st: ($st | .src[$p] = $fb | .rep += ["turned on security key " + $p + " (" + $fa + ": " + ($a | tojson) + " -> true, from " + $fb + "): a later file may turn it on, never off"])}
+        elif modep($p) and moderank($a) != null and moderank($b) != null and moderank($b) < moderank($a) then
+          {v: $a, st: ($st | .err += ["refused: " + $fb + " turns security key " + $p + " down (" + $fa + ": " + ($a | tojson) + "; " + $fb + ": " + ($b | tojson) + "). A later file may turn it up (report, enforce), never down, and --later-wins does not change that. Leave the file that lowers it out of the list."])}
+        elif modep($p) and moderank($a) != null and moderank($b) != null then
+          {v: $b, st: ($st | .src[$p] = $fb | .rep += ["turned up security key " + $p + " (" + $fa + ": " + ($a | tojson) + " -> " + ($b | tojson) + ", from " + $fb + "): a later file may turn it up, never down"])}
         elif $s and ($lw | not) then
           {v: $a, st: ($st | .err += ["refused: " + $fb + " changes security key " + $p + " (" + $fa + ": " + showv($h; $a) + "; " + $fb + ": " + showv($h; $b) + "). Give --later-wins to take the later value."])}
         else
@@ -309,6 +317,23 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
     | ([$fs[] | select((try (.doc.mcp.virtual.ownServiceAccounts) catch null) == true) | .file] | first) as $onf
     | ($f.v | (try (.mcp.virtual.ownServiceAccounts) catch null)) as $res
     | (if $onf != null and $res != true then ["refused: " + $onf + " sets mcp.virtual.ownServiceAccounts to true, and the composed result does not have it on (a later file replaced a parent of the key, or set it to something else). A later file may turn this switch on and never off, with or without --later-wins. Leave out the file that removes it."] else [] end) as $e4
+    # ADR 0030 (review of slice 6): the mode ladder is checked on the COMPOSED result, whatever the way a later file lowers it (a null, a parent set to null, a boolean such as the
+    # unquoted off, a number, a list), with or without --later-wins: if any file set report or enforce, the result must be a valid mode that is not lower.
+    | ([$fs[] | (try (.doc.knowledge.access.mode) catch null) as $m | select(moderank($m) != null and moderank($m) > 0) | {file: .file, r: moderank($m)}] | sort_by(.r) | last) as $hi
+    | ($f.v | (try (.knowledge.access.mode) catch null)) as $rm
+    | (if $hi != null and (moderank($rm) == null or moderank($rm) < $hi.r) then ["refused: " + $hi.file + " sets knowledge.access.mode to " + (if $hi.r == 2 then "enforce" else "report" end) + ", and the composed result does not have that mode or a higher one (a later file set it to a lower or invalid value, or replaced a parent of the key). A later file may turn the mode up and never down, with or without --later-wins. Leave out the file that lowers it."] else [] end) as $e6
+    # a collection added to a profile that already lists others, or to the shared group list, widens who may read it: reported, also with --later-wins
+    | ([ range(1; ($fs | length)) as $i | $fs[$i] as $cur | $fs[0:$i] as $prev
+         | ( ( (($cur.doc.mcp.profiles // []) | if type == "array" then . else [] end | map(select(type == "object")) | .[] | select((.knowledgeCollections | type) == "array") | . as $p
+              | ([$prev[] | ((try (.doc.mcp.profiles) catch []) // []) | if type == "array" then . else [] end | .[] | select(type == "object" and .name == $p.name) | (.knowledgeCollections // []) | if type == "array" then .[] else empty end] | unique) as $old
+              | select(($old | length) > 0)
+              | ($p.knowledgeCollections - $old)[] as $c
+              | "SECURITY-RELEVANT: " + $cur.file + " widens the profile " + $p.name + " to read the collection " + $c + " (an earlier file listed " + ($old | join(", ")) + ")" ) ),
+             ( (try ($cur.doc.knowledge.access.sharedGroupCollections) catch null) as $sl | select(($sl | type) == "array")
+              | ([$prev[] | (try (.doc.knowledge.access.sharedGroupCollections) catch null) | select(type == "array") | .[]] | unique) as $old
+              | select(($old | length) > 0)
+              | ($sl - $old)[] as $c
+              | "SECURITY-RELEVANT: " + $cur.file + " widens the shared group list by the collection " + $c ) ) ]) as $widen
     # ADR 0030: a profile that a later file adds, with knowledgeCollections naming a collection that a profile or the shared group of an EARLIER file already reads, gives a new reader
     # access to it. The collection is "owned" by the file in which it first appears; a later file that adds a reader of it is called out and, without --later-wins, refused.
     | ([$fs[] | select((try (.doc.mcp.serversNamespace) catch null) | isname(.)) | .file] | first) as $onn
@@ -329,7 +354,7 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
            | {file: $pf, msg: ($pf + " adds the profile " + $p.name + ", which may read the collection " + $c + ", and " + ($others | join(" and ")) + " of an earlier file already reads it. A new reader of a collection is a change of who may read it, so it is only accepted in the file where the collection first appears")} ]) as $rd
     | ([$rd[] | "SECURITY-RELEVANT: " + .msg]) as $rdnote
     | ($rdnote | map("refused: " + . + ". Give --later-wins to take it.")) as $e5
-    | {result: $f.v, report: ($f.st.rep + $rdnote), errors: ($e1 + $f.st.err + $e2 + $e3 + $e4 + (if $lw then [] else $e5 end) + $e6)}
+    | {result: $f.v, report: ($f.st.rep + $rdnote + $widen), errors: ($e1 + $f.st.err + $e2 + $e3 + $e4 + $e6 + (if $lw then [] else $e5 end))}
   end
 JQ
 

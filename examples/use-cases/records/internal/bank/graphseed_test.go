@@ -63,9 +63,9 @@ func TestGraphSeedAgreesWithTheRecordsSeed(t *testing.T) {
 			}
 			continue
 		}
-		if strings.HasPrefix(e.name, "Case ") {
-			t.Errorf("the graph entity %q is not a case id of the form Case DSP-YYYY-NNNN", e.name)
-		}
+		// The form of a case id (Case DSP-YYYY-NNNN) and the ends of every relation are enforced by the graph schema of the collection (seed/graph/schema.yaml, ADR 0030
+		// slice 6), when the facts are loaded and in services/kb/internal/graph/usecase_seed_test.go. What is left here is what a schema cannot know: that an id exists in the
+		// records seed, that a merchant has the name of the records seed, and which merchant a case sits at.
 		for _, a := range e.aliases {
 			if !merchantID.MatchString(a) {
 				continue
@@ -110,9 +110,6 @@ func TestGraphSeedAgreesWithTheRecordsSeed(t *testing.T) {
 	for _, r := range relations {
 		if r[1] == "seen_on_device" {
 			ring++
-			if _, ok := cases[r[0]]; !ok {
-				t.Errorf("seen_on_device names %q, which is not a case entity", r[0])
-			}
 		}
 	}
 	if ring != 5 {

@@ -8,7 +8,8 @@ renders, while knowledge.access.mode is "" (the default), so the default render 
 {{/* The mode: "", "report" or "enforce". Fails for anything else. */}}
 {{- define "oa.kbMode" -}}
 {{- $a := (.Values.knowledge | default dict).access | default dict -}}
-{{- $m := $a.mode | default "" -}}
+{{- $m := ternary "" $a.mode (kindIs "invalid" $a.mode) -}}
+{{- /* default would turn false and 0 into "", so an unquoted off or 0 would switch the isolation off silently: only an absent mode is "" */ -}}
 {{- if not (kindIs "string" $m) }}{{ fail "knowledge.access.mode must be a quoted string: \"\" (off), \"report\" or \"enforce\"" }}{{ end -}}
 {{- if not (has $m (list "" "report" "enforce")) }}{{ fail (printf "knowledge.access.mode %q is not valid: use \"\" (off, every caller reads every collection), \"report\" (log what enforce would refuse) or \"enforce\"" $m) }}{{ end -}}
 {{- $m -}}

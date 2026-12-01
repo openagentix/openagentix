@@ -22,7 +22,7 @@
 #   9. isolation: the shared tool server pod holds no reference to the header Secret, the answer of `auth can-i` is recorded, a pod in `default` times out
 #      against the records port, and what the egress policy of the group does on this network plugin (recorded: kindnet is not known to enforce egress);
 #  10. the tool servers directly (tools/list and calls with a token of the API server, which the script makes them trust for a while): the group's tool server
-#      lists exactly the 21 tools of the profile, the shared one lists no records tool and refuses a call, so does the profile of the quick start agent.
+#      lists exactly the 22 tools of the profile, the shared one lists no records tool and refuses a call, so does the profile of the quick start agent.
 # It never prints a token or a header value. Exit 1 when a check fails.
 # Env: KUBECTL, BANK_AUDIT_SETTLE (default 6s), BANK_CASE_TIMEOUT (default 300s), BANK_OUT (a directory for the report and the audit file; default a temporary
 #      one, kept when BANK_OUT is set), BANK_USER_ID (default desk:eval), BANK_INSTALL_LOG (a file: checked for secret values too).
@@ -153,7 +153,7 @@ for id in $(jq -r '.cases[]?.id' "$TD/report.json" 2>/dev/null); do
   if [ "$(jq -r --arg i "$id" '.cases[]|select(.id==$i)|.pass' "$TD/report.json")" = true ]; then ok "case $id passed"
   else bad "case $id failed" "$(jq -r --arg i "$id" '[.cases[]|select(.id==$i)|.checks[]|select(.pass|not)|(.name+": "+(.detail//""))]|join("; ")' "$TD/report.json" | cut -c1-700)"; fi
 done
-check "oa-eval ran five cases" "$(jq -r '.total' "$TD/report.json" 2>/dev/null)" 5
+check "oa-eval ran six cases" "$(jq -r '.total' "$TD/report.json" 2>/dev/null)" 6
 echo "       answers of the run (first 600 characters each):"
 jq -r '.cases[]|"       | "+.id+": "+((.answer // "")|gsub("\n";" ")|.[0:600])' "$TD/report.json" 2>/dev/null
 
@@ -164,7 +164,7 @@ echo "       calls by tool: $(jq -rs 'group_by(.tool)|map("\(.[0].tool)=\(length
 CALLS=$(jq -s 'length' "$TD/audit.jsonl" 2>/dev/null)
 check "the audit has tool calls: more than zero (a check on an empty audit proves nothing)" "$([ "${CALLS:-0}" -gt 0 ] && echo yes || echo "no: ${CALLS:-0}")" yes
 ALLOWED=$(yq -r '.mcp.profiles[]|select(.name=="disputes")|(.tools.records|map("records_"+.)) + (.tools.knowledge|map("knowledge-disputes_"+.))|.[]' "$UC/values.yaml" | sort | tr '\n' ' ')
-check "the profile lists 21 tools (the control for the next check is not empty)" "$(printf '%s' "$ALLOWED" | wc -w | tr -d ' ')" 21
+check "the profile lists 22 tools (the control for the next check is not empty)" "$(printf '%s' "$ALLOWED" | wc -w | tr -d ' ')" 22
 check "every tools/call line of the group's tool server names a tool of the profile: records_* or knowledge-disputes_* only (all names are read, none is dropped)" "$(jq -rs --arg a "$ALLOWED" '($a|split(" ")|map(select(.!=""))) as $ok | [.[]|select(.tool as $t | $ok|index($t)|not)]|length' "$TD/audit.jsonl" 2>/dev/null)" 0
 check "every audited call has an outcome and names the session actor" "$(jq -s '[.[]|select(.outcome==""  or (.actor|startswith("actor/kagent/session-")|not))]|length' "$TD/audit.jsonl" 2>/dev/null)" 0
 check "the shared tool server never saw a records or knowledge-disputes call or tool in its log" "$($K logs -n "$MCPNS" -l "app=virtualmcpserver,toolhive-name=tools" --all-containers --tail=-1 2>/dev/null | grep -cE 'records_|knowledge-disputes_')" 0
@@ -371,7 +371,7 @@ check "tokens for the three audiences were made" "$([ -s "$TD/tg" ] && [ -s "$TD
 SID_G=-; for _ in $(seq 1 10); do SID_G=$(mcp_open "$GPORT" "$TD/tg"); [ "$SID_G" != - ] && break; sleep 5; done
 LIST_G=$(mcp_call "$GPORT" "$TD/tg" "$SID_G" 2 tools/list '{}' | jq -r '[.result.tools[]?.name]|sort|join(" ")' 2>/dev/null)
 WANT=$(printf '%s' "$ALLOWED" | tr ' ' '\n' | grep . | sort | tr '\n' ' ' | sed 's/ $//')
-check "tools/list on the group's tool server lists exactly the 21 tools of the profile (records_* and knowledge-disputes_*)" "$LIST_G" "$WANT"
+check "tools/list on the group's tool server lists exactly the 22 tools of the profile (records_* and knowledge-disputes_*)" "$LIST_G" "$WANT"
 CALL=$(mcp_call "$GPORT" "$TD/tg" "$SID_G" 3 tools/call '{"name":"records_get_case","arguments":{"case_id":"DSP-'"$YEAR"'-0002"}}')
 echo "       the group's tool server answered the call: $(printf '%s' "$CALL" | cut -c1-400)"
 check "a call of records_get_case through the group's tool server reaches the service with the header and answers a case" "$(jq -r '(.result.isError//false|tostring)+" "+([.result.content[]?.text]|join(" ")|test("DSP-")|tostring)' <<<"$CALL" 2>/dev/null)" "false true"
@@ -391,7 +391,9 @@ LIST_L=$(mcp_call "$LPORT" "$TD/tl" "$SID_L" 2 tools/list '{}')
 check "the profile of the quick start agent (lookup) lists a tool (the control is not empty) and no records tool" "$(jq -r '([.result.tools[]?]|length>0|tostring)+" "+([.result.tools[]?.name|select(test("^(records|knowledge-disputes)_"))]|length|tostring)' <<<"$LIST_L" 2>/dev/null)" "true 0"
 CALL=$(mcp_call "$LPORT" "$TD/tl" "$SID_L" 3 tools/call '{"name":"records_get_case","arguments":{"case_id":"DSP-'"$YEAR"'-0002"}}')
 check "another agent's profile (lookup, the quick start agent) cannot call a records tool (refused)" "$(jq -r '((.error!=null) or (.result.isError==true))|tostring' <<<"$CALL" 2>/dev/null)" true
-check "every backend of the group's tool server is still ready after the calls" "$($K get virtualmcpserver -n "$MCPNS" "tools-$PROFILE" -o json | jq -r '[.status.discoveredBackends[]?|select(.status!="ready")|.name]|join(",")')" ""
+# the operator reconciles a backend again a few seconds after the tool servers were restarted (seen once in CI: the backend showed as not ready for 3 seconds, then Successfully reconciled): wait up to 90 s for the answer to be empty, and fail with the last one
+BACKENDS_NOT_READY=x; for _ in $(seq 1 30); do BACKENDS_NOT_READY=$($K get virtualmcpserver -n "$MCPNS" "tools-$PROFILE" -o json | jq -r '[.status.discoveredBackends[]?|select(.status!="ready")|.name]|join(",")'); [ -z "$BACKENDS_NOT_READY" ] && break; sleep 3; done
+check "every backend of the group's tool server is still ready after the calls (settled: up to 90 s)" "$BACKENDS_NOT_READY" ""
 kill $PF $PFS $PFL 2>/dev/null; PF=""; PFS=""; PFL=""
 if restore_oidc; then ok "the identity settings were put back and every tool server was restarted and is ready"; else bad "the identity settings were NOT restored" "see the lines above: tool servers may still trust the API server tokens until they restart"; fi
 check "after the restore every tool server is Ready again" "$($K get virtualmcpserver -n "$MCPNS" -o json | jq -r '[.items[]|select(([.status.conditions[]?|select(.type=="Ready")|.status]|first // "Unknown")!="True")|.metadata.name]|join(",")')" ""

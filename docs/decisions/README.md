@@ -67,13 +67,15 @@ Follow the style of the existing records:
 | [0019](0019-container-agent-tools.md) | Tools for container agents through a workload tool server | Proposed | 2026-11-26 |
 | [0022](0022-image-registry-and-platform.md) | Build images for a remote cluster and push them to a registry | Accepted | 2026-11-26 |
 | [0023](0023-model-gateway-service-type.md) | The model gateway Service type | Accepted | 2026-11-26 |
-| [0024](0024-availability-defaults.md) | Availability defaults for platform workloads | Accepted | 2026-11-26 |
+| [0024](0024-availability-defaults.md) | Availability defaults for platform workloads | Accepted | 2026-11-27 |
 | [0025](0025-read-only-diagnostic-tools.md) | Read-only cluster and database tools for diagnostic agents, and how a tool server gets a credential | Accepted | 2026-11-27 |
 | [0026](0026-use-case-wiring-contracts.md) | Chart contracts for wiring a use case: running MCP endpoints in tool profiles, stub model scenarios, composed values | Accepted | 2026-11-27 |
-| [0027](0027-event-triggers-through-the-gate.md) | Event triggers, how a system starts an agent run through the A2A gate | Accepted | 2026-11-28 |
+| [0027](0027-event-triggers-through-the-gate.md) | Event triggers, how a system starts an agent run through the A2A gate (Amendments 1 and 2 of 2026-11-28 are in the file) | Accepted | 2026-11-28 |
 | [0028](0028-approval-at-the-system-of-record.md) | Approval stays in the system of record; the platform gives a result convention and a trace link | Accepted | 2026-11-28 |
 | [0029](0029-per-agent-token-budgets.md) | Per-agent token budgets in the one gateway policy, by budget class | Accepted | 2026-11-28 |
 | [0030](0030-knowledge-base-isolation-and-graph-schema.md) | Knowledge base isolation per tool group, and an optional graph schema per collection | Accepted | 2026-11-28 |
-| [0031](0031-tool-server-secret-reach.md) | Credentials of tool endpoints, and tool servers that cannot read the Secrets of the tools namespace | Accepted | 2026-11-28 |
+| [0031](0031-tool-server-secret-reach.md) | Credentials of tool endpoints, and tool servers that cannot read the Secrets of the tools namespace (Amendment 1, the proxies of `mcp.servers[]` in a namespace of their own: accepted 2026-11-29, **not built**) | Accepted | 2026-11-28 |
+
+The numbers 0016, 0017, 0020 and 0021 have no file here. Other records name 0016, 0020 and 0021 as proposed in pull requests that are not merged. Do not reuse a number for another subject without checking the pull request.
 
 Dates and statuses are copied from the first lines of each file. If they differ, the file is right; fix this table.

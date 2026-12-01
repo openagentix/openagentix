@@ -40,7 +40,7 @@ esac
 exit 0
 EOF
 for t in docker kind; do printf '#!/usr/bin/env bash\necho "%s $*" >> "$FAKE_LOG/calls"\nexit 0\n' "$t" > "$BIN/$t"; done
-for t in kb-ingest kb-graph-load; do printf '#!/usr/bin/env bash\necho "%s $*" >> "$FAKE_LOG/calls"\nexit 0\n' "$t" > "$BIN/$t"; done
+for t in kb-ingest kb-graph-load kb-graph-schema; do printf '#!/usr/bin/env bash\necho "%s $*" >> "$FAKE_LOG/calls"\nexit 0\n' "$t" > "$BIN/$t"; done
 cat > "$BIN/platform-install" <<'EOF'
 #!/usr/bin/env bash
 echo "platform-install" >> "$FAKE_LOG/calls"
@@ -49,7 +49,7 @@ exit 0
 EOF
 chmod +x "$BIN"/*
 
-FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml components/tools/servers-namespace-values.yaml"
+FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/knowledge/access-demo-values.yaml components/tools/servers-namespace-values.yaml"
 KEYS='{"controlPlane":{"sourceHash":"x","apiServerCIDRs":["172.18.0.0/24"]},"diagnostics":{"sourceHash":"abc","apiServerCIDRs":["172.18.0.0/24"],"image":{"tag":"dev"}},"knowledge":{"kb":{"sourceHash":"d","image":{"tag":"dev-1"}}},"notify":{"requireReady":false}}'
 USECASES="bank equipment software-org"
 FDUSE=$FDLIST
@@ -60,7 +60,7 @@ optional_files() { # optional_files <use case>: the optional values files of a u
 }
 run() { # run <use case> <extra env...> : the installer of that use case beside the full demo, with the fakes; output in $LOG/out
   local uc=$1; shift
-  ( cd "$ROOT" && env "$@" FAKE_LOG="$LOG" KUBECTL="$BIN/kubectl" HELM="$BIN/helm" DOCKER="$BIN/docker" KIND="$BIN/kind" KB_INGEST="$BIN/kb-ingest" KB_GRAPH_LOAD="$BIN/kb-graph-load" \
+  ( cd "$ROOT" && env "$@" FAKE_LOG="$LOG" KUBECTL="$BIN/kubectl" HELM="$BIN/helm" DOCKER="$BIN/docker" KIND="$BIN/kind" KB_INGEST="$BIN/kb-ingest" KB_GRAPH_LOAD="$BIN/kb-graph-load" KB_GRAPH_SCHEMA="$BIN/kb-graph-schema" \
       PLATFORM_INSTALL="$BIN/platform-install" PATH="$BIN:$PATH" CLUSTER=openagentix VALUES_FILE="$FDUSE" bash "$UC/$uc/install.sh" --beside-full-demo > "$LOG/out" 2>&1 )
 }
 
@@ -83,6 +83,9 @@ for uc in $USECASES; do
   done
   if [ "$EV" = 1 ]; then check "$uc: its own event caller $(CALLER_OF "$uc") is in the composed values (EVENTS=1)" "yq -e '$names | index(\"$(CALLER_OF "$uc")\") != null' '$LOG/platform-values.yaml' >/dev/null"; fi
   check "$uc: the composed values hold one class for each of the three use cases" "[ \"\$(yq -r '.gateway.policy.budgetClasses | length' '$LOG/platform-values.yaml')\" = 3 ]"
+  # ADR 0030, slice 6: the access file of the full demo sets the mode and the shared group's collections; each use case beside it keeps its profile's own collection
+  check "$uc: the composed values hold the mode enforce and the shared group's collections of the full demo (components/knowledge/access-demo-values.yaml)" "[ \"\$(yq -r '.knowledge.access.mode' '$LOG/platform-values.yaml')\" = enforce ] && [ \"\$(yq -c '.knowledge.access.sharedGroupCollections' '$LOG/platform-values.yaml')\" = '[\"openagentix\",\"graph-canary\"]' ]"
+  check "$uc: the composed values hold the own collection of each use case on its profile, and nothing else on them" "[ \"\$(yq -c '[.mcp.profiles[]|select(.knowledgeCollections != null)|{(.name): .knowledgeCollections}]|add|to_entries|sort_by(.key)|from_entries' '$LOG/platform-values.yaml')\" = '{\"dealer\":[\"kestrel-service\"],\"disputes\":[\"fernvale-disputes\"]}' ]" "$(yq -c '[.mcp.profiles[]|select(.knowledgeCollections != null)|{(.name): .knowledgeCollections}]|add|to_entries|sort_by(.key)|from_entries' "$LOG/platform-values.yaml")"
   yq . "$LOG/platform-values.yaml" > "$TMP/composed.json"
   jq -c ". * $KEYS" "$TMP/composed.json" > "$TMP/release.json"
   rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"
@@ -107,5 +110,30 @@ for uc in $USECASES; do
   done
 done
 
+
+# The documented two steps for a cluster that has the full demo and the three use cases (ADR 0030, slice 6, review M2): never ./install.sh alone (the release-values guard refuses it,
+# and ALLOW_VALUE_REMOVAL=1 would drop the use cases); each use case installer runs with VALUES_FILE = the eleven full demo files and the access file, --beside-full-demo, and
+# ALSO_COMPOSE naming the other use cases' files (and with EVENTS=1 their values-events.yaml). Step 1 with the report file, step 2 with the enforce file. Every run passes the
+# release-values guard, the kb mode guard and the tool accounts check (the fakes answer for them), and nothing of the release is dropped.
+echo "# the documented two steps: report, then enforce, on a release that holds the three use cases"
+FD11="${FDLIST% components/knowledge/access-demo-values.yaml} components/tools/own-service-accounts-values.yaml"
+check "the list of the full demo has eleven files and ends with the tool server accounts file" "[ \"\$(printf '%s\n' \$FD11 | wc -l | tr -d ' ')\" = 11 ] && [ \"\${FD11##* }\" = components/tools/own-service-accounts-values.yaml ]"
+jq 'del(.knowledge.access)' "$TMP/release.json" > "$TMP/release-step.json"
+for step in report enforce; do
+  case $step in report) AF=components/knowledge/access-demo-report-values.yaml;; enforce) AF=components/knowledge/access-demo-values.yaml;; esac
+  FDLIST="$FD11 $AF"
+  for uc in $USECASES; do
+    ALSO=""
+    for o in $USECASES; do [ "$o" = "$uc" ] || ALSO="$ALSO $(optional_files "$o" | tr '\n' ' ')"; done
+    ALSO=$(printf '%s' "$ALSO" | xargs)
+    EV=0; [ "$uc" = software-org ] || EV=1
+    rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release-step.json" "$LOG/release.json"
+    run "$uc" EVENTS=$EV ALSO_COMPOSE="$ALSO"; rc=$?
+    check "step $step, $uc: accepted (release-values guard, mode guard, tool accounts), the platform installer ran once" "[ $rc = 0 ] && [ \"\$(grep -c '^platform-install' '$LOG/calls')\" = 1 ]" "rc=$rc $(tail -4 "$LOG/out")"
+    check "step $step, $uc: the composed values hold the mode $step and the three use cases (nothing of the release is dropped)" "[ \"\$(yq -r '.knowledge.access.mode' '$LOG/platform-values.yaml')\" = $step ] && yq -e '[.agents[].name] | (index(\"dispute-agent\") != null) and (index(\"service-agent\") != null) and (index(\"pod-rca\") != null)' '$LOG/platform-values.yaml' >/dev/null" "$(yq -c '[.agents[].name]' "$LOG/platform-values.yaml")"
+    yq . "$LOG/platform-values.yaml" | jq -c ". * $KEYS" > "$TMP/release-step.json"
+  done
+done
+check "the access files and the READMEs never tell to run a bare ./install.sh on such a cluster" "! grep -Eq '^[^#]*VALUES_FILE=\"[^\"]*\" ./install.sh' '$ROOT/components/knowledge/access-demo-values.yaml' '$ROOT/components/knowledge/access-demo-report-values.yaml' '$UC/bank/README.md' '$UC/equipment/README.md'"
 echo; echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

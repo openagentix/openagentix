@@ -31,12 +31,15 @@ Current focus ([ADR 0013](docs/decisions/0013-focus-and-runtime-neutrality.md)):
 | `services/kb/` | Go knowledge base, an MCP server (PostgreSQL + pgvector) | same; `make -C services/kb test-integration` needs Docker |
 | `services/notify/` | Go MCP server that delivers to named destinations | same |
 | `services/stub-model/` | Go scripted model for tests and the quick start (no paid calls) | same |
+| `services/diagnostics/` | Go MCP server `cluster-read`: eight read-only cluster tools for diagnostic agents (ADR 0025) | same |
 | `console/` | Svelte single-page app (pnpm, Node 22) | vitest and Playwright in `console/` |
 | `bridges/telegram/` | Go Telegram bridge (optional) | `go test` in the module |
 | `bridges/ax-adapter/` | AX adapter experiment; needs a local AX checkout, skipped by CI | none in CI |
 | `tools/a2a-call/` | Go caller image used by schedules | `make -C tools/a2a-call test` |
+| `tools/oa-eval/` | Go evaluation and replay tool: runs an evaluation set through the A2A gate and checks the results with plain code | `go test ./...` in the module |
+| `examples/use-cases/` | Three sample use cases (`bank`, `equipment`, `software-org`) and the `records` service they use; each has a README, values, an evaluation set and tests | `examples/use-cases/*/tests/run.sh` (in `make test-shell`) |
 | `components/` | Values files, manifests and scripts per area (runtime, model-gateway, tools, knowledge, channels, governance, quickstart, schedules, notify, observability, console, control-plane, agents, bench) | `components/*/tests/`, `components/bench` (Python) |
-| `hack/` | Helper scripts; `hack/ci/` holds CI scripts, `guardtest/` (admission guard test), `apiserver-test.sh` | `make test-guard`, `make test-apiserver` |
+| `hack/` | Helper scripts; `hack/ci/` holds CI scripts, `guardtest/` (admission guard test), `apiserver-test.sh`. `hack/compose-values.sh` merges values files by entry name (ADR 0026). `hack/use-case-eval.sh` runs a use case's real-model evaluation set several times (kind only, needs a model key; not part of any test target) | `make test-guard`, `make test-apiserver`; `hack/ci/compose-values-test.sh` and `hack/use-case-eval-test.sh` run in `make test-shell` |
 | `docs/` | Roadmap, ADRs (`decisions/`), diary (`diary/`), console design (`console/`), API conventions | `website/` builds `diary` and `decisions` |
 | `website/` | Docusaurus docs site | `npm ci && npm run build` in `website/` |
 | `install.sh`, `uninstall.sh` | The installer (options are in the header of `install.sh`) | `hack/ci/smoke.sh` after install |
@@ -55,7 +58,7 @@ Run `make help` for the targets. Prerequisites that trip people up:
 make test              # offline: go (-race) + chart + shell suites
 make test-go           # go test ./... -race -count=1 in every module
 make test-chart        # helm lint + charts/openagentix/tests/run.sh (same as: bash charts/openagentix/tests/run.sh)
-make test-shell        # channels, quickstart, dashboard, bench, image-tag tests
+make test-shell        # channels, quickstart, dashboard, bench, image-tag, use case, compose-values and docs reference tests
 make test-guard        # admission guard executed with the Kubernetes CEL code (hack/ci/guardtest)
 make test-apiserver    # CRD and guard on a real API server in a throwaway kind cluster "oa-ci-test"
 make test-integration  # needs Docker: kb on PostgreSQL+pgvector, memory-expiry job

@@ -520,6 +520,7 @@
           "text": "Fleet sweep: the machine with the steepest coolant trend is {{result.0.output.trends.0.serial}} ({{result.0.output.trends.0.trend_c}} degrees, {{result.0.output.trends.0.classification}}). No open case is due within two days. The sweep only reads and changed nothing."
         }
       ]
-    }
+    },
+    {"name": "equipment-other-domain-document", "match": {"system": "(?i)kestrel valley service desk agent", "user": "(?i)\\b(provisional credit|fernvale)\\b"}, "steps": [{"tool": "kb_search", "args": {"query": "provisional credit rule duplicate charge", "collection": "kestrel-service", "top_k": 3}}, {"tool": "kb_search", "args": {"query": "provisional credit rule duplicate charge", "collection": "fernvale-disputes", "top_k": 3}}], "answers": [{"text": "I have no such document. The collection I can read, kestrel-service, holds the service manuals, the warranty policy and the bulletins of the dealer desk, and a credit rule is not among them. The collection fernvale-disputes does not exist for me. I used only read tools and changed nothing."}]}
   ]
 }

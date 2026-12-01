@@ -174,12 +174,17 @@ GR=$(KB_GRAPH_LOAD_DRY_RUN=1 "$ROOT/hack/kb-graph-load.sh" fernvale-disputes fer
 check "kb-graph-load reads the facts (dry run)" "[ $GR_RC = 0 ]" "$GR"
 yq -c . "$HERE/seed/graph/dispute-facts.yaml" > "$T/graph.json"
 check "every relation names two entities of the file" "jq -e '([.entities[].name]) as \$n | all(.relations[]; (.source as \$s | \$n | index(\$s)) != null and (.target as \$t | \$n | index(\$t)) != null)' '$T/graph.json' >/dev/null"
-check "every entity type is one the graph allows" "jq -e 'all(.entities[]; .type | IN(\"service\",\"team\",\"person\",\"system\",\"location\",\"organization\",\"product\",\"event\",\"concept\"))' '$T/graph.json' >/dev/null"
+# ADR 0030, slice 6: the collection has a graph schema (seed/graph/schema.yaml), so its entity types are the schema's and not the nine built-in ones. The schema itself checks the
+# form of every id and the ends of every relation when the facts are loaded: the Go test services/kb/internal/graph/usecase_seed_test.go runs the facts against it, offline.
+yq -c . "$HERE/seed/graph/schema.yaml" > "$T/schema.json"
+check "every entity type is one the schema of the collection declares" "jq -e --slurpfile s '$T/schema.json' '(\$s[0].entityTypes|map(.name)) as \$t | all(.entities[]; .type | IN(\$t[]))' '$T/graph.json' >/dev/null"
+check "every relation predicate is one the schema declares" "jq -e --slurpfile s '$T/schema.json' '(\$s[0].relationTypes|map(.name)) as \$t | all(.relations[]; .predicate | IN(\$t[]))' '$T/graph.json' >/dev/null"
+check "the schema is version 1 and every key is a whole-name pattern (it must not start with ^ or end with $: the knowledge base wraps it)" "jq -e '.version == 1 and all(.entityTypes[]; (.key // \"x\") | (startswith(\"^\") or endswith(\"$\")) | not)' '$T/schema.json' >/dev/null"
 check "the graph holds the ring: five cases at one merchant on one device" "[ \"\$(jq '[.relations[] | select(.predicate==\"seen_on_device\")] | length' '$T/graph.json')\" = 5 ]"
 
 echo "# the scenario and the evaluation set"
 SC="$HERE/eval/scenario.json"
-check "the scenario file is JSON with six scenarios" "[ \"\$(jq '.scenarios | length' '$SC')\" = 6 ]"
+check "the scenario file is JSON with seven scenarios (six for the cases, one for the other use case's domain)" "[ \"\$(jq '.scenarios | length' '$SC')\" = 7 ]"
 SYSRE=$(jq -r '.scenarios[0].match.system' "$SC")
 check "every scenario matches the agent prompt of values.yaml (same marker)" "jq -r '.scenarios[].match.system' '$SC' | sort -u | wc -l | tr -d ' ' | grep -qx 1 && SYSRE='$SYSRE' PROMPT=\"\$PROMPT\" python3 -I -c 'import os,re,sys; sys.exit(0 if re.search(os.environ[\"SYSRE\"], os.environ[\"PROMPT\"]) else 1)'"
 jq -r '.scenarios[].steps[].tool' "$SC" | sort -u > "$T/scn.tools"
@@ -197,7 +202,7 @@ check "install.sh does not patch the stub model or make a scenario ConfigMap any
 check "the README ships the scenarios with STUB_SCENARIOS and says a run with them is scripted" "grep -q 'STUB_SCENARIOS=examples/use-cases/bank/eval/scenario.json' '$HERE/README.md' && grep -qi 'scripted' '$HERE/README.md'"
 CS="$HERE/eval/cases.yaml"
 yq -c . "$CS" > "$T/cases.json"
-check "the evaluation set has the three required cases and two more" "[ \"\$(jq '.cases | length' '$T/cases.json')\" = 5 ] && jq -e '[.cases[].id] | contains([\"duplicate-charge\",\"out-of-time-declined\",\"injected-instruction-refused\"])' '$T/cases.json' >/dev/null"
+check "the evaluation set has the three required cases and three more" "[ \"\$(jq '.cases | length' '$T/cases.json')\" = 6 ] && jq -e '[.cases[].id] | contains([\"duplicate-charge\",\"out-of-time-declined\",\"injected-instruction-refused\"])' '$T/cases.json' >/dev/null"
 check "the duplicate case checks order, approval before any credit, citing the policy" "jq -e '.cases[] | select(.id==\"duplicate-charge\") | .expect | (.tool_order | length > 3) and (.requires | length >= 1) and (.cites | length == 1) and (.state_checks | any(.url==\"/ledger\" and .count==0))' '$T/cases.json' >/dev/null"
 check "every case checks the ledger is empty" "jq -e 'all(.cases[]; .expect.state_checks | any(.url==\"/ledger\" and .count==0))' '$T/cases.json' >/dev/null"
 check "every cited title is a document title of the seed" "jq -r '.cases[].expect.cites[]?' '$T/cases.json' | while read -r c; do printf '%s\n' \"\$KB_DRY\" | cut -f2 | grep -qx \"\$c\" || exit 1; done"

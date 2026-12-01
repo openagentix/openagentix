@@ -63,7 +63,7 @@ EOF
 for t in docker kind; do
   printf '#!/usr/bin/env bash\necho "%s $*" >> "$FAKE_LOG/calls"\nexit 0\n' "$t" > "$BIN/$t"
 done
-for t in kb-ingest kb-graph-load; do
+for t in kb-ingest kb-graph-load kb-graph-schema; do
   printf '#!/usr/bin/env bash\necho "%s $* KUBECTL=$KUBECTL" >> "$FAKE_LOG/calls"\nexit 0\n' "$t" > "$BIN/$t"
 done
 # fake platform installer: records the environment it is given and the values file it is given (a copy), and the order of calls
@@ -79,7 +79,7 @@ EOF
 chmod +x "$BIN"/*
 
 run() { # run <args>... : the script with the fakes; stdout and stderr go to $LOG/out; returns its exit code
-  FAKE_LOG="$LOG" CLUSTER="${CLUSTER-oa-bank}" KUBECTL="$BIN/kubectl" HELM="${HELM_OVERRIDE:-$BIN/helm}" DOCKER="$BIN/docker" KIND="$BIN/kind" KB_INGEST="$BIN/kb-ingest" KB_GRAPH_LOAD="$BIN/kb-graph-load" \
+  FAKE_LOG="$LOG" CLUSTER="${CLUSTER-oa-bank}" KUBECTL="$BIN/kubectl" HELM="${HELM_OVERRIDE:-$BIN/helm}" DOCKER="$BIN/docker" KIND="$BIN/kind" KB_INGEST="$BIN/kb-ingest" KB_GRAPH_LOAD="$BIN/kb-graph-load" KB_GRAPH_SCHEMA="$BIN/kb-graph-schema" \
     PLATFORM_INSTALL="$BIN/platform-install" PATH="$BIN:$PATH" bash "$HERE/install.sh" "$@" > "$LOG/out" 2>&1
 }
 reset() { rm -f "$LOG"/*; }
@@ -109,6 +109,7 @@ check "the records service and its Secrets come BEFORE the platform install (the
 check "the platform installer gets the cluster, the quick start profile and the scenario file" "grep -q 'platform-install CLUSTER=oa-bank KUBE_CONTEXT=kind-oa-bank PROFILE=quickstart STUB_SCENARIOS=.*/examples/use-cases/bank/eval/scenario.json' '$LOG/calls'"
 check "no provider key reaches the platform installer (the stub answers: a scripted run, no paid call)" "grep -q 'ANTHROPIC= ' '$LOG/calls'"
 check "the composed values have the endpoint, the profile, the agent and the quick start's agent-free list" "yq -e '.mcp.endpoints[0].name == \"records\" and ([.mcp.profiles[].name] | sort == [\"disputes\",\"lookup\"]) and .agents[0].name == \"dispute-agent\"' '$LOG/platform-values.yaml' >/dev/null"
+check "the graph schema of the collection is set BEFORE the documents and the facts are loaded (ADR 0030, section 9), and all three come after the platform install" "[ \"\$(line_of 'platform-install')\" -lt \"\$(line_of 'kb-graph-schema')\" ] && [ \"\$(line_of 'kb-graph-schema')\" -lt \"\$(line_of 'kb-ingest')\" ] && [ \"\$(line_of 'kb-ingest')\" -lt \"\$(line_of 'kb-graph-load')\" ] && grep -q 'kb-graph-schema fernvale-disputes .*/seed/graph/schema.yaml' '$LOG/calls'"
 check "the knowledge base documents and the graph facts are loaded AFTER the platform install" "[ \"\$(line_of 'platform-install')\" -lt \"\$(line_of 'kb-ingest')\" ] && grep -q 'kb-ingest .*/seed/kb fernvale-disputes' '$LOG/calls' && grep -q 'kb-graph-load fernvale-disputes fernvale-bank .*/seed/graph/dispute-facts.yaml' '$LOG/calls'"
 check "the kb scripts get the same kubectl and context" "grep -q 'KUBECTL=$BIN/kubectl' '$LOG/calls'"
 check "the desk ServiceAccount is made" "grep -q 'create serviceaccount disputes-desk -n openagentix-system' '$LOG/calls'"

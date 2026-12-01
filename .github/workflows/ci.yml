@@ -160,6 +160,8 @@ jobs:
           hack/ci/kb-live-mode-test.sh
           hack/ci/compose-reader-test.sh
           hack/ci/kb-graph-schema-test.sh
+          hack/ci/kb-ingest-delete-test.sh
+          hack/ci/kb-use-case-load-test.sh
           hack/ci/kb-graph-load-test.sh
           hack/ci/endpoints-check-test.sh
           hack/ci/recovery-test-test.sh
@@ -175,6 +177,7 @@ jobs:
           hack/ci/events-live-test.sh
           hack/ci/use-case-classes-test.sh
           hack/ci/also-compose-cross-test.sh
+          hack/ci/use-case-kb-access-test.sh
           hack/ci/live-sweep-test.sh
           hack/ci/use-case-class-live-test.sh
       - name: reference docs tests

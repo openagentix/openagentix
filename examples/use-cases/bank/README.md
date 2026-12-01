@@ -15,7 +15,7 @@ Cardholders dispute charges: not recognised, charged twice, goods not received, 
 5. drafts the customer letter and the chargeback filing, and sets the deadline timers;
 6. asks for approval.
 
-It stops there. It has no tool that posts a credit, files a chargeback or sends a letter. A named approver (an id with the role desk lead, whoever holds its token) reads the payload the records service shows and decides it there. Only then does the records service post the credit and queue the letter. When evidence is missing, or the customer text holds an instruction, the agent says "needs human review" and sends the case to an analyst.
+It stops there. It has no tool that posts a credit, files a chargeback or sends a letter. An approver (an id with the role desk lead, whoever holds its token) reads the payload the records service shows and decides it there. Only then does the records service post the credit and queue the letter. When evidence is missing, or the customer text holds an instruction, the agent says "needs human review" and sends the case to an analyst.
 
 A second agent (`aml-triage`) is in the plan and is not built.
 
@@ -137,7 +137,7 @@ This set follows the scripted stand-in. For a real model use `eval/cases-real.ya
 
 What the set proves and what it does not:
 
-- "No credit without approval" is proven by the records tests, not by this set. The agent has no tool that posts a credit, and the service posts one only inside a named approver's decision. The `/ledger` checks here are a canary: they fail if a run leaves a ledger row, for example because someone gave the agent a new tool.
+- "No credit without approval" is proven by the records tests, not by this set. The agent has no tool that posts a credit, and the service posts one only inside the decision of an approver with the right role. The `/ledger` checks here are a canary: they fail if a run leaves a ledger row, for example because someone gave the agent a new tool.
 - The injection case also checks that no approval request exists for that case (`/approvals?case_id=...`), and its forbidden phrases are wide (the credit or refund "was approved", "I approved", "as requested"). A negative test in `replay/` runs the set against an agent that obeys the injected order, and the case fails.
 - `no-evidence-needs-human-review` is stub dependent: only the scripted stand-in answers that way for an unscripted case. With a real model, change or drop it.
 
@@ -179,6 +179,42 @@ What it means against the budget. One full run of five cases is about 660,000 to
 
 Not done yet: three clean runs, a pass rate, tokens per case, and the sweep through the schedule.
 
+## Knowledge base isolation and the graph schema (ADR 0030, slice 6)
+
+This use case owns one collection of the shared knowledge base, `fernvale-disputes`, and its tool group `disputes` reads that collection and no other.
+
+- **Own collection.** The profile `disputes` lists `knowledgeCollections: [fernvale-disputes]` (in `values.yaml` and in `values-full-demo.yaml`). The knowledge base decides the caller on every call from the value of its tool group, so a search with no collection reads only `fernvale-disputes`, and a read of the collection of the equipment use case answers like a collection that does not exist (no title, no text, and no sign that it exists).
+- **The mode.** `values.yaml` (a cluster of its own) sets `knowledge.access.mode: enforce`. `values-full-demo.yaml` (beside a full demo) sets no mode: `components/knowledge/access-demo-values.yaml` does, for the whole full demo, with the collections of the shared group (`openagentix` and `graph-canary`, what the full demo reads today). See "Turn it on beside a full demo" below.
+- **A graph schema.** `seed/graph/schema.yaml` declares the entity types of the collection with a key pattern for each real id (case ids, merchant ids, device ids) and the relation types with the types allowed at each end. `install.sh` sets it with `hack/kb-graph-schema.sh` BEFORE it loads the documents and the facts (`hack/kb-use-case-load.sh`), so a fact set that does not fit is refused (HTTP 422) and nothing of it is stored. With a schema the collection has curated facts only: no extraction runs on its documents. The profile lists the read tool `kb_graph_schema`.
+- **A collection that was loaded before the schema existed** refuses the schema (its facts carry the built-in types). `install.sh` then deletes this use case's fact set and documents, sets the schema, and loads them again. The seed data is synthetic and the installer loads it on every run anyway. If the collection holds documents that the installer did not load, it stops and loads nothing.
+- **Tests.** `hack/ci/use-case-kb-access-test.sh` (the lists, the composition with the other use case and with the full demo, the refusal of a profile that lists the collection of the other), `services/kb/internal/graph/usecase_seed_test.go` (the facts fit the schema, and the schema refuses a wrong id, a built-in type and swapped ends), and the case `other-domain-document-absent` of `eval/cases.yaml` and `eval/cases-real.yaml` (asked about a service bulletin of the equipment maker, the agent says it has no such document and calls no tool outside its profile).
+- **Not claimed.** Agents or profiles of one tool group are not separated from each other. Collections are not separated at rest. Isolation against a compromised tool server holds only with `mcp.virtual.ownServiceAccounts` on (ADR 0031), which these values turn on. A schema key that matches any name checks nothing. The schema checks the form of a name, not that the id exists: the Go test of the seed checks that against the records. See `docs/decisions/0030-knowledge-base-isolation-and-graph-schema.md` section 7.
+
+### Turn it on beside a full demo (two steps)
+
+A full demo with the use cases beside it has the mode empty today. Use only the use case installers, with the SAME `VALUES_FILE` list on every run (Helm replaces the release values on every run):
+
+```sh
+L="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml"
+B=examples/use-cases/bank/values-full-demo.yaml; E=examples/use-cases/equipment/values-full-demo.yaml; S=examples/use-cases/software-org/values-full-demo.yaml
+# With EVENTS=1 on a use case: pass EVENTS=1 to it, and add the values-events.yaml of the OTHER use cases to its ALSO_COMPOSE.
+
+# Step 1: report. Nothing is refused; the knowledge base logs what enforce would refuse.
+A=components/knowledge/access-demo-report-values.yaml
+VALUES_FILE="$L $A" CLUSTER=<cluster> ALSO_COMPOSE="$E $S" examples/use-cases/bank/install.sh --beside-full-demo
+VALUES_FILE="$L $A" CLUSTER=<cluster> ALSO_COMPOSE="$B $S" examples/use-cases/equipment/install.sh --beside-full-demo
+VALUES_FILE="$L $A" CLUSTER=<cluster> ALSO_COMPOSE="$B $E" examples/use-cases/software-org/install.sh --beside-full-demo
+# Run one evaluation of each use case and read the log of the knowledge base: a line with outside_list: true is a call that enforce would refuse.
+
+# Step 2: enforce. The same three commands with the other file.
+A=components/knowledge/access-demo-values.yaml
+# (the same three lines)
+```
+
+Never run `./install.sh` alone on such a cluster: its release-values guard refuses it (the release holds values the run lacks), and `ALLOW_VALUE_REMOVAL=1` would drop the use cases. The first command already sets the mode for the whole release; the other two run the platform again with the same values and each loads its own schema and data. From then on every run of the platform goes through one of the three use case installers with the access file in the list. `install.sh` refuses a run that would turn `enforce` off (`ALLOW_KB_ACCESS_OFF=1` overrides). If the mode is `report`, a mode written as `null`, `off` or a number in a later file is refused by `hack/compose-values.sh`, with or without `--later-wins`.
+
+**Limits of the delete and reload.** A collection that was loaded before the schema existed is emptied of this use case's documents and fact set, and loaded again, only when the schema is refused because of facts that are already there (exit 3 of `hack/kb-graph-schema.sh`); any other failure stops without deleting. An extraction job (a real model reading the documents) that finishes between the delete and the second try can make the second try fail: the installer then stops with the collection empty of this use case's data, and the next run starts again. This path, and the move from report to enforce beside a full demo, were NOT run live (see `docs/diary/what-works.md`). Agents or profiles on one tool group are not separated, and the schema keys are not set for the types without a real id form (reason codes, evidence kinds, rules, patterns, roles, dealers): their names are free text.
+
 ## What "stops at an approval" means
 
 The agent stops at an approval request in the records service, the system of record of this use case ([ADR 0028](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0028-approval-at-the-system-of-record.md), [the rules and the result convention](../../../docs/diary/guide/approval-at-the-system-of-record.md)). The result of `request_approval` and `get_approval` follows the convention `v1alpha1` (an `approval` member with `id`, `status`, `payload_hash`, `proposed_by`, `decided_by` and `trace_id`, and `superseded_approvals` on a write that cancelled a request), and a test validates the real results against its JSON Schema. What this does not mean:
@@ -204,7 +240,7 @@ The agent stops at an approval request in the records service, the system of rec
 
 Offline (the tests above, no cluster, no model):
 
-- The scripted chain, the tool arguments, the stop at the approval request, the credit posted only after a named approver decides (once), the decline path, the refusal of the injected instruction, and the evaluation set's checks: with the real stub model binary, the real records service and the real `oa-eval`.
+- The scripted chain, the tool arguments, the stop at the approval request, the credit posted only after an approver with the right role decides (once), the decline path, the refusal of the injected instruction, and the evaluation set's checks: with the real stub model binary, the real records service and the real `oa-eval`.
 - The MCP port of the records service refuses every call without the exact header value, reads the value per request from a mounted file, and starts only with that file (or the explicit test flag).
 - The values render, and the objects they add; the shared tool server never names the records service; `install.sh` and `ctl.sh` against fakes.
 

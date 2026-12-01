@@ -26,6 +26,7 @@ on:
       - hack/ci/diagnostics-live.sh
       - hack/ci/kb-access-live.sh
       - hack/ci/kb-access-ci-setup.sh
+      - hack/ci/use-case-isolation-live.sh
       - hack/ci/kb-access-ci-values.yaml
       - hack/ci/kb-access-report-values.yaml
       - hack/ci/kb-access-enforce-values.yaml
@@ -450,6 +451,12 @@ jobs:
         run: |
           set -o pipefail
           hack/ci/bank-live.sh 2>&1 | tee bank-live.log
+      - name: "isolation of the use case collections (ADR 0030, slice 6: own collection only, the other answers like a missing one, the graph schema refuses what does not fit)"
+        env:
+          USE_CASE_ISOLATION_LIVE: "1"
+        run: |
+          set -o pipefail
+          hack/ci/use-case-isolation-live.sh 2>&1 | tee use-case-isolation-live.log
       - name: "events, sender off (ADR 0027, with the sender off nothing is sent)"
         env:
           EVENTS_LIVE: "1"
@@ -487,6 +494,7 @@ jobs:
             echo "The stub model played examples/use-cases/bank/eval/scenario.json: the run is SCRIPTED, not the behaviour of a model."
             echo '```'
             cat bank-live.log 2>/dev/null || echo "the live check did not run"
+            echo "### isolation of the use case collections"; cat use-case-isolation-live.log 2>/dev/null || echo "the isolation check did not run"
             echo '```'
             echo "### Event sender (ADR 0027), off then on"
             echo '```'
@@ -529,14 +537,14 @@ jobs:
           HV=$(kubectl get secret -n mcp-tools records-mcp-auth -o jsonpath='{.data.value}' 2>/dev/null | base64 -d 2>/dev/null)
           AT=$(kubectl get secret -n fernvale-records records-approver-token -o jsonpath='{.data.token}' 2>/dev/null | base64 -d 2>/dev/null)
           if [ -n "$HV" ] && [ -n "$AT" ]; then
-            for f in kind-logs bank-out install.log install2.log bank-live.log install-events.log events-off.log events-on.log class-live.log events-out; do
+            for f in kind-logs bank-out install.log install2.log bank-live.log use-case-isolation-live.log install-events.log events-off.log events-on.log class-live.log events-out; do
               [ -e "$f" ] || continue
               if grep -rlF -f <(printf '%s\n%s\n' "${HV#Bearer }" "$AT") "$f" >/dev/null 2>&1; then
                 echo "a secret value is in $f: it is removed from the upload"; rm -rf "$f"; LEAK=1
               fi
             done
           else
-            echo "the secret values could not be read from the cluster: none of the bank files is uploaded"; rm -rf kind-logs bank-out install.log install2.log bank-live.log install-events.log events-off.log events-on.log class-live.log events-out; LEAK=1
+            echo "the secret values could not be read from the cluster: none of the bank files is uploaded"; rm -rf kind-logs bank-out install.log install2.log bank-live.log use-case-isolation-live.log install-events.log events-off.log events-on.log class-live.log events-out; LEAK=1
           fi
           unset HV AT
           [ "$LEAK" = 0 ]
@@ -550,6 +558,7 @@ jobs:
             bank-out/audit.jsonl
             bank-out/eval.out
             bank-live.log
+            use-case-isolation-live.log
             events-off.log
             events-on.log
             class-live.log
@@ -731,6 +740,12 @@ jobs:
         run: |
           set -o pipefail
           hack/ci/equipment-live.sh 2>&1 | tee equipment-live.log
+      - name: "isolation of the use case collections (ADR 0030, slice 6: own collection only, the other answers like a missing one, the graph schema refuses what does not fit)"
+        env:
+          USE_CASE_ISOLATION_LIVE: "1"
+        run: |
+          set -o pipefail
+          hack/ci/use-case-isolation-live.sh 2>&1 | tee use-case-isolation-live.log
       - name: "events, sender off (ADR 0027, with the sender off nothing is sent)"
         env:
           EVENTS_LIVE: "1"
@@ -761,6 +776,7 @@ jobs:
             echo "The stub model played examples/use-cases/equipment/eval/scenario.json: the run is SCRIPTED, not the behaviour of a model."
             echo '```'
             cat equipment-live.log 2>/dev/null || echo "the live check did not run"
+            echo "### isolation of the use case collections"; cat use-case-isolation-live.log 2>/dev/null || echo "the isolation check did not run"
             echo '```'
             echo "### Event sender (ADR 0027), off then on"
             echo '```'
@@ -806,14 +822,14 @@ jobs:
             { [ -n "$BHV" ] && [ -n "$BAT" ]; } || OK2=0
           fi
           if [ -n "$HV" ] && [ -n "$AT" ] && [ "$OK2" = 1 ]; then
-            for f in kind-logs equipment-out install.log install2.log install-bank.log equipment-live.log install-events.log events-off.log events-on.log events-out; do
+            for f in kind-logs equipment-out install.log install2.log install-bank.log equipment-live.log use-case-isolation-live.log install-events.log events-off.log events-on.log events-out; do
               [ -e "$f" ] || continue
               if grep -rlF -f <(printf '%s\n%s\n%s\n%s\n' "${HV#Bearer }" "$AT" "${BHV#Bearer }" "$BAT" | grep .) "$f" >/dev/null 2>&1; then
                 echo "a secret value is in $f: it is removed from the upload"; rm -rf "$f"; LEAK=1
               fi
             done
           else
-            echo "the secret values could not be read from the cluster: none of the equipment files is uploaded"; rm -rf kind-logs equipment-out install.log install2.log install-bank.log equipment-live.log install-events.log events-off.log events-on.log events-out; LEAK=1
+            echo "the secret values could not be read from the cluster: none of the equipment files is uploaded"; rm -rf kind-logs equipment-out install.log install2.log install-bank.log equipment-live.log use-case-isolation-live.log install-events.log events-off.log events-on.log events-out; LEAK=1
           fi
           unset HV AT BHV BAT
           [ "$LEAK" = 0 ]
@@ -827,6 +843,7 @@ jobs:
             equipment-out/audit.jsonl
             equipment-out/eval.out
             equipment-live.log
+            use-case-isolation-live.log
             events-off.log
             events-on.log
             events-out/
