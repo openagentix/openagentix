@@ -35,8 +35,8 @@ The server code is tested with the fake Kubernetes client. The chart, the policy
 | `workloads_get` | `namespace`, `kind`, `name` | one workload and its pod template (with the same scheduling fields) |
 | `services_list` | `namespace` | up to 200 Services: type, cluster IP, selector, ports |
 | `services_get` | `namespace`, `name` | one Service and a summary of its EndpointSlices: ports, ready and not ready counts, and per endpoint ready, serving, terminating, target pod and node (at most 100 per slice; no addresses) |
-| `nodes_list` | none | nodes, with labels (at most 50 each) |
-| `nodes_get` | `name` | one node, with condition messages |
+| `nodes_list` | none | nodes, with a fixed set of well-known labels (zone, region, instance type, arch, os, hostname, node pool) and a count of the rest |
+| `nodes_get` | `name` | one node, with condition messages and up to 50 labels |
 
 A call is refused before any API request when the namespace is not on a list, a name is not a DNS name, an argument starts with `-`,
 `tailLines` is above 200 or `sinceSeconds` is above 3600, or logs are asked for in a status-only namespace.

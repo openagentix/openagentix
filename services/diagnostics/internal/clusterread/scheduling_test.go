@@ -179,7 +179,8 @@ func TestNodeLabelsShownAndCapped(t *testing.T) {
 	rg := newRig(t, nil, node)
 	get := mustResult(rg.srv.NodesGet(ctx(), NodesGetArgs{Name: "node-1"}))
 	list := mustResult(rg.srv.NodesList(ctx()))
-	for name, n := range map[string]any{"nodes_get": dig(t, get, "node"), "nodes_list": dig(t, list, "nodes", 0)} {
+	_ = list // nodes_list shows a fixed set of well-known labels only: see TestNodesListShowsOnlyWellKnownLabels
+	for name, n := range map[string]any{"nodes_get": dig(t, get, "node")} {
 		if got := dig(t, n, "labels", "disktype"); got != "ssd" {
 			t.Errorf("%s: labels.disktype = %v", name, got)
 		}
@@ -218,7 +219,7 @@ func svc(ns, name string) *corev1.Service {
 
 func slice(ns, name, service string, ready, notReady int) *discoveryv1.EndpointSlice {
 	s := &discoveryv1.EndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{discoveryv1.LabelServiceName: service},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{discoveryv1.LabelServiceName: service, discoveryv1.LabelManagedBy: "endpointslice-controller.k8s.io"},
 			Annotations: map[string]string{"a": cEpAnno}},
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Ports:       []discoveryv1.EndpointPort{{Name: ptr("http"), Port: ptr(int32(8080)), Protocol: ptr(corev1.ProtocolTCP)}},

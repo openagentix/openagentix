@@ -241,11 +241,16 @@ func (s *Server) do(ctx context.Context, tool, target, object string, isLog bool
 	if b, err := json.Marshal(res); err == nil {
 		size = len(b)
 	}
+	if size > maxResultBytes {
+		// a fixed sentence: the caller can narrow the request, and the model is not flooded
+		outcome = "refused"
+		return nil, refuse("result too large, narrow the request")
+	}
 	return res, nil
 }
 
 func (s *Server) builder(ns string) *builder {
-	return &builder{sc: s.sc, now: s.now(), status: s.cfg.kind(ns) != nsLog}
+	return &builder{sc: s.sc, now: s.now(), status: s.cfg.kind(ns) != nsLog, allowNS: func(n string) bool { return s.cfg.kind(n) != nsNone }}
 }
 
 // ---- validation ----
