@@ -22,9 +22,12 @@ trap cleanup EXIT
 
 echo "# where the servers are"
 check "no MCPServer is left in the tools namespace" "$($K get mcpserver -n "$MCPNS" -o json | jq -r '[.items[].metadata.name]|join(",")')" ""
-check "both servers are in $SNS" "$($K get mcpserver -n "$SNS" -o json | jq -r '[.items[].metadata.name]|sort|join(",")')" "fetch,osv"
+# the quick start has the server osv only; a full demo has fetch as well: the servers are read from the entries that point into $SNS
+WANT=$($K get mcpserverentry -n "$MCPNS" -o json | jq -r --arg ns ".$SNS.svc" '[.items[]|select(.spec.remoteUrl|contains($ns))|.metadata.name]|sort|join(",")')
+check "at least one entry of the shared group points into $SNS" "$([ -n "$WANT" ] && echo yes || echo no)" yes
+check "the servers in $SNS are the servers that those entries name" "$($K get mcpserver -n "$SNS" -o json | jq -r '[.items[].metadata.name]|sort|join(",")')" "$WANT"
 check "no Secret in $SNS" "$($K get secret -n "$SNS" -o json | jq -r '[.items[]|select(.type!="kubernetes.io/service-account-token")]|length')" 0
-check "the entries of the servers are in the tools namespace and in the shared group" "$($K get mcpserverentry -n "$MCPNS" -o json | jq -r '[.items[]|select(.metadata.name=="fetch" or .metadata.name=="osv")|.spec.groupRef.name]|unique|join(",")')" "tools"
+check "those entries are in the shared group" "$($K get mcpserverentry -n "$MCPNS" -o json | jq -r --arg ns ".$SNS.svc" '[.items[]|select(.spec.remoteUrl|contains($ns))|.spec.groupRef.name]|unique|join(",")')" "tools"
 echo "# every backend of the tool servers is ready"
 for vm in $($K get virtualmcpserver -n "$MCPNS" -o json | jq -r '.items[].metadata.name'); do
   check "tool server $vm: no backend that is not ready" "$($K get virtualmcpserver "$vm" -n "$MCPNS" -o json | jq -r '[.status.discoveredBackends[]?|select(.status!="ready")|.name]|join(",")')" ""
