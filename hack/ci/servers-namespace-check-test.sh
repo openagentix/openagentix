@@ -240,6 +240,11 @@ echo "# nothing to borrow in the servers namespace, before the apply and after i
 rm -f "$D"/secrets-* "$D"/sas-* "$D"/rbs-*
 echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/sas-oa-servers.json"
 echo '{"items":[{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/rbs-oa-servers.json"
+echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"osv-sa"}}]}' > "$D/sas-oa-servers.json"
+echo '{"items":[{"metadata":{"name":"osv-proxy-runner"}}]}' > "$D/rbs-oa-servers.json"
+t "the account of the server pod itself (osv-sa, made by the operator) is expected: exit 0" "$(run 'sn_check_borrow kubectl oa-servers osv' | grep -c '^exit=0$')" 1
+echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/sas-oa-servers.json"
+echo '{"items":[{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/rbs-oa-servers.json"
 t "only the expected runner accounts and bindings: exit 0" "$(run 'sn_check_borrow kubectl oa-servers fetch osv' | grep -c '^exit=0$')" 1
 t "the same objects with no server expected (before the first apply): refused" "$(run 'sn_check_borrow kubectl oa-servers' | grep -c '^exit=1$')" 1
 echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"builder"}}]}' > "$D/sas-oa-servers.json"

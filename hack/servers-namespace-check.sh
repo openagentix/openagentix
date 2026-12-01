@@ -217,7 +217,7 @@ sn_prepare_ns() {
 
 sn_check_borrow() {
   local k=$1 ns=$2 n s bad=0 x allowed; shift 2
-  allowed=" default "; for s in "$@"; do allowed="$allowed$s-proxy-runner "; done
+  allowed=" default "; for s in "$@"; do allowed="$allowed$s-proxy-runner $s-sa "; done   # the runner account, and the account of the server pod itself (osv-sa, seen live)
   x=$(sn_names "$k" secret "$ns") || return 1
   [ -z "$x" ] || { echo "ERROR: the servers namespace $ns holds a Secret ($(echo $x | cut -c1-200)). It must hold none: the servers have no credential. Use a namespace of its own." >&2; bad=1; }
   x=$(sn_names "$k" serviceaccount "$ns") || return 1
