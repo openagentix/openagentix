@@ -8,6 +8,5 @@
 ate-system/postgres           smoke  # #199 #204
 kagent/kagent-pg              smoke  # #199 #204
 ate-system/rustfs                    # #199 #204
-# Workloads that wait for a database (an init container or a start-up check) and so stay not Ready while it is down.
-ate-system/ate-api-server            # #199 #204
-kagent/kagent-default                # #199 #204
+# Workloads that move but wait for a database (ate-api-server, kagent-controller, kagent-default in the runs of #204) need no entry: the test lists them as
+# "moved but not Ready" and accepts them only while a stuck workload marked smoke is on the list.

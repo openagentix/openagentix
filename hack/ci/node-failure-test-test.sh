@@ -13,7 +13,7 @@ EOS
 #   a-1 (Deployment a, can move), pg-0 (StatefulSet pg with a PVC, cannot move), agent-ds (DaemonSet, bound to the node), d-1 (Deployment d, on the other worker)
 #   FAKE_BARE=1 adds a pod without an owner on the victim. kube-system and local-path-storage pods are never counted.
 cat > "$D/mkpods" <<'EOS'
-jq -n --arg m "$1" --argjson bare "${FAKE_BARE:-0}" '
+jq -n --arg m "$1" --argjson bare "${FAKE_BARE:-0}" --argjson wait "${FAKE_WAITING:-0}" '
  def pod($ns;$n;$node;$ok;$ownk;$own;$pvc;$del): {metadata:({namespace:$ns,name:$n}
      + (if $own=="" then {} else {ownerReferences:[{kind:$ownk,name:$own}]} end)
      + (if $del then {deletionTimestamp:"2030-01-01T00:00:00Z"} else {} end)),
@@ -27,6 +27,9 @@ jq -n --arg m "$1" --argjson bare "${FAKE_BARE:-0}" '
  + (if $m=="down" then [pod("kagent";"a-1";"oa-nf-worker";false;"ReplicaSet";"a-5b8c7d6f9";false;false), pod("kagent";"pg-0";"oa-nf-worker";false;"StatefulSet";"pg";true;false)] else [] end)
  + (if $m=="evicted" then [pod("kagent";"a-1";"oa-nf-worker";false;"ReplicaSet";"a-5b8c7d6f9";false;true), pod("kagent";"a-2";"oa-nf-worker2";true;"ReplicaSet";"a-5b8c7d6f9";false;false), pod("kagent";"pg-0";"oa-nf-worker";false;"StatefulSet";"pg";true;true)] else [] end)
  + (if $m=="back" then [pod("kagent";"a-2";"oa-nf-worker2";true;"ReplicaSet";"a-5b8c7d6f9";false;false), pod("kagent";"pg-0";"oa-nf-worker";true;"StatefulSet";"pg";true;false)] else [] end)
+ + (if $wait==1 and ($m=="before" or $m=="down") then [pod("kagent";"w-1";"oa-nf-worker";($m=="before");"ReplicaSet";"w-5b8c7d6f9";false;false)] else [] end)
+ + (if $wait==1 and $m=="evicted" then [pod("kagent";"w-1";"oa-nf-worker";false;"ReplicaSet";"w-5b8c7d6f9";false;true), pod("kagent";"w-2";"oa-nf-worker2";false;"ReplicaSet";"w-5b8c7d6f9";false;false)] else [] end)
+ + (if $wait==1 and $m=="back" then [pod("kagent";"w-2";"oa-nf-worker2";true;"ReplicaSet";"w-5b8c7d6f9";false;false)] else [] end)
  + (if $bare==1 and $m!="back" then [pod("kagent";"bare-runner";"oa-nf-worker";($m=="before");"";"";false;($m=="evicted"))] else [] end)
  | {items:.}'
 EOS
@@ -131,6 +134,20 @@ t "stranded but not flagged smoke: a smoke failure is not excused: exit 1" "$(gr
 echo "kagent/pg  smoke  # #199" > "$D/allow"
 OUT=$(r FAKE_SMOKE_FAIL=1 NODEFAIL_BUDGET=120)
 t "a smoke test that passes too late is not excused: exit 1" "$(grep -c '^exit=1$' <<<"$OUT")" 1
+echo "kagent/pg  # #199" > "$D/allow"
+
+echo "# a workload moved but is not Ready: it waits for a database that cannot move"
+echo "kagent/pg  smoke  # #199" > "$D/allow"
+OUT=$(r FAKE_WAITING=1)
+t "waiting workload, a smoke-flagged workload is stranded: exit 0" "$(grep -c '^exit=0$' <<<"$OUT")" 1
+t "waiting workload: listed in its own section, with the node it waits on" "$(sum | grep -c '^kagent/w .*oa-nf-worker2')" 1
+t "waiting workload: counted as not moved in the table" "$(sum | grep -c 'moved / did not move | 1 / 2')" 1
+echo "kagent/pg  # #199" > "$D/allow"
+OUT=$(r FAKE_WAITING=1)
+t "waiting workload, no smoke-flagged entry: exit 1" "$(grep -c '^exit=1$' <<<"$OUT")/$(sum | grep -c 'kagent/w is not Ready on the other node')" 1/1
+: > "$D/allow"
+OUT=$(r FAKE_WAITING=1)
+t "waiting workload, nothing allowlisted: exit 1, both named" "$(grep -c '^exit=1$' <<<"$OUT")/$(sum | grep -c 'is not allowlisted: kagent/pg')/$(sum | grep -c 'kagent/w is not Ready on the other node')" 1/1/1
 echo "kagent/pg  # #199" > "$D/allow"
 
 echo "# the test cannot start"

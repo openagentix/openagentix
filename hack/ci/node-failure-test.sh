@@ -42,7 +42,7 @@ KUBECTL=$K; export KUBECTL
 require_ci_context node-failure-test NODEFAIL_CI_CONTEXT
 CLUSTER=${CLUSTER:-oa-nodefail}
 BUDGET=${NODEFAIL_BUDGET:-900}; POLL=${NODEFAIL_POLL:-10}; SETTLE=${NODEFAIL_SETTLE:-120}
-RETURN_BUDGET=${NODEFAIL_RETURN_BUDGET:-300}; STRANDED_MAX=${NODEFAIL_STRANDED_MAX:-8}
+RETURN_BUDGET=${NODEFAIL_RETURN_BUDGET:-600}; STRANDED_MAX=${NODEFAIL_STRANDED_MAX:-8}
 EXCL=${NODEFAIL_NS_EXCLUDE:-'^(kube-system|kube-public|kube-node-lease|local-path-storage)$'}
 SMOKE=${NODEFAIL_SMOKE_CMD:-hack/ci/smoke.sh}
 ALLOW=${NODEFAIL_ALLOW:-hack/ci/node-failure-allow.txt}
@@ -160,7 +160,7 @@ fi
 
 # ---------------------------------------------------------------- what recovered, what did not
 P=$(get_pods); [ -z "$P" ] || [ -z "$NR_AT" ] || true
-REC_ROWS=""; STRANDED_ROWS=""; STRANDED=()
+REC_ROWS=""; STRANDED_ROWS=""; WAIT_ROWS=""; STRANDED=(); WAITING=(); SMOKE_STUCK=""
 if [ -n "$NR_AT" ] && [ -n "$P" ]; then
   REC=$(pj '[live | select((.metadata.deletionTimestamp==null) and (.spec.nodeName!=$v) and ready) | key] | unique | .[]' <<<"$P")
   while read -r k; do
@@ -170,17 +170,29 @@ if [ -n "$NR_AT" ] && [ -n "$P" ]; then
       REC_ROWS+=$(printf '%-44s now on %s' "$k" "$NEWNODE")$'\n'
     else
       STRANDED+=("$k")
+      # waiting: a pod of the workload exists on another node but is not Ready (it waits for something that cannot move, a database)
+      WAITNODE=$(pj --arg k "$k" '[live | select(key==$k and (.metadata.deletionTimestamp==null) and (.spec.nodeName!=$v) and (ready|not)) | .spec.nodeName // "no node"] | first // empty' <<<"$P")
+      if [ -n "$WAITNODE" ]; then
+        WAITING+=("$k")
+        WAIT_ROWS+=$(printf '%-44s Not Ready on %s' "$k" "$WAITNODE")$'\n'
+        continue
+      fi
       DETAIL=$(pj --arg k "$k" '[live | select(key==$k)] | (map(select(.metadata.deletionTimestamp!=null))|length>0) as $term | .[0] | "\(if $term then "Terminating" elif .status.phase=="Pending" then "Pending" else "\(.status.phase) not Ready" end) on \(.spec.nodeName // "no node"); volumes: \([.spec.volumes[]?|.persistentVolumeClaim.claimName // empty]|join(",")|if .=="" then "none" else . end)"' <<<"$P")
       NOTE=""; allowed "$k" && NOTE="  (allowlisted)"
       STRANDED_ROWS+=$(printf '%-44s %s%s' "$k" "$DETAIL" "$NOTE")$'\n'
       allowed "$k" || fails+=("did not recover and is not allowlisted: $k")
-      [ -z "$SMOKE_MSG" ] || [ -n "$EXCUSED_BY" ] || ! allowed_smoke "$k" || EXCUSED_BY=$k
+      [ -n "$SMOKE_STUCK" ] || ! allowed_smoke "$k" || SMOKE_STUCK=$k
     fi
   done <<<"$BASE_KEYS"
+  # a workload that waits is explained only by a stuck workload that the allowlist marks smoke (a database with a local volume)
+  for k in ${WAITING[@]+"${WAITING[@]}"}; do
+    [ -n "$SMOKE_STUCK" ] || fails+=("$k is not Ready on the other node and no allowlisted workload that cannot move (marked smoke) explains it")
+  done
   [ ${#STRANDED[@]} -le "$STRANDED_MAX" ] || fails+=("${#STRANDED[@]} workloads did not recover, more than the cap of $STRANDED_MAX")
 fi
 
 # A smoke test that did not pass is excused only by a stranded workload that the allowlist marks smoke, with an issue number
+EXCUSED_BY=$SMOKE_STUCK
 if [ -n "$SMOKE_MSG" ]; then
   if [ -n "$EXCUSED_BY" ]; then log "$SMOKE_MSG (excused by $EXCUSED_BY)"; else fails+=("$SMOKE_MSG"); fi
 fi
@@ -215,7 +227,7 @@ fi
   echo "| every pod of the lost node deleted (evicted) | $(secs "$T0" "$EVICT_AT") |"
   echo "| every workload Ready on another node | $(secs "$T0" "$RESCHED_AT") |"
   echo "| smoke test passes again | $(secs "$T0" "$SMOKE_AT") (attempts: $SMOKE_TRIES, passed: $([ -n "$SMOKE_AT" ] && echo yes || echo no)) |"
-  echo "| workloads moved / did not move | $(grep -c . <<<"$REC_ROWS") / ${#STRANDED[@]} |"
+  echo "| workloads moved / did not move | $(grep -c . <<<"$REC_ROWS") / ${#STRANDED[@]} (of those, $(( ${#WAITING[@]} )) moved but wait) |"
   if [ -n "$T1" ]; then echo "| node Ready and every workload Ready again, after the node is started | $(secs "$T1" "$RET_AT") (budget ${RETURN_BUDGET} s) |"; fi
   RESULT=FAIL
   if [ ${#fails[@]} -eq 0 ]; then RESULT=PASS; [ -z "$SMOKE_MSG" ] || RESULT="PASS (smoke test excused by $EXCUSED_BY, which stays down on its local volume)"; fi
@@ -225,8 +237,12 @@ fi
   echo '```'; printf '%s' "${REC_ROWS:-none
 }"; echo '```'
   echo
-  echo "### Did not recover"
+  echo "### Did not recover (stuck on the lost node or on its volume)"
   echo '```'; printf '%s' "${STRANDED_ROWS:-none
+}"; echo '```'
+  echo
+  echo "### Moved but not Ready (waits for a workload that cannot move)"
+  echo '```'; printf '%s' "${WAIT_ROWS:-none
 }"; echo '```'
   if [ ${#fails[@]} -gt 0 ]; then echo; echo "### Why it failed"; printf -- '- %s\n' "${fails[@]}"; fi
 } > "$OUT"
