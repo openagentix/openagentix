@@ -1,3 +1,5 @@
 # Workloads that may stay down when a node is lost (hack/ci/node-failure-test.sh, issue #204).
 # One line: <namespace>/<workload name prefix>  # #<issue>. A line without an issue number is ignored. At most NODEFAIL_STRANDED_MAX (8) workloads may stay down.
 # Add an entry only for a finding that is recorded in what-works.md. Do not add one to hide a new finding.
+# Observed in the first run (#204, run 46706594050): the only workload that did not move. A StatefulSet with a local-path volume; the pod stays Terminating on the lost node.
+ate-system/rustfs   # #204 #199
