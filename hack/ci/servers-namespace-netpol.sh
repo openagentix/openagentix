@@ -29,8 +29,12 @@ check "the servers in $SNS are the servers that those entries name" "$($K get mc
 check "no Secret in $SNS" "$($K get secret -n "$SNS" -o json | jq -r '[.items[]|select(.type!="kubernetes.io/service-account-token")]|length')" 0
 check "those entries are in the shared group" "$($K get mcpserverentry -n "$MCPNS" -o json | jq -r --arg ns ".$SNS.svc" '[.items[]|select(.spec.remoteUrl|contains($ns))|.spec.groupRef.name]|unique|join(",")')" "tools"
 echo "# every backend of the tool servers is ready"
+# the operator may show a backend as not ready for a few seconds after the tool servers restarted (seen in the first k3s run, with the install check showing it ready a minute before): wait up to 90 s
 for vm in $($K get virtualmcpserver -n "$MCPNS" -o json | jq -r '.items[].metadata.name'); do
-  check "tool server $vm: no backend that is not ready" "$($K get virtualmcpserver "$vm" -n "$MCPNS" -o json | jq -r '[.status.discoveredBackends[]?|select(.status!="ready")|.name]|join(",")')" ""
+  NR=x; for _ in $(seq 1 30); do
+    NR=$($K get virtualmcpserver "$vm" -n "$MCPNS" -o json | jq -r '[.status.discoveredBackends[]?|select(.status!="ready")|.name]|join(",")'); [ -z "$NR" ] && break; sleep 3
+  done
+  check "tool server $vm: no backend that is not ready (settled: up to 90 s)" "$NR" ""
 done
 
 echo "# the network policy of $SNS"
