@@ -22,7 +22,7 @@ mcp:
     - name: rca
       codeMode: false
       tools:
-        cluster-read: [pods_list_in_namespace, pods_get, pods_log, events_list, workloads_list, workloads_get, nodes_list, nodes_get]
+        cluster-read: [pods_list_in_namespace, pods_get, pods_log, events_list, workloads_list, workloads_get, services_list, services_get, nodes_list, nodes_get]
   virtual:
     incomingAuth:
       # Only for this job (review F5): the tool gateways trust the API server's own ServiceAccount tokens, so that hack/ci/diagnostics-live.sh can make a

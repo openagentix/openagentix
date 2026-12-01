@@ -225,6 +225,7 @@ func (b *builder) podSpec(spec *corev1.PodSpec, initSt, st, ephSt []corev1.Conta
 	if vols != nil {
 		out["volumes"] = vols
 	}
+	b.scheduling(spec, out)
 	return out
 }
 
@@ -654,6 +655,7 @@ func (b *builder) node(n *corev1.Node, full bool) map[string]any {
 		"name": b.name(n.Name), "ready": ready, "pressure": pressure, "capacity": b.quantities(n.Status.Capacity),
 		"allocatable": b.quantities(n.Status.Allocatable), "taints": taints, "kubelet_version": b.short(n.Status.NodeInfo.KubeletVersion),
 	}
+	b.nodeLabels(n.Labels, m)
 	if full {
 		m["conditions"] = conds
 	}

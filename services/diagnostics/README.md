@@ -16,7 +16,7 @@ The server code is tested with the fake Kubernetes client. The chart, the policy
 ## `cluster-read`
 
 ```text
- vMCP (tool gateway) ──► POST /mcp   eight read-only tools
+ vMCP (tool gateway) ──► POST /mcp   ten read-only tools
                          GET  /healthz   process is up
                          GET  /readyz    the rights check passed
 ```
@@ -28,12 +28,14 @@ The server code is tested with the fake Kubernetes client. The chart, the policy
 | Tool | Arguments | Returns |
 |---|---|---|
 | `pods_list_in_namespace` | `namespace`, optional `labelSelector` | up to 200 rows |
-| `pods_get` | `namespace`, `name` | one pod, from the field allowlist |
+| `pods_get` | `namespace`, `name` | one pod, from the field allowlist, with `node_selector`, `tolerations` and `affinity` |
 | `pods_log` | `namespace`, `pod`, optional `container`, `previous`, `tailLines` (default 100, at most 200), `sinceSeconds` (at most 3600) | lines, `truncated`, `redactions` |
 | `events_list` | `namespace`, optional `involvedKind`, `involvedName` | the newest 100 events |
 | `workloads_list` | `namespace`, `kind` (`deployment`, `statefulset`, `daemonset`, `replicaset`) | up to 200 rows |
-| `workloads_get` | `namespace`, `kind`, `name` | one workload and its pod template |
-| `nodes_list` | none | nodes |
+| `workloads_get` | `namespace`, `kind`, `name` | one workload and its pod template (with the same scheduling fields) |
+| `services_list` | `namespace` | up to 200 Services: type, cluster IP, selector, ports |
+| `services_get` | `namespace`, `name` | one Service and a summary of its EndpointSlices: ports, ready and not ready counts, and per endpoint ready, serving, terminating, target pod and node (at most 100 per slice; no addresses) |
+| `nodes_list` | none | nodes, with labels (at most 50 each) |
 | `nodes_get` | `name` | one node, with condition messages |
 
 A call is refused before any API request when the namespace is not on a list, a name is not a DNS name, an argument starts with `-`,

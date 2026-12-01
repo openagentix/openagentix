@@ -25,6 +25,42 @@ The spike of slice 2 ran on a throwaway kind cluster with ToolHive 0.67.1 ([diar
 
 **Note (2026-11-27), from the first live run of slice 4.** The rights check of `cluster-read` accepts these default grants that the API server gives to every authenticated identity, and no others outside the three roles: the self-review rules (`selfsubjectaccessreviews`, `selfsubjectrulesreviews`, `selfsubjectreviews`, create), the non-resource paths of the default discovery, health, version and issuer roles, and, seen on kind with Kubernetes 1.37, get, list and watch on `clustertrustbundles` (the built-in ClusterRole `system:cluster-trust-bundle-discovery`; these hold public CA certificates). The first live run failed on that last grant, so the list is now checked against a real cluster. Run `make test-apiserver` and the live check on each Kubernetes version bump: a new default grant stops the server from becoming Ready until it is listed here and in the code.
 
+## Amendment 2 (2026-12-01), scheduling constraints and Services
+
+Status: Proposed. The owner accepts it at merge. Issue: https://github.com/openagentix/openagentix/issues/258
+
+**Why.** The first real-model run of the pod root-cause agent named two things it could not see. A Pending pod: the scheduler event says a selector does not match, but not which label the selector asks for, or whether any node has it. A pod that cannot reach a dependency: the Service may be missing, name another port, or have no ready endpoint, and the tools could not tell the three apart. Both are cluster facts that hold no Secret value.
+
+**What is added.**
+
+- `pods_get` and the pod template of `workloads_get` show `node_selector`, `tolerations` and `affinity` (node affinity, pod affinity and pod anti-affinity: required and preferred terms, with keys, operators, values, weights, topology keys and namespaces). At most 20 terms and 20 values per term; more are counted, not listed.
+- `nodes_list` and `nodes_get` show node `labels` (at most 50, sorted), so "does any node match this selector" can be answered. A node object is read already; no new right.
+- Two new tools. `services_list` (`namespace`): at most 200 rows with name, type, cluster IP, selector, ports (name, port, target port, protocol). `services_get` (`namespace`, `name`): the same for one Service, with annotation names only, and a summary of its EndpointSlices: for each slice the address type, ports, and per endpoint the ready, serving and terminating flags, the target pod name and the node name (at most 100 endpoints, the rest counted). Pod IP addresses are not returned. The count of tools is now ten.
+- Namespaces: the same two lists as for pods. Services are read in log and status namespaces alike, because they hold no container output.
+
+**Exact RBAC added.** To the ClusterRole `openagentix-cluster-read` only (bound by RoleBinding in each listed namespace, as before):
+
+```yaml
+- apiGroups: [""]
+  resources: [services]            # added to the existing pods, events rule
+  verbs: [get, list]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [get, list]
+```
+
+No other role changes. The key allowlist of `openagentix-diagnostics-rbac` gains `services` in the core group and the group `discovery.k8s.io` with `endpointslices`, with get and list only. The rights check of the server treats `services` and `endpointslices` as read-only (watch and every write verb are still asked about and must be denied) and `services/proxy` stays forbidden. The legacy `endpoints` resource is not granted: EndpointSlices carry the same facts.
+
+**What stays refused.** Secrets, ConfigMaps, `watch`, every write verb, `services/proxy`, `pods/exec` and every other right in "Forbidden rights". No env values, no annotation values, no `managedFields`. `status.loadBalancer`, `externalIPs` and `externalName` are not returned.
+
+**Redaction.** Every string copied (selector and affinity keys and values, toleration keys and values, taint and node labels, Service selector and port names, endpoint target names) goes through the same control-character strip, redaction and cut as the other fields; a value that looks like a secret becomes `[redacted]` and is counted. Label and selector values are set by whoever writes the object, so they are marked as data like the rest. Service annotation values are never returned, only names. A test with canaries in each new field pins this.
+
+**Limits.** A person who can create a Service or a pod in a listed namespace can put text in these fields; the model sees it as `untrusted_text`-class data, as with events. Node labels may show node names, zones and instance types of the provider.
+
+**Compatibility.** Off with diagnostics off: the default render is byte-identical. With diagnostics on, the ClusterRole text changes and the shared vMCP gets two more Cedar `forbid` lines. A profile that lists the old eight tools keeps working and shows the new pod and node fields; it needs `services_list` and `services_get` in its tool list to use the Services.
+
+**Proof.** Built and tested offline (Go tests with the fake client, chart tests, the admission policy executed in `make test-guard`). Not proven on a cluster. Slice 5 style live proof, with `make test-apiserver`, is still to do.
+
 ## Context
 
 Release 0.3 aims at adoption, and the reference use cases of #229 must run on a single-node kind cluster with what is already installed. Two of the agents there have no tools:

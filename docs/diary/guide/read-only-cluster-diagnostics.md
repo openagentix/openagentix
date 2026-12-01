@@ -6,7 +6,7 @@ description: How to give a diagnostic agent read-only tools for pods, events, lo
 
 # Read-only cluster diagnostics tools
 
-Use this when an agent should help find why a pod fails, without any way to change the cluster. `cluster-read` (`services/diagnostics`) is a small MCP server with eight typed tools: `pods_list_in_namespace`, `pods_get`, `pods_log`, `events_list`, `workloads_list`, `workloads_get`, `nodes_list` and `nodes_get`. It has no tool that writes or runs a command. The design and the limits are in [ADR 0025](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0025-read-only-diagnostic-tools.md). It is off by default, and with it off the render is byte for byte what it was.
+Use this when an agent should help find why a pod fails, without any way to change the cluster. `cluster-read` (`services/diagnostics`) is a small MCP server with ten typed tools: `pods_list_in_namespace`, `pods_get`, `pods_log`, `events_list`, `workloads_list`, `workloads_get`, `services_list`, `services_get`, `nodes_list` and `nodes_get`. `pods_get` shows the node selector, tolerations and affinity of a pod, the node tools show node labels, and the Service tools show a Service and its ready endpoints (ADR 0025, Amendment 2). It has no tool that writes or runs a command. The design and the limits are in [ADR 0025](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0025-read-only-diagnostic-tools.md). It is off by default, and with it off the render is byte for byte what it was.
 
 ## Turn it on
 

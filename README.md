@@ -627,7 +627,7 @@ A profile server allows only tool calls and tool listing: its policy lists `call
 
 ## Read-only cluster tools for diagnostic agents (opt-in)
 
-Off by default, and the default render does not change. With `diagnostics.enabled` and `diagnostics.cluster.enabled`, the chart runs `cluster-read` (`services/diagnostics`), a small MCP server that gives an agent the facts for a root-cause analysis: pods, events, pod logs, workloads and nodes of this cluster. It has eight typed tools and no tool that writes or runs a command. It reads only the namespaces you list (`diagnostics.cluster.logNamespaces` for pods, events, workloads and logs, `statusNamespaces` for everything but logs), through its own ServiceAccount with get and list on a fixed set of resources. It cannot read a Secret or a ConfigMap, run `exec`, or watch. The design and the limits are in [ADR 0025](docs/decisions/0025-read-only-diagnostic-tools.md).
+Off by default, and the default render does not change. With `diagnostics.enabled` and `diagnostics.cluster.enabled`, the chart runs `cluster-read` (`services/diagnostics`), a small MCP server that gives an agent the facts for a root-cause analysis: pods (with their scheduling constraints), events, pod logs, workloads, Services with their endpoints, and nodes (with labels) of this cluster. It has ten typed tools and no tool that writes or runs a command. It reads only the namespaces you list (`diagnostics.cluster.logNamespaces` for pods, events, workloads and logs, `statusNamespaces` for everything but logs), through its own ServiceAccount with get and list on a fixed set of resources. It cannot read a Secret or a ConfigMap, run `exec`, or watch. The design and the limits are in [ADR 0025](docs/decisions/0025-read-only-diagnostic-tools.md).
 
 The server lives in the namespace `openagentix-diagnostics` and in a tool group of its own. A tool profile that lists a `cluster-read` tool is rendered on that group; the shared tool server never lists or calls these tools. The tool gateway sends one bearer value (a Secret that `install.sh` creates and never prints), and a NetworkPolicy admits only the profile's gateway pods. The render refuses what ADR 0025 refuses: NetworkPolicy off, content capture on, a platform namespace as a log namespace, code mode or an outbound tool such as `fetch` in the same profile, and a diagnostics profile for definitions or container agents unless `diagnostics.allowDefinitions` is true.
 
@@ -640,7 +640,7 @@ mcp:
     - name: rca
       codeMode: false
       tools:
-        cluster-read: [pods_list_in_namespace, pods_get, pods_log, events_list, workloads_list, workloads_get, nodes_list, nodes_get]
+        cluster-read: [pods_list_in_namespace, pods_get, pods_log, events_list, workloads_list, workloads_get, services_list, services_get, nodes_list, nodes_get]
 ```
 
 A small edge: after a repair of the bearer Secrets, the server sees the new value only when the kubelet has refreshed the mounted Secret (about a minute). So `install.sh` first waits, bounded, until the server answers 200 to the new value, and only then restarts the vMCPs of the group, which hold the value as an environment value. If the server never takes it within the bound, the installer says so and restarts them anyway.

@@ -46,7 +46,8 @@ func (a *authz) intendedRules(ns string) ([]authv1.ResourceRule, []authv1.NonRes
 	var rules []authv1.ResourceRule
 	if a.listed(ns) {
 		rules = append(rules,
-			authv1.ResourceRule{Verbs: []string{"get", "list"}, APIGroups: []string{""}, Resources: []string{"pods", "events"}},
+			authv1.ResourceRule{Verbs: []string{"get", "list"}, APIGroups: []string{""}, Resources: []string{"pods", "events", "services"}},
+			authv1.ResourceRule{Verbs: []string{"get", "list"}, APIGroups: []string{"discovery.k8s.io"}, Resources: []string{"endpointslices"}},
 			authv1.ResourceRule{Verbs: []string{"get", "list"}, APIGroups: []string{"events.k8s.io"}, Resources: []string{"events"}},
 			authv1.ResourceRule{Verbs: []string{"get", "list"}, APIGroups: []string{"apps"}, Resources: []string{"deployments", "replicasets", "statefulsets", "daemonsets"}})
 		if a.logNS(ns) {
@@ -284,6 +285,14 @@ func TestRightsCheckStopsOnAnyForbiddenRight(t *testing.T) {
 		{ns: "kube-system", resource: "deployments", sub: "scale", verb: "update"},
 		{ns: "", resource: "certificatesigningrequests", verb: "create"},
 		{ns: "rca-demo", resource: "pods", sub: "status", verb: "patch"},
+		// Amendment 2: services and endpoint slices are get and list only; the legacy endpoints resource is not granted
+		{ns: "rca-demo", resource: "services", verb: "watch"},
+		{ns: "kagent", resource: "services", verb: "patch"},
+		{ns: "rca-demo", resource: "services", verb: "delete"},
+		{ns: "rca-demo", group: "discovery.k8s.io", resource: "endpointslices", verb: "watch"},
+		{ns: "kagent", group: "discovery.k8s.io", resource: "endpointslices", verb: "create"},
+		{ns: "rca-demo", group: "discovery.k8s.io", resource: "endpointslices", verb: "update"},
+		{ns: "kagent", resource: "endpoints", verb: "get"},
 		// non-resource URLs
 		{url: "/metrics", verb: "get"},
 		{url: "/logs/*", verb: "get"},

@@ -31,7 +31,7 @@ Current focus ([ADR 0013](docs/decisions/0013-focus-and-runtime-neutrality.md)):
 | `services/kb/` | Go knowledge base, an MCP server (PostgreSQL + pgvector) | same; `make -C services/kb test-integration` needs Docker |
 | `services/notify/` | Go MCP server that delivers to named destinations | same |
 | `services/stub-model/` | Go scripted model for tests and the quick start (no paid calls) | same |
-| `services/diagnostics/` | Go MCP server `cluster-read`: eight read-only cluster tools for diagnostic agents (ADR 0025) | same |
+| `services/diagnostics/` | Go MCP server `cluster-read`: ten read-only cluster tools for diagnostic agents (ADR 0025) | same |
 | `console/` | Svelte single-page app (pnpm, Node 22) | vitest and Playwright in `console/` |
 | `bridges/telegram/` | Go Telegram bridge (optional) | `go test` in the module |
 | `bridges/ax-adapter/` | AX adapter experiment; needs a local AX checkout, skipped by CI | none in CI |

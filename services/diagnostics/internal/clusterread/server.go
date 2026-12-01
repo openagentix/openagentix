@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -75,7 +76,7 @@ type Options struct {
 	CallsPerMinute, LogsPerMinute, RefusedAuditPerMinute int
 }
 
-// Server serves the eight tools.
+// Server serves the ten tools.
 type Server struct {
 	cfg    Config
 	kube   kubernetes.Interface
@@ -155,6 +156,13 @@ type WorkloadsGetArgs struct {
 	Namespace string `json:"namespace" jsonschema:"a namespace the operator listed"`
 	Kind      string `json:"kind" jsonschema:"deployment, statefulset, daemonset or replicaset"`
 	Name      string `json:"name" jsonschema:"workload name"`
+}
+type ServicesListArgs struct {
+	Namespace string `json:"namespace" jsonschema:"a namespace the operator listed"`
+}
+type ServicesGetArgs struct {
+	Namespace string `json:"namespace" jsonschema:"a namespace the operator listed"`
+	Name      string `json:"name" jsonschema:"service name"`
 }
 type NodesGetArgs struct {
 	Name string `json:"name" jsonschema:"node name"`
@@ -614,6 +622,52 @@ func (s *Server) NodesGet(ctx context.Context, a NodesGetArgs) (Result, error) {
 		}
 		b := &builder{sc: s.sc, now: s.now(), status: true}
 		res := Result{"node": b.node(n, true)}
+		in.red = b.red
+		return res, nil
+	})
+}
+
+// ServicesList lists the Services of a namespace (ADR 0025 Amendment 2).
+func (s *Server) ServicesList(ctx context.Context, a ServicesListArgs) (Result, error) {
+	return s.do(ctx, "services_list", a.Namespace, "", false, func() error {
+		return s.checkNS(a.Namespace, false)
+	}, func(ctx context.Context, in *info) (Result, error) {
+		list, err := s.kube.CoreV1().Services(a.Namespace).List(ctx, metav1.ListOptions{Limit: maxServices})
+		if err != nil {
+			return nil, err
+		}
+		b := s.builder(a.Namespace)
+		items := list.Items
+		sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+		truncated := list.Continue != "" || len(items) > maxServices
+		if len(items) > maxServices {
+			items = items[:maxServices]
+		}
+		rows := make([]map[string]any, 0, len(items))
+		for i := range items {
+			rows = append(rows, b.serviceRow(&items[i]))
+		}
+		in.lines, in.red = len(rows), b.red
+		return Result{"namespace": a.Namespace, "services": rows, "truncated": truncated}, nil
+	})
+}
+
+// ServicesGet returns one Service and a summary of its EndpointSlices.
+func (s *Server) ServicesGet(ctx context.Context, a ServicesGetArgs) (Result, error) {
+	return s.do(ctx, "services_get", a.Namespace, a.Name, false, func() error {
+		return firstErr(s.checkNS(a.Namespace, false), checkName("name", a.Name, dnsLabel))
+	}, func(ctx context.Context, in *info) (Result, error) {
+		svc, err := s.kube.CoreV1().Services(a.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		sl, err := s.kube.DiscoveryV1().EndpointSlices(a.Namespace).List(ctx, metav1.ListOptions{
+			LabelSelector: discoveryv1.LabelServiceName + "=" + a.Name, Limit: maxSlices})
+		if err != nil {
+			return nil, err
+		}
+		b := s.builder(a.Namespace)
+		res := Result{"service": b.service(svc), "endpoints": b.endpoints(sl.Items, sl.Continue != "")}
 		in.red = b.red
 		return res, nil
 	})
