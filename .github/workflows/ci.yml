@@ -105,6 +105,13 @@ jobs:
           hack/ci/install-tools.sh yq
           yq --version
       - run: helm lint charts/openagentix
+      - name: the chart of main, for the byte-for-byte checks of the servers namespace pull request (ADR 0031 Amendment 1; remove with that pull request's branch)
+        if: ${{ github.event_name == 'pull_request' && contains(github.head_ref, 'servers-namespace') }}
+        run: |
+          git fetch --depth=1 origin main
+          mkdir -p "$RUNNER_TEMP/main-chart"
+          git archive FETCH_HEAD charts/openagentix | tar -x -C "$RUNNER_TEMP/main-chart"
+          echo "OA_BASELINE_CHART=$RUNNER_TEMP/main-chart/charts/openagentix" >> "$GITHUB_ENV"
       - run: charts/openagentix/tests/run.sh
       - name: bank use case values and seed tests
         run: examples/use-cases/bank/tests/run.sh

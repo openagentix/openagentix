@@ -49,6 +49,8 @@ type Namespaces struct {
 	Tools   string `json:"tools"`   // the tool servers' namespace: egress into it is refused
 	// Endpoints are the namespaces of the endpoints of mcp.endpoints (ADR 0026): egress into them is refused in every form, so that the guard does not depend on the shape of the name
 	Endpoints []string `json:"endpoints,omitempty"`
+	// Servers is the namespace of the MCP servers of mcp.servers (mcp.serversNamespace, ADR 0031 Amendment 1), empty when they stay in the tools namespace: egress into it is refused
+	Servers string `json:"servers,omitempty"`
 }
 
 // Feature is knowledge or notify: an optional service that adds tools and a prompt to an agent.
@@ -429,6 +431,9 @@ func ForbiddenEgressHost(host string, ns Namespaces) (string, bool) {
 			}
 			return fmt.Sprintf("inside the %s namespace %q: that would reach a platform service around its own controls", n.what, n.name), true
 		}
+	}
+	if ns.Servers != "" && HostInNamespace(host, ns.Servers) {
+		return fmt.Sprintf("inside the namespace %q of the MCP servers: that would reach an unauthenticated tool server proxy around its profile", ns.Servers), true
 	}
 	for _, n := range ns.Endpoints {
 		if HostInNamespace(host, n) {

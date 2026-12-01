@@ -6,7 +6,13 @@
 #   sn_warn_off <<<RENDERED                a warning (names of Secrets only) while the value is off and credentials sit in the tools namespace
 #   sn_live_ns <helm> <release> <ns> <ctx> the value of the LIVE release; "" when there is no release or the release has no such key; 2 when it cannot tell
 #   sn_refuse_off <helm> <rel> <ns> <ctx> <new value>   exit 1 when the live release has a name and this run has "" (ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1 overrides)
+#   sn_prepare_ns <kubectl> <ns> <release>   makes the namespace with a marker label and Pod Security restricted; refuses an existing namespace that this installer did not make
+#                                          (ALLOW_SERVERS_NAMESPACE_ADOPT=1 adopts an EMPTY one: no pods, Secrets, RoleBindings, or ServiceAccounts other than default)
 #   sn_label_ns <kubectl> <ns>             Pod Security restricted on the namespace
+#   sn_note_noservers <<<RENDERED          a note when the value is set and mcp.servers is empty
+#   sn_warn_nonetpol <<<RENDERED           a warning when the value is set and the chart rendered no NetworkPolicy for the namespace (networkPolicy.enabled=false)
+#   sn_check_borrow <kubectl> <ns> <server>...   nothing to borrow in the servers namespace: no Secret, no ServiceAccount but default and the runner accounts, no other RoleBinding
+#   sn_check_tools_accounts <kubectl> <tools ns>   every ServiceAccount in the tools namespace may create no pod, StatefulSet or Deployment there
 #   sn_wait_servers <kubectl> <ns> <max s> <names...>   every MCPServer is Ready
 #   sn_restart_rows <<<RENDERED            namespace/name of every tool server whose group holds a moved server (a server or a mirror of it)
 #   sn_restart <kubectl> <ns/name>...      rollout restart and rollout status of each
@@ -15,7 +21,22 @@
 #   sn_check_secrets <kubectl> <servers ns>             fails when a Secret exists in the servers namespace
 # Every read fails closed: any answer but the exact "not found" sentences is an error, and an error stops the install.
 
-sn_ns() { jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.namespace]|unique|first // ""'; }
+# The value itself is on the shared group (an annotation the chart writes only when the value is set), so it is read even when mcp.servers is empty.
+sn_ns() { jq -rs '([.[]|select(.kind=="MCPGroup")|.metadata.annotations["openagentix.io/servers-namespace"]?|select(. != null and . != "")]|first) // ([.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.namespace]|unique|first) // ""'; }
+
+sn_note_noservers() {
+  local docs; docs=$(cat)
+  [ -n "$(sn_ns <<<"$docs")" ] || return 0
+  [ "$(jq -rs '[.[]|select(.kind=="MCPServer")]|length' <<<"$docs")" = 0 ] || return 0
+  echo "NOTE: mcp.serversNamespace is set and mcp.servers is empty: no server moves. The namespace $(sn_ns <<<"$docs") is made and checked, and holds nothing." >&2
+}
+
+sn_warn_nonetpol() {
+  local docs ns; docs=$(cat); ns=$(sn_ns <<<"$docs")
+  [ -n "$ns" ] || return 0
+  [ "$(jq -rs --arg ns "$ns" '[.[]|select(.kind=="NetworkPolicy" and .metadata.namespace==$ns)]|length' <<<"$docs")" = 0 ] || return 0
+  echo "WARNING: mcp.serversNamespace is set and the chart renders no NetworkPolicy for $ns (networkPolicy.enabled=false). The proxies of the MCP servers ask for no credential, so every pod in the cluster can call them. Set networkPolicy.enabled=true, on a cluster whose network plugin enforces it." >&2
+}
 
 sn_warn_off() {
   local docs servers names
@@ -121,6 +142,10 @@ sn_check_left() {
 sn_check_runner() {
   local k=$1 sns=$2 tns=$3 n=$4 sa out q verb res bad=0
   sa="system:serviceaccount:$sns:$n-proxy-runner"
+  # kubectl auth can-i answers no for an account that does not exist, so a check of a missing account would pass with nothing checked
+  if ! $k get serviceaccount "$n-proxy-runner" -n "$sns" -o name >/dev/null 2>&1; then
+    echo "ERROR: the runner account $n-proxy-runner of $sns does not exist, so nothing was checked about it. The operator makes it for the MCPServer $n (is the server there, and Ready?)." >&2; return 1
+  fi
   for q in "create pods" "create statefulsets" "create deployments" "get secrets" "list secrets"; do
     verb=${q% *}; res=${q#* }
     out=$($k auth can-i "$verb" "$res" -n "$tns" --as="$sa" 2>/dev/null)
@@ -148,4 +173,76 @@ sn_check_secrets() {
   names=$(jq -r '[.items[]?|.metadata.name]|join(" ")' <<<"$out" 2>/dev/null) || { echo "ERROR: cannot read the Secrets of $sns: the answer is not JSON." >&2; return 1; }
   [ -z "$names" ] || { echo "ERROR: the servers namespace $sns holds a Secret ($names). It must hold none: the servers have no credential. Use a namespace of its own." >&2; return 1; }
   echo "$sns: no Secret"
+}
+
+# A list of names of one kind in a namespace, one per line (fails closed: a read that fails or an answer that is not a list is an error).
+sn_names() {
+  local k=$1 kind=$2 ns=$3 out
+  if ! out=$($k get "$kind" -n "$ns" -o json 2>&1); then echo "ERROR: cannot read the $kind objects of the namespace $ns ($(head -n 1 <<<"$out" | cut -c1-200))." >&2; return 1; fi
+  jq -r '.items | if type == "array" then .[]?.metadata.name else error("no items") end' <<<"$out" 2>/dev/null || { echo "ERROR: the answer for the $kind objects of $ns is not a list." >&2; return 1; }
+}
+
+sn_prepare_ns() {
+  local k=$1 ns=$2 rel=$3 out mark kind found n old x
+  local label=openagentix.io/servers-namespace
+  if ! out=$($k get namespace "$ns" -o json 2>&1); then
+    if grep -q 'NotFound\|not found' <<<"$out"; then
+      jq -n --arg ns "$ns" --arg rel "$rel" --arg m "$label" '{apiVersion:"v1",kind:"Namespace",metadata:{name:$ns,labels:{($m):$rel,"pod-security.kubernetes.io/enforce":"restricted","pod-security.kubernetes.io/enforce-version":"latest","pod-security.kubernetes.io/audit":"restricted","pod-security.kubernetes.io/warn":"restricted"}}}' | $k apply -f - >/dev/null || { echo "ERROR: could not make the namespace $ns." >&2; return 1; }
+      return 0
+    fi
+    echo "ERROR: cannot tell whether the namespace $ns exists ($(head -n 1 <<<"$out" | cut -c1-200)). Nothing was changed." >&2; return 1
+  fi
+  mark=$(jq -r --arg m "$label" '.metadata.labels[$m] // ""' <<<"$out" 2>/dev/null) || { echo "ERROR: the answer for the namespace $ns is not JSON." >&2; return 1; }
+  if [ -n "$mark" ] && [ "$mark" != "$rel" ]; then
+    echo "ERROR: the namespace $ns was made for another release ($label=$mark). The servers namespace must be one this installer made for release $rel. Nothing was changed." >&2; return 1
+  fi
+  if [ -z "$mark" ]; then
+    if [ "${ALLOW_SERVERS_NAMESPACE_ADOPT:-0}" != 1 ]; then
+      echo "ERROR: the namespace $ns exists and this installer did not make it (it has no $label label). The servers need a namespace that holds nothing else: pick a new name for mcp.serversNamespace, or set ALLOW_SERVERS_NAMESPACE_ADOPT=1 to adopt an EMPTY namespace. Nothing was changed." >&2; return 1
+    fi
+    found=""
+    for kind in pod secret rolebinding serviceaccount; do
+      x=$(sn_names "$k" "$kind" "$ns") || return 1
+      for n in $x; do [ "$kind/$n" = serviceaccount/default ] || found="$found $kind/$n"; done
+    done
+    if [ -n "$found" ]; then
+      echo "ERROR: the namespace $ns is not empty ($(echo $found | cut -c1-300)), so it is not adopted even with ALLOW_SERVERS_NAMESPACE_ADOPT=1. Nothing was changed." >&2; return 1
+    fi
+    old=$(jq -r '[.metadata.labels // {} | to_entries[] | select(.key|startswith("pod-security.kubernetes.io/")) | .key + "=" + .value] | join(" ")' <<<"$out" 2>/dev/null)
+    echo "NOTE: adopting the empty namespace $ns (ALLOW_SERVERS_NAMESPACE_ADOPT=1). Its Pod Security labels are set to restricted${old:+; they were: $old}." >&2
+    $k label namespace "$ns" "$label=$rel" --overwrite >/dev/null || { echo "ERROR: could not mark the namespace $ns." >&2; return 1; }
+  fi
+  sn_label_ns "$k" "$ns"
+}
+
+sn_check_borrow() {
+  local k=$1 ns=$2 n s bad=0 x allowed; shift 2
+  allowed=" default "; for s in "$@"; do allowed="$allowed$s-proxy-runner "; done
+  x=$(sn_names "$k" secret "$ns") || return 1
+  [ -z "$x" ] || { echo "ERROR: the servers namespace $ns holds a Secret ($(echo $x | cut -c1-200)). It must hold none: the servers have no credential. Use a namespace of its own." >&2; bad=1; }
+  x=$(sn_names "$k" serviceaccount "$ns") || return 1
+  for n in $x; do case "$allowed" in *" $n "*) ;; *) echo "ERROR: the servers namespace $ns holds a ServiceAccount that is not a runner account of its servers: $n." >&2; bad=1;; esac; done
+  x=$(sn_names "$k" rolebinding "$ns") || return 1
+  for n in $x; do case "$allowed" in *" $n "*) ;; *) echo "ERROR: the servers namespace $ns holds a RoleBinding that is not a runner binding of its servers: $n." >&2; bad=1;; esac; done
+  [ "$bad" = 0 ] || return 1
+  echo "$ns: no Secret, no foreign ServiceAccount or RoleBinding"
+}
+
+sn_check_tools_accounts() {
+  local k=$1 tns=$2 out accounts a q verb res ans bad=0
+  if ! out=$($k get serviceaccount -n "$tns" -o json 2>&1); then echo "ERROR: cannot read the ServiceAccounts of the tools namespace $tns ($(head -n 1 <<<"$out" | cut -c1-200))." >&2; return 1; fi
+  accounts=$(jq -r '.items | if type == "array" then .[]?.metadata.name else error("no items") end' <<<"$out" 2>/dev/null) || { echo "ERROR: the answer for the ServiceAccounts of $tns is not a list." >&2; return 1; }
+  for a in $accounts; do
+    for q in "create pods" "create statefulsets" "create deployments"; do
+      verb=${q% *}; res=${q#* }
+      ans=$($k auth can-i "$verb" "$res" -n "$tns" --as="system:serviceaccount:$tns:$a" 2>/dev/null)
+      case "$ans" in
+        no) ;;
+        yes) echo "ERROR: the account $a of $tns can $verb $res there. After the move no account in the tools namespace may (a runner account and Role left behind?)." >&2; bad=1;;
+        *) echo "ERROR: cannot tell whether the account $a of $tns can $verb $res (the answer was '${ans:-none}')." >&2; bad=1;;
+      esac
+    done
+  done
+  [ "$bad" = 0 ] || return 1
+  echo "$tns: no ServiceAccount can create pods, StatefulSets or Deployments"
 }

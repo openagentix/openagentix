@@ -620,6 +620,7 @@ the users from the render and fails if one is missing. */ -}}
     "gateUrl" $gate
     "reservedNames" $reserved -}}
 {{- if include "oa.epOn" . }}{{ $_ := set $cat.namespaces "endpoints" (include "oa.epNamespaces" . | fromJsonArray) }}{{ end -}}
+{{- if include "oa.serversNs" . }}{{ $_ := set $cat.namespaces "servers" (include "oa.serversNs" .) }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $ca := .Values.controlPlane.containerAgents -}}
 {{- $gp := int $ca.gatewayPodPort | default (int .Values.gateway.port) -}}
@@ -891,6 +892,13 @@ control-plane-guard.yaml (the class of definitions). */}}
 {{- $acc := dict "l" (list "default" "kube-system" "kube-public" "kube-node-lease" .Release.Namespace) -}}
 {{- $_ := include "oa.walkNs" (dict "v" $vals "acc" $acc "rel" .Release.Namespace) -}}
 {{- if has $v $acc.l }}{{ fail (printf "mcp.serversNamespace %q is %s: the servers need a namespace of their own that holds no other platform object, no credential and no endpoint (ADR 0031 Amendment 1)" $v (ternary "the tools namespace (mcp.namespace)" "a platform or system namespace (the namespaces of this chart's values, default, kube-system, kube-public, kube-node-lease, the release namespace)" (eq $v .Values.mcp.namespace))) }}{{ end -}}
+{{- /* hardening: namespaces that hold workload identities (the callers of the A2A gate) or that the diagnostics tools read are not namespaces for the servers either */ -}}
+{{- $idns := list -}}
+{{- range $c := (($.Values.governance).a2a).callers | default list }}{{ if kindIs "map" $c }}{{ if kindIs "map" $c.serviceAccount }}{{ if $c.serviceAccount.namespace }}{{ $idns = append $idns (toString $c.serviceAccount.namespace) }}{{ end }}{{ end }}{{ end }}{{ end -}}
+{{- range $c := ($.Values.networkPolicy).extraA2ACallers | default list }}{{ if kindIs "map" $c }}{{ if $c.namespace }}{{ $idns = append $idns (toString $c.namespace) }}{{ end }}{{ end }}{{ end -}}
+{{- range $n := ((($.Values.diagnostics).cluster).logNamespaces | default list) }}{{ $idns = append $idns (toString $n) }}{{ end -}}
+{{- range $n := ((($.Values.diagnostics).cluster).statusNamespaces | default list) }}{{ $idns = append $idns (toString $n) }}{{ end -}}
+{{- if has $v $idns }}{{ fail (printf "mcp.serversNamespace %q holds workload identities or is read by the diagnostics tools (a namespace of governance.a2a.callers, networkPolicy.extraA2ACallers, diagnostics.cluster.logNamespaces or statusNamespaces): the servers need a namespace that holds nothing else (ADR 0031 Amendment 1)" $v) }}{{ end -}}
 {{- if hasPrefix "kube-" $v }}{{ fail (printf "mcp.serversNamespace %q is a system namespace" $v) }}{{ end -}}
 {{- if has $v (include "oa.epNamespaces" . | fromJsonArray) }}{{ fail (printf "mcp.serversNamespace %q is the namespace of an entry of mcp.endpoints: the servers need a namespace that holds no endpoint" $v) }}{{ end -}}
 {{- range $s := (.Values.mcp.servers | default list) }}

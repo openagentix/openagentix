@@ -9,6 +9,10 @@ metadata:
   name: {{ $m.groupName }}
   namespace: {{ $m.namespace }}
   labels: {{- include "oa.labels" . | nindent 4 }}
+  {{- if $sns }}
+  annotations:
+    openagentix.io/servers-namespace: {{ $sns | quote }}   # the value itself, for install.sh (it is read even when mcp.servers is empty)
+  {{- end }}
 spec:
   description: Backend MCP servers aggregated by the vMCP
 {{- range $s := $m.servers }}

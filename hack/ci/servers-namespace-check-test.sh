@@ -40,6 +40,15 @@ case "\$1 \$2" in
   "get secret")
     if [ -f "$D/apierr-secret" ]; then cat "$D/apierr-secret" >&2; exit 1; fi
     f="$D/secrets-\$4.json"; if [ ! -f "\$f" ]; then echo '{"items":[]}'; else cat "\$f"; fi;;
+  "get namespace")
+    [ -f "$D/apierr-ns" ] && { cat "$D/apierr-ns" >&2; exit 1; }
+    f="$D/ns-\$3.json"; if [ ! -f "\$f" ]; then echo "Error from server (NotFound): namespaces \\"\$3\\" not found" >&2; exit 1; fi; cat "\$f";;
+  "apply -f") cat > "$D/applied-ns.json";;
+  "get serviceaccount")
+    if [ "\$3" = "-n" ]; then f="$D/sas-\$4.json"; if [ -f "\$f" ]; then cat "\$f"; else echo '{"items":[{"metadata":{"name":"default"}}]}'; fi
+    else [ -f "$D/sa-\$5-\$3" ] || { echo "Error from server (NotFound): serviceaccounts \\"\$3\\" not found" >&2; exit 1; }; echo "serviceaccount/\$3"; fi;;
+  "get rolebinding") f="$D/rbs-\$4.json"; if [ -f "\$f" ]; then cat "\$f"; else echo '{"items":[]}'; fi;;
+  "get pod") f="$D/pods-\$4.json"; if [ -f "\$f" ]; then cat "\$f"; else echo '{"items":[]}'; fi;;
   "rollout status") [ -f "$D/norollout-\${3#deployment/}" ] && exit 1; echo "rolled out";;
   "rollout restart") [ -f "$D/norestart-\${3#deployment/}" ] && exit 1; echo restarted;;
 esac
@@ -152,7 +161,7 @@ rm -f "$D/apierr-mcpserver"; echo 'not json' > "$D/mcpservers-mcp-tools.json"
 t "an answer that is not JSON: fails closed" "$(run 'sn_check_left kubectl mcp-tools 3' | grep -c '^exit=1$')" 1
 
 echo "# the install check: the runner account"
-rm -f "$D"/yes-* "$D"/err-*
+rm -f "$D"/yes-* "$D"/err-*; : > "$D/sa-oa-servers-osv-proxy-runner"
 OUT=$(run 'sn_check_runner kubectl oa-servers mcp-tools osv')
 t "all no: exit 0, one line" "$(grep -c '^exit=0$' <<<"$OUT")/$(grep -c 'osv-proxy-runner (oa-servers): no right to create pods' <<<"$OUT")" 1/1
 t "it asked as system:serviceaccount:oa-servers:osv-proxy-runner in the tools namespace (pods, statefulsets, deployments, get and list secrets)" "$(grep -c '^kubectl auth can-i \(create pods\|create statefulsets\|create deployments\|get secrets\|list secrets\) -n mcp-tools --as=system:serviceaccount:oa-servers:osv-proxy-runner' <<<"$OUT")" 5
@@ -177,6 +186,90 @@ t "a Secret: exit 1, names it" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'stray
 echo 'Error from server (Forbidden): secrets is forbidden' > "$D/apierr-secret"
 t "an API error: fails closed" "$(run 'sn_check_secrets kubectl oa-servers' | grep -c '^exit=1$')" 1
 rm -f "$D/apierr-secret"
+
+echo "# the install check: the runner account must exist (a can-i of a missing account answers no and proves nothing)"
+rm -f "$D"/sa-oa-servers-osv-proxy-runner
+OUT=$(run 'sn_check_runner kubectl oa-servers mcp-tools osv')
+t "the runner account does not exist: exit 1, names it, says nothing was checked" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'osv-proxy-runner of oa-servers does not exist' <<<"$OUT")" 1/1
+: > "$D/sa-oa-servers-osv-proxy-runner"
+
+echo "# the install check: every account left in the tools namespace may create nothing"
+echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"tools-vmcp"}}]}' > "$D/sas-mcp-tools.json"
+rm -f "$D"/yes-*
+OUT=$(run 'sn_check_tools_accounts kubectl mcp-tools')
+t "all no: exit 0 and the accounts asked (3 accounts, 3 questions each)" "$(grep -c '^exit=0$' <<<"$OUT")/$(grep -c '^kubectl auth can-i create \(pods\|statefulsets\|deployments\) -n mcp-tools --as=system:serviceaccount:mcp-tools:' <<<"$OUT")" 1/9
+: > "$D/yes-osv-proxy-runner-mcp-tools-create-statefulsets"
+OUT=$(run 'sn_check_tools_accounts kubectl mcp-tools')
+t "a runner account left behind in the tools namespace that can create StatefulSets: exit 1, names it" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'ERROR: the account osv-proxy-runner of mcp-tools can create statefulsets' <<<"$OUT")" 1/1
+rm -f "$D"/yes-*; echo '{"nope":1}' > "$D/sas-mcp-tools.json"
+t "an answer that is not a list of accounts: fails closed" "$(run 'sn_check_tools_accounts kubectl mcp-tools' | grep -c '^exit=1$')" 1
+rm -f "$D/sas-mcp-tools.json"
+
+echo "# the servers namespace is one the installer made (a marker label), and nothing else lives in it"
+rm -f "$D"/ns-* "$D"/applied-ns.json "$D/apierr-ns" "$D"/secrets-* "$D"/pods-* "$D"/rbs-* "$D"/sas-*
+OUT=$(run 'sn_prepare_ns kubectl oa-servers openagentix')
+t "no such namespace: created with the marker and the Pod Security labels, exit 0" "$(grep -c '^exit=0$' <<<"$OUT")/$(jq -r '.metadata.labels["openagentix.io/servers-namespace"]' "$D/applied-ns.json")/$(jq -r '.metadata.labels["pod-security.kubernetes.io/enforce"]' "$D/applied-ns.json")" 1/openagentix/restricted
+echo '{"metadata":{"name":"oa-servers","labels":{"openagentix.io/servers-namespace":"openagentix"}}}' > "$D/ns-oa-servers.json"
+OUT=$(run 'sn_prepare_ns kubectl oa-servers openagentix')
+t "a namespace with this release's marker: exit 0, labelled again for Pod Security" "$(grep -c '^exit=0$' <<<"$OUT")/$(grep -c '^kubectl label namespace oa-servers pod-security.kubernetes.io/enforce=restricted' <<<"$OUT")" 1/1
+OUT=$(run 'sn_prepare_ns kubectl oa-servers other-release')
+t "a namespace marked by another release: refused, exit 1" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'another release' <<<"$OUT")" 1/1
+echo '{"metadata":{"name":"oa-servers","labels":{"pod-security.kubernetes.io/enforce":"baseline"}}}' > "$D/ns-oa-servers.json"
+OUT=$(run 'sn_prepare_ns kubectl oa-servers openagentix')
+t "an existing namespace with no marker: refused, exit 1, names the override, no label call" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'ALLOW_SERVERS_NAMESPACE_ADOPT=1' <<<"$OUT")/$(grep -c '^kubectl label' <<<"$OUT")" 1/1/0
+OUT=$(ALLOW_SERVERS_NAMESPACE_ADOPT=1 run 'sn_prepare_ns kubectl oa-servers openagentix')
+t "with the override and an empty namespace: exit 0, a NOTE with the Pod Security label it replaces, the marker is set" "$(grep -c '^exit=0$' <<<"$OUT")/$(grep -c 'NOTE.*enforce=baseline' <<<"$OUT")/$(grep -c '^kubectl label namespace oa-servers openagentix.io/servers-namespace=openagentix' <<<"$OUT")" 1/1/1
+for what in pods secrets rbs sas; do
+  rm -f "$D"/pods-* "$D"/secrets-oa-servers.json "$D"/rbs-* "$D"/sas-oa-servers.json
+  case $what in
+    pods) echo '{"items":[{"metadata":{"name":"stray-pod"}}]}' > "$D/pods-oa-servers.json";;
+    secrets) echo '{"items":[{"metadata":{"name":"stray-secret"}}]}' > "$D/secrets-oa-servers.json";;
+    rbs) echo '{"items":[{"metadata":{"name":"stray-binding"}}]}' > "$D/rbs-oa-servers.json";;
+    sas) echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"stray-account"}}]}' > "$D/sas-oa-servers.json";;
+  esac
+  OUT=$(ALLOW_SERVERS_NAMESPACE_ADOPT=1 run 'sn_prepare_ns kubectl oa-servers openagentix')
+  t "with the override but the namespace holds $what: still refused, exit 1, no label call" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'stray' <<<"$OUT")/$(grep -c '^kubectl label' <<<"$OUT")" 1/1/0
+done
+rm -f "$D"/pods-* "$D"/secrets-oa-servers.json "$D"/rbs-* "$D"/sas-oa-servers.json
+echo 'Error from server (Forbidden): namespaces "oa-servers" is forbidden' > "$D/apierr-ns"
+OUT=$(run 'sn_prepare_ns kubectl oa-servers openagentix')
+t "an API error reading the namespace: fails closed, nothing created" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c '^kubectl apply' <<<"$OUT")" 1/0
+rm -f "$D/apierr-ns" "$D"/ns-*
+
+echo "# nothing to borrow in the servers namespace, before the apply and after it"
+rm -f "$D"/secrets-* "$D"/sas-* "$D"/rbs-*
+echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/sas-oa-servers.json"
+echo '{"items":[{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/rbs-oa-servers.json"
+t "only the expected runner accounts and bindings: exit 0" "$(run 'sn_check_borrow kubectl oa-servers fetch osv' | grep -c '^exit=0$')" 1
+t "the same objects with no server expected (before the first apply): refused" "$(run 'sn_check_borrow kubectl oa-servers' | grep -c '^exit=1$')" 1
+echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"builder"}}]}' > "$D/sas-oa-servers.json"
+OUT=$(run 'sn_check_borrow kubectl oa-servers osv')
+t "a ServiceAccount that is not a runner account: exit 1, names it" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'builder' <<<"$OUT")" 1/1
+echo '{"items":[{"metadata":{"name":"default"}}]}' > "$D/sas-oa-servers.json"
+echo '{"items":[{"metadata":{"name":"cluster-admin-binding"}}]}' > "$D/rbs-oa-servers.json"
+OUT=$(run 'sn_check_borrow kubectl oa-servers osv')
+t "a RoleBinding that is not a runner binding: exit 1, names it" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'cluster-admin-binding' <<<"$OUT")" 1/1
+rm -f "$D"/sas-* "$D"/rbs-*; echo '{"items":[{"metadata":{"name":"stray"}}]}' > "$D/secrets-oa-servers.json"
+t "a Secret: exit 1" "$(run 'sn_check_borrow kubectl oa-servers osv' | grep -c '^exit=1$')" 1
+rm -f "$D"/secrets-*
+
+echo "# the value without a server, and the network policy that is off"
+POL='{"kind":"NetworkPolicy","metadata":{"name":"openagentix-servers-default","namespace":"oa-servers"}}'
+GRP='{"kind":"MCPGroup","metadata":{"name":"tools","namespace":"mcp-tools","annotations":{"openagentix.io/servers-namespace":"oa-servers"}}}'
+t "the namespace is read from the value (the annotation of the group) when mcp.servers is empty" "$(run 'sn_ns <<<"$1"' "$GRP" | head -n 1)" oa-servers
+OUT=$(run 'sn_note_noservers <<<"$1"' "$GRP")
+t "the value set and no server: a NOTE that nothing moves" "$(grep -c 'NOTE.*mcp.servers is empty' <<<"$OUT")" 1
+t "the value set with servers: no note" "$(run 'sn_note_noservers <<<"$1"' "$ON"$'\n'"$GRP" | grep -c NOTE)" 0
+OUT=$(run 'sn_warn_nonetpol <<<"$1"' "$ON"$'\n'"$GRP")
+t "the value set and no NetworkPolicy in the namespace: a WARNING that the proxies are reachable from the whole cluster" "$(grep -c 'WARNING' <<<"$OUT")/$(grep -c 'networkPolicy.enabled' <<<"$OUT")" 1/1
+OUT=$(run 'sn_warn_nonetpol <<<"$1"' "$ON"$'\n'"$GRP"$'\n'"$POL")
+t "with the policies: no warning" "$(grep -c 'WARNING' <<<"$OUT")" 0
+t "the value off: no warning" "$(run 'sn_warn_nonetpol <<<"$1"' "$OFF" | grep -c WARNING)" 0
+
+echo "# install.sh uses them"
+t "install.sh makes the servers namespace with sn_prepare_ns and leaves it out of the generic namespace loop" "$(grep -c 'sn_prepare_ns "\$K" "\$SN_NS" "\$RELEASE"' install.sh)/$(grep -c '\$NAMESPACES' install.sh | awk '{print ($1>0)?1:0}')/$(grep -c '"\$ns" != "\${SN_NS:-}"' install.sh)" 1/1/1
+t "install.sh checks that there is nothing to borrow before the apply and after it" "$(grep -c 'sn_check_borrow "\$K" "\$SN_NS"' install.sh)" 2
+t "install.sh checks the accounts of the tools namespace and warns about a missing network policy" "$(grep -c 'sn_check_tools_accounts' install.sh)/$(grep -c 'sn_warn_nonetpol' install.sh)/$(grep -c 'sn_note_noservers' install.sh)" 1/1/1
 
 echo "# no call reads a Secret's value (the check lists names with a read of the list, the account questions are can-i)"
 t "no 'get secret <name>' and no jsonpath on a Secret in any call above" "$(grep -c 'get secret [a-z]\|get secret .*jsonpath' "$D/allcalls")" 0

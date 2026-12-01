@@ -108,6 +108,10 @@
 #                        set, after the chart and before the checks: a tool server that ran through the move keeps calling the old proxy address), and fails the install when an
 #                        MCPServer is left in the tools namespace, when a runner account can create pods there or read a Secret, or when the servers namespace holds a Secret.
 #                        Setting it back to "" on a live release (read from the release; a read that fails stops the run) is refused unless ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1.
+#                        The namespace must be one this installer made (a label openagentix.io/servers-namespace=<release>) and nothing else may live in it: an existing
+#                        namespace without the label is refused, and ALLOW_SERVERS_NAMESPACE_ADOPT=1 adopts only an EMPTY one (no pods, Secrets, RoleBindings, or
+#                        ServiceAccounts other than default). Nothing in it may be borrowed: before the apply and after it, no Secret, no ServiceAccount or RoleBinding that is
+#                        not a runner account of its servers. With networkPolicy.enabled=false a warning says that every pod can call the proxies.
 #                        While it is empty and credentials sit in the tools namespace, a warning names their Secrets (not their values). Calls to the servers fail from the
 #                        move until the restart: turn it on between runs.
 #   ALLOW_VALUE_REMOVAL=1 Helm replaces the user-supplied values of the release on every run, so a shorter VALUES_FILE list than the one you installed
@@ -313,6 +317,8 @@ if [ "$CLUSTER_UP" = 1 ]; then ta_refuse_off $K <<<"$RENDERED" || exit 1; fi
 . hack/servers-namespace-check.sh
 SN_NS=$(sn_ns <<<"$RENDERED")
 sn_warn_off <<<"$RENDERED"
+sn_note_noservers <<<"$RENDERED"
+sn_warn_nonetpol <<<"$RENDERED"
 if [ "$CLUSTER_UP" = 1 ]; then sn_refuse_off helm "$RELEASE" "$RELEASE_NS" "$CTX" "$SN_NS" || exit 1; fi
 RVD_IGNORE=()
 if [ "${ALLOW_TOOL_SECRET_READ:-0}" = 1 ] || [ "${ALLOW_SERVERS_IN_TOOLS_NAMESPACE:-0}" = 1 ]; then
@@ -641,10 +647,13 @@ if [ -n "$OBS_CM" ]; then   # Agent Kourier: OTLP env and who may scrape / be re
 fi
 
 for ns in $RELEASE_NS $NAMESPACES; do
+  [ "$ns" != "${SN_NS:-}" ] || continue   # the servers namespace is made below, with a marker, by sn_prepare_ns
   $K get namespace "$ns" >/dev/null 2>&1 || $K create namespace "$ns" >/dev/null
 done
-if [ -n "$SN_NS" ]; then   # the namespace of the MCP servers (ADR 0031 Amendment 1): Pod Security `restricted`; the chart does not make a namespace it does not own
-  sn_label_ns "$K" "$SN_NS" || die "could not label the namespace $SN_NS for Pod Security restricted. Nothing was applied."
+if [ -n "$SN_NS" ]; then   # the namespace of the MCP servers (ADR 0031 Amendment 1): one this installer made (marker label), Pod Security `restricted`, nothing else in it
+  sn_prepare_ns "$K" "$SN_NS" "$RELEASE" || die "the namespace $SN_NS for the MCP servers is not usable (see above). Nothing was applied."
+  # shellcheck disable=SC2046   # one word per server
+  sn_check_borrow "$K" "$SN_NS" $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED") || die "the namespace $SN_NS holds something that the servers must not share it with (see above). Nothing was applied."
 fi
 if [ -n "$DIAG_DEP" ]; then   # the namespace of the diagnostics servers: Pod Security `restricted` (ADR 0025 section 1). The bearer Secret must exist before the pod, so the installer makes the namespace.
   DIAG_NS=$(jq -r '.metadata.namespace' <<<"$DIAG_DEP")
@@ -1186,7 +1195,9 @@ if [ -n "$SN_NS" ]; then
   for sn_n in $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED"); do
     sn_check_runner "$K" "$SN_NS" "$(jq -rs '[.[]|select(.kind=="MCPGroup")|.metadata.namespace]|first' <<<"$RENDERED")" "$sn_n" || die "the runner account of the MCP server $sn_n has a right it must not have (see above)."
   done
-  sn_check_secrets "$K" "$SN_NS" || die "the servers namespace is not clean (see above)."
+  # shellcheck disable=SC2046   # one word per server
+  sn_check_borrow "$K" "$SN_NS" $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED") || die "the servers namespace is not clean (see above)."
+  sn_check_tools_accounts "$K" "$(jq -rs '[.[]|select(.kind=="MCPGroup")|.metadata.namespace]|first' <<<"$RENDERED")" || die "an account in the tools namespace can create pods, StatefulSets or Deployments (see above)."
   # shellcheck source=hack/endpoints-check.sh
   source hack/endpoints-check.sh   # ep_check_backends
   for sn_row in $SN_ROWS; do

@@ -73,6 +73,17 @@ eq "default render = render with the value empty" "$(h256 --set mcp.serversNames
 eq "quick start render = render with the value empty" "$(h256 -f "$RC/quickstart/values.yaml" --set mcp.serversNamespace=)" "$(h256 -f "$RC/quickstart/values.yaml")"
 eq "full demo render = render with the value empty" "$(h256 "${RCDEMO[@]}" $GKAPI --set mcp.serversNamespace=)" "$(h256 "${RCDEMO[@]}" $GKAPI)"
 eq "every-kind render = render with the value empty" "$(h256 "${SA[@]}" --set mcp.serversNamespace=)" "$(h256 "${SA[@]}")"
+# Against main: OA_BASELINE_CHART names a copy of the chart as it is on main (CI makes it for the pull request of this feature, with git archive; by hand:
+# git archive origin/main charts/openagentix | tar -x -C <dir>, then OA_BASELINE_CHART=<dir>/charts/openagentix). With the value unset the default, quick start and full demo
+# renders must be byte for byte those of main. Without the variable these three checks are skipped and say so.
+if [ -n "${OA_BASELINE_CHART:-}" ]; then
+  bh() { local c=$1; shift; helm template openagentix "$c" -n openagentix-system "$@" 2>&1 | shasum -a 256; }
+  eq "default render is byte for byte the render of main (OA_BASELINE_CHART)" "$(bh "$CHART")" "$(bh "$OA_BASELINE_CHART")"
+  eq "quick start render is byte for byte the render of main (OA_BASELINE_CHART)" "$(bh "$CHART" -f "$RC/quickstart/values.yaml")" "$(bh "$OA_BASELINE_CHART" -f "$RC/quickstart/values.yaml")"
+  eq "full demo render is byte for byte the render of main (OA_BASELINE_CHART)" "$(bh "$CHART" "${RCDEMO[@]}" $GKAPI)" "$(bh "$OA_BASELINE_CHART" "${RCDEMO[@]}" $GKAPI)"
+else
+  echo "  skip the three checks against the render of main: OA_BASELINE_CHART is not set"
+fi
 SOFF=$(docs "${SA[@]}")
 eq "off: both MCPServers are in the tools namespace and in the shared group" "$(q "$SOFF" '[.[]|select(.kind=="MCPServer")|.metadata.namespace+"/"+.metadata.name+" "+.spec.groupRef.name]|sort|join(",")')" "mcp-tools/fetch tools,mcp-tools/osv tools"
 eq "off: no object in a servers namespace, no NetworkPolicy openagentix-servers-*" "$(count "$SOFF" '.kind=="NetworkPolicy" and (.metadata.name|startswith("openagentix-servers-"))')" 0
@@ -95,8 +106,15 @@ eq "on: the group, the shared tool server and the profiles are where they were" 
 eq "on: every profile filter is unchanged (the entry has the server's name)" "$(q "$SNON" '[.[]|select(.kind=="VirtualMCPServer")|.spec.config.aggregation.tools]|tojson' | shasum -a 256)" "$(q "$SOFF" '[.[]|select(.kind=="VirtualMCPServer")|.spec.config.aggregation.tools]|tojson' | shasum -a 256)"
 eq "on: the mirror entry osv-diagnostics (diagnostics.allowWith) points at the proxy in $SNS" "$(q "$SNON" '.[]|select(.kind=="MCPServerEntry" and .metadata.name=="osv-diagnostics")|.spec.remoteUrl')" "http://mcp-osv-proxy.$SNS.svc.cluster.local:8080/mcp"
 eq "off: the mirror entry osv-diagnostics points at the proxy in the tools namespace (as before)" "$(q "$SOFF" '.[]|select(.kind=="MCPServerEntry" and .metadata.name=="osv-diagnostics")|.spec.remoteUrl')" "http://mcp-osv-proxy.mcp-tools.svc.cluster.local:8080/mcp"
-eq "on: the rest of the render is unchanged apart from the servers, the entries, the auth configs, the mirror URL and the policies of $SNS" "$(q "$SNON" '[.[]|select((.metadata.namespace=="'"$SNS"'" or ((.kind=="MCPServerEntry" or .kind=="MCPExternalAuthConfig") and (.metadata.name=="fetch" or .metadata.name=="osv" or .metadata.name=="fetch-noauth" or .metadata.name=="osv-noauth")))|not)|if (.kind=="MCPServerEntry" and .metadata.name=="osv-diagnostics") then del(.spec.remoteUrl) else . end]|tojson' | shasum -a 256)" "$(q "$SOFF" '[.[]|select(.kind!="MCPServer")|if (.kind=="MCPServerEntry" and .metadata.name=="osv-diagnostics") then del(.spec.remoteUrl) else . end]|tojson' | shasum -a 256)"
+eq "on: the rest of the render is unchanged apart from the servers, the entries, the auth configs, the mirror URL and the policies of $SNS" "$(q "$SNON" '[.[]|select((.metadata.namespace=="'"$SNS"'" or ((.kind=="MCPServerEntry" or .kind=="MCPExternalAuthConfig") and (.metadata.name=="fetch" or .metadata.name=="osv" or .metadata.name=="fetch-noauth" or .metadata.name=="osv-noauth")))|not)|if (.kind=="MCPServerEntry" and .metadata.name=="osv-diagnostics") then del(.spec.remoteUrl) elif .kind=="MCPGroup" then del(.metadata.annotations) else . end]|map(select(.kind!="ValidatingAdmissionPolicy" and (.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog"|not)) | if .kind=="Deployment" then del(.spec.template.metadata.annotations["checksum/catalog"]) else . end)|tojson' | shasum -a 256)" "$(q "$SOFF" '[.[]|select(.kind!="MCPServer")|if (.kind=="MCPServerEntry" and .metadata.name=="osv-diagnostics") then del(.spec.remoteUrl) else . end]|map(select(.kind!="ValidatingAdmissionPolicy" and (.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog"|not)) | if .kind=="Deployment" then del(.spec.template.metadata.annotations["checksum/catalog"]) else . end)|tojson' | shasum -a 256)"
 
+eq "on: the shared group carries the value itself (the installer reads it, also when mcp.servers is empty)" "$(q "$SNON" '.[]|select(.kind=="MCPGroup" and .metadata.name=="tools")|.metadata.annotations["openagentix.io/servers-namespace"]')" "$SNS"
+eq "on with mcp.servers empty: the group still carries the value, no MCPServer is rendered" "$(q "$(docs --set mcp.serversNamespace=oa-servers --set-json 'mcp.servers=[]' --set-json 'mcp.profiles=[]')" '[.[]|select(.kind=="MCPGroup" and .metadata.name=="tools")|.metadata.annotations["openagentix.io/servers-namespace"]]|join(",")')/$(count "$(docs "${SON[@]}" --set-json 'mcp.servers=[]')" '.kind=="MCPServer"')" "$SNS/0"
+eq "off: the group has no annotations of this kind" "$(q "$SOFF" '[.[]|select(.kind=="MCPGroup" and .metadata.name=="tools")|.metadata.annotations]|map(select(.!=null))|length')" 0
+eq "on: the catalog of the controller carries the servers namespace (an egress host inside it is refused)" "$(q "$SNON" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.namespaces.servers')" "$SNS"
+eq "off: the catalog has no such key" "$(q "$SOFF" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.namespaces|has("servers")')" false
+eq "on: the admission guard of the egress hosts lists the servers namespace" "$(q "$SNON" '[.[]|select(.kind=="ValidatingAdmissionPolicy")|tojson|select(contains("'"$SNS"'"))]|length|. > 0')" true
+eq "off: no admission policy names it" "$(q "$SOFF" '[.[]|select(.kind=="ValidatingAdmissionPolicy")|tojson|select(contains("'"$SNS"'"))]|length')" 0
 echo "# servers namespace: the network policies (ingress only)"
 eq "on: the policies of $SNS are a default deny and two per server" "$(q "$SNON" '[.[]|select(.kind=="NetworkPolicy" and .metadata.namespace=="'"$SNS"'")|.metadata.name]|sort|join(",")')" "openagentix-servers-default,openagentix-servers-proxy-fetch,openagentix-servers-proxy-osv,openagentix-servers-server-fetch,openagentix-servers-server-osv"
 eq "on: the default deny selects every pod and is for ingress only, with no rule" "$(q "$SNON" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-servers-default")|[(.spec.podSelector|tojson),(.spec.policyTypes|tojson),(.spec.ingress|tojson)]|join(" ")')" '{} ["Ingress"] null'
@@ -119,6 +137,13 @@ ser "default is refused" "mcp.serversNamespace \"default\"" "${SA[@]}" --set mcp
 ser "kube-system is refused" "mcp.serversNamespace \"kube-system\"" "${SA[@]}" --set mcp.serversNamespace=kube-system
 ser "a kube- namespace is refused" "is a system namespace" "${SA[@]}" --set mcp.serversNamespace=kube-servers
 ser "the namespace of an endpoint is refused" "is the namespace of an entry of mcp.endpoints" "${SA[@]}" --set mcp.serversNamespace=records-ns
+# hardening: a namespace that holds workload identities (callers of the A2A gate) or that the diagnostics tools read is not a namespace for the servers
+SNCAL='governance.a2a.callers=[{"name":"ci-smoke","serviceAccount":{"namespace":"ci","name":"smoke"},"agents":["assistant"],"userId":{"exact":"ci:smoke"}}]'
+ser "the namespace of an A2A caller (governance.a2a.callers[].serviceAccount.namespace) is refused" "holds workload identities or is read by the diagnostics tools" "${SA[@]}" --set-json "$SNCAL" --set mcp.serversNamespace=ci
+ser "the namespace of an extra A2A caller (networkPolicy.extraA2ACallers[].namespace) is refused" "holds workload identities or is read by the diagnostics tools" "${SA[@]}" --set-json "$SNCAL" --set-json 'networkPolicy.extraA2ACallers=[{"namespace":"ci"}]' --set mcp.serversNamespace=ci
+ser "a diagnostics log namespace (diagnostics.cluster.logNamespaces) is refused" "holds workload identities or is read by the diagnostics tools" "${SA[@]}" --set mcp.serversNamespace=rca-demo
+ser "a diagnostics status namespace (diagnostics.cluster.statusNamespaces) is refused" "holds workload identities or is read by the diagnostics tools" "${SA[@]}" --set-json 'diagnostics.cluster.statusNamespaces=["openagentix-knowledge","kagent","zz-status"]' --set mcp.serversNamespace=zz-status
+eq "the same caller namespace is not refused for the servers namespace when the value is off" "$([ -z "$(render_err "${SA[@]}" --set-json "$SNCAL")" ] && echo rendered || echo failed)" rendered
 ser "a namespace value that is new in the values (zzz.extraNamespace) is refused at once: the list is built from the values" "mcp.serversNamespace \"zz-ns\" is a platform or system namespace" "${SA[@]}" --set zzz.extraNamespace=zz-ns --set mcp.serversNamespace=zz-ns
 ser "a name that is not a namespace name is refused" "is not a namespace name" "${SA[@]}" --set mcp.serversNamespace=Not_A_Name
 ser "a number is refused" "mcp.serversNamespace must be a namespace name or empty" "${SA[@]}" --set mcp.serversNamespace=7
@@ -140,6 +165,9 @@ N=$(snotes "${SA[@]}")
 eq "off with credentials: the warning names the servers, the tools namespace and the header Secret" "$(printf '%s' "$N" | /usr/bin/grep -c 'WARNING: mcp.serversNamespace is empty. The proxy runners of mcp.servers (fetch, osv) can create pods in the namespace mcp-tools')/$(printf '%s' "$N" | /usr/bin/grep -c 'records-mcp-auth (header of the endpoint records)')" "1/1"
 eq "off with credentials: the warning says to restart the tool servers by hand with Helm alone" "$(printf '%s' "$N" | /usr/bin/grep -c 'restart the')" 1
 eq "on: no warning about the servers namespace" "$(snotes "${SON[@]}" | /usr/bin/grep -c 'mcp.serversNamespace is empty')" 0
+eq "on with networkPolicy.enabled=false: the warning says every pod can call the proxies" "$(snotes --set mcp.serversNamespace=oa-servers --set networkPolicy.enabled=false | /usr/bin/grep -c 'WARNING: mcp.serversNamespace is set and networkPolicy.enabled is false')" 1
+eq "on with the network policies: no such warning" "$(snotes "${SON[@]}" | /usr/bin/grep -c 'networkPolicy.enabled is false')" 0
+eq "off with networkPolicy.enabled=false: no such warning" "$(snotes --set networkPolicy.enabled=false | /usr/bin/grep -c 'mcp.serversNamespace is set and networkPolicy.enabled is false')" 0
 eq "off with no credential in the install (the default values): no warning" "$(snotes | /usr/bin/grep -c 'mcp.serversNamespace is empty')" 0
 rm -rf "$NC"
 rm -f "$SX" "$SX2"   # no trap: each sourced test file would replace the trap of the one before

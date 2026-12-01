@@ -45,3 +45,9 @@ the namespace). Every tool server whose group holds a server restarts once and c
 tool servers yourself with Helm alone. See docs/decisions/0031-tool-server-secret-reach.md, Amendment 1.
 {{- end }}
 {{- end }}
+
+{{- /* ADR 0031 Amendment 1: the unauthenticated proxies are protected by the network policy only */ -}}
+{{- if and .Values.mcp.enabled (include "oa.serversNs" .) (not .Values.networkPolicy.enabled) }}
+WARNING: mcp.serversNamespace is set and networkPolicy.enabled is false. The proxies of the MCP servers in {{ include "oa.serversNs" . }} ask for no credential and nothing limits who calls them,
+so every pod in the cluster can use them. Set networkPolicy.enabled=true, on a cluster whose network plugin enforces NetworkPolicy.
+{{- end }}

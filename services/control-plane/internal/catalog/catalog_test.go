@@ -490,3 +490,16 @@ func TestInternalEgressHostShortFormOfAClusterName(t *testing.T) {
 		}
 	}
 }
+
+// The namespace of the MCP servers (mcp.serversNamespace, ADR 0031 Amendment 1) holds unauthenticated proxies: an egress host inside it is never listable, in every form.
+func TestForbiddenEgressHostRefusesTheServersNamespace(t *testing.T) {
+	ns := Namespaces{Agents: "kagent", Gateway: "gw", Tools: "mcp-tools", Servers: "oa-servers"}
+	for _, h := range []string{"mcp-osv-proxy.oa-servers", "mcp-osv-proxy.oa-servers.svc", "mcp-osv-proxy.oa-servers.svc.cluster.local"} {
+		if _, bad := ForbiddenEgressHost(h, ns); !bad {
+			t.Errorf("%s is inside the servers namespace and must be forbidden", h)
+		}
+	}
+	if _, bad := ForbiddenEgressHost("mcp-osv-proxy.oa-servers", Namespaces{Agents: "kagent", Gateway: "gw", Tools: "mcp-tools"}); bad {
+		t.Errorf("with no servers namespace the name is not forbidden by this rule")
+	}
+}
