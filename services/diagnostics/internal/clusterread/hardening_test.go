@@ -131,7 +131,7 @@ func TestResultTooLargeIsRefusedWithAFixedMessage(t *testing.T) {
 	if !strings.Contains(err.Error(), "result too large") || len(err.Error()) > 120 {
 		t.Errorf("message = %q", err.Error())
 	}
-	if !strings.Contains(rg.audit.String(), `"outcome":"refused"`) {
+	if !strings.Contains(rg.audit.String(), `"outcome":"too_large"`) {
 		t.Errorf("audit: %s", rg.audit.String())
 	}
 }

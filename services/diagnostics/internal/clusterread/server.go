@@ -173,6 +173,42 @@ type NodesGetArgs struct {
 type info struct {
 	target, object string
 	lines, red     int
+	// listKey names the rows of a list tool in the result: a result over the size limit drops rows from
+	// the end instead of being refused, because a list takes nothing to narrow.
+	listKey string
+}
+
+// shrink drops rows from the end of a list until the result fits. It reports the new size, or false when
+// even an empty list does not fit.
+func shrink(res Result, key string) (int, bool) {
+	rows, ok := res[key].([]map[string]any)
+	if !ok {
+		return 0, false
+	}
+	size := func(k int) int {
+		res[key] = rows[:k]
+		b, err := json.Marshal(res)
+		if err != nil {
+			return maxResultBytes + 1
+		}
+		return len(b)
+	}
+	res["truncated"] = true
+	lo, hi := 0, len(rows) // the largest k that fits is in [lo, hi]
+	if size(0) > maxResultBytes {
+		return 0, false
+	}
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if size(mid) <= maxResultBytes {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	n := size(lo)
+	res["rows_omitted"] = len(rows) - lo
+	return n, true
 }
 
 // do runs one call: validation, readiness, rate limit, timeout, error mapping and the audit line.
@@ -242,8 +278,16 @@ func (s *Server) do(ctx context.Context, tool, target, object string, isLog bool
 		size = len(b)
 	}
 	if size > maxResultBytes {
-		// a fixed sentence: the caller can narrow the request, and the model is not flooded
-		outcome = "refused"
+		if n, ok := 0, false; in.listKey != "" {
+			if n, ok = shrink(res, in.listKey); ok {
+				size = n
+				in.lines = len(res[in.listKey].([]map[string]any))
+				return res, nil
+			}
+		}
+		// a fixed sentence: the caller can narrow the request, and the model is not flooded.
+		// The outcome is its own: it is not one of the outcomes whose audit lines are bounded.
+		outcome = "too_large"
 		return nil, refuse("result too large, narrow the request")
 	}
 	return res, nil
@@ -334,7 +378,7 @@ func (s *Server) PodsList(ctx context.Context, a PodsListArgs) (Result, error) {
 		for i := range items {
 			rows = append(rows, b.podRow(&items[i]))
 		}
-		in.lines, in.red = len(rows), b.red
+		in.lines, in.red, in.listKey = len(rows), b.red, "pods"
 		return Result{"namespace": a.Namespace, "pods": rows, "truncated": truncated}, nil
 	})
 }
@@ -466,7 +510,7 @@ func (s *Server) EventsList(ctx context.Context, a EventsListArgs) (Result, erro
 		for i := range items {
 			rows = append(rows, b.event(&items[i]))
 		}
-		in.lines, in.red = len(rows), b.red
+		in.lines, in.red, in.listKey = len(rows), b.red, "events"
 		return Result{"namespace": a.Namespace, "events": rows, "truncated": truncated}, nil
 	})
 }
@@ -565,7 +609,7 @@ func (s *Server) WorkloadsList(ctx context.Context, a WorkloadsListArgs) (Result
 		for _, w := range items {
 			rows = append(rows, b.workloadRow(w))
 		}
-		in.lines, in.red = len(rows), b.red
+		in.lines, in.red, in.listKey = len(rows), b.red, "workloads"
 		return Result{"namespace": a.Namespace, "kind": a.Kind, "workloads": rows, "truncated": truncated}, nil
 	})
 }
@@ -611,7 +655,7 @@ func (s *Server) NodesList(ctx context.Context) (Result, error) {
 		for i := range items {
 			rows = append(rows, b.node(&items[i], false))
 		}
-		in.lines, in.red = len(rows), b.red
+		in.lines, in.red, in.listKey = len(rows), b.red, "nodes"
 		return Result{"nodes": rows, "truncated": truncated}, nil
 	})
 }
@@ -652,7 +696,7 @@ func (s *Server) ServicesList(ctx context.Context, a ServicesListArgs) (Result, 
 		for i := range items {
 			rows = append(rows, b.serviceRow(&items[i]))
 		}
-		in.lines, in.red = len(rows), b.red
+		in.lines, in.red, in.listKey = len(rows), b.red, "services"
 		return Result{"namespace": a.Namespace, "services": rows, "truncated": truncated}, nil
 	})
 }

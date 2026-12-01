@@ -124,12 +124,13 @@ func (b *builder) labelMap(m map[string]string, limit int) (map[string]string, i
 	show, omitted := capN(len(keys), limit)
 	out := make(map[string]string, show)
 	for _, k := range keys[:show] {
-		nk := b.lk(k)
+		base := b.lk(k) // once: every call counts redactions
+		nk := base
 		for i := 2; ; i++ {
 			if _, taken := out[nk]; !taken {
 				break
 			}
-			nk = b.lk(k) + "#" + itoa(i)
+			nk = base + "#" + itoa(i)
 		}
 		out[nk] = b.lv(m[k])
 	}
@@ -209,7 +210,9 @@ func (b *builder) selector(ls *metav1.LabelSelector, ns bool) (string, int) {
 	for _, k := range keys {
 		v := ls.MatchLabels[k]
 		if ns && k == "kubernetes.io/metadata.name" && !b.listedNS(v) {
+			// a rule that vanished would leave a broader selector than the real one
 			omittedNS++
+			parts = append(parts, k+"=[not listed]")
 			continue
 		}
 		parts = append(parts, b.lk(k)+"="+b.lv(v))
@@ -218,15 +221,18 @@ func (b *builder) selector(ls *metav1.LabelSelector, ns bool) (string, int) {
 		op := string(r.Operator)
 		var vals []string
 		show, _ := capN(len(r.Values), maxValues)
+		hidden := 0
 		for _, v := range r.Values[:show] {
 			if ns && r.Key == "kubernetes.io/metadata.name" && !b.listedNS(v) {
 				omittedNS++
+				hidden++
 				continue
 			}
 			vals = append(vals, b.lv(v))
 		}
-		if ns && r.Key == "kubernetes.io/metadata.name" && len(vals) == 0 && len(r.Values) > 0 {
-			continue
+		if hidden > 0 && len(vals) == 0 {
+			// every value is outside the lists: say so, because a missing rule would mean all namespaces
+			vals = append(vals, "["+itoa(hidden)+" not listed]")
 		}
 		switch metav1.LabelSelectorOperator(op) {
 		case metav1.LabelSelectorOpIn:
