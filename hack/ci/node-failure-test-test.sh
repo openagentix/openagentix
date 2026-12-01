@@ -116,6 +116,23 @@ t "smoke passes after the budget: exit 1" "$(grep -c '^exit=1$' <<<"$OUT")/$(sum
 OUT=$(r FAKE_NOTREADY_AFTER=100000 NODEFAIL_BUDGET=200)
 t "the node never turns NotReady: exit 1" "$(grep -c '^exit=1$' <<<"$OUT")/$(sum | grep -c 'did not become NotReady')" 1/1
 
+echo "# the smoke test does not pass because a workload with a local volume was on the lost node"
+echo "kagent/pg  smoke  # #199" > "$D/allow"
+OUT=$(r FAKE_SMOKE_FAIL=999 NODEFAIL_BUDGET=400)
+t "smoke never passes, stranded workload flagged smoke with an issue: exit 0" "$(grep -c '^exit=0$' <<<"$OUT")" 1
+t "excused: the result line says so and names the workload" "$(sum | grep -c '| result | PASS (smoke test excused by kagent/pg')" 1
+t "excused: the smoke row still says it did not pass" "$(sum | grep -c 'smoke test passes again | not reached')" 1
+echo "kagent/pg  smoke" > "$D/allow"
+OUT=$(r FAKE_SMOKE_FAIL=999 NODEFAIL_BUDGET=400)
+t "smoke flag without an issue number is ignored: exit 1" "$(grep -c '^exit=1$' <<<"$OUT")" 1
+echo "kagent/pg  # #199" > "$D/allow"
+OUT=$(r FAKE_SMOKE_FAIL=999 NODEFAIL_BUDGET=400)
+t "stranded but not flagged smoke: a smoke failure is not excused: exit 1" "$(grep -c '^exit=1$' <<<"$OUT")" 1
+echo "kagent/pg  smoke  # #199" > "$D/allow"
+OUT=$(r FAKE_SMOKE_FAIL=1 NODEFAIL_BUDGET=120)
+t "a smoke test that passes too late is not excused: exit 1" "$(grep -c '^exit=1$' <<<"$OUT")" 1
+echo "kagent/pg  # #199" > "$D/allow"
+
 echo "# the test cannot start"
 OUT=$(r NODEFAIL_SMOKE_CMD=false)
 t "smoke fails before: exit 2, no docker stop" "$(grep -c '^exit=2$' <<<"$OUT")/$(calls | grep -c 'docker stop')" 1/0

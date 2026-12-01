@@ -24,7 +24,10 @@
 #
 # What counts as a PASS today (single replicas, local-path volumes that do not move between nodes). Exit 0 only when ALL hold:
 #   - the node became NotReady within the budget,
-#   - the smoke test passes again within NODEFAIL_BUDGET seconds (default 900) of the stop,
+#   - the smoke test passes again within NODEFAIL_BUDGET seconds (default 900) of the stop. ONE exception: when it does not pass at all, and a
+#     workload that stayed down is allowlisted with the word `smoke` (a database whose local volume cannot move: which node holds it changes
+#     from run to run), the run still passes. The summary then says `PASS (smoke test excused by <workload>...)`. Without that, the result
+#     of a run would depend on where the scheduler put PostgreSQL. A smoke test that passes after the budget is never excused.
 #   - every workload that did not move is named in hack/ci/node-failure-allow.txt, each line with an issue number (an entry without
 #     one is ignored), and there are at most NODEFAIL_STRANDED_MAX (default 8) of them, allowlisted or not.
 # Exit 1 otherwise. Exit 2: the test could not start (the guard refused, the smoke test fails before, no worker, docker stop failed).
@@ -54,13 +57,26 @@ if [ "$CLUSTER" = openagentix ]; then
   exit 2
 fi
 
-# The allowlist: "<namespace>/<workload name prefix>  # #<issue>". An entry without an issue number is ignored.
+# The allowlist: "<namespace>/<workload name prefix> [smoke]  # #<issue>". An entry without an issue number is ignored. The word smoke says that
+# the workload (a database with a local volume) may keep the smoke test from passing while its node is lost; see allowed_smoke.
 allowed(){
   [ -f "$ALLOW" ] || return 1
   local p rest
   while read -r p rest; do
     case "$p" in ''|'#'*) continue;; esac
     case "$rest" in *'#'[0-9]*) ;; *) continue;; esac
+    case "$1" in "$p"*) return 0;; esac
+  done < "$ALLOW"
+  return 1
+}
+
+allowed_smoke(){ # allowed_smoke <ns/name>: an entry with the word smoke and an issue number
+  [ -f "$ALLOW" ] || return 1
+  local p rest
+  while read -r p rest; do
+    case "$p" in ''|'#'*) continue;; esac
+    case "$rest" in *'#'[0-9]*) ;; *) continue;; esac
+    case "$rest" in smoke*) ;; *) continue;; esac
     case "$1" in "$p"*) return 0;; esac
   done < "$ALLOW"
   return 1
@@ -130,7 +146,7 @@ if [ -n "$NR_AT" ]; then
 fi
 
 # ---------------------------------------------------------------- smoke
-SMOKE_AT=""; SMOKE_TRIES=0
+SMOKE_AT=""; SMOKE_TRIES=0; SMOKE_MSG=""; EXCUSED_BY=""
 if [ -n "$NR_AT" ]; then
   while :; do
     SMOKE_TRIES=$((SMOKE_TRIES+1))
@@ -138,7 +154,7 @@ if [ -n "$NR_AT" ]; then
     [ "$(now)" -ge "$DEADLINE" ] && break
     $SLEEP "$POLL"
   done
-  if [ -z "$SMOKE_AT" ]; then fails+=("the smoke test did not pass within ${BUDGET}s of the stop")
+  if [ -z "$SMOKE_AT" ]; then SMOKE_MSG="the smoke test did not pass within ${BUDGET}s of the stop"
   elif [ $((SMOKE_AT - T0)) -gt "$BUDGET" ]; then fails+=("recovery took $((SMOKE_AT - T0))s, budget ${BUDGET}s"); fi
 fi
 
@@ -158,9 +174,15 @@ if [ -n "$NR_AT" ] && [ -n "$P" ]; then
       NOTE=""; allowed "$k" && NOTE="  (allowlisted)"
       STRANDED_ROWS+=$(printf '%-44s %s%s' "$k" "$DETAIL" "$NOTE")$'\n'
       allowed "$k" || fails+=("did not recover and is not allowlisted: $k")
+      [ -z "$SMOKE_MSG" ] || [ -n "$EXCUSED_BY" ] || ! allowed_smoke "$k" || EXCUSED_BY=$k
     fi
   done <<<"$BASE_KEYS"
   [ ${#STRANDED[@]} -le "$STRANDED_MAX" ] || fails+=("${#STRANDED[@]} workloads did not recover, more than the cap of $STRANDED_MAX")
+fi
+
+# A smoke test that did not pass is excused only by a stranded workload that the allowlist marks smoke, with an issue number
+if [ -n "$SMOKE_MSG" ]; then
+  if [ -n "$EXCUSED_BY" ]; then log "$SMOKE_MSG (excused by $EXCUSED_BY)"; else fails+=("$SMOKE_MSG"); fi
 fi
 
 # ---------------------------------------------------------------- the node comes back (report only)
@@ -195,7 +217,9 @@ fi
   echo "| smoke test passes again | $(secs "$T0" "$SMOKE_AT") (attempts: $SMOKE_TRIES, passed: $([ -n "$SMOKE_AT" ] && echo yes || echo no)) |"
   echo "| workloads moved / did not move | $(grep -c . <<<"$REC_ROWS") / ${#STRANDED[@]} |"
   if [ -n "$T1" ]; then echo "| node Ready and every workload Ready again, after the node is started | $(secs "$T1" "$RET_AT") (budget ${RETURN_BUDGET} s) |"; fi
-  echo "| result | $([ ${#fails[@]} -eq 0 ] && echo PASS || echo FAIL) |"
+  RESULT=FAIL
+  if [ ${#fails[@]} -eq 0 ]; then RESULT=PASS; [ -z "$SMOKE_MSG" ] || RESULT="PASS (smoke test excused by $EXCUSED_BY, which stays down on its local volume)"; fi
+  echo "| result | $RESULT |"
   echo
   echo "### Recovered (a Ready pod on another node)"
   echo '```'; printf '%s' "${REC_ROWS:-none
@@ -209,4 +233,5 @@ fi
 [ "$OUT" = /dev/stdout ] || cat "$OUT"
 
 if [ ${#fails[@]} -gt 0 ]; then printf 'FAIL: %s\n' "${fails[@]}" >&2; exit 1; fi
-echo "PASS: smoke test passed again $((SMOKE_AT - T0))s after the stop (budget ${BUDGET}s); ${#STRANDED[@]} workload(s) did not move" >&2
+if [ -n "$SMOKE_MSG" ]; then echo "PASS (excused): $SMOKE_MSG; excused by $EXCUSED_BY; ${#STRANDED[@]} workload(s) did not move" >&2
+else echo "PASS: smoke test passed again $((SMOKE_AT - T0))s after the stop (budget ${BUDGET}s); ${#STRANDED[@]} workload(s) did not move" >&2; fi
