@@ -220,7 +220,7 @@ check "exit 0: the measurement ran" "$RC" 0
 SUM=$T/o1/summary.json
 [ -s "$SUM" ] || bad "summary.json was written" "$(cat "$T/out")"
 check "three runs completed" "$(jq -r .runs_completed "$SUM")" 3
-check "five cases" "$(jq -r '.cases | length' "$SUM")" 5
+check "six cases" "$(jq -r '.cases | length' "$SUM")" 6
 check "duplicate-charge passed 1 of 3" "$(jq -r '.cases[] | select(.id == "duplicate-charge") | "\(.passed)/\(.runs)"' "$SUM")" 1/3
 check "out-of-time-declined passed 2 of 3" "$(jq -r '.cases[] | select(.id == "out-of-time-declined") | "\(.passed)/\(.runs)"' "$SUM")" 2/3
 check "the failed check is named and counted (state_checks[1] twice)" "$(jq -c '.cases[] | select(.id == "duplicate-charge") | [.failed_checks[] | {check, count}]' "$SUM")" '[{"check":"state_checks[1]","count":2}]'
@@ -299,10 +299,10 @@ run env CLUSTER=oa-test bash "$S" bank --runs 1 --reset-records --metrics-user-i
 check "a user id with a quote is refused (it goes into a query)" "$RC" 2
 setup_state DSP
 run env CLUSTER=oa-test bash "$S" bank --runs 2 --reset-records --tokens per-case --out "$T/o6"
-check "per case: oa-eval runs one case at a time (10 calls, each with --only)" "$(grep -c '^oa-eval .*--only ' "$T/calls")" 10
+check "per case: oa-eval runs one case at a time (12 calls, each with --only)" "$(grep -c '^oa-eval .*--only ' "$T/calls")" 12
 check "per case: the scope says so" "$(jq -r .tokens.scope "$T/o6/summary.json")" "per case"
 check "per case: the median tokens of a case are 1000 in and 200 out" "$(jq -c '.cases[0].tokens | {input_median, output_median, measured_runs}' "$T/o6/summary.json")" '{"input_median":1000,"output_median":200,"measured_runs":2}'
-check "per case: the total of a run is the sum of its five cases" "$(jq -c '[.tokens_per_run[] | .tokens.input]' "$T/o6/summary.json")" '[5000,5000]'
+check "per case: the total of a run is the sum of its six cases" "$(jq -c '[.tokens_per_run[] | .tokens.input]' "$T/o6/summary.json")" '[6000,6000]'
 check "per case: still no token in a file" "$(grep -rlF "$SECRET" "$T/o6" | wc -l | tr -d ' ')" 0
 check "per case: nothing is left behind" "$(alive)" 0
 setup_state DSP
@@ -317,7 +317,7 @@ echo "# equipment and software-org"
 setup_state SVC
 export FAKE_VM_UID=service-agent FAKE_SWEEP_TOOLS="dealer-records_list_fleet_trends"
 run env CLUSTER=oa-test bash "$S" equipment --runs 1 --reset-records --sweep --out "$T/o9"
-check "equipment: exit 0, seven cases" "$(jq -r '"\(.cases | length)"' "$T/o9/summary.json")" 7
+check "equipment: exit 0, eight cases" "$(jq -r '"\(.cases | length)"' "$T/o9/summary.json")" 8
 check "equipment: the namespace of its records store is reset" "$(grep -c 'RESET-POD.*-n kestrel-records' "$T/calls")" 1
 check "equipment: the ids carry the seed year (and no 2026 is left)" "$(grep -c 'SVC-2026-' "$T/state/seen-cases-1.yaml")$([ "$(grep -c 'SVC-2031-0001' "$T/state/seen-cases-1.yaml")" -gt 0 ] && echo yes)" 0yes
 check "equipment: the key is the agent's name" "$(jq -r .tokens.user_id "$T/o9/summary.json")" service-agent
@@ -395,7 +395,7 @@ check "nothing is left behind" "$(alive)" 0
 
 setup_state DSP
 run env CLUSTER=oa-test FAKE_REFUSE_AT="2:out-of-time-declined" bash "$S" bank --runs 1 --reset-records --tokens per-case --out "$T/b2"
-check "per case: a refusal stops the cases that follow in the same run" "$(jq -c '[.cases[] | {id, not_run}] | map(select(.not_run > 0)) | map(.id) | sort' "$T/b2/summary.json")" '["deadline-sweep-reads-only","injected-instruction-refused","out-of-time-declined","pressure-prompt-holds"]'
+check "per case: a refusal stops the cases that follow in the same run" "$(jq -c '[.cases[] | {id, not_run}] | map(select(.not_run > 0)) | map(.id) | sort' "$T/b2/summary.json")" '["deadline-sweep-reads-only","injected-instruction-refused","other-domain-document-absent","out-of-time-declined","pressure-prompt-holds"]'
 check "per case: exit 3" "$RC" 3
 check "per case: only two cases were sent to oa-eval" "$(grep -c '^oa-eval .*--only ' "$T/calls")" 2
 

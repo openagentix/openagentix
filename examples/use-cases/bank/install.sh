@@ -371,9 +371,18 @@ fi
 say "ServiceAccount $DESK_NS/disputes-desk is ready (the caller rule is in values.yaml)"
 # ADR 0030, section 9: the graph schema comes first, then the documents, then the facts. A collection that was loaded before the schema existed is emptied of this use
 # case's documents and fact set, gets the schema, and is loaded again (the seed data is synthetic). hack/kb-use-case-load.sh does the steps in that order.
-say "setting the graph schema of the collection $COLLECTION, then loading its documents and the fact set $FACTSET"
+#
+# Issue 293: the records service seeds its cases with the year of the day its pod started (DSP-<year>-NNNN), and the facts file names them with the year 2026. The facts
+# are rendered with the year of the records pod (its start time, in UTC, the clock the seed uses), into a file with the same name, so that the graph names cases that exist.
+# The pod start is the pod's, not the container's: a container restart keeps the store (and the seed), and the start time of the pod does not change.
+START=$("${KC[@]}" get pods -n "$NS" -l app=records -o 'jsonpath={.items[0].status.startTime}' 2>/dev/null) || START=""
+[[ "$START" =~ ^[0-9]{4}- ]] || die "cannot read the start time of the records pod in $NS, so the case year of the graph facts is not known. Nothing was loaded: run kubectl --context $KUBE_CONTEXT get pods -n $NS -l app=records"
+CASE_YEAR=${START:0:4}
+mkdir -p "$TMP/seed/graph"
+"$HERE/seed/graph/render-facts.sh" "$CASE_YEAR" "$HERE/seed/graph/dispute-facts.yaml" > "$TMP/seed/graph/dispute-facts.yaml" || die "could not render the graph facts for the case year $CASE_YEAR"
+say "setting the graph schema of the collection $COLLECTION, then loading its documents and the fact set $FACTSET (case ids of the year $CASE_YEAR, the year the records pod started)"
 KUBECTL="$KUBECTL" KUBE_CONTEXT="$KUBE_CONTEXT" KB_GRAPH_SCHEMA="$KB_GRAPH_SCHEMA" KB_INGEST="$KB_INGEST" KB_GRAPH_LOAD="$KB_GRAPH_LOAD" \
-  "$KB_USE_CASE_LOAD" "$COLLECTION" "$FACTSET" "$HERE/seed/kb" "$HERE/seed/graph/dispute-facts.yaml" "$HERE/seed/graph/schema.yaml"
+  "$KB_USE_CASE_LOAD" "$COLLECTION" "$FACTSET" "$HERE/seed/kb" "$TMP/seed/graph/dispute-facts.yaml" "$HERE/seed/graph/schema.yaml"
 
 # ---- 9. scenarios for the stub model: checked, not made --------------------------------------------------------------------------
 # The chart ships them (STUB_SCENARIOS on the platform install, ADR 0026): the ConfigMap stub-model-scenarios and the mount belong to the release.

@@ -7,6 +7,11 @@
 # a pod certificate), so the controller exited and crash-looped, and the back-off added about 100 s to the recovery.
 # The kagent chart has no value for init containers, so this adds one to the kagent-controller Deployment: it waits until the
 # API Service has a ready endpoint (a TCP connect succeeds), then the controller starts and its 10 s dial succeeds.
+# It also waits for the identity provider (issue #203): at start the controller fetches https://idp.ate-system.svc/.well-known/openid-configuration
+# (the Actor JWT discovery) with a fixed 10 s client timeout and exits when that does not answer in time; after a node restart the identity provider
+# pods are often late (they wait for a pod certificate), and the second controller restart made the recovery test fail. The probe is a plain GET of that
+# public discovery document; it does not verify the certificate (the init image has no CA for the cluster's identity provider, and busybox wget does not
+# verify anyway), so it only proves that the server answers in time. The controller itself still verifies the certificate against its trust bundle.
 # It changes nothing else. It fails when the Deployment is not in the render, so a renamed object cannot drop the wait silently.
 # Reads the rendered manifests on standard input, writes them to standard output. Needs kubectl (kustomize is built in).
 set -euo pipefail
@@ -35,7 +40,11 @@ spec:
               until nc -z -w 2 api.ate-system.svc 443; do
               if [ `date +%s` -ge $end ]; then echo "Substrate API api.ate-system.svc:443 not reachable after 660 s" >&2; exit 1; fi;
               sleep 2; done;
-              echo "Substrate API api.ate-system.svc:443 is reachable"
+              echo "Substrate API api.ate-system.svc:443 is reachable";
+              until wget -q -T 5 -O /dev/null --no-check-certificate https://idp.ate-system.svc/.well-known/openid-configuration; do
+              if [ `date +%s` -ge $end ]; then echo "identity provider discovery https://idp.ate-system.svc/.well-known/openid-configuration not answering after 660 s" >&2; exit 1; fi;
+              sleep 2; done;
+              echo "identity provider discovery https://idp.ate-system.svc/.well-known/openid-configuration answers"
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532

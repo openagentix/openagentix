@@ -12,8 +12,8 @@ entities:
   - {name: Service Bulletin SB-2026-014, type: bulletin, description: "Loose coolant sensor connector, fault E-345"}
   - {name: Fault E-317, type: fault, aliases: [E-317], description: "Coolant temperature high"}
   - {name: Fault E-345, type: fault, aliases: [E-345], description: "Coolant temperature sensor signal erratic. A wear item, not a warranty item"}
-  - {name: Copperton Machinery, type: dealer, aliases: [D-403], description: "Dealer that holds P-10361 when the nearer dealers do not"}
-  - {name: Dealer manager, type: role, description: "Role dealer-manager: the only role that approves an order, a claim, a notice or a slot"}
+  - {name: D-403 Copperton Machinery, type: dealer, aliases: [D-403, Copperton Machinery], description: "Dealer that holds P-10361 when the nearer dealers do not"}
+  - {name: Role dealer-manager, type: role, aliases: [Dealer manager], description: "Role dealer-manager: the only role that approves an order, a claim, a notice or a slot"}
 relations:
   - {source: Machine KH4120-00317, predicate: is_of_model, target: Model KH 4120}
   - {source: Machine KH4120-00310, predicate: is_of_model, target: Model KH 4120}
@@ -24,4 +24,4 @@ relations:
   - {source: Service Bulletin SB-2026-014, predicate: covers_fault, target: Fault E-345}
   - {source: Machine KH4120-00317, predicate: had_fault, target: Fault E-317}
   - {source: Machine KH4120-00310, predicate: had_fault, target: Fault E-345}
-  - {source: Copperton Machinery, predicate: stocks, target: Part P-10361}
+  - {source: D-403 Copperton Machinery, predicate: stocks, target: Part P-10361}

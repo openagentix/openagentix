@@ -3,9 +3,11 @@ package bank
 import (
 	"context"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The first real-model run (issue 229) found graph facts for "Case DSP-0001" and "Marrowgate Travel" that matched no record: the graph seed named cases
@@ -33,7 +35,11 @@ func readGraph(t *testing.T) (entities []graphEntity, relations [][3]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
+	return parseGraph(string(raw))
+}
+
+func parseGraph(raw string) (entities []graphEntity, relations [][3]string) {
+	for _, line := range strings.Split(raw, "\n") {
 		if m := entityLine.FindStringSubmatch(line); m != nil {
 			e := graphEntity{name: strings.TrimSpace(m[1])}
 			if a := aliasesIn.FindStringSubmatch(line); a != nil {
@@ -52,8 +58,28 @@ func readGraph(t *testing.T) (entities []graphEntity, relations [][3]string) {
 
 func TestGraphSeedAgreesWithTheRecordsSeed(t *testing.T) {
 	d, _ := newDomain(t) // the test clock is in 2026: the case ids carry the year of the day the records pod started
-	ctx := context.Background()
 	entities, relations := readGraph(t)
+	agreeWithRecords(t, d, entities, relations)
+}
+
+// Issue 293: the facts file names the year 2026, and a records pod that started in 2027 seeds DSP-2027-NNNN. install.sh renders the facts with the year of the
+// pod (seed/graph/render-facts.sh); the rendered facts must agree with the records seed of that year.
+func TestRenderedGraphSeedAgreesWithTheRecordsSeedOfAnotherYear(t *testing.T) {
+	d := newDomainAt(t, time.Date(2027, 3, 2, 10, 0, 0, 0, time.UTC))
+	out, err := exec.Command("bash", "../../../bank/seed/graph/render-facts.sh", "2027", graphSeed).CombinedOutput()
+	if err != nil {
+		t.Fatalf("render-facts.sh 2027: %v: %s", err, out)
+	}
+	if strings.Contains(string(out), "DSP-2026-") {
+		t.Fatalf("the rendered facts still name the year 2026")
+	}
+	entities, relations := parseGraph(string(out))
+	agreeWithRecords(t, d, entities, relations)
+}
+
+func agreeWithRecords(t *testing.T, d *Domain, entities []graphEntity, relations [][3]string) {
+	t.Helper()
+	ctx := context.Background()
 	cases, merchants := map[string]string{}, map[string]string{} // entity name -> id
 	for _, e := range entities {
 		if m := caseID.FindStringSubmatch(e.name); m != nil {
