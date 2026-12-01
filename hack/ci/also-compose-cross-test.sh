@@ -23,6 +23,7 @@ echo "kubectl $*" >> "$FAKE_LOG/calls"
 case "$*" in
   *"config get-contexts"*) echo "kind-openagentix"; exit 0 ;;
   *"get secret "*) n=$(printf '%s' "$*" | sed -n 's/.*get secret \([a-z-]*\) .*/\1/p'); echo "secret/$n"; exit 0 ;;
+  *"-l app=records"*"startTime"*) printf '2026-11-30T10:00:00Z'; exit 0 ;;
   *"get virtualmcpservers"*) case "$*" in *jsonpath*) printf false ;; esac; exit 0 ;;
   *"get configmap stub-model-scenarios"*) echo '{"data":{"scenario.json":"{}","equipment.json":"{}","software-org-rca.json":"{}"}}'; exit 0 ;;
   *"apply -f -"*|*"apply -f"*"-"*) cat >> "$FAKE_LOG/applied.yaml" ;;

@@ -83,6 +83,11 @@ func TestUseCaseSchemasRefuseWhatTheyAreFor(t *testing.T) {
 		{"equipment", "service-facts.yaml", "Machine KH4120-00317", "Machine KH4120-317", "key"},
 		{"equipment", "service-facts.yaml", "Part P-10361", "Part 10361", "key"},
 		{"equipment", "service-facts.yaml", "Fault E-317", "Fault 317", "key"},
+		// issue 293: the types that have a real id form in the seed carry a key too (reason code, role, dealer)
+		{"bank", "dispute-facts.yaml", "P20 Duplicate processing", "Duplicate processing", "key"},
+		{"bank", "dispute-facts.yaml", "Role desk-lead", "Disputes desk lead", "key"},
+		{"equipment", "service-facts.yaml", "D-403 Copperton Machinery", "Copperton Machinery", "key"},
+		{"equipment", "service-facts.yaml", "Role dealer-manager", "Dealer manager", "key"},
 	}
 	for _, c := range cases {
 		g, fs := useCase(t, c.dir, c.facts)

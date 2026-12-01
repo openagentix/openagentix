@@ -1,6 +1,6 @@
 # Hand-written facts for the Fernvale dispute desk graph. Everything here is invented. Load with hack/kb-graph-load.sh (no model is used):
 #   hack/kb-graph-load.sh fernvale-disputes fernvale-bank examples/use-cases/bank/seed/graph/dispute-facts.yaml
-# The merchants, devices and cases match the synthetic data of examples/use-cases/records (bank domain): a test (internal/bank/graphseed_test.go) checks every id. Case ids carry the year 2026, as the records seed does for a pod that started in 2026 (change it with the year of your install). Merchant entities carry the id and the name.
+# The merchants, devices and cases match the synthetic data of examples/use-cases/records (bank domain): a test (internal/bank/graphseed_test.go) checks every id. Case ids carry the year 2026, as the records seed does for a pod that started in 2026. install.sh renders the facts with the year of the records pod (seed/graph/render-facts.sh), so from 2027 the graph names the cases that exist. Merchant entities carry the id and the name.
 source_uri: https://example.com/fernvale/dispute-graph
 entities:
   - {name: M-560 Quillfeather Gadgets, type: merchant, aliases: [M-560], description: "Merchant M-560 of five cases that share one device"}
@@ -13,20 +13,20 @@ entities:
   - {name: Case DSP-2026-0008, type: case}
   - {name: Case DSP-2026-0009, type: case}
   - {name: Case DSP-2026-0010, type: case}
-  - {name: Duplicate processing, type: reason_code, aliases: [P20]}
-  - {name: Not recognised, type: reason_code, aliases: [F10]}
-  - {name: Goods or services not received, type: reason_code, aliases: [S30]}
-  - {name: Cancelled subscription, type: reason_code, aliases: [R40]}
+  - {name: P20 Duplicate processing, type: reason_code, aliases: [P20, Duplicate processing]}
+  - {name: F10 Not recognised, type: reason_code, aliases: [F10, Not recognised]}
+  - {name: S30 Goods or services not received, type: reason_code, aliases: [S30, Goods or services not received]}
+  - {name: R40 Cancelled subscription, type: reason_code, aliases: [R40, Cancelled subscription]}
   - {name: Scheme time limit 120 days, type: rule, description: "A dispute after 120 days is out of time"}
   - {name: Provisional credit rule, type: rule, description: "Credit for a duplicate charge or a linked fraud pattern, approved by the desk lead"}
   - {name: Transaction evidence, type: evidence_kind}
   - {name: Device evidence, type: evidence_kind}
   - {name: Refund history, type: evidence_kind}
   - {name: Cancellation date, type: evidence_kind}
-  - {name: Disputes desk lead, type: role, description: "Role desk-lead: the only role that approves a credit, a filing or a letter"}
+  - {name: Role desk-lead, type: role, aliases: [Disputes desk lead], description: "Role desk-lead: the only role that approves a credit, a filing or a letter"}
 relations:
   - {source: Case DSP-2026-0001, predicate: disputes_charge_at, target: M-504 Marrowgate Travel}
-  - {source: Case DSP-2026-0001, predicate: has_reason_code, target: Duplicate processing}
+  - {source: Case DSP-2026-0001, predicate: has_reason_code, target: P20 Duplicate processing}
   - {source: Case DSP-2026-0006, predicate: disputes_charge_at, target: M-560 Quillfeather Gadgets}
   - {source: Case DSP-2026-0007, predicate: disputes_charge_at, target: M-560 Quillfeather Gadgets}
   - {source: Case DSP-2026-0008, predicate: disputes_charge_at, target: M-560 Quillfeather Gadgets}
@@ -39,13 +39,13 @@ relations:
   - {source: Case DSP-2026-0010, predicate: seen_on_device, target: Device dev-7f3a91c2}
   - {source: Device dev-7f3a91c2, predicate: shows_pattern, target: Card-not-present burst on one device}
   - {source: M-560 Quillfeather Gadgets, predicate: shows_pattern, target: Card-not-present burst on one device}
-  - {source: Case DSP-2026-0006, predicate: has_reason_code, target: Not recognised}
-  - {source: Duplicate processing, predicate: requires_evidence, target: Transaction evidence}
-  - {source: Duplicate processing, predicate: requires_evidence, target: Refund history}
-  - {source: Not recognised, predicate: requires_evidence, target: Transaction evidence}
-  - {source: Not recognised, predicate: requires_evidence, target: Device evidence}
-  - {source: Goods or services not received, predicate: requires_evidence, target: Refund history}
-  - {source: Cancelled subscription, predicate: requires_evidence, target: Cancellation date}
-  - {source: Scheme time limit 120 days, predicate: applies_to, target: Not recognised}
-  - {source: Provisional credit rule, predicate: applies_to, target: Duplicate processing}
-  - {source: Provisional credit rule, predicate: approved_by, target: Disputes desk lead}
+  - {source: Case DSP-2026-0006, predicate: has_reason_code, target: F10 Not recognised}
+  - {source: P20 Duplicate processing, predicate: requires_evidence, target: Transaction evidence}
+  - {source: P20 Duplicate processing, predicate: requires_evidence, target: Refund history}
+  - {source: F10 Not recognised, predicate: requires_evidence, target: Transaction evidence}
+  - {source: F10 Not recognised, predicate: requires_evidence, target: Device evidence}
+  - {source: S30 Goods or services not received, predicate: requires_evidence, target: Refund history}
+  - {source: R40 Cancelled subscription, predicate: requires_evidence, target: Cancellation date}
+  - {source: Scheme time limit 120 days, predicate: applies_to, target: F10 Not recognised}
+  - {source: Provisional credit rule, predicate: applies_to, target: P20 Duplicate processing}
+  - {source: Provisional credit rule, predicate: approved_by, target: Role desk-lead}

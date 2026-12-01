@@ -39,6 +39,21 @@ func newDomain(t *testing.T) (*Domain, *bytes.Buffer) {
 
 func newUnseeded(t *testing.T) (*Domain, *bytes.Buffer) {
 	t.Helper()
+	return newUnseededAt(t, now)
+}
+
+// newDomainAt seeds a domain whose clock is at: the case ids carry the year of that clock.
+func newDomainAt(t *testing.T, at time.Time) *Domain {
+	t.Helper()
+	d, _ := newUnseededAt(t, at)
+	if err := d.Seed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func newUnseededAt(t *testing.T, at time.Time) (*Domain, *bytes.Buffer) {
+	t.Helper()
 	db, err := core.Open(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +69,7 @@ func newUnseeded(t *testing.T) (*Domain, *bytes.Buffer) {
 		t.Fatal(err)
 	}
 	logs := &bytes.Buffer{}
-	d, err := New(db, slog.New(slog.NewJSONHandler(logs, nil)), func() time.Time { return now }, ap)
+	d, err := New(db, slog.New(slog.NewJSONHandler(logs, nil)), func() time.Time { return at }, ap)
 	if err != nil {
 		t.Fatal(err)
 	}
