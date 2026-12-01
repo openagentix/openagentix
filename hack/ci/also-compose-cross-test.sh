@@ -49,9 +49,10 @@ exit 0
 EOF
 chmod +x "$BIN"/*
 
-FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml"
+FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml components/tools/servers-namespace-values.yaml"
 KEYS='{"controlPlane":{"sourceHash":"x","apiServerCIDRs":["172.18.0.0/24"]},"diagnostics":{"sourceHash":"abc","apiServerCIDRs":["172.18.0.0/24"],"image":{"tag":"dev"}},"knowledge":{"kb":{"sourceHash":"d","image":{"tag":"dev-1"}}},"notify":{"requireReady":false}}'
 USECASES="bank equipment software-org"
+FDUSE=$FDLIST
 CALLER_OF() { case "$1" in bank) echo fernvale-case-events;; equipment) echo kestrel-fault-events;; esac; }
 optional_files() { # optional_files <use case>: the optional values files of a use case that another installer lists in ALSO_COMPOSE, relative to the repository root
   local f
@@ -60,7 +61,7 @@ optional_files() { # optional_files <use case>: the optional values files of a u
 run() { # run <use case> <extra env...> : the installer of that use case beside the full demo, with the fakes; output in $LOG/out
   local uc=$1; shift
   ( cd "$ROOT" && env "$@" FAKE_LOG="$LOG" KUBECTL="$BIN/kubectl" HELM="$BIN/helm" DOCKER="$BIN/docker" KIND="$BIN/kind" KB_INGEST="$BIN/kb-ingest" KB_GRAPH_LOAD="$BIN/kb-graph-load" \
-      PLATFORM_INSTALL="$BIN/platform-install" PATH="$BIN:$PATH" CLUSTER=openagentix VALUES_FILE="$FDLIST" bash "$UC/$uc/install.sh" --beside-full-demo > "$LOG/out" 2>&1 )
+      PLATFORM_INSTALL="$BIN/platform-install" PATH="$BIN:$PATH" CLUSTER=openagentix VALUES_FILE="$FDUSE" bash "$UC/$uc/install.sh" --beside-full-demo > "$LOG/out" 2>&1 )
 }
 
 for uc in $USECASES; do
@@ -87,6 +88,17 @@ for uc in $USECASES; do
   rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"
   run "$uc" EVENTS=$EV ALSO_COMPOSE="$ALSO"; rc=$?
   check "$uc: a second run on the release it made passes its release guard" "[ $rc = 0 ] && [ \"\$(grep -c '^platform-install' '$LOG/calls')\" = 1 ]" "rc=$rc $(tail -4 "$LOG/out")"
+  # ADR 0031 Amendment 1: the release holds mcp.serversNamespace (the full demo list has components/tools/servers-namespace-values.yaml). A run with a list that lacks the file
+  # is refused by the release guard, naming the key; ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1 adds exactly that one key to the ignore list.
+  check "$uc: the composed values keep the servers namespace and the tool server accounts of the full demo list" "yq -e '.mcp.serversNamespace == \"openagentix-mcp-servers\" and .mcp.virtual.ownServiceAccounts == true' '$TMP/release.json' >/dev/null"
+  FDUSE=${FDLIST// components\/tools\/servers-namespace-values.yaml/}
+  rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"
+  run "$uc" EVENTS=$EV ALSO_COMPOSE="$ALSO"; rc=$?
+  check "$uc: a list without the servers namespace file is refused by the release guard, naming mcp.serversNamespace, and nothing is installed" "[ $rc = 1 ] && grep -qF 'mcp.serversNamespace' '$LOG/out' && ! grep -q '^platform-install' '$LOG/calls'" "rc=$rc $(tail -4 "$LOG/out")"
+  rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"
+  run "$uc" EVENTS=$EV ALSO_COMPOSE="$ALSO" ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1; rc=$?
+  check "$uc: ... with ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1 the release guard lets that one key go and the platform installer runs" "[ $rc = 0 ] && [ \"\$(grep -c '^platform-install' '$LOG/calls')\" = 1 ]" "rc=$rc $(tail -4 "$LOG/out")"
+  FDUSE=$FDLIST
   for o in $EVWANT; do
     rest=$(printf '%s\n' $ALSO | grep -v "examples/use-cases/$o/values-events.yaml" | tr '\n' ' ' | xargs)
     rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"

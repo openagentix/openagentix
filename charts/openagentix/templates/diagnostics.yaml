@@ -406,7 +406,7 @@ metadata:
   labels: {{- include "oa.labels" $ | nindent 4 }}
 spec:
   groupRef: {name: diagnostics}
-  remoteUrl: {{ printf "http://mcp-%s-proxy.%s.svc.cluster.local:%d/mcp" $b $m.namespace (int $port) | quote }}
+  remoteUrl: {{ printf "http://mcp-%s-proxy.%s.svc.cluster.local:%d/mcp" $b (default $m.namespace (include "oa.serversNs" $)) (int $port) | quote }}
   transport: streamable-http
   allowPrivateEndpoint: true
   externalAuthConfigRef: {name: {{ $b }}-diagnostics-noauth}

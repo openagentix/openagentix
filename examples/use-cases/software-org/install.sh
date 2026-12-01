@@ -123,7 +123,7 @@ release_values() { # prints the user-supplied values of the release as JSON, or 
 release_extras() { # release_extras <json file of the values this script will hand over>: prints the paths the release has and those values lack, one per line
   local rel; rel=$(release_values) || return 1
   [ -n "$rel" ] || return 0
-  printf '%s' "$rel" | jq -r --argjson beside "$BESIDE" --slurpfile exp "$1" '
+  printf '%s' "$rel" | jq -r --arg allowsn "${ALLOW_SERVERS_IN_TOOLS_NAMESPACE:-0}" --argjson beside "$BESIDE" --slurpfile exp "$1" '
     def flat($pre):
       if type == "object" then (if length == 0 then $pre + "{}" else (to_entries[] | .key as $k | .value | flat($pre + "." + $k)) end)
       elif type == "array" then (if length == 0 then $pre + "[]" else (.[] | (if type == "object" and ((.name | type) == "string") then flat($pre + "[" + .name + "]")
@@ -133,7 +133,7 @@ release_extras() { # release_extras <json file of the values this script will ha
     # the scenario file this script ships is software-org-rca.json: it is replaced without complaint when the release holds an earlier copy. A scenario.json (the
     # bank, or another use case) and any other file stay in the list, unless STUB_SCENARIOS gives them again (they are then in the expected values).
     ([. | flat("")] | unique) - ([$exp[0] | flat("")] | unique)
-    | map(select((test("^[.](bridge|scheduling|governance[.]a2a|knowledge[.]kb|notify|gateway[.]stubModel|controlPlane|console|diagnostics)[.]image[.]tag$|^[.](bridge|console|controlPlane|diagnostics|gateway[.]stubModel|governance[.]a2a|knowledge[.]kb|notify|scheduling)[.]sourceHash$|^[.](controlPlane|console|diagnostics)[.]apiServerCIDRs(\\[\\])?$|^[.]controlPlane[.]containerAgents[.]serviceAccountTokens[.]issuer$|^[.]skills[.]openagentix-canary[.]oci$|^[.]notify[.]requireReady$|^[.]gateway[.]stubModel[.]scenarios[.]files[.]software-org-rca[.]json$|^\\{\\}$") or ($beside == 0 and test("^[.]gateway[.]models\\[quickstart-model\\]|^[.]gateway[.]stubModel[.]enabled$"))) | not))
+    | map(select((test("^[.](bridge|scheduling|governance[.]a2a|knowledge[.]kb|notify|gateway[.]stubModel|controlPlane|console|diagnostics)[.]image[.]tag$|^[.](bridge|console|controlPlane|diagnostics|gateway[.]stubModel|governance[.]a2a|knowledge[.]kb|notify|scheduling)[.]sourceHash$|^[.](controlPlane|console|diagnostics)[.]apiServerCIDRs(\\[\\])?$|^[.]controlPlane[.]containerAgents[.]serviceAccountTokens[.]issuer$|^[.]skills[.]openagentix-canary[.]oci$|^[.]notify[.]requireReady$|^[.]gateway[.]stubModel[.]scenarios[.]files[.]software-org-rca[.]json$|^\\{\\}$") or ($beside == 0 and test("^[.]gateway[.]models\\[quickstart-model\\]|^[.]gateway[.]stubModel[.]enabled$")) or ($allowsn == "1" and test("^[.]mcp[.]serversNamespace$"))) | not))
     | .[]'
 }
 

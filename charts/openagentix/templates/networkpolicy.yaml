@@ -18,6 +18,62 @@ spec:
     - from:
         - podSelector: {}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $n.toolhiveNamespace }}}}
+{{- $sns := include "oa.serversNs" . }}
+{{- if $sns }}
+---
+# ADR 0031 Amendment 1. The namespace {{ $sns }} holds the MCPServer objects of mcp.servers, their proxy runners and server pods, and nothing else of the platform.
+# Ingress only: a default deny, then to each proxy the tool servers that call it, then to each server pod its own proxy. There is NO egress policy here and none
+# for the tool servers (the proxy runners need the API server and the servers' own destinations, fetch reaches the internet); a later record that adds one must allow
+# DNS, the API server and those destinations, and the new namespace for the tool servers.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openagentix-servers-default
+  namespace: {{ $sns }}
+  labels: {{- include "oa.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+{{- range $s := $m.servers }}
+---
+# The proxy of {{ $s.name }}: only the tool servers that call it ({{ include "oa.serversNsPeers" (dict "root" $ "backend" $s.name) | fromJsonArray | join ", " }}), on the proxy port, and the ToolHive operator's namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openagentix-servers-proxy-{{ $s.name }}
+  namespace: {{ $sns }}
+  labels: {{- include "oa.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: mcpserver, toolhive-name: {{ $s.name | quote }}}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{protocol: TCP, port: {{ default 8080 $s.proxyPort }}}]
+      from:
+        {{- range $v := (include "oa.serversNsPeers" (dict "root" $ "backend" $s.name) | fromJsonArray) }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $m.namespace }}}}
+          podSelector:
+            matchLabels: {app: virtualmcpserver, toolhive-name: {{ $v | quote }}}
+        {{- end }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $n.toolhiveNamespace }}}}
+---
+# The server pod of {{ $s.name }}: only the proxy of the same server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openagentix-servers-server-{{ $s.name }}
+  namespace: {{ $sns }}
+  labels: {{- include "oa.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {statefulset.kubernetes.io/pod-name: {{ printf "%s-0" $s.name | quote }}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: mcpserver, toolhive-name: {{ $s.name | quote }}}
+{{- end }}
+{{- end }}
 ---
 # The vMCP additionally takes calls from the agents' egress proxy (every sandbox tool call) and from the kagent
 # controller (tool discovery for the RemoteMCPServer).

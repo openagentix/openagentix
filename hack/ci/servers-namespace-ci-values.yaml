@@ -1,0 +1,25 @@
+# CI ONLY. These values make a cluster unfit for agents: the tool gateways trust the API server's own tokens. hack/ci/servers-namespace-live.sh refuses to run anywhere
+# but on GitHub Actions (or a context named by SERVERS_NAMESPACE_CI_CONTEXT).
+# Values of the live proof of the MCP servers in a namespace of their own (ADR 0031 Amendment 1), on top of the quick start with the sample container agent
+# (QUICKSTART_BYO=1, which gives the -workload variant of the profile lookup). The shared tool server (fetch and osv), the profile lookup and its -workload variant are the
+# tool servers that run through the move. The two switches themselves are NOT in this file: the job turns mcp.virtual.ownServiceAccounts on with
+# components/tools/own-service-accounts-values.yaml and then mcp.serversNamespace on with components/tools/servers-namespace-values.yaml, as a user would.
+#   kind create cluster --name openagentix --config hack/kind-config.yaml
+#   SERVERS_NAMESPACE_LIVE=1 hack/ci/servers-namespace-live.sh prepare
+#   QUICKSTART_BYO=1 PROFILE=quickstart VALUES_FILE="hack/ci/servers-namespace-ci-values.yaml components/tools/own-service-accounts-values.yaml components/tools/servers-namespace-values.yaml" ./install.sh
+#   SERVERS_NAMESPACE_LIVE=1 hack/ci/servers-namespace-live.sh on
+mcp:
+  # a list replaces the quick start's list, so `lookup` is stated again exactly as components/quickstart/values.yaml has it
+  profiles:
+    - name: lookup
+      codeMode: false
+      tools:
+        osv: [query_vulnerability]
+  virtual:
+    incomingAuth:
+      # Only for this job: the tool gateways trust the API server's own ServiceAccount tokens, so that hack/ci/servers-namespace-live.sh can make a token and make real calls
+      # through them. The script puts the cluster CA into the ConfigMap below before the install. Agents' tool calls do not work in a cluster installed with these values.
+      oidc:
+        issuer: https://kubernetes.default.svc.cluster.local
+        jwksUrl: https://kubernetes.default.svc/openid/v1/jwks
+        caBundle: {configMap: ci-apiserver-ca, key: ca.crt}

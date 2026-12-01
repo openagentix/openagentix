@@ -2561,6 +2561,8 @@ done
 . "$(dirname "$0")/kb-schema.sh"   # ADR 0030, slice 5: knowledge.kb.graph.schemas
 # shellcheck source=charts/openagentix/tests/tool-server-accounts.sh
 . "$(dirname "$0")/tool-server-accounts.sh"   # ADR 0031, slice 3: a ServiceAccount, Role and RoleBinding per tool server
+# shellcheck source=charts/openagentix/tests/servers-namespace.sh
+. "$(dirname "$0")/servers-namespace.sh"   # ADR 0031 Amendment 1: mcp.serversNamespace
 
 echo
 echo "passed=$PASS failed=$FAIL"
