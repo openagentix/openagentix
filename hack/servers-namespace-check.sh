@@ -216,14 +216,24 @@ sn_prepare_ns() {
 }
 
 sn_check_borrow() {
-  local k=$1 ns=$2 n s bad=0 x allowed; shift 2
-  allowed=" default "; for s in "$@"; do allowed="$allowed$s-proxy-runner $s-sa "; done   # the runner account, and the account of the server pod itself (osv-sa, seen live)
+  local k=$1 ns=$2 n s bad=0 x allowed want; shift 2
+  allowed=" default "; for s in "$@"; do allowed="$allowed$s-proxy-runner $s-sa "; done   # ServiceAccounts: the runner account, and the account of the server pod itself (osv-sa, seen live). RoleBindings are checked below, more strictly
   x=$(sn_names "$k" secret "$ns") || return 1
   [ -z "$x" ] || { echo "ERROR: the servers namespace $ns holds a Secret ($(echo $x | cut -c1-200)). It must hold none: the servers have no credential. Use a namespace of its own." >&2; bad=1; }
   x=$(sn_names "$k" serviceaccount "$ns") || return 1
   for n in $x; do case "$allowed" in *" $n "*) ;; *) echo "ERROR: the servers namespace $ns holds a ServiceAccount that is not a runner account of its servers: $n." >&2; bad=1;; esac; done
-  x=$(sn_names "$k" rolebinding "$ns") || return 1
-  for n in $x; do case "$allowed" in *" $n "*) ;; *) echo "ERROR: the servers namespace $ns holds a RoleBinding that is not a runner binding of its servers: $n." >&2; bad=1;; esac; done
+  # a RoleBinding: only the exact binding the operator makes for each runner: named <name>-proxy-runner, the Role of that name (kind Role), and that one account of this namespace as its only subject
+  if ! x=$($k get rolebinding -n "$ns" -o json 2>&1); then echo "ERROR: cannot read the RoleBinding objects of the namespace $ns ($(head -n 1 <<<"$x" | cut -c1-200))." >&2; return 1; fi
+  want=""; [ $# = 0 ] || want=$(printf '%s\n' "$@" | sed 's/$/-proxy-runner/')
+  x=$(jq -r --arg ns "$ns" --arg want "$want" '
+    ($want | split("\n") | map(select(. != ""))) as $ok
+    | .items | if type != "array" then error("no items") else . end
+    | .[] | .metadata.name as $n
+    | if ($ok | index($n)) == null then "\($n): not a runner binding of its servers"
+      elif (.roleRef.kind != "Role" or .roleRef.name != $n) then "\($n): its roleRef is not the Role \($n)"
+      elif ((.subjects // []) | length) != 1 or (.subjects[0].kind != "ServiceAccount" or .subjects[0].name != $n or (.subjects[0].namespace // $ns) != $ns) then "\($n): its subject is not only the ServiceAccount \($n) of \($ns)"
+      else empty end' <<<"$x" 2>/dev/null) || { echo "ERROR: the answer for the RoleBinding objects of $ns is not a list." >&2; return 1; }
+  while IFS= read -r n; do [ -z "$n" ] || { echo "ERROR: the servers namespace $ns holds a RoleBinding that is not exactly the runner's: $n." >&2; bad=1; }; done <<<"$x"
   [ "$bad" = 0 ] || return 1
   echo "$ns: no Secret, no foreign ServiceAccount or RoleBinding"
 }

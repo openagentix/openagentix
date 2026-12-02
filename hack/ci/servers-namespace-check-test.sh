@@ -56,6 +56,8 @@ exit 0
 EOS
 chmod +x "$D/bin/"*
 run() { local out rc; rm -f "$D/sleeps"; : > "$D/calls"; out=$(PATH="$D/bin:$PATH" bash -c '. hack/servers-namespace-check.sh; '"$1" _ "${@:2}" 2>&1); rc=$?; printf '%s\n' "$out"; echo "exit=$rc"; cat "$D/calls"; cat "$D/calls" >> "$D/allcalls"; }
+# rb <name> [role kind] [role name] [subject kind] [subject name] [subject namespace]: one RoleBinding as the operator makes it by default (the Role and the account of the same name)
+rb() { printf '{"metadata":{"name":"%s","namespace":"oa-servers"},"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"%s","name":"%s"},"subjects":[{"kind":"%s","name":"%s","namespace":"%s"}]}' "$1" "${2:-Role}" "${3:-$1}" "${4:-ServiceAccount}" "${5:-$1}" "${6:-oa-servers}"; }
 SNS=oa-servers
 srv() { local gr=""; [ -z "${3:-}" ] || gr=$(printf ',"groupRef":{"name":"%s"}' "$3"); printf '{"kind":"MCPServer","metadata":{"name":"%s","namespace":"%s"},"spec":{"image":"x"%s}}\n' "$1" "$2" "$gr"; }
 ent() { local hf=""; [ -z "${4:-}" ] || hf=$(printf ',"headerForward":{"addHeadersFromSecret":[{"headerName":"Authorization","valueSecretRef":{"name":"%s","key":"value"}}]}' "$4"); printf '{"kind":"MCPServerEntry","metadata":{"name":"%s","namespace":"mcp-tools"},"spec":{"groupRef":{"name":"%s"},"remoteUrl":"%s"%s}}\n' "$1" "$2" "$3" "$hf"; }
@@ -239,14 +241,26 @@ rm -f "$D/apierr-ns" "$D"/ns-*
 echo "# nothing to borrow in the servers namespace, before the apply and after it"
 rm -f "$D"/secrets-* "$D"/sas-* "$D"/rbs-*
 echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/sas-oa-servers.json"
-echo '{"items":[{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/rbs-oa-servers.json"
+echo "{\"items\":[$(rb osv-proxy-runner),$(rb fetch-proxy-runner)]}" > "$D/rbs-oa-servers.json"
 echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"osv-sa"}}]}' > "$D/sas-oa-servers.json"
-echo '{"items":[{"metadata":{"name":"osv-proxy-runner"}}]}' > "$D/rbs-oa-servers.json"
+echo "{\"items\":[$(rb osv-proxy-runner)]}" > "$D/rbs-oa-servers.json"
 t "the account of the server pod itself (osv-sa, made by the operator) is expected: exit 0" "$(run 'sn_check_borrow kubectl oa-servers osv' | grep -c '^exit=0$')" 1
 echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/sas-oa-servers.json"
-echo '{"items":[{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"fetch-proxy-runner"}}]}' > "$D/rbs-oa-servers.json"
+echo "{\"items\":[$(rb osv-proxy-runner),$(rb fetch-proxy-runner)]}" > "$D/rbs-oa-servers.json"
 t "only the expected runner accounts and bindings: exit 0" "$(run 'sn_check_borrow kubectl oa-servers fetch osv' | grep -c '^exit=0$')" 1
 t "the same objects with no server expected (before the first apply): refused" "$(run 'sn_check_borrow kubectl oa-servers' | grep -c '^exit=1$')" 1
+echo "{\"items\":[$(rb osv-proxy-runner)]}" > "$D/rbs-oa-servers.json"
+echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"osv-sa"}}]}' > "$D/sas-oa-servers.json"
+t "the exact binding of the runner (Role and subject of the same name in the namespace): exit 0" "$(run 'sn_check_borrow kubectl oa-servers osv' | grep -c '^exit=0$')" 1
+for bad in "$(rb osv-sa)" "$(rb default)" "$(rb osv-proxy-runner ClusterRole)" "$(rb osv-proxy-runner Role osv-sa)" "$(rb osv-proxy-runner Role osv-proxy-runner ServiceAccount osv-sa)" "$(rb osv-proxy-runner Role osv-proxy-runner ServiceAccount osv-proxy-runner other-ns)" "$(rb osv-proxy-runner Role osv-proxy-runner User osv-proxy-runner)"; do
+  echo "{\"items\":[$(rb osv-proxy-runner),$bad]}" > "$D/rbs-oa-servers.json"
+  OUT=$(run 'sn_check_borrow kubectl oa-servers osv'); t "a binding that is not exactly the runner's ($(jq -r '[.metadata.name,.roleRef.kind,.roleRef.name,.subjects[0].kind,.subjects[0].name,.subjects[0].namespace]|join("/")' <<<"$bad")): exit 1" "$(grep -c '^exit=1$' <<<"$OUT")" 1
+done
+echo "{\"items\":[$(rb osv-proxy-runner | jq -c '.subjects += [{"kind":"ServiceAccount","name":"builder","namespace":"oa-servers"}]')]}" > "$D/rbs-oa-servers.json"
+t "a binding with a second subject: exit 1" "$(run 'sn_check_borrow kubectl oa-servers osv' | grep -c '^exit=1$')" 1
+echo "{\"items\":[$(rb osv-proxy-runner | jq -c 'del(.subjects)')]}" > "$D/rbs-oa-servers.json"
+t "a binding with no subject: exit 1" "$(run 'sn_check_borrow kubectl oa-servers osv' | grep -c '^exit=1$')" 1
+echo "{\"items\":[$(rb osv-proxy-runner)]}" > "$D/rbs-oa-servers.json"
 echo '{"items":[{"metadata":{"name":"default"}},{"metadata":{"name":"osv-proxy-runner"}},{"metadata":{"name":"builder"}}]}' > "$D/sas-oa-servers.json"
 OUT=$(run 'sn_check_borrow kubectl oa-servers osv')
 t "a ServiceAccount that is not a runner account: exit 1, names it" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'builder' <<<"$OUT")" 1/1

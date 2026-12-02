@@ -73,7 +73,7 @@ eq "default render = render with the value empty" "$(h256 --set mcp.serversNames
 eq "quick start render = render with the value empty" "$(h256 -f "$RC/quickstart/values.yaml" --set mcp.serversNamespace=)" "$(h256 -f "$RC/quickstart/values.yaml")"
 eq "full demo render = render with the value empty" "$(h256 "${RCDEMO[@]}" $GKAPI --set mcp.serversNamespace=)" "$(h256 "${RCDEMO[@]}" $GKAPI)"
 eq "every-kind render = render with the value empty" "$(h256 "${SA[@]}" --set mcp.serversNamespace=)" "$(h256 "${SA[@]}")"
-# Against main: OA_BASELINE_CHART names a copy of the chart as it is on main (CI makes it for the pull request of this feature, with git archive; by hand:
+# Against main: OA_BASELINE_CHART names a copy of the chart as it is on main (it ran in CI once, for the pull request of this feature, on an earlier commit; no CI step keeps it, because a pull request may change the default render on purpose; by hand:
 # git archive origin/main charts/openagentix | tar -x -C <dir>, then OA_BASELINE_CHART=<dir>/charts/openagentix). With the value unset the default, quick start and full demo
 # renders must be byte for byte those of main. Without the variable these three checks are skipped and say so.
 if [ -n "${OA_BASELINE_CHART:-}" ]; then
