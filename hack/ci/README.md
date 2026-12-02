@@ -86,6 +86,14 @@ CLUSTER=oa-recovery PROFILE=quickstart ./install.sh && CLUSTER=oa-recovery hack/
 
 The script restarts the node container of the cluster named by `CLUSTER` and refuses the name `openagentix`, so it cannot stop the cluster you use by hand. The offline test is `hack/ci/recovery-test-test.sh` (fake `kubectl`, `docker`, `kind`, clock and smoke command; in `make test-shell`).
 
+## node failure (a worker is lost)
+
+The second job of `recovery.yml`, `node-failure` (issue #204), makes a kind cluster named `oa-nodefail` with a control plane and two workers (`hack/kind-config-drain.yaml`), installs the quick start, and runs `hack/ci/node-failure-test.sh`: the smoke test, a note of where every platform pod runs, `docker stop` of the worker that runs the most of them, then it waits for the node to be NotReady, for the pods to move, and for the smoke test to pass again. The report lists what moved to the other worker, what did not (state, node, volumes), and the seconds for each step. Then it starts the node again and reports how long until everything is Ready (this part never changes the exit code). It runs nightly, by hand (`gh workflow run recovery.yml -f node_budget=900`), and on pull requests that touch its own files. It is not in `ci-ok`.
+
+Pods are not evicted at once: the API server gives each pod a toleration for an unreachable node with `tolerationSeconds=300`, so they leave the lost node about 300 s after it is NotReady. The test does not shorten this; the budget (900 s) and the times in the report include it.
+
+The job passes only when the node becomes NotReady, the smoke test passes again within the budget, and every workload that is stuck (its pod stays Terminating on the lost node, with its local volume) is listed in `hack/ci/node-failure-allow.txt` (each line with an issue number; at most `NODEFAIL_STRANDED_MAX`, 8, workloads may stay down). A workload that moved but is not Ready is listed apart, and is accepted only while a stuck workload marked `smoke` (a database) is on the list. If the smoke test does not pass at all, the run still passes only when such a database was stuck; the summary then says `PASS (smoke test excused by ...)`. Which node holds the databases changes from run to run, so without this the result would depend on the scheduler. Today every workload has one replica and the databases use local-path volumes that stay on their node, so some workloads are expected to stay down until the node returns. With two replicas (#199) the allowlist should shrink. Do not add an entry to hide a new finding. The offline test is `hack/ci/node-failure-test-test.sh` (fake `kubectl`, `docker`, clock and smoke command; in `make test-shell`).
+
 ## flake-sweep (nightly)
 
 `.github/workflows/flake-sweep.yml` runs at 02:23 UTC and by hand. It finds the Go modules (`hack/ci/go-modules.sh --json`) and runs one job per module: `go test ./... -race -count=20 -timeout 30m` through `hack/ci/flake-sweep.sh`. Every test runs 20 times, so a test that fails 1 time in 10 fails the sweep almost every night. The job summary lists each failing test, its package and how many of the 20 runs failed (for example `2 of 20`). A failure that is not a test (a build error, a timeout, a panic outside a test) is reported with its last lines. One module failing does not stop the others (`fail-fast: false`).
@@ -184,6 +192,7 @@ The shared guard is `hack/ci/lib/require-ci-context.sh`, one function, `require_
 | `hack/ci/tool-accounts-live.sh` | live, guarded | `require_ci_context` (variable `TOOL_ACCOUNTS_CI_CONTEXT`); also needs `TOOL_ACCOUNTS_LIVE=1` and a phase (`prepare`, `off`, `on`, `refused`, `back-off`) |
 | `hack/ci/servers-namespace-netpol.sh` | live, guarded | `require_ci_context` (variable `SERVERS_NAMESPACE_CI_CONTEXT`); also needs `SERVERS_NAMESPACE_LIVE=1` |
 | `hack/ci/rca-live.sh` | live, guarded | `require_ci_context` (variable `RCA_CI_CONTEXT`); also needs `RCA_LIVE=1` |
+| `hack/ci/node-failure-test.sh` | live, guarded | `require_ci_context` (variable `NODEFAIL_CI_CONTEXT`); refuses the cluster name `openagentix`; stops a node container of its own cluster |
 | `hack/ci/recovery-test.sh` | live, guarded | `require_ci_context` (variable `RECOVERY_CI_CONTEXT`) |
 | `hack/ci/upgrade-test.sh` | live, guarded | `require_ci_context` (variable `UPGRADE_CI_CONTEXT`) |
 | `hack/ci/use-case-class-live.sh` | live, guarded | `require_ci_context` (variable `USE_CASE_CLASS_CI_CONTEXT`); also needs `USE_CASE_CLASS_LIVE=1` |

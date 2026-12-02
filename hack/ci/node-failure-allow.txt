@@ -1,0 +1,12 @@
+# Workloads that may stay down when a node is lost (hack/ci/node-failure-test.sh, issue #204).
+# One line: <namespace>/<workload name prefix> [smoke]  # #<issue>. A line without an issue number is ignored. At most NODEFAIL_STRANDED_MAX (8) workloads may stay down.
+# The word smoke marks a workload that may keep the smoke test from passing while its node is lost: a database with a local-path volume, which cannot
+# move to the other node. Which node holds the databases changes from run to run (two runs of #204: rustfs only, then both databases).
+# Add an entry only for a finding that is recorded in docs/diary/what-works.md. Do not add one to hide a new finding.
+#
+# StatefulSets with a local-path volume: the pod stays Terminating on the lost node and the volume stays on it.
+ate-system/postgres           smoke  # #199 #204
+kagent/kagent-pg              smoke  # #199 #204
+ate-system/rustfs                    # #199 #204
+# Workloads that move but wait for a database (ate-api-server, kagent-controller, kagent-default in the runs of #204) need no entry: the test lists them as
+# "moved but not Ready" and accepts them only while a stuck workload marked smoke is on the list.
