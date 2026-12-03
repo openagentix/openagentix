@@ -119,6 +119,6 @@ t "the endpoint server reads its value from a file and never logs it" "$(grep -c
 echo "# the installer uses them"
 t "install.sh sources hack/endpoints-check.sh" "$(grep -c '^[[:space:]]*\. hack/endpoints-check.sh' install.sh)" 1
 t "install.sh stops the install when a Secret is missing" "$(grep -c 'ep_check_secrets .* || die' install.sh)" 1
-t "install.sh stops the install when a condition is False" "$(grep -c 'DIAG_CHECK_WHAT=.* diag_check_vmcps .* || die' install.sh)" 1
-t "install.sh stops the install when a backend is missing or not ready" "$(grep -c 'ep_check_backends .* || die' install.sh)" 1
+t "install.sh stops the install when a condition is False" "$(grep -c 'DIAG_CHECK_WHAT=.*of mcp.endpoints.* diag_check_vmcps .* || die' install.sh)" 1
+t "install.sh stops the install when a backend is missing or not ready" "$(grep -c 'ep_check_backends .* || die "a vMCP of the group' install.sh)" 1
 [ "$F" = 0 ] && echo "endpoints-check-test: all passed" || { echo "endpoints-check-test: FAILED"; exit 1; }

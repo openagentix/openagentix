@@ -161,6 +161,8 @@ eq "every object is still there" "$(jq -r '.kind+"/"+.metadata.name' <<<"$PDOCS"
 eq "the controller gets one init container, wait-for-ate-api" "$(ctl | jq -r '[.spec.template.spec.initContainers[]?.name]|join(",")')" wait-for-ate-api
 eq "it waits for the Substrate API Service address the controller dials" "$(jq -r '.command|join(" ")' <<<"$INIT" | grep -c 'nc -z -w 2 api.ate-system.svc 443')" 1
 eq "it gives up after a bounded time (the pod then shows Init:Error, not a silent hang)" "$(jq -r '.command|join(" ")' <<<"$INIT" | grep -cE 'exit 1')" 1
+eq "it also waits until the identity provider answers its discovery request (kagent gives it about 10 s, issue #203)" "$(jq -r '.command|join(" ")' <<<"$INIT" | grep -c 'wget .*https://idp.ate-system.svc/.well-known/openid-configuration')" 1
+eq "both waits share one deadline of 660 s (the deadline is set once)" "$(jq -r '.command|join(" ")' <<<"$INIT" | grep -o 'end=' | wc -l | tr -d ' ')/$(jq -r '.command|join(" ")' <<<"$INIT" | grep -o '+ 660' | wc -l | tr -d ' ')" "1/1"
 eq "it uses the image the install already pulls (substrate postgres), pinned by digest" "$(jq -r '.image' <<<"$INIT")" "$(grep -m1 -oE 'postgres:18-alpine@sha256:[0-9a-f]{64}' "$HERE/manifests/substrate-postgres/postgres.yaml")"
 eq "it is not root, cannot escalate, has a read-only root and no capabilities" "$(jq -c '.securityContext|[.runAsNonRoot,.runAsUser,.allowPrivilegeEscalation,.readOnlyRootFilesystem,.capabilities.drop]' <<<"$INIT")" '[true,65532,false,true,["ALL"]]'
 eq "it has small resource requests and limits" "$(jq -c '[.resources.requests.cpu,.resources.limits.memory]' <<<"$INIT")" '["5m","32Mi"]'

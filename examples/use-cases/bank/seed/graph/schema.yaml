@@ -1,6 +1,6 @@
 # Graph schema of the collection fernvale-disputes (ADR 0030, slice 6). Invented bank, synthetic data. Set by install.sh with hack/kb-graph-schema.sh BEFORE the
 # documents and the facts are loaded; a fact set that does not fit is refused (422) and nothing of it is stored. The keys fit the ids of the records service
-# (examples/use-cases/records): a case id has the year and four digits, a merchant starts with its id, a device is the hashed fingerprint. A key is not checked on
+# (examples/use-cases/records): a case id has the year (any year) and four digits, a merchant starts with its id, a device is the hashed fingerprint, a reason code starts with its scheme code, a role with its role id. An evidence kind, a rule and a pattern have no id in the seed, so they have no key. A key is not checked on
 # aliases (short ids such as M-560 are aliases of the full name). The schema checks the form of a name; the test internal/bank/graphseed_test.go checks that
 # an id exists in the records seed. Change it in steps (see hack/kb-graph-schema.sh): a version must be higher than the stored one.
 version: 1
@@ -8,11 +8,11 @@ entityTypes:
   - {name: case, key: "Case DSP-[0-9]{4}-[0-9]{4}", description: "A dispute case of the records service"}
   - {name: merchant, key: "M-[0-9]{3} .+", description: "A merchant, named with its id"}
   - {name: device, key: "Device dev-[0-9a-f]{8}", description: "A hashed device fingerprint"}
-  - {name: reason_code, description: "A scheme reason code, by its name"}
+  - {name: reason_code, key: "[A-Z][0-9]{2} .+", description: "A scheme reason code, named with its code (P20 Duplicate processing)"}
   - {name: evidence_kind, description: "A kind of evidence a reason code needs"}
   - {name: rule, description: "A policy or scheme rule"}
   - {name: pattern, description: "A fraud pattern"}
-  - {name: role, description: "A desk role that approves"}
+  - {name: role, key: "Role [a-z]+(-[a-z]+)*", description: "A desk role that approves, named with its role id (Role desk-lead)"}
 relationTypes:
   - {name: disputes_charge_at, from: [case], to: [merchant]}
   - {name: has_reason_code, from: [case], to: [reason_code]}

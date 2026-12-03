@@ -4,6 +4,9 @@ name: recovery
 # `docker restart` of the kind node container (the same as a laptop VM restart) and measures what comes back and how fast
 # (hack/ci/recovery-test.sh). The job fails when recovery takes longer than the budget, when a pod restarts more than once per
 # container, when a Job fails, or when the agent or the smoke test does not come back. Measured values go to the job summary.
+# The second job, `node-failure` (issue #204), makes a kind cluster with a control plane and two workers, installs the quick start, and
+# `docker stop`s the worker with the most platform pods (hack/ci/node-failure-test.sh). It reports what moved to the other worker, what did
+# not (single replicas, local-path volumes), and the times; the pod eviction delay of 300 s is part of them.
 # NOT part of the required `ci-ok` gate (like e2e). See hack/ci/README.md.
 on:
   pull_request:
@@ -11,6 +14,9 @@ on:
       - .github/workflows/recovery.yml
       - hack/ci/recovery-test.sh
       - hack/ci/recovery-allow.txt
+      - hack/ci/node-failure-test.sh
+      - hack/ci/node-failure-allow.txt
+      - hack/kind-config-drain.yaml
   schedule:
     - cron: '47 4 * * *'   # nightly
   workflow_dispatch:
@@ -18,6 +24,9 @@ on:
       budget:
         description: Recovery budget in seconds (node restart until the smoke test passes again)
         default: '600'
+      node_budget:
+        description: Node failure budget in seconds (node stop until the smoke test passes again; pods are evicted 300 s after NotReady)
+        default: '900'
 
 permissions:
   contents: read
@@ -88,5 +97,67 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kind-logs
+          path: kind-logs
+          retention-days: 7
+
+  node-failure:
+    name: node failure (two workers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CLUSTER: oa-nodefail         # a throwaway kind cluster; the script refuses the name openagentix
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: kind cluster with a control plane and two workers
+        run: |
+          kind create cluster --name "$CLUSTER" --config hack/kind-config-drain.yaml --wait 180s
+          kubectl get nodes -o wide
+      # No sample container agent (QUICKSTART_BYO): its image comes from the local registry, which the workers of this cluster do not use (run 46703726406: ImagePullBackOff)
+      - name: install (PROFILE=quickstart, no key, no token)
+        env:
+          PROFILE: quickstart
+          AGENT_WAIT: 300s
+          NODE_SETTINGS: daemonset   # the runtime's node sysctls on every node
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install.log
+      - name: stop a worker and measure the recovery
+        env:
+          NODEFAIL_BUDGET: ${{ github.event.inputs.node_budget || '900' }}
+          NODEFAIL_SUMMARY: ${{ github.workspace }}/node-failure-summary.md
+        run: |
+          set -o pipefail
+          hack/ci/node-failure-test.sh 2>&1 | tee node-failure.log
+      - name: job summary
+        if: always()
+        run: |
+          {
+            [ -f node-failure-summary.md ] && cat node-failure-summary.md
+            echo
+            echo "### Log"
+            echo '```'
+            tail -n 120 node-failure.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          docker start "$CLUSTER-worker" "$CLUSTER-worker2" || true
+          kubectl get nodes -o wide || true
+          kubectl get pods -A -o wide || true
+          kubectl get pvc -A || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
+          kind export logs ./kind-logs --name "$CLUSTER" || true
+      - name: upload cluster logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-logs-node-failure
           path: kind-logs
           retention-days: 7

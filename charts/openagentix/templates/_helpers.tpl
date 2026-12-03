@@ -490,6 +490,8 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- if has $o $allow }}{{ fail (printf "agent %q: egress.allow lists %q twice" $a.name $o) }}{{ end -}}
 {{- $host := regexReplaceAll "^https?://([^:/]+).*$" $o "${1}" | trimPrefix "*." -}}
 {{- $ns := $m.namespace -}}
+{{- $sns := include "oa.serversNs" $.root -}}
+{{- if and $sns (or (eq $host $sns) (eq $host (printf "%s.svc" $sns)) (eq $host (printf "%s.svc.cluster.local" $sns)) (hasSuffix (printf ".%s" $sns) $host) (hasSuffix (printf ".%s.svc" $sns) $host) (hasSuffix (printf ".%s.svc.cluster.local" $sns) $host)) }}{{ fail (printf "agent %q: egress.allow entry %q is inside the servers namespace %q (mcp.serversNamespace): that would reach an unauthenticated tool server proxy around the profile" $a.name $o $sns) }}{{ end -}}
 {{- if or (eq $host $ns) (eq $host (printf "%s.svc" $ns)) (eq $host (printf "%s.svc.cluster.local" $ns)) (hasSuffix (printf ".%s" $ns) $host) (hasSuffix (printf ".%s.svc" $ns) $host) (hasSuffix (printf ".%s.svc.cluster.local" $ns) $host) }}{{ fail (printf "agent %q: egress.allow entry %q is inside the tools namespace %q: that would reach a vMCP or a tool server around the profile" $a.name $o $ns) }}{{ end -}}
 {{- if include "oa.epHostNamed" (dict "host" (regexReplaceAll "^https?://([^:/]+).*$" $o "${1}") "forms" (include "oa.epHosts" $.root | fromJsonArray)) }}{{ fail (printf "agent %q: egress.allow entry %q names the host of an entry of mcp.endpoints (in any form: <service>.<namespace>, .svc or .svc.cluster.local, or a wildcard that covers it): that would reach the endpoint around its tool profile" $a.name $o) }}{{ end -}}
 {{- $allow = append $allow $o -}}
@@ -618,6 +620,7 @@ the users from the render and fails if one is missing. */ -}}
     "gateUrl" $gate
     "reservedNames" $reserved -}}
 {{- if include "oa.epOn" . }}{{ $_ := set $cat.namespaces "endpoints" (include "oa.epNamespaces" . | fromJsonArray) }}{{ end -}}
+{{- if include "oa.serversNs" . }}{{ $_ := set $cat.namespaces "servers" (include "oa.serversNs" .) }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $ca := .Values.controlPlane.containerAgents -}}
 {{- $gp := int $ca.gatewayPodPort | default (int .Values.gateway.port) -}}
@@ -707,7 +710,8 @@ the users from the render and fails if one is missing. */ -}}
 {{- $h := first (splitList ":" $x) }}
 {{- if regexMatch "^[0-9.]+$" $h }}{{ fail (printf "controlPlane.policy.egress.inClusterDestinations entry %v is an address, not a service name" $x) }}{{ end }}
 {{- /* never listable, whatever the operator wants: a name inside the tools, agents or gateway namespace or kube-system (it would reach a platform service around its own controls), or the Kubernetes API service. The controller refuses the same at start-up and the admission guard refuses them too. */ -}}
-{{- range $what, $fn := (dict "tools" $.Values.mcp.namespace "agents" $.Values.kagent.namespace "gateway" $.Values.gateway.namespace "kube-system" "kube-system") }}
+{{- $sns := include "oa.serversNs" $ -}}
+{{- range $what, $fn := (dict "tools" $.Values.mcp.namespace "agents" $.Values.kagent.namespace "gateway" $.Values.gateway.namespace "kube-system" "kube-system" "servers" (default "kube-system" $sns)) }}
 {{- if or (hasSuffix (printf ".%s" $fn) $h) (hasSuffix (printf ".%s.svc" $fn) $h) (hasSuffix (printf ".%s.svc.cluster.local" $fn) $h) }}{{ fail (printf "controlPlane.policy.egress.inClusterDestinations entry %v is inside the %s namespace %q: that would reach a platform service around its own controls and can never be listed" $x $what $fn) }}{{ end }}
 {{- end }}
 {{- if or (eq $h "kubernetes") (eq $h "kubernetes.default") (hasPrefix "kubernetes.default." $h) }}{{ fail (printf "controlPlane.policy.egress.inClusterDestinations entry %v is the Kubernetes API service and can never be listed" $x) }}{{ end }}
@@ -872,6 +876,54 @@ control-plane-guard.yaml (the class of definitions). */}}
 {{/* ADR 0031: the switch mcp.virtual.ownServiceAccounts must be a boolean. Empty output; fails the render otherwise. A null or a string never turns the reach back on silently. */}}
 {{- define "oa.toolAccountsCheck" -}}
 {{- if not (kindIs "bool" .Values.mcp.virtual.ownServiceAccounts) }}{{ fail (printf "mcp.virtual.ownServiceAccounts must be true or false, got %v (%s)" .Values.mcp.virtual.ownServiceAccounts (kindOf .Values.mcp.virtual.ownServiceAccounts)) }}{{ end -}}
+{{- end -}}
+
+{{/* ADR 0031 Amendment 1: the namespace of the mcp.servers[] MCPServer objects. "" (the default) keeps them in mcp.namespace. Empty output when off; the name when on.
+     Fails the render for anything that is not a string, a name that is not a namespace name, a name that is another namespace of the platform, a system namespace
+     or the namespace of an endpoint, and a value with mcp.enabled false. The namespace is made and labelled by install.sh, never by the chart. */}}
+{{- define "oa.serversNs" -}}
+{{- $v := .Values.mcp.serversNamespace -}}
+{{- if not (kindIs "string" $v) }}{{ if not (kindIs "invalid" $v) }}{{ fail (printf "mcp.serversNamespace must be a namespace name or empty, got %v (%s)" $v (kindOf $v)) }}{{ end }}{{ if kindIs "invalid" $v }}{{ fail "mcp.serversNamespace must be a namespace name or empty, got null" }}{{ end }}{{ end -}}
+{{- if $v -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $v) }}{{ fail (printf "mcp.serversNamespace %q is not a namespace name (lower case letters, digits and dashes, at most 63 characters)" $v) }}{{ end -}}
+{{- if not .Values.mcp.enabled }}{{ fail "mcp.serversNamespace needs mcp.enabled=true" }}{{ end -}}
+{{- $vals := deepCopy .Values -}}
+{{- $_ := set $vals.mcp "serversNamespace" "" -}}
+{{- $acc := dict "l" (list "default" "kube-system" "kube-public" "kube-node-lease" .Release.Namespace) -}}
+{{- $_ := include "oa.walkNs" (dict "v" $vals "acc" $acc "rel" .Release.Namespace) -}}
+{{- if has $v $acc.l }}{{ fail (printf "mcp.serversNamespace %q is %s: the servers need a namespace of their own that holds no other platform object, no credential and no endpoint (ADR 0031 Amendment 1)" $v (ternary "the tools namespace (mcp.namespace)" "a platform or system namespace (the namespaces of this chart's values, default, kube-system, kube-public, kube-node-lease, the release namespace)" (eq $v .Values.mcp.namespace))) }}{{ end -}}
+{{- /* hardening: namespaces that hold workload identities (the callers of the A2A gate) or that the diagnostics tools read are not namespaces for the servers either */ -}}
+{{- $idns := list -}}
+{{- range $c := (($.Values.governance).a2a).callers | default list }}{{ if kindIs "map" $c }}{{ if kindIs "map" $c.serviceAccount }}{{ if $c.serviceAccount.namespace }}{{ $idns = append $idns (toString $c.serviceAccount.namespace) }}{{ end }}{{ end }}{{ end }}{{ end -}}
+{{- range $c := ($.Values.networkPolicy).extraA2ACallers | default list }}{{ if kindIs "map" $c }}{{ if $c.namespace }}{{ $idns = append $idns (toString $c.namespace) }}{{ end }}{{ end }}{{ end -}}
+{{- range $n := ((($.Values.diagnostics).cluster).logNamespaces | default list) }}{{ $idns = append $idns (toString $n) }}{{ end -}}
+{{- range $n := ((($.Values.diagnostics).cluster).statusNamespaces | default list) }}{{ $idns = append $idns (toString $n) }}{{ end -}}
+{{- if has $v $idns }}{{ fail (printf "mcp.serversNamespace %q holds workload identities or is read by the diagnostics tools (a namespace of governance.a2a.callers, networkPolicy.extraA2ACallers, diagnostics.cluster.logNamespaces or statusNamespaces): the servers need a namespace that holds nothing else (ADR 0031 Amendment 1)" $v) }}{{ end -}}
+{{- if hasPrefix "kube-" $v }}{{ fail (printf "mcp.serversNamespace %q is a system namespace" $v) }}{{ end -}}
+{{- if has $v (include "oa.epNamespaces" . | fromJsonArray) }}{{ fail (printf "mcp.serversNamespace %q is the namespace of an entry of mcp.endpoints: the servers need a namespace that holds no endpoint" $v) }}{{ end -}}
+{{- range $s := (.Values.mcp.servers | default list) }}
+{{- if not (has (toString (default "streamable-http" $s.transport)) (list "streamable-http" "sse")) }}{{ fail (printf "mcp.serversNamespace is set and mcp.servers[%s].transport is %q: the entry that reaches the proxy needs streamable-http or sse" $s.name (toString $s.transport)) }}{{ end }}
+{{- end -}}
+{{- $v -}}
+{{- end -}}
+{{- end -}}
+
+{{/* ADR 0031 Amendment 1: the tool server pods (vMCP names) that call the proxy of the server $backend. The shared group's: the shared one, each profile on it and
+     their -workload variants. A profile on the diagnostics group is added only for a backend of diagnostics.allowWith (the entry <backend>-diagnostics points at the
+     same proxy). Argument: dict "root" <top> "backend" <mcp.servers name>. JSON list, sorted. */}}
+{{- define "oa.serversNsPeers" -}}
+{{- $r := .root -}}{{- $m := $r.Values.mcp -}}
+{{- $wl := list -}}{{- range $w := (include "oa.caToolProfiles" $r | fromJsonArray) }}{{ $wl = append $wl $w.name }}{{ end -}}
+{{- $aw := (($r.Values.diagnostics | default dict).allowWith | default dict) -}}
+{{- $out := list $m.virtual.name -}}
+{{- range $p := ($m.profiles | default list) -}}
+{{- $g := include "oa.profileGroup" (dict "root" $r "profile" $p) -}}
+{{- if or (eq $g "") (and (eq $g "diagnostics") (hasKey $aw $.backend)) -}}
+{{- $out = append $out (printf "%s-%s" $m.virtual.name $p.name) -}}
+{{- if has $p.name $wl }}{{ $out = append $out (printf "%s-%s-workload" $m.virtual.name $p.name) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- $out | uniq | sortAlpha | toJson -}}
 {{- end -}}
 
 {{/* ADR 0031: the ServiceAccount, the Role and the RoleBinding of one tool server (a VirtualMCPServer). Call with (dict "root" $ "name" <tool server name>).

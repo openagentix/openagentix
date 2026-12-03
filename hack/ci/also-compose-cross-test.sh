@@ -23,6 +23,7 @@ echo "kubectl $*" >> "$FAKE_LOG/calls"
 case "$*" in
   *"config get-contexts"*) echo "kind-openagentix"; exit 0 ;;
   *"get secret "*) n=$(printf '%s' "$*" | sed -n 's/.*get secret \([a-z-]*\) .*/\1/p'); echo "secret/$n"; exit 0 ;;
+  *"-l app=records"*"startTime"*) printf '2026-11-30T10:00:00Z'; exit 0 ;;
   *"get virtualmcpservers"*) case "$*" in *jsonpath*) printf false ;; esac; exit 0 ;;
   *"get configmap stub-model-scenarios"*) echo '{"data":{"scenario.json":"{}","equipment.json":"{}","software-org-rca.json":"{}"}}'; exit 0 ;;
   *"apply -f -"*|*"apply -f"*"-"*) cat >> "$FAKE_LOG/applied.yaml" ;;
@@ -49,9 +50,10 @@ exit 0
 EOF
 chmod +x "$BIN"/*
 
-FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/knowledge/access-demo-values.yaml"
+FDLIST="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml components/tools/servers-namespace-values.yaml components/knowledge/access-demo-values.yaml"
 KEYS='{"controlPlane":{"sourceHash":"x","apiServerCIDRs":["172.18.0.0/24"]},"diagnostics":{"sourceHash":"abc","apiServerCIDRs":["172.18.0.0/24"],"image":{"tag":"dev"}},"knowledge":{"kb":{"sourceHash":"d","image":{"tag":"dev-1"}}},"notify":{"requireReady":false}}'
 USECASES="bank equipment software-org"
+FDUSE=$FDLIST
 CALLER_OF() { case "$1" in bank) echo fernvale-case-events;; equipment) echo kestrel-fault-events;; esac; }
 optional_files() { # optional_files <use case>: the optional values files of a use case that another installer lists in ALSO_COMPOSE, relative to the repository root
   local f
@@ -60,7 +62,7 @@ optional_files() { # optional_files <use case>: the optional values files of a u
 run() { # run <use case> <extra env...> : the installer of that use case beside the full demo, with the fakes; output in $LOG/out
   local uc=$1; shift
   ( cd "$ROOT" && env "$@" FAKE_LOG="$LOG" KUBECTL="$BIN/kubectl" HELM="$BIN/helm" DOCKER="$BIN/docker" KIND="$BIN/kind" KB_INGEST="$BIN/kb-ingest" KB_GRAPH_LOAD="$BIN/kb-graph-load" KB_GRAPH_SCHEMA="$BIN/kb-graph-schema" \
-      PLATFORM_INSTALL="$BIN/platform-install" PATH="$BIN:$PATH" CLUSTER=openagentix VALUES_FILE="$FDLIST" bash "$UC/$uc/install.sh" --beside-full-demo > "$LOG/out" 2>&1 )
+      PLATFORM_INSTALL="$BIN/platform-install" PATH="$BIN:$PATH" CLUSTER=openagentix VALUES_FILE="$FDUSE" bash "$UC/$uc/install.sh" --beside-full-demo > "$LOG/out" 2>&1 )
 }
 
 for uc in $USECASES; do
@@ -90,6 +92,17 @@ for uc in $USECASES; do
   rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"
   run "$uc" EVENTS=$EV ALSO_COMPOSE="$ALSO"; rc=$?
   check "$uc: a second run on the release it made passes its release guard" "[ $rc = 0 ] && [ \"\$(grep -c '^platform-install' '$LOG/calls')\" = 1 ]" "rc=$rc $(tail -4 "$LOG/out")"
+  # ADR 0031 Amendment 1: the release holds mcp.serversNamespace (the full demo list has components/tools/servers-namespace-values.yaml). A run with a list that lacks the file
+  # is refused by the release guard, naming the key; ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1 adds exactly that one key to the ignore list.
+  check "$uc: the composed values keep the servers namespace and the tool server accounts of the full demo list" "yq -e '.mcp.serversNamespace == \"openagentix-mcp-servers\" and .mcp.virtual.ownServiceAccounts == true' '$TMP/release.json' >/dev/null"
+  FDUSE=${FDLIST// components\/tools\/servers-namespace-values.yaml/}
+  rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"
+  run "$uc" EVENTS=$EV ALSO_COMPOSE="$ALSO"; rc=$?
+  check "$uc: a list without the servers namespace file is refused by the release guard, naming mcp.serversNamespace, and nothing is installed" "[ $rc = 1 ] && grep -qF 'mcp.serversNamespace' '$LOG/out' && ! grep -q '^platform-install' '$LOG/calls'" "rc=$rc $(tail -4 "$LOG/out")"
+  rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"
+  run "$uc" EVENTS=$EV ALSO_COMPOSE="$ALSO" ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1; rc=$?
+  check "$uc: ... with ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1 the release guard lets that one key go and the platform installer runs" "[ $rc = 0 ] && [ \"\$(grep -c '^platform-install' '$LOG/calls')\" = 1 ]" "rc=$rc $(tail -4 "$LOG/out")"
+  FDUSE=$FDLIST
   for o in $EVWANT; do
     rest=$(printf '%s\n' $ALSO | grep -v "examples/use-cases/$o/values-events.yaml" | tr '\n' ' ' | xargs)
     rm -f "$LOG"/calls "$LOG"/platform-values.yaml; cp "$TMP/release.json" "$LOG/release.json"
@@ -100,16 +113,16 @@ done
 
 
 # The documented two steps for a cluster that has the full demo and the three use cases (ADR 0030, slice 6, review M2): never ./install.sh alone (the release-values guard refuses it,
-# and ALLOW_VALUE_REMOVAL=1 would drop the use cases); each use case installer runs with VALUES_FILE = the eleven full demo files and the access file, --beside-full-demo, and
+# and ALLOW_VALUE_REMOVAL=1 would drop the use cases); each use case installer runs with VALUES_FILE = the twelve full demo files and the access file, --beside-full-demo, and
 # ALSO_COMPOSE naming the other use cases' files (and with EVENTS=1 their values-events.yaml). Step 1 with the report file, step 2 with the enforce file. Every run passes the
 # release-values guard, the kb mode guard and the tool accounts check (the fakes answer for them), and nothing of the release is dropped.
 echo "# the documented two steps: report, then enforce, on a release that holds the three use cases"
-FD11="${FDLIST% components/knowledge/access-demo-values.yaml} components/tools/own-service-accounts-values.yaml"
-check "the list of the full demo has eleven files and ends with the tool server accounts file" "[ \"\$(printf '%s\n' \$FD11 | wc -l | tr -d ' ')\" = 11 ] && [ \"\${FD11##* }\" = components/tools/own-service-accounts-values.yaml ]"
+FD12="${FDLIST% components/knowledge/access-demo-values.yaml}"
+check "the list of the full demo has twelve files and ends with the servers namespace file after the tool server accounts file" "[ \"\$(printf '%s\n' \$FD12 | wc -l | tr -d ' ')\" = 12 ] && [ \"\${FD12##* }\" = components/tools/servers-namespace-values.yaml ] && printf '%s\n' \$FD12 | grep -qx components/tools/own-service-accounts-values.yaml"
 jq 'del(.knowledge.access)' "$TMP/release.json" > "$TMP/release-step.json"
 for step in report enforce; do
   case $step in report) AF=components/knowledge/access-demo-report-values.yaml;; enforce) AF=components/knowledge/access-demo-values.yaml;; esac
-  FDLIST="$FD11 $AF"
+  FDLIST="$FD12 $AF"; FDUSE=$FDLIST
   for uc in $USECASES; do
     ALSO=""
     for o in $USECASES; do [ "$o" = "$uc" ] || ALSO="$ALSO $(optional_files "$o" | tr '\n' ' ')"; done

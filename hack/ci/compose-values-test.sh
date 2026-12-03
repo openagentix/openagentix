@@ -578,6 +578,64 @@ check "the quick start, the bank values and the platform switch file compose: ex
 run "$QS" "$OWN" "$BANK"
 check "the order of the switch file in the list does not matter to the result" "[ $RC = 0 ] && out_has '.mcp.virtual.ownServiceAccounts == true'" "$(cat "$T/err")"
 
+echo "# mcp.serversNamespace (ADR 0031 Amendment 1): from empty to a name is allowed and reported; a name to empty is never allowed"
+w sn-none.yaml <<'EOF'
+mcp: {profiles: [{name: lookup, tools: {osv: [query_vulnerability]}}]}
+EOF
+w sn-on.yaml <<'EOF'
+mcp: {serversNamespace: oa-servers}
+EOF
+w sn-other.yaml <<'EOF'
+mcp: {serversNamespace: oa-other}
+EOF
+w sn-off.yaml <<'EOF'
+mcp: {serversNamespace: ""}
+EOF
+w sn-null.yaml <<'EOF'
+mcp: {serversNamespace: null}
+EOF
+w sn-num.yaml <<'EOF'
+mcp: {serversNamespace: 7}
+EOF
+w sn-mcpnull.yaml <<'EOF'
+mcp: null
+EOF
+w sn-name.yaml <<'EOF'
+mcp: {namespace: tools-x}
+EOF
+run "$T/sn-none.yaml" "$T/sn-on.yaml"
+check "a later file names the namespace (the chart default is empty): composed, exit 0" "[ $RC = 0 ] && out_has '.mcp.serversNamespace == \"oa-servers\" and (.mcp.profiles|length)==1'" "$(cat "$T/err")"
+check "... and the report says it was turned on, with the file" "grep -q 'turned on security key mcp.serversNamespace' '$T/err' && grep -q 'sn-on.yaml' '$T/err'"
+run "$T/sn-off.yaml" "$T/sn-on.yaml"
+check "an earlier file empty and a later file with a name: composed, reported" "[ $RC = 0 ] && out_has '.mcp.serversNamespace == \"oa-servers\"' && grep -q 'turned on security key mcp.serversNamespace' '$T/err'" "$(cat "$T/err")"
+for LW in "" "--later-wins"; do
+  run $LW "$T/sn-on.yaml" "$T/sn-off.yaml"
+  check "a name, then empty ($LW): refused, exit 1, nothing written, never allowed" "[ $RC = 1 ] && [ ! -s '$T/out' ] && grep -q 'never empty it' '$T/err' && grep -q 'sn-on.yaml' '$T/err' && grep -q 'sn-off.yaml' '$T/err'" "$(cat "$T/err")"
+  run $LW "$T/sn-on.yaml" "$T/sn-null.yaml"
+  check "a name, then null ($LW): refused, exit 1, nothing written" "[ $RC = 1 ] && [ ! -s '$T/out' ]" "$(cat "$T/err")"
+  run $LW "$T/sn-on.yaml" "$T/sn-num.yaml"
+  check "a name, then a number ($LW): refused, exit 1, nothing written" "[ $RC = 1 ] && [ ! -s '$T/out' ]" "$(cat "$T/err")"
+  run $LW "$T/sn-on.yaml" "$T/sn-mcpnull.yaml" "$T/sn-name.yaml"
+  check "a name, then mcp: null, then mcp.namespace ($LW): the key may not end empty, refused, exit 1, nothing written" "[ $RC = 1 ] && [ ! -s '$T/out' ] && grep -q 'serversNamespace' '$T/err'" "$(cat "$T/err")"
+  run $LW "$T/sn-on.yaml" "$T/sn-mcpnull.yaml"
+  check "a name, then mcp: null ($LW): refused too" "[ $RC = 1 ] && [ ! -s '$T/out' ]" "$(cat "$T/err")"
+done
+run "$T/sn-on.yaml" "$T/sn-other.yaml"
+check "a name to another name without --later-wins: refused, exit 1" "[ $RC = 1 ] && [ ! -s '$T/out' ] && grep -q 'changes security key mcp.serversNamespace' '$T/err'" "$(cat "$T/err")"
+run --later-wins "$T/sn-on.yaml" "$T/sn-other.yaml"
+check "a name to another name with --later-wins: composed to the later name, reported" "[ $RC = 0 ] && out_has '.mcp.serversNamespace == \"oa-other\"' && grep -q 'changed security key mcp.serversNamespace' '$T/err'" "$(cat "$T/err")"
+run "$T/sn-on.yaml" "$T/sn-none.yaml"
+check "a later file that does not mention it keeps the name" "[ $RC = 0 ] && out_has '.mcp.serversNamespace == \"oa-servers\"'"
+run "$T/sn-on.yaml" "$T/sn-on.yaml"
+check "a name then the same name: composed, no report about it" "[ $RC = 0 ] && ! grep -q 'turned on security key' '$T/err'"
+run --later-wins "$T/sn-on.yaml" "$T/sn-mcpnull.yaml" "$T/sn-on.yaml"
+check "a name, null, the name again with --later-wins: the result has the name, so it composes" "[ $RC = 0 ] && out_has '.mcp.serversNamespace == \"oa-servers\"'" "$(cat "$T/err")"
+SNF="$ROOT/components/tools/servers-namespace-values.yaml"
+run "$QS" "$BANK" "$OWN" "$SNF"
+check "the quick start, the bank values, the two platform switch files compose: both switches on" "[ $RC = 0 ] && out_has '.mcp.virtual.ownServiceAccounts == true and .mcp.serversNamespace == \"openagentix-mcp-servers\"'" "$(cat "$T/err")"
+run "$QS" "$SNF" "$BANK" "$OWN"
+check "the order of the servers namespace file in the list does not matter to the result" "[ $RC = 0 ] && out_has '.mcp.serversNamespace == \"openagentix-mcp-servers\"'" "$(cat "$T/err")"
+
 echo "# knowledge.access.mode (ADR 0030, slice 6): a later file may turn it up (empty, report, enforce) and never down"
 w km-none.yaml <<'EOF'
 knowledge: {enabled: true}

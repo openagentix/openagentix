@@ -17,6 +17,11 @@ on:
       - components/runtime/up.sh
       - hack/ci/cluster-test.sh
       - hack/ci/netpol-test.sh
+      - hack/ci/servers-namespace-netpol.sh
+      - hack/servers-namespace-check.sh
+      - components/tools/servers-namespace-values.yaml
+      - charts/openagentix/templates/networkpolicy.yaml
+      - charts/openagentix/templates/mcp.yaml
   schedule:
     - cron: '47 3 * * *'   # nightly, after e2e.yml
   workflow_dispatch:
@@ -80,6 +85,35 @@ jobs:
         run: |
           set -o pipefail
           hack/ci/netpol-test.sh 2>&1 | tee netpol.log
+      - name: the MCP servers in a namespace of their own, on a plugin that enforces NetworkPolicy (ADR 0031 Amendment 1)
+        # The upgrade path as a user does it: the same install again, with components/tools/servers-namespace-values.yaml in the list. install.sh makes and labels the namespace,
+        # moves fetch and osv, restarts the tool servers that call them and runs its install check; then the smoke test makes a real call of osv through the profile
+        # (a listing alone would pass through a stale address), and hack/ci/servers-namespace-netpol.sh shows the policy set: an admitted peer reaches the proxy, a pod of
+        # the tools namespace that is not a tool server and a pod of default do not.
+        if: always() && steps.smoke.outcome == 'success'
+        env:
+          PROFILE: quickstart
+          QUICKSTART_BYO: "1"
+          AGENT_WAIT: 300s
+          VALUES_FILE: components/tools/servers-namespace-values.yaml
+          SERVERS_NAMESPACE_LIVE: "1"
+          SMOKE_BYO: "1"
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install-servers-ns.log
+          # The first smoke run after the move found the agent without its tool: the kagent agent lists its tools through the tool server, and it only sees them again
+          # after its own refresh, which is later than the restart. So the step asks the agent for the tool until it answers with a call (up to 5 minutes) and prints how
+          # long that took; the smoke test then runs as usual.
+          t0=$(date +%s); got=no
+          for _ in $(seq 1 60); do
+            ans=$(hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)" 2>&1 || true)
+            if grep -q osv_query_vulnerability <<<"$ans"; then got=yes; break; fi
+            sleep 5
+          done
+          echo "the agent used osv_query_vulnerability through tools-lookup after the move: $got, $(( $(date +%s) - t0 )) s after the install ended" | tee agent-tool-after-move.log
+          [ "$got" = yes ]
+          hack/ci/smoke.sh 2>&1 | tee smoke-servers-ns.log
+          hack/ci/servers-namespace-netpol.sh 2>&1 | tee servers-ns-netpol.log
       - name: phases (time to first working agent, issue #35)
         if: always()
         env:
@@ -104,6 +138,11 @@ jobs:
             echo '```'
             grep '^=== ' install.log 2>/dev/null || true
             cat smoke.log 2>/dev/null || true
+            echo '```'
+            echo '### The MCP servers in a namespace of their own (ADR 0031 Amendment 1)'
+            echo '```'
+            grep -E 'MCP servers in|restarted the tool' install-servers-ns.log 2>/dev/null || true
+            cat agent-tool-after-move.log 2>/dev/null; tail -n 30 smoke-servers-ns.log servers-ns-netpol.log 2>/dev/null || echo 'did not run'
             echo '```'
             echo '### NetworkPolicy'
             echo '```'

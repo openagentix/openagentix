@@ -257,5 +257,5 @@ Two flaky Go tests (control plane, knowledge base) were fixed.
 
 ## 2026-11-29: the next step for tool server Secrets, decided and not built
 
-ADR 0031 Amendment 1 (the proxies of `mcp.servers[]` in a namespace of their own) was accepted after a spike on a throwaway cluster. It is **not built**: today those proxies stay in `mcp.namespace`. The documentation sweep of this day (issue #212) added guides for event callers, budget classes, knowledge isolation and graph schemas, tool server accounts, `mcp.endpoints`, the diagnostics tools and the installer guards, and removed duplicate rows from [what works](./what-works.md).
+ADR 0031 Amendment 1 (the proxies of `mcp.servers[]` in a namespace of their own) was accepted after a spike on a throwaway cluster. It is now **built** (chart value `mcp.serversNamespace`, off by default) and ran live in CI on k3s and kind (see [what works](./what-works.md)); until it is turned on, those proxies stay in `mcp.namespace`. The documentation sweep of this day (issue #212) added guides for event callers, budget classes, knowledge isolation and graph schemas, tool server accounts, `mcp.endpoints`, the diagnostics tools and the installer guards, and removed duplicate rows from [what works](./what-works.md).
 

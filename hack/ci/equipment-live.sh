@@ -433,6 +433,14 @@ LIST_L=$(mcp_call "$LPORT" "$TD/tl" "$SID_L" 2 tools/list '{}')
 check "the profile of the quick start agent (lookup) lists a tool (the control is not empty) and no $EP tool" "$(jq -r --arg re "^($EP|$KBM)_" '([.result.tools[]?]|length>0|tostring)+" "+([.result.tools[]?.name|select(test($re))]|length|tostring)' <<<"$LIST_L" 2>/dev/null)" "true 0"
 CALL=$(mcp_call "$LPORT" "$TD/tl" "$SID_L" 3 tools/call '{"name":"'"$EP"'_get_case","arguments":{"case_id":"SVC-'"$YEAR"'-0003"}}')
 check "another agent's profile (lookup, the quick start agent) cannot call a $EP tool (refused)" "$(refused_call "$CALL")" true
+# ADR 0031 Amendment 1: the osv server runs in its own namespace (mcp.serversNamespace) and the profile lookup reaches it through an entry. A listing works even through a
+# stale address (the spike saw this), so ask for a real answer: a call through tools-lookup, up to three tries (the call goes to the internet).
+OSV_OK=false; for _ in 1 2 3; do
+  CALL=$(mcp_call "$LPORT" "$TD/tl" "$SID_L" 9 tools/call '{"name":"osv_query_vulnerability","arguments":{"package_name":"lodash","ecosystem":"npm","version":"4.17.15"}}')
+  [ "$(jq -r '(.error==null and .result!=null and ((.result.isError//false)==false))|tostring' <<<"$CALL" 2>/dev/null)" = true ] && { OSV_OK=true; break; }; sleep 5
+done
+echo "       osv answered: $(printf '%s' "$CALL" | cut -c1-200)"
+check "a call of osv_query_vulnerability through the profile lookup answers (the osv server is in its own namespace, when the value is set)" "$OSV_OK" true
 # The bank use case, when it is installed on this cluster: the two agents cannot call each other's tools, in both directions.
 CALL=$(mcp_call "$GPORT" "$TD/tg" "$SID_G" 7 tools/call '{"name":"records_get_case","arguments":{"case_id":"DSP-'"$YEAR"'-0002"}}')
 check "the equipment tool server refuses a tool of the bank use case (records_get_case)" "$(refused_call "$CALL")" true

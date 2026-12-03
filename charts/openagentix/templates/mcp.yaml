@@ -2,29 +2,65 @@
 {{- $m := .Values.mcp }}
 {{- $_ := include "oa.profilesCheck" . }}
 {{- $_ := include "oa.toolAccountsCheck" . }}
+{{- $sns := include "oa.serversNs" . }}
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPGroup
 metadata:
   name: {{ $m.groupName }}
   namespace: {{ $m.namespace }}
   labels: {{- include "oa.labels" . | nindent 4 }}
+  {{- if $sns }}
+  annotations:
+    openagentix.io/servers-namespace: {{ $sns | quote }}   # the value itself, for install.sh (it is read even when mcp.servers is empty)
+  {{- end }}
 spec:
   description: Backend MCP servers aggregated by the vMCP
 {{- range $s := $m.servers }}
 ---
+{{- if $sns }}
+# ADR 0031 Amendment 1: the MCPServer is in the namespace {{ $sns }}, with no group reference (a group and its servers share a namespace). Its runner may create
+# pods there, in a namespace that holds no credential. The entry {{ $s.name }} below puts it in the group {{ $m.groupName }} under the same name.
+{{- end }}
 apiVersion: toolhive.stacklok.dev/v1beta1
 kind: MCPServer
+metadata:
+  name: {{ $s.name }}
+  namespace: {{ if $sns }}{{ $sns }}{{ else }}{{ $m.namespace }}{{ end }}
+  labels: {{- include "oa.labels" $ | nindent 4 }}
+spec:
+  {{- if not $sns }}
+  groupRef: {name: {{ $m.groupName }}}
+  {{- end }}
+  image: {{ $s.image }}
+  transport: {{ default "streamable-http" $s.transport }}
+  proxyPort: {{ default 8080 $s.proxyPort }}
+  mcpPort: {{ default 8080 $s.port }}
+  resources: {{- toYaml (default $m.serverResources $s.resources) | nindent 4 }}
+{{- if $sns }}
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPExternalAuthConfig
+metadata:
+  name: {{ $s.name }}-noauth
+  namespace: {{ $m.namespace }}
+  labels: {{- include "oa.labels" $ | nindent 4 }}
+spec:
+  type: unauthenticated
+---
+# No credential: the proxy of the server asks for none, and the network policy of {{ $sns }} is the boundary (like the entries of the knowledge base and notify).
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServerEntry
 metadata:
   name: {{ $s.name }}
   namespace: {{ $m.namespace }}
   labels: {{- include "oa.labels" $ | nindent 4 }}
 spec:
   groupRef: {name: {{ $m.groupName }}}
-  image: {{ $s.image }}
+  remoteUrl: {{ printf "http://mcp-%s-proxy.%s.svc.cluster.local:%d/%s" $s.name $sns (int (default 8080 $s.proxyPort)) (ternary "sse" "mcp" (eq (default "streamable-http" $s.transport) "sse")) | quote }}
   transport: {{ default "streamable-http" $s.transport }}
-  proxyPort: {{ default 8080 $s.proxyPort }}
-  mcpPort: {{ default 8080 $s.port }}
-  resources: {{- toYaml (default $m.serverResources $s.resources) | nindent 4 }}
+  allowPrivateEndpoint: true
+  externalAuthConfigRef: {name: {{ $s.name }}-noauth}
+{{- end }}
 {{- end }}
 {{- $ia := $m.virtual.incomingAuth }}
 {{- if not (has $ia.type (list "anonymous" "oidc")) }}{{ fail (printf "mcp.virtual.incomingAuth.type must be anonymous or oidc, got %q" $ia.type) }}{{ end }}

@@ -177,3 +177,43 @@ func TestEgressPolicyNamingTheEndpointNamespaceAsWildcardIsRefused(t *testing.T)
 	}
 	runCases(t, e, b.out)
 }
+
+// ADR 0031 Amendment 1: the catalog carries the namespace of the MCP servers (mcp.serversNamespace), so the guard refuses an egress host in it in every form, whatever
+// the shape of the name (a namespace of letters only has the shape of a top level domain). With the value unset the guard is unchanged: the same short form is allowed.
+func TestEgressPolicyNamingTheServersNamespaceIsRefusedAndUnsetIsUnchanged(t *testing.T) {
+	r := render(t, "controlPlane.apiServerCIDRs={172.18.0.0/24}", "mcp.serversNamespace=billing")
+	e, err := newEngine(r.Policies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	A := fromGolden(t, "golden-profile-demo.json", "profile-demo", "researcher", "gateway-profile-demo")
+	pol := func(origin string) m {
+		eg := find(A, "EgressPolicy")
+		put(eg, "spec/destinations", []any{m{"origin": origin}})
+		return eg
+	}
+	b := &builder{t: t, r: r, cat: r.Catalog}
+	b.kagent("allow a public origin (the control)", "CREATE", "EgressPolicy", pol("https://api.osv.dev"), nil, allow)
+	b.kagent("allow a public name that merely contains the namespace as a label", "CREATE", "EgressPolicy", pol("https://docs.billing.dev"), nil, allow)
+	for _, o := range []string{
+		"https://mcp-osv-proxy.billing", "http://mcp-osv-proxy.billing:8080", "https://mcp-osv-proxy.billing.svc", "http://mcp-osv-proxy.billing.svc:8080",
+		"https://mcp-osv-proxy.billing.svc.cluster.local", "https://*.billing.svc", "https://*.billing.svc.cluster.local", "https://*.billing",
+	} {
+		b.kagent("deny an EgressPolicy naming the servers namespace as "+o, "CREATE", "EgressPolicy", pol(o), nil, deny)
+	}
+	allowed, denied := runCases(t, e, b.out)
+	t.Logf("servers namespace cases: %d allowed, %d refused", allowed, denied)
+	if allowed < 2 || denied < 8 {
+		t.Errorf("the suite shrank: %d allowed and %d refused cases", allowed, denied)
+	}
+	// unset: the guard is as before, and the same host is allowed (the control that the new list is what refuses it)
+	r0 := render(t, "controlPlane.apiServerCIDRs={172.18.0.0/24}")
+	e0, err := newEngine(r0.Policies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b0 := &builder{t: t, r: r0, cat: r0.Catalog}
+	b0.kagent("allow mcp-osv-proxy.billing when the value is unset (unchanged)", "CREATE", "EgressPolicy", pol("https://mcp-osv-proxy.billing"), nil, allow)
+	b0.kagent("deny the tools namespace as before", "CREATE", "EgressPolicy", pol("https://x.mcp-tools.svc"), nil, deny)
+	runCases(t, e0, b0.out)
+}

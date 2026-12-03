@@ -302,6 +302,14 @@ mcp:
   serverResources:
     limits: {cpu: 100m, memory: 128Mi}
     requests: {cpu: 20m, memory: 32Mi}
+  # ADR 0031 Amendment 1. "" (default): the MCPServer objects of mcp.servers stay in mcp.namespace, where their proxy runners can create pods next to the Secrets
+  # of the tools namespace. A namespace name (for example openagentix-mcp-servers, components/tools/servers-namespace-values.yaml): the MCPServer objects, their
+  # runners and server pods live there, with no group reference, and the shared group reaches each through an MCPServerEntry of the same name in mcp.namespace (the tool
+  # names, profiles and filters do not change). install.sh makes the namespace and labels it Pod Security restricted; with Helm alone you make it first. The namespace
+  # may be no other namespace of the platform and no namespace of an endpoint. Turn it on between runs: every tool server whose group holds a server restarts once,
+  # and calls to the servers fail from the move until then (a Helm-only upgrade needs the restart by hand). install.sh refuses to set it back to ""
+  # (ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1).
+  serversNamespace: ""
   # Tool profiles (ADR 0006, round 2): each renders one more vMCP (`<virtual.name>-<profile>`) on the same group that advertises
   # only the listed tools, its own OIDC audience (`<oidc.audience>-<profile>`) and a RemoteMCPServer (`<remoteMCPServer.name>-<profile>`).
   # An agent with `toolProfile: <name>` takes its tools from that server only. Empty: only the shared vMCP, as before. One extra pod each.

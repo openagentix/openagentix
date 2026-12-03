@@ -27,6 +27,8 @@
 #     One exception to "may not change": mcp.virtual.ownServiceAccounts (ADR 0031) is a security key that a later file may turn ON (it takes the right to read
 #     Secrets from the tool servers; the change is reported) and never OFF: a later file that sets it false after one that set it true is refused, with
 #     --later-wins too. Leave the file that sets it false out of the list.
+#     The same for mcp.serversNamespace (ADR 0031 Amendment 1): "" to a name is allowed and reported; a name to "" (or to anything that is not a name, also through a parent replaced
+#     with null, checked on the composed result) is refused, with --later-wins too; a name to another name is refused without --later-wins.
 #     "Change" is measured against what the files before it give. When no earlier file sets the key, the base is the chart default
 #     (charts/openagentix/values.yaml, read as an implicit first file): a later file that sets a security key to anything else is refused.
 #     The first file is taken as it is. Allow lists are never joined: a union would widen access without anyone writing it down. With
@@ -104,9 +106,12 @@ def secpfx: [
   "controlPlane.policy.egress","controlPlane.policy.requireToolProfile","controlPlane.policy.allowKnowledge",
   "controlPlane.policy.allowNotify","controlPlane.policy.memory","controlPlane.policy.allowedRuntimes","controlPlane.policy.runtimes",
   "controlPlane.containerAgents.toolProfiles","networkPolicy","governance.a2a.enabled","mcp.virtual.incomingAuth",
-  "mcp.virtual.codeMode.enabled","mcp.egress.allow","observability.capture.content","gateway.policy","agents[].egress","knowledge.access","mcp.virtual.ownServiceAccounts"];
+  "mcp.virtual.codeMode.enabled","mcp.egress.allow","observability.capture.content","gateway.policy","agents[].egress","knowledge.access","mcp.virtual.ownServiceAccounts","mcp.serversNamespace"];
 # The one security key that a later file may turn ON (it narrows what the tool servers may read, ADR 0031) and never off, with or without --later-wins.
 def ratchetp($p): $p == "mcp.virtual.ownServiceAccounts";
+# ADR 0031 Amendment 1: mcp.serversNamespace goes from "" to a name, never back, and never to something that is not a name
+def ratchetn($p): $p == "mcp.serversNamespace";
+def isname($v): ($v | type) == "string" and $v != "";
 # knowledge.access.mode (ADR 0030, slice 6) is a ladder: "" (off) < report < enforce. A later file may go up (a use case that owns its collection sets enforce) and never down
 def modep($p): $p == "knowledge.access.mode";
 def moderank($v): if $v == "enforce" then 2 elif $v == "report" then 1 elif $v == "" then 0 else null end;
@@ -259,6 +264,7 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
                     (try ($base[0] | getpath($lps)) catch null) as $d
                     | if $d == $lv then .
                       elif ratchetp($lp) and $lv == true then .st.rep += ["turned on security key " + $lp + " (chart default false -> true, from " + $fb + "): a later file may turn it on, never off"]
+                      elif ratchetn($lp) and isname($lv) then .st.rep += ["turned on security key " + $lp + " (chart default \"\" -> " + ($lv | tojson) + ", from " + $fb + "): the MCP servers move to that namespace; a later file may name it, never empty it"]
                       elif modep($lp) and (moderank($lv) // 0) > 0 then .st.rep += ["turned on security key " + $lp + " (chart default empty -> " + ($lv | tojson) + ", from " + $fb + "): a later file may turn it up (report, enforce), never down"]
                       else ($h2 or any($lps[]; hidekey(.))) as $hh
                         | (if $d == null then "(not set in the chart)" else showv($hh; $d) end) as $ds
@@ -275,6 +281,10 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
       | (issec($p) or issecanc($p)) as $s
       | if ratchetp($p) and ($a == true) and ($b != true) then
           {v: $a, st: ($st | .err += ["refused: " + $fb + " turns security key " + $p + " off (" + $fa + ": true; " + $fb + ": " + ($b | tojson) + "). A later file may turn it on, never off, and --later-wins does not change that. Leave the file that sets it false out of the list."])}
+        elif ratchetn($p) and isname($a) and (isname($b) | not) then
+          {v: $a, st: ($st | .err += ["refused: " + $fb + " sets security key " + $p + " to " + ($b | tojson) + " (" + $fa + ": " + ($a | tojson) + "). A later file may name the servers namespace, never empty it, and --later-wins does not change that. Leave out the file that empties it."])}
+        elif ratchetn($p) and (isname($a) | not) and isname($b) then
+          {v: $b, st: ($st | .src[$p] = $fb | .rep += ["turned on security key " + $p + " (" + $fa + ": " + ($a | tojson) + " -> " + ($b | tojson) + ", from " + $fb + "): the MCP servers move to that namespace; a later file may name it, never empty it"])}
         elif ratchetp($p) and ($b == true) then
           {v: $b, st: ($st | .src[$p] = $fb | .rep += ["turned on security key " + $p + " (" + $fa + ": " + ($a | tojson) + " -> true, from " + $fb + "): a later file may turn it on, never off"])}
         elif modep($p) and moderank($a) != null and moderank($b) != null and moderank($b) < moderank($a) then
@@ -326,6 +336,9 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
               | "SECURITY-RELEVANT: " + $cur.file + " widens the shared group list by the collection " + $c ) ) ]) as $widen
     # ADR 0030: a profile that a later file adds, with knowledgeCollections naming a collection that a profile or the shared group of an EARLIER file already reads, gives a new reader
     # access to it. The collection is "owned" by the file in which it first appears; a later file that adds a reader of it is called out and, without --later-wins, refused.
+    | ([$fs[] | select((try (.doc.mcp.serversNamespace) catch null) | isname(.)) | .file] | first) as $onn
+    | ($f.v | (try (.mcp.serversNamespace) catch null)) as $resn
+    | (if $onn != null and (isname($resn) | not) then ["refused: " + $onn + " sets mcp.serversNamespace to a namespace name, and the composed result does not have one (a later file replaced a parent of the key, or set it to something else). A later file may name the servers namespace and never empty it, with or without --later-wins. Leave out the file that removes it."] else [] end) as $e7
     | ($ps | map(.file)) as $order
     | ((($f.v.mcp.profiles // []) | map(select(((.knowledgeCollections // []) | type) == "array" and ((.knowledgeCollections // []) | length) > 0))) as $kp
        | def srcof($keys): ([$keys[] | $f.st.src[.] | select(. != null)] | first) // $order[0];
@@ -341,7 +354,7 @@ def merge($ps; $a; $b; $fb; $lw; $st; $h):
            | {file: $pf, msg: ($pf + " adds the profile " + $p.name + ", which may read the collection " + $c + ", and " + ($others | join(" and ")) + " of an earlier file already reads it. A new reader of a collection is a change of who may read it, so it is only accepted in the file where the collection first appears")} ]) as $rd
     | ([$rd[] | "SECURITY-RELEVANT: " + .msg]) as $rdnote
     | ($rdnote | map("refused: " + . + ". Give --later-wins to take it.")) as $e5
-    | {result: $f.v, report: ($f.st.rep + $rdnote + $widen), errors: ($e1 + $f.st.err + $e2 + $e3 + $e4 + $e6 + (if $lw then [] else $e5 end))}
+    | {result: $f.v, report: ($f.st.rep + $rdnote + $widen), errors: ($e1 + $f.st.err + $e2 + $e3 + $e4 + $e6 + $e7 + (if $lw then [] else $e5 end))}
   end
 JQ
 

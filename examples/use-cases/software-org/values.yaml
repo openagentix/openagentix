@@ -29,6 +29,9 @@ diagnostics:
     # explain why a platform pod restarts adds them there: pods, events and workloads, never logs (ADR 0025, section 2).
 
 mcp:
+  # ADR 0031 Amendment 1: the MCP servers (fetch, osv) and their proxy runners live in a namespace of their own, so a runner that can create pods does so where no
+  # credential is. A platform switch: the file components/tools/servers-namespace-values.yaml sets the same. install.sh refuses to set it back to "".
+  serversNamespace: openagentix-mcp-servers
   virtual:
     # ADR 0031: the tool servers (the shared one, lookup and rca) run under accounts of the chart that have no right on Secrets, so the tool server of another
     # group cannot read the bearer value of the diagnostics tool server. A platform switch: components/tools/own-service-accounts-values.yaml sets the same.

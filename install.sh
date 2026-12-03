@@ -102,6 +102,18 @@
 #                        fails the install, naming the account), that every backend of each tool server is ready, and then deletes the operator's <name>-vmcp
 #                        objects. Turning it from true to false on a live release is refused unless ALLOW_TOOL_SECRET_READ=1. With it false, and header
 #                        credentials in the install, a warning names their Secrets (not their values).
+#   mcp.serversNamespace (ADR 0031 Amendment 1): with a name set (components/tools/servers-namespace-values.yaml) the MCPServer objects of mcp.servers (fetch, osv) and their
+#                        proxy runners live in a namespace of their own, so a runner that can create pods does so where no credential is. This script makes that namespace and
+#                        labels it Pod Security restricted before the chart is applied, restarts every tool server whose group holds a moved server (every run with the value
+#                        set, after the chart and before the checks: a tool server that ran through the move keeps calling the old proxy address), and fails the install when an
+#                        MCPServer is left in the tools namespace, when a runner account can create pods there or read a Secret, or when the servers namespace holds a Secret.
+#                        Setting it back to "" on a live release (read from the release; a read that fails stops the run) is refused unless ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1.
+#                        The namespace must be one this installer made (a label openagentix.io/servers-namespace=<release>) and nothing else may live in it: an existing
+#                        namespace without the label is refused, and ALLOW_SERVERS_NAMESPACE_ADOPT=1 adopts only an EMPTY one (no pods, Secrets, RoleBindings, or
+#                        ServiceAccounts other than default). Nothing in it may be borrowed: before the apply and after it, no Secret, no ServiceAccount or RoleBinding that is
+#                        not a runner account of its servers. With networkPolicy.enabled=false a warning says that every pod can call the proxies.
+#                        While it is empty and credentials sit in the tools namespace, a warning names their Secrets (not their values). Calls to the servers fail from the
+#                        move until the restart: turn it on between runs.
 #   ALLOW_VALUE_REMOVAL=1 Helm replaces the user-supplied values of the release on every run, so a shorter VALUES_FILE list than the one you installed
 #                        with would drop whole features and agents without a word. Before anything is changed, hack/release-values-diff.sh compares the
 #                        key paths and named list entries of the existing release with the values of this run and, when the release has some that this
@@ -299,9 +311,22 @@ fi
 ta_warn_off <<<"$RENDERED"
 # shellcheck disable=SC2086   # $K is a command, as everywhere in this script
 if [ "$CLUSTER_UP" = 1 ]; then ta_refuse_off $K <<<"$RENDERED" || exit 1; fi
+# The MCP servers in a namespace of their own (ADR 0031 Amendment 1): a warning while it is off, and the refusal to turn it off on a live release. The live release is
+# read with helm, and a read that fails stops the run. hack/servers-namespace-check.sh, tested without a cluster.
+# shellcheck source=hack/servers-namespace-check.sh
+. hack/servers-namespace-check.sh
+SN_NS=$(sn_ns <<<"$RENDERED")
+sn_warn_off <<<"$RENDERED"
+sn_note_noservers <<<"$RENDERED"
+sn_warn_nonetpol <<<"$RENDERED"
+if [ "$CLUSTER_UP" = 1 ]; then sn_refuse_off helm "$RELEASE" "$RELEASE_NS" "$CTX" "$SN_NS" || exit 1; fi
 RVD_IGNORE=()
-if [ "${ALLOW_TOOL_SECRET_READ:-0}" = 1 ]; then
-  { grep -vE '^[[:space:]]*(#|$)' hack/release-values-ignore.txt; echo mcp.virtual.ownServiceAccounts; } > "$QS_TMP/release-values-ignore.txt"
+if [ "${ALLOW_TOOL_SECRET_READ:-0}" = 1 ] || [ "${ALLOW_SERVERS_IN_TOOLS_NAMESPACE:-0}" = 1 ]; then
+  {
+    grep -vE '^[[:space:]]*(#|$)' hack/release-values-ignore.txt
+    [ "${ALLOW_TOOL_SECRET_READ:-0}" != 1 ] || echo mcp.virtual.ownServiceAccounts
+    [ "${ALLOW_SERVERS_IN_TOOLS_NAMESPACE:-0}" != 1 ] || echo mcp.serversNamespace
+  } > "$QS_TMP/release-values-ignore.txt"
   RVD_IGNORE=(--ignore-file "$QS_TMP/release-values-ignore.txt")
 fi
 if [ "$CLUSTER_UP" = 1 ]; then
@@ -622,8 +647,14 @@ if [ -n "$OBS_CM" ]; then   # Agent Kourier: OTLP env and who may scrape / be re
 fi
 
 for ns in $RELEASE_NS $NAMESPACES; do
+  [ "$ns" != "${SN_NS:-}" ] || continue   # the servers namespace is made below, with a marker, by sn_prepare_ns
   $K get namespace "$ns" >/dev/null 2>&1 || $K create namespace "$ns" >/dev/null
 done
+if [ -n "$SN_NS" ]; then   # the namespace of the MCP servers (ADR 0031 Amendment 1): one this installer made (marker label), Pod Security `restricted`, nothing else in it
+  sn_prepare_ns "$K" "$SN_NS" "$RELEASE" || die "the namespace $SN_NS for the MCP servers is not usable (see above). Nothing was applied."
+  # shellcheck disable=SC2046   # one word per server
+  sn_check_borrow "$K" "$SN_NS" $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED") || die "the namespace $SN_NS holds something that the servers must not share it with (see above). Nothing was applied."
+fi
 if [ -n "$DIAG_DEP" ]; then   # the namespace of the diagnostics servers: Pod Security `restricted` (ADR 0025 section 1). The bearer Secret must exist before the pod, so the installer makes the namespace.
   DIAG_NS=$(jq -r '.metadata.namespace' <<<"$DIAG_DEP")
   $K label namespace "$DIAG_NS" pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest pod-security.kubernetes.io/audit=restricted pod-security.kubernetes.io/warn=restricted --overwrite >/dev/null
@@ -1045,6 +1076,20 @@ fi
 helm get manifest $RELEASE -n "$RELEASE_NS" | $K apply --server-side --force-conflicts --field-manager=openagentix-install -f - >/dev/null
 [ "$adopted" -eq 0 ] || echo "reconciled $adopted adopted object(s) to the chart's desired state"
 
+# --- 6a2. the MCP servers in a namespace of their own (ADR 0031 Amendment 1) ---------------------------------------------------------------------
+# A tool server that ran through the move keeps calling the old proxy address until it restarts, and the status of the operator does not show it (the spike saw the
+# backends `ready` while calls failed). So every tool server whose group holds a moved server is restarted, on every run with the value set, after the servers are Ready
+# and before any check below. hack/servers-namespace-check.sh.
+if [ -n "$SN_NS" ]; then
+  log "MCP servers in the namespace $SN_NS: wait for the servers, restart the tool servers that call them"
+  # shellcheck disable=SC2046   # one word per server
+  sn_wait_servers "$K" "$SN_NS" "${SN_SETTLE:-300}" $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED") || die "an MCP server in $SN_NS is not Ready (see above)."
+  SN_ROWS=$(sn_restart_rows <<<"$RENDERED")
+  # shellcheck disable=SC2086   # one word per tool server
+  sn_restart "$K" $SN_ROWS || die "a tool server did not restart after the move of the MCP servers (see above)."
+  echo "restarted the tool server(s) of the groups that hold an MCP server: $(tr '\n' ' ' <<<"$SN_ROWS")"
+fi
+
 # --- 6b. knowledge base: wait, then ingest the sample corpus (idempotent PUTs, token read from the Secret) -------
 if [ -n "$KB_DEP" ]; then
   log "knowledge base"
@@ -1138,6 +1183,33 @@ if [ -n "$KB_CALLER_GROUPS" ]; then
   log "knowledge base isolation: the vMCPs of the groups that hold a knowledge base entry"
   # shellcheck disable=SC2086   # one word per group
   kb_callers_verify "$K" "$RENDERED" "$KB_NS" "${KB_CALLERS_TOUCHED:-}" "${KB_VMCPS_BEFORE:-}" $KB_CALLER_GROUPS || die "a vMCP of a knowledge base caller group dropped the knowledge base (see above)."
+fi
+
+# The MCP servers in a namespace of their own (ADR 0031 Amendment 1): no MCPServer is left in the tools namespace (a hand-made one gets a runner that can create pods there),
+# no runner account can create a pod, a StatefulSet or a Deployment, or read a Secret, in the tools namespace, the servers namespace holds no Secret, and every backend of
+# every tool server that holds a moved server is ready and shows no DiscoveredAuthConfig condition that is False (the check of ADR 0026 A4, over the entries that stand for
+# the servers). A status that says `ready` does not show a stale address: the live proof makes real calls.
+if [ -n "$SN_NS" ]; then
+  log "MCP servers in the namespace $SN_NS: the install check"
+  sn_check_left "$K" "$(jq -rs '[.[]|select(.kind=="MCPGroup")|.metadata.namespace]|first' <<<"$RENDERED")" "${SN_SETTLE_LEFT:-120}" || die "an MCPServer is left in the tools namespace (see above)."
+  for sn_n in $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED"); do
+    sn_check_runner "$K" "$SN_NS" "$(jq -rs '[.[]|select(.kind=="MCPGroup")|.metadata.namespace]|first' <<<"$RENDERED")" "$sn_n" || die "the runner account of the MCP server $sn_n has a right it must not have (see above)."
+  done
+  # shellcheck disable=SC2046   # one word per server
+  sn_check_borrow "$K" "$SN_NS" $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED") || die "the servers namespace is not clean (see above)."
+  sn_check_tools_accounts "$K" "$(jq -rs '[.[]|select(.kind=="MCPGroup")|.metadata.namespace]|first' <<<"$RENDERED")" || die "an account in the tools namespace can create pods, StatefulSets or Deployments (see above)."
+  # shellcheck source=hack/endpoints-check.sh
+  source hack/endpoints-check.sh   # ep_check_backends
+  for sn_row in $SN_ROWS; do
+    sn_ns_=${sn_row%%/*}; sn_name=${sn_row##*/}
+    sn_grp=$(jq -r --arg n "$sn_name" 'select(.kind=="VirtualMCPServer" and .metadata.name==$n)|.spec.groupRef.name' <<<"$RENDERED")
+    sn_backends=$(jq -rs --arg g "$sn_grp" '[.[]|select((.kind=="MCPServer" or .kind=="MCPServerEntry") and .spec.groupRef.name==$g)|.metadata.name]|sort|join(" ")' <<<"$RENDERED")
+    $K wait "virtualmcpserver/$sn_name" -n "$sn_ns_" --for=condition=Ready --timeout=300s || die "the tool server $sn_name is not Ready after the move: $K get virtualmcpserver $sn_name -n $sn_ns_ -o yaml"
+    DIAG_CHECK_WHAT="the group $sn_grp, with the MCP servers in $SN_NS" diag_check_vmcps "$K" "${SN_SETTLE_CONDITIONS:-30}" 0 "$sn_row" || die "the tool server $sn_name dropped a backend after the move (see above)."
+    # shellcheck disable=SC2086   # one word per backend
+    ep_check_backends "$K" "${SN_SETTLE_BACKENDS:-90}" "$sn_row" $sn_backends || die "the tool server $sn_name does not list every backend as ready after the move (see above)."
+  done
+  echo "MCP servers in $SN_NS: no MCPServer is left in the tools namespace, no runner account can create a pod there or read a Secret, $SN_NS holds no Secret, every backend is ready"
 fi
 
 # Tool server accounts (ADR 0031, mcp.virtual.ownServiceAccounts): every tool server the chart renders now runs under an account of the chart. The tool server is

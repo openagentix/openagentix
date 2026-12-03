@@ -88,7 +88,7 @@ Done, with the limits on the pages named:
 Not done:
 
 - Still open in the tracking issue: the proof of the control plane and console end to end on a cluster (#1), `AgentAccess` as a resource (#3), `Schedule` as a resource (#4), the release workflow and signed artefacts proven by a real tag (#6, #7) and the second security review (#10), and the `CHANGELOG.md` section for 0.3 with upgrade notes.
-- ADR 0031 Amendment 1 (the proxies of `mcp.servers[]` in a namespace of their own) is accepted and not built.
+- ADR 0031 Amendment 1 (the proxies of `mcp.servers[]` in a namespace of their own) is built (`mcp.serversNamespace`, off by default) and proven live on k3s and kind in CI, with limits (see what works).
 - No steady pass rate on a real model for the bank and equipment use cases, no run on EKS, AKS or OpenShift, no run with more than one node, and no load test.
 
 ## Releases

@@ -155,7 +155,7 @@ OWN_EVENT_CALLER=fernvale-case-events
 release_extras() { # release_extras <json file of the values this script will hand over>: prints the paths the release has and those values lack, one per line
   local rel; rel=$(release_values) || return 1
   [ -n "$rel" ] || return 0
-  printf '%s' "$rel" | jq -r --argjson comp "${COMPANION:-0}" --arg ownev "$OWN_EVENT_CALLER" --arg ownns "$NS" --slurpfile exp "$1" '
+  printf '%s' "$rel" | jq -r --arg allowsn "${ALLOW_SERVERS_IN_TOOLS_NAMESPACE:-0}" --argjson comp "${COMPANION:-0}" --arg ownev "$OWN_EVENT_CALLER" --arg ownns "$NS" --slurpfile exp "$1" '
     def flat($pre):
       if type == "object" then (if length == 0 then $pre + "{}" else (to_entries[] | .key as $k | .value | flat($pre + "." + $k)) end)
       elif type == "array" then (if length == 0 then $pre + "[]" else (.[] | (if type == "object" and ((.name | type) == "string") then flat($pre + "[" + .name + "]")
@@ -171,7 +171,7 @@ release_extras() { # release_extras <json file of the values this script will ha
     # only they: the paths of that one caller and of the list of namespaces, and only when that list holds no namespace but its own
     | (if (((.governance.a2a.callers // []) | map(.name) | index($ownev)) != null) then "^[.]governance[.]a2a[.]callers[[]" + $ownev + "[]]|^[.]networkPolicy[.]extraA2ACallers[[]" + $ownns + "[]]" else "^$" end) as $ownevt
     | ([. | flat("")] | unique) - ([$exp[0] | flat("")] | unique)
-    | map(select((test("^[.](bridge|scheduling|governance[.]a2a|knowledge[.]kb|notify|gateway[.]stubModel|controlPlane|console|diagnostics)[.]image[.]tag$|^[.](bridge|console|controlPlane|diagnostics|gateway[.]stubModel|governance[.]a2a|knowledge[.]kb|notify|scheduling)[.]sourceHash$|^[.](controlPlane|console|diagnostics)[.]apiServerCIDRs(\\[\\])?$|^[.]controlPlane[.]containerAgents[.]serviceAccountTokens[.]issuer$|^[.]skills[.]openagentix-canary[.]oci$|^[.]notify[.]requireReady$") or test($mine) or test($companion) or test($ownevt)) | not))
+    | map(select((test("^[.](bridge|scheduling|governance[.]a2a|knowledge[.]kb|notify|gateway[.]stubModel|controlPlane|console|diagnostics)[.]image[.]tag$|^[.](bridge|console|controlPlane|diagnostics|gateway[.]stubModel|governance[.]a2a|knowledge[.]kb|notify|scheduling)[.]sourceHash$|^[.](controlPlane|console|diagnostics)[.]apiServerCIDRs(\\[\\])?$|^[.]controlPlane[.]containerAgents[.]serviceAccountTokens[.]issuer$|^[.]skills[.]openagentix-canary[.]oci$|^[.]notify[.]requireReady$") or test($mine) or test($companion) or test($ownevt) or ($allowsn == "1" and test("^[.]mcp[.]serversNamespace$"))) | not))
     | .[]'
 }
 
@@ -371,9 +371,18 @@ fi
 say "ServiceAccount $DESK_NS/disputes-desk is ready (the caller rule is in values.yaml)"
 # ADR 0030, section 9: the graph schema comes first, then the documents, then the facts. A collection that was loaded before the schema existed is emptied of this use
 # case's documents and fact set, gets the schema, and is loaded again (the seed data is synthetic). hack/kb-use-case-load.sh does the steps in that order.
-say "setting the graph schema of the collection $COLLECTION, then loading its documents and the fact set $FACTSET"
+#
+# Issue 293: the records service seeds its cases with the year of the day its pod started (DSP-<year>-NNNN), and the facts file names them with the year 2026. The facts
+# are rendered with the year of the records pod (its start time, in UTC, the clock the seed uses), into a file with the same name, so that the graph names cases that exist.
+# The pod start is the pod's, not the container's: a container restart keeps the store (and the seed), and the start time of the pod does not change.
+START=$("${KC[@]}" get pods -n "$NS" -l app=records -o 'jsonpath={.items[0].status.startTime}' 2>/dev/null) || START=""
+[[ "$START" =~ ^[0-9]{4}- ]] || die "cannot read the start time of the records pod in $NS, so the case year of the graph facts is not known. Nothing was loaded: run kubectl --context $KUBE_CONTEXT get pods -n $NS -l app=records"
+CASE_YEAR=${START:0:4}
+mkdir -p "$TMP/seed/graph"
+"$HERE/seed/graph/render-facts.sh" "$CASE_YEAR" "$HERE/seed/graph/dispute-facts.yaml" > "$TMP/seed/graph/dispute-facts.yaml" || die "could not render the graph facts for the case year $CASE_YEAR"
+say "setting the graph schema of the collection $COLLECTION, then loading its documents and the fact set $FACTSET (case ids of the year $CASE_YEAR, the year the records pod started)"
 KUBECTL="$KUBECTL" KUBE_CONTEXT="$KUBE_CONTEXT" KB_GRAPH_SCHEMA="$KB_GRAPH_SCHEMA" KB_INGEST="$KB_INGEST" KB_GRAPH_LOAD="$KB_GRAPH_LOAD" \
-  "$KB_USE_CASE_LOAD" "$COLLECTION" "$FACTSET" "$HERE/seed/kb" "$HERE/seed/graph/dispute-facts.yaml" "$HERE/seed/graph/schema.yaml"
+  "$KB_USE_CASE_LOAD" "$COLLECTION" "$FACTSET" "$HERE/seed/kb" "$TMP/seed/graph/dispute-facts.yaml" "$HERE/seed/graph/schema.yaml"
 
 # ---- 9. scenarios for the stub model: checked, not made --------------------------------------------------------------------------
 # The chart ships them (STUB_SCENARIOS on the platform install, ADR 0026): the ConfigMap stub-model-scenarios and the mount belong to the release.

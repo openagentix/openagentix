@@ -160,7 +160,7 @@ OWN_EVENT_CALLER=kestrel-fault-events
 release_extras() { # release_extras <json file of the values this script will hand over>: prints the paths the release has and those values lack, one per line
   local rel; rel=$(release_values) || return 1
   [ -n "$rel" ] || return 0
-  printf '%s' "$rel" | jq -r --argjson comp "${COMPANION:-0}" --arg ownev "$OWN_EVENT_CALLER" --arg ownns "$NS" --slurpfile exp "$1" '
+  printf '%s' "$rel" | jq -r --arg allowsn "${ALLOW_SERVERS_IN_TOOLS_NAMESPACE:-0}" --argjson comp "${COMPANION:-0}" --arg ownev "$OWN_EVENT_CALLER" --arg ownns "$NS" --slurpfile exp "$1" '
     def flat($pre):
       if type == "object" then (if length == 0 then $pre + "{}" else (to_entries[] | .key as $k | .value | flat($pre + "." + $k)) end)
       elif type == "array" then (if length == 0 then $pre + "[]" else (.[] | (if type == "object" and ((.name | type) == "string") then flat($pre + "[" + .name + "]")
@@ -176,7 +176,7 @@ release_extras() { # release_extras <json file of the values this script will ha
     # only they: the paths of that one caller and of the list of namespaces, and only when that list holds no namespace but its own
     | (if (((.governance.a2a.callers // []) | map(.name) | index($ownev)) != null) then "^[.]governance[.]a2a[.]callers[[]" + $ownev + "[]]|^[.]networkPolicy[.]extraA2ACallers[[]" + $ownns + "[]]" else "^$" end) as $ownevt
     | ([. | flat("")] | unique) - ([$exp[0] | flat("")] | unique)
-    | map(select((test("^[.](bridge|scheduling|governance[.]a2a|knowledge[.]kb|notify|gateway[.]stubModel|controlPlane|console|diagnostics)[.]image[.]tag$|^[.](bridge|console|controlPlane|diagnostics|gateway[.]stubModel|governance[.]a2a|knowledge[.]kb|notify|scheduling)[.]sourceHash$|^[.](controlPlane|console|diagnostics)[.]apiServerCIDRs(\\[\\])?$|^[.]controlPlane[.]containerAgents[.]serviceAccountTokens[.]issuer$|^[.]skills[.]openagentix-canary[.]oci$|^[.]notify[.]requireReady$") or test($mine) or test($companion) or test($ownevt)) | not))
+    | map(select((test("^[.](bridge|scheduling|governance[.]a2a|knowledge[.]kb|notify|gateway[.]stubModel|controlPlane|console|diagnostics)[.]image[.]tag$|^[.](bridge|console|controlPlane|diagnostics|gateway[.]stubModel|governance[.]a2a|knowledge[.]kb|notify|scheduling)[.]sourceHash$|^[.](controlPlane|console|diagnostics)[.]apiServerCIDRs(\\[\\])?$|^[.]controlPlane[.]containerAgents[.]serviceAccountTokens[.]issuer$|^[.]skills[.]openagentix-canary[.]oci$|^[.]notify[.]requireReady$") or test($mine) or test($companion) or test($ownevt) or ($allowsn == "1" and test("^[.]mcp[.]serversNamespace$"))) | not))
     | .[]'
 }
 
