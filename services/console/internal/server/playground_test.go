@@ -3,6 +3,8 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -381,5 +383,35 @@ func TestPlaygroundTokenFileThroughServer(t *testing.T) {
 	}
 	if !strings.HasPrefix(users[0], "console:") || users[0] != users[1] {
 		t.Fatalf("user ids = %v", users)
+	}
+}
+
+func sessionUserFor(t *testing.T, r *rig, header string) string {
+	t.Helper()
+	_, b := r.do(t, "GET", "/api/v1/session", nil, "Authorization", header)
+	return decodeInto[map[string]any](t, b)["playground"].(map[string]any)["userId"].(string)
+}
+
+func TestPlaygroundUserIDIsKeyedAndStableForOneToken(t *testing.T) {
+	s := &recSender{reply: okReply()}
+	r1 := playRig(t, s)
+	r2 := playRig(t, s)
+	a := sessionUserFor(t, r1, "Bearer "+token)
+	if !regexp.MustCompile(`^console:[0-9a-f]{16}$`).MatchString(a) {
+		t.Fatalf("shape: %q", a)
+	}
+	for _, h := range []string{"Bearer " + token, "Bearer  " + token + "  ", "bearer " + token} {
+		if got := sessionUserFor(t, r1, h); got != a {
+			t.Errorf("header %q gives %q, want the same id %q", h, got, a)
+		}
+	}
+	if b := sessionUserFor(t, r2, "Bearer "+token); b == a {
+		t.Fatal("two server instances gave the same id for one token: the key must be made at start")
+	}
+	for _, in := range []string{"openagentix-console-session\x00Bearer " + token, token} {
+		sum := sha256.Sum256([]byte(in))
+		if a == "console:"+hex.EncodeToString(sum[:8]) {
+			t.Fatalf("the id is a plain SHA-256 prefix of %q", in)
+		}
 	}
 }

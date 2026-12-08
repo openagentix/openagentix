@@ -314,7 +314,7 @@ Limit: `CONSOLE_VALIDATE_PER_MINUTE` per identity, default 60. Over the limit: 4
 
 The Playground. It sends one message to a Ready agent through the A2A gate. It needs `console.playground.enabled` in chart values (the console gets `CONSOLE_A2A_URL` and `CONSOLE_A2A_TOKEN_FILE`). Without it the route answers 503 `playground_unavailable`. A console in viewer mode answers 403 `forbidden`: sending a message makes an agent act, so the action `message` is refused like a write and is audited like one.
 
-How the console calls the gate: caller `console`, its own projected ServiceAccount token (audience of the gate, 10 minutes, read from the file on every call, never kept), the user id `console:<session>` and the JSON-RPC method `SendMessage`. `<session>` is 16 hex characters derived from the sign-in; it is the same for one token and does not reveal it. The gate's rule for `console` names the agents it may reach; any other agent gets 403 `gate_forbidden`.
+How the console calls the gate: caller `console`, its own projected ServiceAccount token (audience of the gate, 10 minutes, read from the file on every call, never kept), the user id `console:<session>` and the JSON-RPC method `SendMessage`. The id is 16 hex characters, an HMAC of the trimmed console token under a key made at start. It is the same for one token while the console runs, changes on a restart, and does not reveal the token. Everyone with the token is the same user. The gate's rule for `console` names the agents it may reach; any other agent gets 403 `gate_forbidden`.
 
 Request body (at most 64 KiB, `application/json`, no other field):
 

@@ -115,6 +115,7 @@ type Server struct {
 	throttle *throttle
 	vrate    *rateLimiter
 	turns    chan struct{} // open playground turns
+	sidKey   []byte        // key of the playground user ids, made at start
 }
 
 // New builds the handler.
@@ -134,6 +135,10 @@ func New(o Options) *Server {
 		o.ValidatePerMinute = 60
 	}
 	s.turns = make(chan struct{}, maxTurns)
+	s.sidKey = make([]byte, 32)
+	if _, err := rand.Read(s.sidKey); err != nil {
+		panic("no randomness for the playground key: " + err.Error())
+	}
 	s.vrate = newRateLimiter(o.ValidatePerMinute, time.Minute, o.Now)
 	s.handle("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	s.handle("GET /api/v1/session", s.api(ext.ActionRead, s.session))

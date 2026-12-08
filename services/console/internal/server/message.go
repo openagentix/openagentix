@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -38,22 +39,26 @@ type playgroundInfo struct {
 	UserID  string `json:"userId,omitempty"`
 }
 
-// sessionID is the <session> of the user id console:<session>. It is derived from the sign-in, so one sign-in keeps one
-// session (and one memory scope) across page loads, a new token gives a new one, and the token cannot be read back from it.
-func sessionID(r *http.Request, c *call) string {
-	key := r.Header.Get("Authorization")
-	if key == "" {
-		key = "subject:" + c.ID.Subject
+// userSuffix is the <session> of the user id console:<session>. It is an HMAC-SHA-256 of the trimmed console token under a key of 32 random
+// bytes made when the server starts (never logged, never sent). So the same token gives the same id for the whole life of the process
+// (spaces around the token in the header make no difference), another process gives another id, and the id cannot be used to check a guess of
+// the token. One console token is one user id: everyone who signs in with it is the same user to the agent. The id changes when the console
+// restarts, so a conversation or per-user memory does not carry over a restart.
+func (s *Server) userSuffix(r *http.Request, c *call) string {
+	key := "subject:" + c.ID.Subject
+	if h := r.Header.Get("Authorization"); len(h) > len("Bearer ") && strings.EqualFold(h[:len("Bearer ")], "Bearer ") {
+		key = "token:" + strings.TrimSpace(h[len("Bearer "):])
 	}
-	sum := sha256.Sum256([]byte("openagentix-console-session\x00" + key))
-	return hex.EncodeToString(sum[:8])
+	m := hmac.New(sha256.New, s.sidKey)
+	m.Write([]byte(key))
+	return hex.EncodeToString(m.Sum(nil)[:8])
 }
 
 func (s *Server) playgroundInfo(r *http.Request, c *call, allowed bool) playgroundInfo {
 	if s.o.Playground == nil || !allowed {
 		return playgroundInfo{}
 	}
-	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + sessionID(r, c)}
+	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c)}
 }
 
 type messageIn struct {
@@ -122,7 +127,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c *call) {
 		tooMany(w, "busy", "Several messages are waiting for agents. Wait for one to finish.", 5*time.Second)
 		return
 	}
-	user := userIDPrefix + sessionID(r, c)
+	user := userIDPrefix + s.userSuffix(r, c)
 	rep, err := s.o.Playground.Send(r.Context(), playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID})
 	if err != nil {
 		s.playgroundErr(w, r, c, err)

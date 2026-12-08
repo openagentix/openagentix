@@ -202,6 +202,11 @@
                         <dd class="mono" data-testid="pg-user">{userId}</dd>
                     </div>
                 </dl>
+                <p class="sm t3 pg-shared">
+                    One console token is one user to the agent: everyone who signs in with it shares this user id, can
+                    continue the same conversation, and sees the same agent memory. The id changes when the console
+                    restarts.
+                </p>
                 <Button
                     variant="ghost"
                     onclick={newConversation}
