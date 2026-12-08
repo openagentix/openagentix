@@ -4,6 +4,9 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+- Install from a release without building (issue #207, ADR 0018 Amendment 1, proposed). `RELEASE_VERSION=vX.Y.Z PROFILE=quickstart ./install.sh` sets every platform image to `ghcr.io/openagentix/<name>:X.Y.Z` and builds, pushes and loads nothing, on kind, k3d and `CLUSTER_TYPE=remote`. It is refused with `IMAGE_REGISTRY`, `IMAGE_PLATFORM`, `IMAGE_REBUILD=1`, a version that is not `vX.Y.Z[-pre]`, and `QUICKSTART_BYO=1` on remote. Off by default: without it the installer is unchanged. Tested offline (`hack/ci/release-install-test.sh`); the live proof is the manual workflow `e2e-release`, which needs a release tag. Images are used by tag, linux/amd64 only.
+
 ### Fixed
 - Release workflow: the release body is cut down when the changelog section is too long for a GitHub release (125000 characters). The first real tag, `v0.3.0-rc.1`, built, pushed, signed and verified every image and the chart, then failed to create the release for this reason. `hack/release-notes.sh --max-chars N --changelog-url URL` keeps the intro, gives the number of entries under each heading and links the full text.
 

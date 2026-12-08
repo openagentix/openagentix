@@ -33,6 +33,13 @@
 #                        ghcr.io/openagentix (the signed release images, ADR 0018) is refused. With QUICKSTART_BYO=1 the sample agent goes to
 #                        IMAGE_REGISTRY/openagentix-examples/echo-a2a and only that prefix is allowed for container agents (an own prefix list in
 #                        your values must name it). hack/images.sh.
+#   RELEASE_VERSION=vX.Y.Z  install the signed release images, build nothing (ADR 0018 Amendment 1). Every platform image becomes
+#                        ghcr.io/openagentix/<name>:X.Y.Z (the tag is the version without the v) and the nodes pull it: no docker build, no buildx, no
+#                        kind or k3d image load, no Go or Node toolchain. Works on kind, k3d and remote. The chart is the one in this checkout. Example:
+#                        RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh . Refused, before anything changes: a version that is not vX.Y.Z or
+#                        vX.Y.Z-pre, IMAGE_REGISTRY, IMAGE_PLATFORM, IMAGE_REBUILD=1, and QUICKSTART_BYO=1 on remote. By tag, not by digest (the images are
+#                        linux/amd64 only; the packages on ghcr.io must be public). An image the chart does not set to openagentix/<name>:dev (your own
+#                        values) is left alone. QUICKSTART_BYO=1 and the use case samples still build their own images with docker on kind and k3d.
 #   IMAGE_PLATFORM=linux/amd64  CLUSTER_TYPE=remote only (the default there), or linux/arm64; one platform. On Apple silicon an amd64 build runs the
 #                        Go compiler under emulation and is slow; BUILDX_BUILDER (read by buildx) can name a remote amd64 builder.
 #   (PodDisruptionBudget check) Before helm upgrade, on every cluster type, hack/pdb-check.sh reads the budgets of the platform namespaces and stops with
@@ -162,7 +169,13 @@ CLUSTER=${CLUSTER:-openagentix}
 cluster_check_type || exit 1
 # shellcheck source=hack/images.sh
 . hack/images.sh   # IMAGE_REGISTRY and IMAGE_PLATFORM (ADR 0022): build and push on remote; kind and k3d build and load as before
+release_check || exit 1   # RELEASE_VERSION (ADR 0018 Amendment 1): before images_check, so its own message names what is wrong
 images_check || exit 1
+RELEASE_MODE=0; [ -z "${RELEASE_VERSION:-}" ] || RELEASE_MODE=1
+if [ "$RELEASE_MODE" = 1 ]; then
+  echo "RELEASE_VERSION=$RELEASE_VERSION: the platform images are ghcr.io/openagentix/<name>:$(release_tag), pulled by the nodes. Nothing is built."
+  case "$(uname -m)" in arm64|aarch64) [ "$CLUSTER_TYPE" = remote ] || echo "WARN: the release images are linux/amd64 only and this machine is $(uname -m): a local cluster here has arm64 nodes that cannot pull them. Use an amd64 host or a remote amd64 cluster." >&2;; esac
+fi
 if [ "$CLUSTER_TYPE" = remote ] && [ "${CREATE_CLUSTER:-}" = 1 ]; then echo "ERROR: CREATE_CLUSTER=1 with CLUSTER_TYPE=remote: the installer never creates a remote cluster. Create it with the cloud's own tool and unset CREATE_CLUSTER. Nothing was changed." >&2; exit 1; fi
 CTX=${KUBE_CONTEXT:-$(cluster_ctx)}
 export CLUSTER CLUSTER_TYPE KUBE_CONTEXT=$CTX   # the component scripts (runtime, gateway, tools) read all three
@@ -372,7 +385,7 @@ DIAG_DEP=$(jq -c 'select(.kind=="Deployment" and .metadata.name=="cluster-read")
 SET=()
 # Images are queued here and built in parallel by run_builds (BUILD_JOBS at a time, default 3; 1 = one after the other).
 BUILD_Q=()
-queue_build(){ BUILD_Q+=("$1|$2|${3:-}|${4:-}"); }   # image | context | optional Dockerfile | chart value path (remote: gets .image.digest)
+queue_build(){ [ "$RELEASE_MODE" = 0 ] || [ -z "${4:-}" ] || return 0; BUILD_Q+=("$1|$2|${3:-}|${4:-}"); }   # image | context | optional Dockerfile | chart value path (remote: gets .image.digest)
 # tag_image <image var> <chart value path> <source dir>...: retag the image with dev-<hash of its source> and hand the tag to the chart.
 # kind load and k3d image import keep an existing tag on the node, so a fixed ":dev" would leave the OLD image running after a source change (hack/image-tag.sh).
 # shellcheck source=hack/image-tag.sh
@@ -382,7 +395,12 @@ queue_build(){ BUILD_Q+=("$1|$2|${3:-}|${4:-}"); }   # image | context | optiona
 # remote (ADR 0022): the repository becomes IMAGE_REGISTRY/openagentix/<name>, <name> the last part of the first source dir (hack/ci/dockerfiles.sh),
 # and the tag dev-<hash>-<arch>, so two installs for different platforms never share a tag.
 tag_image(){
-  local v=$1 path=$2 t r; shift 2; t=$(src_tag "$@"); r=${!v%:*}
+  local v=$1 path=$2 t r; shift 2
+  if [ "$RELEASE_MODE" = 1 ]; then   # RELEASE_VERSION: the signed release image, pulled by the nodes (nothing is built: queue_build skips it)
+    r=$(release_repo "$(basename "$1")"); t=$(release_tag)
+    SET+=(--set-string "$path.image.repository=$r" --set-string "$path.image.tag=$t"); printf -v "$v" '%s:%s' "$r" "$t"; return 0
+  fi
+  t=$(src_tag "$@"); r=${!v%:*}
   if [ "$REMOTE" = 1 ] && [ -n "${IMAGE_REGISTRY:-}" ]; then r=$(image_repo "$(basename "$1")"); t=$(image_remote_tag "$t"); SET+=(--set-string "$path.image.repository=$r"); fi
   printf -v "$v" '%s:%s' "$r" "$t"; SET+=(--set-string "$path.image.tag=$t")
 }
@@ -1056,6 +1074,16 @@ if [ -n "$CP_DEP" ] && $K get crd agentdefinitions.openagentix.io >/dev/null 2>&
   $K label crd agentdefinitions.openagentix.io app.kubernetes.io/managed-by=Helm --overwrite >/dev/null
   $K annotate crd agentdefinitions.openagentix.io meta.helm.sh/release-name=$RELEASE meta.helm.sh/release-namespace="$RELEASE_NS" --overwrite >/dev/null
   echo "adopted crd/agentdefinitions.openagentix.io"; adopted=$((adopted+1))
+fi
+
+# RELEASE_VERSION: the hashes of the local source say nothing about the release images, so they are not passed (the tag rolls the pods)
+if [ "$RELEASE_MODE" = 1 ]; then
+  RSET=(); i=0
+  while [ "$i" -lt ${#SET[@]} ]; do   # SET is a list of flag and value pairs
+    case "${SET[$((i+1))]:-}" in *.sourceHash=*) ;; *) RSET+=("${SET[$i]}" "${SET[$((i+1))]}");; esac
+    i=$((i+2))
+  done
+  SET=(${RSET[@]+"${RSET[@]}"})
 fi
 
 # --- 6. the chart ---------------------------------------------------------------------------------------------
