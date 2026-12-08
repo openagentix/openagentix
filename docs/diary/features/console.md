@@ -173,6 +173,10 @@ What the page shows: the agent select (Ready agents only), the caller and the us
 
 Tested offline and in demo mode: Go tests of the route (sign-in, cross-site refusal, viewer refusal, body and message limits, the token file read on every call, the gate's errors, no message text in the log or the audit line, a turn longer than the short request timeout, at most four open turns), of the gate client against a fake gate, of the config and of the demo fake; 29 vitest tests; a Playwright flow (send, answer, tool rows, refusal, failed task, 390 px); chart render tests for both states. Live: the `e2e` job runs check 5b of `hack/ci/smoke.sh` on the quick start with the stub model (the route answers 200, state completed, the gate has an audit line for the caller `console`, no message text in the gate's or the console's log). The tool calls are read from the data parts of the task's artifacts (name, id, args, response), the shape the e2e log showed for the quick start agent; the live check expects the stub run's `osv_query_vulnerability` call to be listed with outcome ok. Other runtimes may put them elsewhere.
 
+## Knowledge
+
+Issue #1, 2026-12-09. The page `/knowledge` shows the collections of the knowledge base (name, documents, chunks, last ingest) and, where the graph is on, a card per collection with entity and relation counts, extraction job counts and type labels. It is off by default (`console.knowledge.enabled`) and reads counts and times only: the knowledge base has a new route `GET /v1/stats` that only the console's own value opens, and the console copies only the fields it lists. Sources, sync schedules and the graph path view are not built, and the page says so. Decision: ADR 0007 Amendment 2 (proposed). Tested offline and in demo mode; the live check is written in `hack/ci/kb-access-live.sh` and has not run yet.
+
 ## Known limits
 
 - The browser UI was not driven against the real cluster. In the live run only the API was used. The UI was exercised in demo mode.

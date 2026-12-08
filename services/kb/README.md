@@ -91,6 +91,23 @@ All routes need `Authorization: Bearer $KB_ADMIN_TOKEN`.
 | `DELETE /v1/collections/{collection}/documents/{id}` | none | `204` (`404` if absent) |
 | `GET /v1/collections` | none | `200 {"collections":[{"name","documents"}]}` |
 
+### Stats route for the console
+
+`GET /v1/stats` exists only when `KB_STATS_READER_FILE` names a file (an absolute path) that holds the console's own bearer value
+(ADR 0007, Amendment 2). Only that value opens it: **not** `KB_ADMIN_TOKEN`, and not the value of a tool group. The value opens no other
+route, and in enforce mode `/mcp` refuses it (it is no caller). The file is read on every request, so a new value needs no restart. The knowledge base
+does not start if the value is shorter than 32 characters, is the admin token, or is a tool group's value; the message never holds a value.
+The answer holds counts, times, collection names and type labels, never text:
+
+```json
+{"collections":[{"name":"runbooks","documents":3,"chunks":41,"lastIngest":"2026-12-01T10:00:00Z"}],
+ "graph":{"enabled":true,"collections":[{"name":"runbooks","entities":12,"relations":9,"jobs":{"pending":0,"done":5,"failed":0},
+   "entityTypes":[{"name":"service","count":8}],"relationTypes":[{"name":"depends_on","count":9}]}]}}
+```
+
+A type label that is not a plain `snake_case` word, and every label past the 20th of a list, is added up under `other`. Each read logs one line,
+`stats read`, with the number of collections and no name.
+
 * **Fail closed**: with `KB_ADMIN_TOKEN` unset the API answers `403` to everything, unless
   `KB_ADMIN_ALLOW_ANONYMOUS=true` (dev only). A configured token always wins over the anonymous flag.
   Wrong or missing token: `401`. The token is compared in constant time.

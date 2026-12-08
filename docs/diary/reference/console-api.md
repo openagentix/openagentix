@@ -105,6 +105,7 @@ All routes are **available** unless the table says otherwise.
 | POST | `/api/v1/agents/{name}/messages` | yes | message | The Playground: send one message to a Ready agent through the A2A gate (**available but off by default**) |
 | GET | `/api/v1/metrics/summary` | yes | read | Spend and tokens (**available but off by default**) |
 | GET | `/api/v1/schedules` | yes | read | The chart's schedules |
+| GET | `/api/v1/knowledge` | yes | read | The Knowledge page: counts and times (**available but off by default**) |
 | GET | `/api/v1/access` | yes | read | The A2A gate's caller rules |
 | GET | `/api/v1/traces` | yes | read | Recent agent turns (**available but off by default**) |
 | GET | `/api/v1/traces/{traceId}` | yes | read | The spans of one turn (**available but off by default**) |
@@ -412,6 +413,28 @@ Answer 200: `{"configured": true, "namespace": "...", "items": [Schedule]}`, sor
 | `created` | string | Time |
 
 The prompt, the token and the user id of a schedule are not read into the answer. The console does not read Jobs, so the outcome of single runs is not shown. A refused read is 502 `cluster_error`.
+
+### GET /api/v1/knowledge
+
+**Available but off by default.** Needs `CONSOLE_KB_URL` and `CONSOLE_KB_TOKEN_FILE`; the chart sets them with `console.knowledge.enabled`. Without them the answer is 200 with `"configured": false` and empty lists. Allowed in viewer mode: it reads counts and times only.
+
+The console reads `GET /v1/stats` of the knowledge base with its own value, a file it reads again on every call. That value opens nothing else there. The answer is copied field by field, so a field that is not listed below never reaches the browser.
+
+Answer 200: `{"configured": true, "demo": false, "truncated": false, "collections": [...], "graph": {"enabled": true, "collections": [...]}}`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `collections[].name` | string | Collection name |
+| `collections[].documents`, `.chunks` | integer | Counts |
+| `collections[].lastIngest` | string | Time of the newest document write, or empty when the collection holds no document |
+| `graph.enabled` | boolean | The knowledge base runs its graph. When false the graph list is empty |
+| `graph.collections[].entities`, `.relations` | integer | Counts |
+| `graph.collections[].jobs` | object | `pending`, `done` and `failed` extraction jobs |
+| `graph.collections[].entityTypes`, `.relationTypes` | array | `{name, count}`, at most 21 each. A label that is not a plain snake_case word, and every label past the 20th, is added up under `other` |
+| `truncated` | boolean | The knowledge base has more than 500 collections; the first 500 are listed |
+| `demo` | boolean | True in demo mode, where the data is invented |
+
+No document text, chunk text, title, source address, entity name, evidence or search result is ever in the answer. Errors, each with one sentence and the request id: 502 `knowledge_refused` (the knowledge base did not accept the console's value), 502 `knowledge_no_route` (no stats route), 503 `knowledge_not_ready` (the console has no value file yet), 503 `knowledge_unavailable` (unreachable, or an answer that is not the contract). The upstream text goes to the console log only.
 
 ### GET /api/v1/access
 

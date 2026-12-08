@@ -8,6 +8,7 @@ import type {
     AccessList,
     AgentList,
     Detail,
+    KnowledgeOverview,
     Platform,
     MessageReply,
     ScheduleList,
@@ -102,6 +103,7 @@ export const api = {
     session: (signal?: AbortSignal) => request<Session>('GET', '/api/v1/session', undefined, signal),
     platform: (signal?: AbortSignal) => request<Platform>('GET', '/api/v1/platform', undefined, signal),
     schedules: (signal?: AbortSignal) => request<ScheduleList>('GET', '/api/v1/schedules', undefined, signal),
+    knowledge: (signal?: AbortSignal) => request<KnowledgeOverview>('GET', '/api/v1/knowledge', undefined, signal),
     access: (signal?: AbortSignal) => request<AccessList>('GET', '/api/v1/access', undefined, signal),
     metrics: (window: '24h' | '7d', signal?: AbortSignal) =>
         request<MetricsSummary>('GET', `/api/v1/metrics/summary?window=${window}`, undefined, signal),
