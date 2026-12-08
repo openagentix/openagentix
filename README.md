@@ -57,6 +57,8 @@ The installer ends with a summary: how long it took, which model is active, and 
 
 **Get involved:** [your first contribution in an hour](docs/diary/guide/first-contribution.md) · [good first issues](https://github.com/openagentix/openagentix/labels/good%20first%20issue) · [Discussions](https://github.com/openagentix/openagentix/discussions) · using or evaluating it? Add a row to [ADOPTERS.md](ADOPTERS.md) (evaluating counts), or tell us in [Show and tell](https://github.com/openagentix/openagentix/discussions/categories/show-and-tell).
 
+**Onboard:** [Onboard in an hour](docs/diary/guide/onboard.md), from the first answer to your own agent, tools, a budget and an upgrade.
+
 **Read next:** [Why OpenAgentix](docs/diary/guide/why.md) · [Concepts](docs/diary/guide/concepts.md) · [Quick start](docs/diary/guide/quick-start.md) · [Built with](docs/diary/guide/built-with.md) · [Use cases](docs/diary/guide/use-cases.md) · [Sample use cases](docs/diary/guide/sample-use-cases.md) · [FAQ](docs/diary/guide/faq.md) · [API reference](docs/diary/reference/index.md) · [What works](docs/diary/what-works.md) · [Docs site](https://openagentix.github.io/openagentix/) · [Roadmap](docs/roadmap.md)
 
 **Sample use cases.** Three worked examples with synthetic data are in [`examples/use-cases/`](examples/use-cases/): a bank dispute agent, an equipment service agent and a pod root-cause agent for a software organisation, on a small records service. They run with the stub model in CI and were run a few times on a real model by hand (small samples, see [what works](docs/diary/what-works.md)). Pages: [Sample use cases](docs/diary/guide/sample-use-cases.md), [bank disputes](docs/diary/guide/use-case-bank-disputes.md), [equipment service](docs/diary/guide/use-case-equipment-service.md), [pod root cause](docs/diary/guide/use-case-pod-root-cause.md). The evaluation tool is described in [Write an evaluation set](docs/diary/guide/write-an-evaluation-set.md).
@@ -143,6 +145,21 @@ hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)"
 Open the console (`kubectl port-forward -n openagentix-system svc/openagentix-console 8080:8080`, then http://127.0.0.1:8080; the sign-in token is in Secret `openagentix-system/console-token`, the installer prints the command). Remove everything: `kind delete cluster --name openagentix`.
 
 Measured times and what they are made of: `docs/diary/features/quick-start.md`. The same install runs in CI without any key (`.github/workflows/e2e.yml`).
+
+### Install from a release (no build)
+
+Run once live, with limits: in CI (workflow `e2e-release`, run 48119032295) the quick start installed from the images of `v0.3.0-rc.1` with nothing built and the smoke test passed 14 of 14. The packages were private, so the job logged in, pulled the four quick start images and loaded them into kind; a node pulling from ghcr.io without a login is not proven. The installer was a later checkout than the tag. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate.
+
+`install.sh` normally builds every platform image from source. With `RELEASE_VERSION` it builds nothing and the nodes pull the release images `ghcr.io/openagentix/<name>:X.Y.Z` (signed at release; this installer does not check the signature, see [Verify a release](docs/diary/guide/verify-release.md)). You still need this checkout (the chart and the installer come from it); you do not need a Go or Node toolchain, and you do not need `docker build`.
+
+```sh
+git clone https://github.com/openagentix/openagentix && cd openagentix
+RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh
+```
+
+From the next release candidate on, use the checkout of the same tag as the version, so that the chart matches the images; with `v0.3.0-rc.1` the checkout is `main` and the match is not guaranteed. It works on kind, k3d and `CLUSTER_TYPE=remote` (the nodes pull from ghcr.io; no `IMAGE_REGISTRY`). It is refused, with nothing changed, for a version that is not `vX.Y.Z` or `vX.Y.Z-rc.1`, and together with `IMAGE_REGISTRY`, `IMAGE_PLATFORM` or `IMAGE_REBUILD=1`. Limits: the images are pulled by tag, not by digest (verify them as in [Verify a release](docs/diary/guide/verify-release.md)); they are linux/amd64 only, so an arm64 local cluster cannot use them; the packages on ghcr.io must be public (see the note below); `QUICKSTART_BYO=1` and the use case samples still build their own images locally.
+
+**The packages on ghcr.io must be public**: the nodes pull without a login, and the chart has no image pull secret value. When the packages of `v0.3.0-rc.1` were pushed they were private (a pull answers 401) until the owner made them public. With private packages, copy the images to a registry your nodes can read and set the image values, or load them into the nodes yourself.
 
 ## Prerequisites
 

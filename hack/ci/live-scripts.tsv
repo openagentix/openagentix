@@ -68,6 +68,7 @@ hack/ci/gateway-service-type-test.sh	offline	-	-		tests with fakes, fixtures or 
 hack/ci/guard-probe.sh	user	-	-		read-only diagnostic: a server-side dry run, creates nothing
 hack/ci/image-tag-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/images-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/release-install-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/install-tools.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/key-entry-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/kind-image-digest-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call

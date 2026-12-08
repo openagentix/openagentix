@@ -148,6 +148,7 @@ jobs:
           components/quickstart/tests/run.sh
           hack/ci/cluster-test.sh
           hack/ci/images-test.sh
+          hack/ci/release-install-test.sh
           hack/ci/preflight-test.sh
           hack/ci/pdb-check-test.sh
           hack/ci/compose-values-test.sh
