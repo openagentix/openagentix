@@ -1,0 +1,143 @@
+name: e2e-release
+
+# Live proof of the install from a release (issue #207 step 4, ADR 0018 Amendment 1): a fresh kind cluster, the quick start installed with
+# RELEASE_VERSION so that no image is built (the nodes pull ghcr.io/openagentix/<name>:X.Y.Z), then hack/ci/smoke.sh.
+# Manual only. It cannot pass before the tag exists and its packages on ghcr.io are public, so it never runs on a pull request or a schedule.
+# Run it after the tag is pushed and the release workflow is green: Actions > e2e-release > Run workflow, version v0.3.0-rc.1 (with the v).
+# The checkout is the tag itself, so the chart and the installer are the ones of the release. What it proves and what it does not: hack/ci/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag to install, with the v (for example v0.3.0-rc.1). It must exist and its images must be public.'
+        required: true
+        type: string
+      ref:
+        description: 'Git ref to check out for the installer and the chart. Empty: the tag itself. A tag made before RELEASE_VERSION existed (v0.3.0-rc.1) does not have the option, so give the branch or commit that has it. The images are always the ones of `version`.'
+        required: false
+        type: string
+        default: ''
+      login:
+        description: 'The packages are private: log in to ghcr.io with the job token (packages: read), pull the images and load them into kind. Skipped without effect when an anonymous pull works. A workaround for a private package, not what a customer does.'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read   # only used by the optional login
+
+concurrency:
+  group: e2e-release-${{ inputs.version }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-release:
+    runs-on: ubuntu-24.04          # 4 vCPU / 16 GB for public repositories
+    timeout-minutes: 45
+    steps:
+      - name: the version is a semantic version tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z-]+)*)?$ ]] \
+            || { echo "::error::version must look like v0.3.0 or v0.3.0-rc.1 (got '$VERSION')"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || inputs.version }}
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: can the images be pulled without a login (are the packages public)?
+        id: anon
+        env:
+          VERSION: ${{ inputs.version }}
+          LOGIN: ${{ inputs.login }}
+        run: |
+          ok=true
+          for n in stub-model control-plane console a2a-gate; do
+            docker manifest inspect "ghcr.io/openagentix/$n:${VERSION#v}" > /dev/null 2>&1 || { echo "not readable without a login: ghcr.io/openagentix/$n:${VERSION#v}"; ok=false; }
+          done
+          echo "public=$ok" >> "$GITHUB_OUTPUT"
+          if [ "$ok" = false ] && [ "$LOGIN" != true ]; then
+            echo "::error::the packages are private (or missing), so the nodes could not pull them. Make them public, or run again with login=true (a workaround that loads the images into kind)."; exit 1
+          fi
+      - name: workaround for private packages (login=true only)
+        if: steps.anon.outputs.public != 'true' && inputs.login
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          # the nodes cannot log in, so pull here, make the cluster as install.sh would, and load the images into it (the chart pulls IfNotPresent)
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          kind create cluster --name openagentix --config hack/kind-config.yaml
+          for n in stub-model control-plane console a2a-gate; do
+            docker pull -q "ghcr.io/openagentix/$n:${VERSION#v}"
+            kind load docker-image "ghcr.io/openagentix/$n:${VERSION#v}" --name openagentix
+          done
+          docker logout ghcr.io
+      - name: install from the release (RELEASE_VERSION=${{ inputs.version }}, no key, no token, nothing built)
+        id: install
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          PROFILE: quickstart
+          AGENT_WAIT: 300s
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          ./install.sh 2>&1 | tee install.log
+          echo "install_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
+          # nothing was built: no docker build, no image load
+          ! grep -E 'building [0-9]+ image|^kind load|docker build' install.log   # (the login workaround loads before install.sh, outside this log)
+      - name: no platform image was built on the runner
+        run: |
+          ! docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^openagentix/'
+      - name: smoke test
+        id: smoke
+        env:
+          SMOKE_BYO: "0"        # the sample container agent is not a release image
+          SMOKE_CONSOLE: "1"
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          hack/ci/smoke.sh 2>&1 | tee smoke.log
+          echo "smoke_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
+      - name: the pods run the release images
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          kubectl get pods -A -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{end}' | sort -u | tee images.txt
+          grep -q "^ghcr.io/openagentix/control-plane:${VERSION#v}\$" images.txt
+      - name: job summary
+        if: always()
+        env:
+          INSTALL_S: ${{ steps.install.outputs.install_seconds }}
+          SMOKE_S: ${{ steps.smoke.outputs.smoke_seconds }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          {
+            echo "## Install from release $VERSION (RELEASE_VERSION, nothing built)"
+            echo
+            echo "- install.sh: ${INSTALL_S:-n/a} s; smoke test: ${SMOKE_S:-n/a} s"
+            echo "### Images the pods run"
+            echo '```'; cat images.txt 2>/dev/null || true; echo '```'
+            echo "### Smoke test"
+            echo '```'; cat smoke.log 2>/dev/null || true; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
+          kubectl logs -n openagentix-system deploy/openagentix-control-plane --tail=60 || true
+          kind export logs ./kind-logs --name openagentix || true
+      - name: upload cluster logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-logs
+          path: kind-logs
+          retention-days: 7
