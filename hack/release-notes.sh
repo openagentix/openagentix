@@ -70,7 +70,7 @@ if [ -n "$digests" ]; then
   echo
   echo "### Images"
   echo
-  echo "Pull by digest. The tag \`$ver\` points at the same image."
+  echo "Pull by digest. Each digest is the image index (linux/amd64 and linux/arm64); the tag \`$ver\` points at the same index."
   echo
   echo '```'
   while read -r name dg extra; do
