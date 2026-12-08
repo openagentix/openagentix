@@ -49,6 +49,7 @@
 {{- if not (include "oa.a2aGateOn" .) }}{{ fail "console.playground.enabled needs governance.a2a.enabled=true: the Playground reaches agents only through the A2A gate" }}{{ end }}
 {{- if $c.viewer }}{{ fail "console.playground.enabled is not allowed with console.viewer=true: a viewer console refuses to send messages" }}{{ end }}
 {{- end }}
+{{- $kbOn := include "oa.consoleKnowledgeOn" . }}
 {{- $kns := .Values.kagent.namespace }}
 {{- $sa := "openagentix-console" }}
 {{- $catalogJSON := include "oa.cpCatalog" . }}
@@ -230,6 +231,10 @@ spec:
             - {name: CONSOLE_A2A_URL, value: {{ include "oa.a2aGateUrl" . | quote }}}
             - {name: CONSOLE_A2A_TOKEN_FILE, value: /var/run/secrets/openagentix/a2a/token}
             {{- end }}
+            {{- if $kbOn }}
+            - {name: CONSOLE_KB_URL, value: {{ printf "http://kb.%s.svc.cluster.local:8080" .Values.knowledge.namespace | quote }}}
+            - {name: CONSOLE_KB_TOKEN_FILE, value: /var/run/secrets/openagentix/kb-stats/token}
+            {{- end }}
             {{- if $tURL }}
             - {name: CONSOLE_TRACES_URL, value: {{ $tURL | quote }}}
             {{- end }}
@@ -245,6 +250,9 @@ spec:
             - {name: policy, mountPath: /etc/console/policy, readOnly: true}
             {{- if $playOn }}
             - {name: a2a-token, mountPath: /var/run/secrets/openagentix/a2a, readOnly: true}
+            {{- end }}
+            {{- if $kbOn }}
+            - {name: kb-stats, mountPath: /var/run/secrets/openagentix/kb-stats, readOnly: true}
             {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -286,6 +294,16 @@ spec:
                   audience: {{ .Values.governance.a2a.audience | quote }}
                   expirationSeconds: 600
                   path: token
+        {{- end }}
+        {{- if $kbOn }}
+        # The console's own value for the knowledge base's stats route (GET /v1/stats: counts and times, never text). One key of a Secret that install.sh
+        # makes (console-kb-reader); the chart renders only this reference. The value opens nothing else in the knowledge base.
+        - name: kb-stats
+          secret:
+            secretName: console-kb-reader
+            defaultMode: 0440
+            items:
+              - {key: token, path: token}
         {{- end }}
 ---
 # ClusterIP only, no Ingress: it is reached with kubectl port-forward, which does not pass through a NetworkPolicy.
@@ -367,6 +385,14 @@ spec:
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.governance.a2a.namespace | quote }}}}
           podSelector: {matchLabels: {app: a2a-gate}}
+      ports:
+        - {protocol: TCP, port: 8080}
+    {{- end }}
+    {{- if $kbOn }}
+    # The Knowledge page: the knowledge base's port, nothing else in that namespace.
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.knowledge.namespace | quote }}}}
+          podSelector: {matchLabels: {app: kb}}
       ports:
         - {protocol: TCP, port: 8080}
     {{- end }}

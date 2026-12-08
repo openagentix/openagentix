@@ -7,6 +7,8 @@
 {{- if .Values.knowledge.enabled }}
 {{- $k := .Values.knowledge }}
 {{- $kbAccess := include "oa.kbAccessOn" . }}
+{{- /* ADR 0007, Amendment 2: the console's own value for GET /v1/stats, a file from a Secret that install.sh makes */ -}}
+{{- $kbStats := include "oa.consoleKnowledgeOn" . }}
 {{- $kbCallers := include "oa.kbCallers" . | fromJsonArray }}
 {{- $ns := $k.namespace }}
 {{- $emb := $k.embeddings }}
@@ -159,6 +161,9 @@ spec:
             - {name: KB_ACCESS_FILE, value: /etc/openagentix/kb-access/access.json}
             - {name: KB_ACCESS_CALLERS_DIR, value: /var/run/secrets/openagentix/kb-callers}
             {{- end }}
+            {{- if $kbStats }}
+            - {name: KB_STATS_READER_FILE, value: /var/run/secrets/openagentix/kb-stats/token}
+            {{- end }}
             {{- if $embURL }}
             - {name: KB_EMBEDDINGS_URL, value: {{ $embURL | quote }}}
             - {name: KB_EMBEDDINGS_MODEL, value: {{ $embModel | quote }}}
@@ -204,13 +209,19 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 3
           resources: {{- toYaml $kb.resources | nindent 12 }}
-          {{- if $kbAccess }}
+          {{- if or $kbAccess $kbStats }}
           volumeMounts:
+            {{- if $kbAccess }}
             - {name: kb-access, mountPath: /etc/openagentix/kb-access, readOnly: true}
             - {name: kb-callers, mountPath: /var/run/secrets/openagentix/kb-callers, readOnly: true}
+            {{- end }}
+            {{- if $kbStats }}
+            - {name: kb-stats, mountPath: /var/run/secrets/openagentix/kb-stats, readOnly: true}
+            {{- end }}
           {{- end }}
-      {{- if $kbAccess }}
+      {{- if or $kbAccess $kbStats }}
       volumes:
+        {{- if $kbAccess }}
         # ADR 0030: the mode and the lists (names only), from the chart's values
         - name: kb-access
           configMap: {name: kb-access}
@@ -223,6 +234,17 @@ spec:
               {{- range $c := $kbCallers }}
               - {key: {{ $c.name | quote }}, path: {{ $c.name | quote }}}
               {{- end }}
+        {{- end }}
+        {{- if $kbStats }}
+        # ADR 0007, Amendment 2: the console's own value for GET /v1/stats. It is no tool group's value and opens nothing but that route. The installer makes the Secret;
+        # the chart renders only this reference. The file is read on every request, so a new value needs no restart.
+        - name: kb-stats
+          secret:
+            secretName: kb-stats-reader
+            defaultMode: 292   # 0444
+            items:
+              - {key: token, path: token}
+        {{- end }}
       {{- end }}
 {{- if $kbAccess }}
 ---
@@ -557,6 +579,26 @@ spec:
         {{- end }}
     {{- else }} []
     {{- end }}
+{{- if $kbStats }}
+---
+# The console's Knowledge page (console.knowledge.enabled): the console pod may reach the knowledge base's port. Policies add up, so kb-ingress is unchanged.
+# What the console may do there is the knowledge base's own check: only its reader value opens GET /v1/stats, and that value opens nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kb-console
+  namespace: {{ $ns }}
+  labels: {{- include "oa.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: kb}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{protocol: TCP, port: 8080}]
+      from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ default .Release.Namespace .Values.console.namespace | quote }}}}
+          podSelector: {matchLabels: {app: console}}
+{{- end }}
 {{- if and (include "oa.obsOn" .) .Values.observability.bundled.enabled }}
 ---
 # The bundled VictoriaMetrics scrapes the kb's metrics port (no authentication, counts and timings only). Nothing else may reach it.

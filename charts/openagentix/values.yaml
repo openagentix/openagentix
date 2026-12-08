@@ -803,6 +803,13 @@ console:
     enabled: false
     agents: []
     allChartAgents: false
+  # The Knowledge page (ADR 0007, Amendment 2): collections with documents, chunks and the last ingest, and graph counts where the graph is on.
+  # OFF by default. The console reads only counts, times, collection names and type labels, never a document, a chunk or a search result. It uses
+  # its own value for one route of the knowledge base (GET /v1/stats); that value opens nothing else there, and the knowledge base refuses it on its
+  # other routes and on /mcp. install.sh makes the value (Secrets kb-stats-reader and console-kb-reader, only when absent, never printed). It needs
+  # knowledge.enabled. Allowed with console.viewer. Opens one more path: console to the knowledge base, port 8080.
+  knowledge:
+    enabled: false
   resources:
     requests: {cpu: 10m, memory: 32Mi}
     limits: {cpu: 250m, memory: 128Mi}

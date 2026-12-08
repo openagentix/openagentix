@@ -146,7 +146,8 @@
 # Dockerfile builds the web app, so Docker and network access are needed), loads it into the cluster, passes the hash of both sources and the API server addresses to the
 # chart, creates the login token Secret console-token (48 random characters, only when absent, never printed, kept on re-runs), waits for the Deployment and tells
 # you how to open it (kubectl port-forward; the token is read with a command it prints, never echoed by the installer). Nobody can connect to the console
-# inside the cluster, and there is no Ingress.
+# inside the cluster, and there is no Ingress. With console.knowledge.enabled it also makes the console's own value for the knowledge base's stats route (Secrets
+# kb-stats-reader and console-kb-reader, one random value, only when absent, never printed; hack/console-kb-reader.sh).
 # Long-term memory (agents[].memory.enabled): needs pgvector in kagent's PostgreSQL; step 3b below enables it. The embedding
 # ModelConfig's gateway key (Secret memory-virtual-key in the kagent namespace) is created like the agents' keys.
 # The knowledge block creates (only when absent, never overwritten, so they stay stable across re-runs) the Secrets
@@ -841,6 +842,16 @@ if [ -n "$CN_DEP" ]; then
   CN_TOKEN_S=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.secretName' <<<"$CN_DEP")
   CN_TOKEN_K=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.items[0].key' <<<"$CN_DEP")
   mk_random_secret "$CN_NS" "$CN_TOKEN_S" "$CN_TOKEN_K" 24
+  # The Knowledge page (console.knowledge.enabled, ADR 0007 Amendment 2): the console's own value for the knowledge base's stats route, in two Secrets
+  # (kb-stats-reader in the knowledge namespace, console-kb-reader in the console namespace). Only when the chart renders the volume. hack/console-kb-reader.sh,
+  # tested without a cluster. The value is created only when absent, never printed, and is not the admin token or a caller's value.
+  if [ -n "$(jq -r '.spec.template.spec.volumes[]|select(.name=="kb-stats")|.name' <<<"$CN_DEP")" ]; then
+    log "console reader value for the knowledge base"
+    # shellcheck source=hack/console-kb-reader.sh
+    . hack/console-kb-reader.sh
+    CKR_KB_NS=$(jq -rs '[.[]|select(.kind=="Deployment" and .metadata.name=="kb")|.metadata.namespace]|first' <<<"$RENDERED")
+    ckr_ensure "$K" "$CKR_KB_NS" "$CN_NS" || die "could not create the console's value for the knowledge base (see above). The chart was not applied."
+  fi
 fi
 
 # --- 4f. diagnostics: the bearer value between the tool gateway and cluster-read (ADR 0025 section 5) ---------------------------------------------
