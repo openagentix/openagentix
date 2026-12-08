@@ -50,6 +50,15 @@ type ToolCall struct {
 	Outcome string `json:"outcome"`
 }
 
+// Tokens are the token counts the runtime reports for a turn.
+type Tokens struct {
+	Input       int64 `json:"input"`
+	Output      int64 `json:"output"`
+	CachedInput int64 `json:"cachedInput"`
+	Reasoning   int64 `json:"reasoning"`
+	Total       int64 `json:"total"`
+}
+
 // Reply is what the browser gets back for one turn.
 type Reply struct {
 	// State is the task state without its prefix: completed, failed, rejected, canceled, input_required, auth_required.
@@ -59,6 +68,9 @@ type Reply struct {
 	ContextID string     `json:"contextId,omitempty"`
 	TraceID   string     `json:"traceId,omitempty"`
 	Tools     []ToolCall `json:"tools"`
+	// Tokens is what the agent runtime reports for the turn (usage in the task metadata). Nil when it reports none. There is no cost: the
+	// console has no price for a model.
+	Tokens *Tokens `json:"tokens,omitempty"`
 	// DurationMs is measured by the console around the call to the gate.
 	DurationMs int64 `json:"durationMs"`
 }
@@ -117,7 +129,8 @@ type rpcResponse struct {
 			Artifacts []struct {
 				Parts []part `json:"parts"`
 			} `json:"artifacts"`
-			History []msg `json:"history"`
+			History  []msg          `json:"history"`
+			Metadata map[string]any `json:"metadata"`
 		} `json:"task"`
 	} `json:"result"`
 }
@@ -221,6 +234,7 @@ func (g *Gate) Send(ctx context.Context, r Request) (Reply, error) {
 		}
 	}
 	rep.Tools = toolCalls(calls)
+	rep.Tokens = usage(t.Metadata)
 	switch rep.State {
 	case "completed":
 		rep.Answer = strings.Join(artText, "\n")
@@ -294,47 +308,72 @@ type callData struct {
 	Response json.RawMessage `json:"response"`
 }
 
-func kind(p part) string {
-	for _, k := range []string{"kagent_type", "adk_type"} {
-		if v, ok := p.Metadata[k].(string); ok {
-			return v
-		}
-	}
-	return ""
-}
-
-// toolCalls lists the function calls in the parts, in order, with the outcome of each. The kagent runtime marks them in the
-// part metadata (kagent_type: function_call and function_response). A call without a matching response is "unknown".
+// toolCalls lists the tools the agent used, in order, with the outcome of each. The kagent runtime puts a tool call in an artifact as a data
+// part with the tool's name, an id and its arguments, and the result as a data part with the same id and a response (or both in one part).
+// The parts are told apart by their fields, not by a type word. A call without a result is "unknown". Arguments and results are not copied.
 func toolCalls(ps []part) []ToolCall {
 	out := []ToolCall{}
 	idx := map[string]int{}
 	for _, p := range ps {
-		k := kind(p)
-		if (k != "function_call" && k != "function_response") || len(p.Data) == 0 {
+		if len(p.Data) == 0 {
+			continue
+		}
+		var raw map[string]json.RawMessage
+		if json.Unmarshal(p.Data, &raw) != nil {
 			continue
 		}
 		var d callData
 		if json.Unmarshal(p.Data, &d) != nil || d.Name == "" {
 			continue
 		}
+		_, hasArgs := raw["args"]
+		resp, hasResp := raw["response"]
+		if !hasArgs && !hasResp {
+			continue
+		}
 		name := d.Name
 		if len(name) > 100 {
 			name = name[:100]
 		}
-		if k == "function_call" {
-			if len(out) < maxTools {
-				if d.ID != "" {
-					idx[d.ID] = len(out)
-				}
-				out = append(out, ToolCall{Name: name, Outcome: "unknown"})
+		i, seen := idx[d.ID]
+		if !seen || d.ID == "" {
+			if len(out) >= maxTools {
+				continue
 			}
-			continue
+			i = len(out)
+			if d.ID != "" {
+				idx[d.ID] = i
+			}
+			out = append(out, ToolCall{Name: name, Outcome: "unknown"})
 		}
-		if i, ok := idx[d.ID]; ok && d.ID != "" {
-			out[i].Outcome = outcome(d.Response)
+		if hasResp {
+			out[i].Outcome = outcome(resp)
 		}
 	}
 	return out
+}
+
+const usagePrefix = "https://kagent.dev/extensions/usage/v1."
+
+// usage reads the token counts the runtime writes into the task metadata. nil when there are none or all are zero.
+func usage(m map[string]any) *Tokens {
+	n := func(k string) int64 {
+		switch v := m[usagePrefix+k].(type) {
+		case float64:
+			if v > 0 && v < 1e12 {
+				return int64(v)
+			}
+		}
+		return 0
+	}
+	t := Tokens{Input: n("inputTokens"), Output: n("outputTokens"), CachedInput: n("cachedInputTokens"), Reasoning: n("reasoningTokens"), Total: n("totalTokens")}
+	if t == (Tokens{}) {
+		return nil
+	}
+	if t.Total == 0 {
+		t.Total = t.Input + t.Output
+	}
+	return &t
 }
 
 func outcome(resp json.RawMessage) string {
@@ -347,6 +386,11 @@ func outcome(resp json.RawMessage) string {
 	}
 	if b, _ := m["isError"].(bool); b {
 		return "error"
+	}
+	if o, _ := m["output"].(map[string]any); o != nil {
+		if b, _ := o["isError"].(bool); b {
+			return "error"
+		}
 	}
 	return "ok"
 }

@@ -38,7 +38,7 @@ this program builds.
 | `GET /api/v1/agents/{name}` | spec, status, conditions, YAML text; for a chart agent what could be read of it, `readOnly: true`; `unmanaged` lists spec fields the console cannot edit (see "Saving keeps what it does not know") |
 | `PUT /api/v1/agents/{name}` | update `spec`; body `{resourceVersion, spec}`; 409 `conflict` when the version is stale |
 | `DELETE /api/v1/agents/{name}` | delete a definition; 202 (the controller's finalizer removes the rest) |
-| `POST /api/v1/agents/{name}/messages` | the Playground: send one message to a Ready agent through the A2A gate, as caller `console` with user id `console:<session>`. Body `{"message": "...", "contextId": "..."}` (contextId optional, to continue a conversation). Answers `state`, `answer`, `tools` (name and outcome only), `durationMs`, `contextId`, `traceId`. 503 when the playground is off, 403 in viewer mode, 409 when the agent is not Ready |
+| `POST /api/v1/agents/{name}/messages` | the Playground: send one message to a Ready agent through the A2A gate, as caller `console` with user id `console:<session>`. Body `{"message": "...", "contextId": "..."}` (contextId optional, to continue a conversation). Answers `state`, `answer`, `tools` (name and outcome only), `tokens` (when the runtime reports them), `durationMs`, `contextId`, `traceId`. 503 when the playground is off, 403 in viewer mode, 409 when the agent is not Ready |
 | `/` | any other path: the web app for `GET` and `HEAD` (files, then `index.html` for single-page routes), a JSON 404 or 405 otherwise |
 
 Everything under `/api/` needs `Authorization: Bearer <token>` (401 otherwise, `WWW-Authenticate: Bearer`). Methods other than

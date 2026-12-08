@@ -471,8 +471,9 @@ test('Playground: send a message, see the answer and the tool rows, and see the 
     await expect(log.locator('[data-tool="osv_query_vulnerability"]')).toBeVisible();
     await expect(log.locator('[data-tool="knowledge_kb_search"]')).toBeVisible();
     await expect(log.locator('.foot').first()).toContainText(/\d+ ms|\d\.\d+ s/);
-    // no tokens or cost are shown: the gate does not send them
-    await expect(log).not.toContainText(/tokens|cost/i);
+    // the token counts are shown (demo numbers, marked as demo data), and no cost: the console has no price
+    await expect(log).toContainText('tokens in');
+    await expect(log).not.toContainText(/cost/i);
 
     // a refusal keeps the text and says why
     await box.fill('demo:budget');

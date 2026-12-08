@@ -113,13 +113,12 @@ if [ "${SMOKE_CONSOLE:-1}" = 1 ]; then
       else
         [ -n "$(jq -r '.answer' <<<"$MR")" ] && ok "a real model answered through the playground" || bad "empty playground answer"
       fi
-      echo "      tool calls in the response: $(jq -c '[.tools[]|.name+":"+.outcome]' <<<"$MR") (what the runtime puts in the A2A task decides this list)"
+      echo "      tool calls: $(jq -c '[.tools[]|.name+":"+.outcome]' <<<"$MR")   tokens: $(jq -c '.tokens // "none reported"' <<<"$MR")   duration: $(jq -r '.durationMs' <<<"$MR") ms"
+      if [ "$STUB" = 1 ]; then
+        check "the tool the agent used is listed with its outcome" "$(jq -r '[.tools[]|select(.name=="osv_query_vulnerability")|.outcome]|join(",")' <<<"$MR")" ok
+      fi
       check "the response carries a duration and no tool arguments or results" "$(jq -r '[(.durationMs>0),(tostring|contains("lodash 4.17.20 (npm)")|not)]|map(tostring)|join(" ")' <<<"$MR")" "true true"
     fi
-    # Where does the runtime put the tool calls of a turn? Shape only (field names and a few harmless values, never the text), twice:
-    # as the console asks, and with a history length. The log shows what the Playground can read from the A2A task.
-    ASK_SHAPE=1 hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)" 2>&1 >/dev/null | sed 's/^/      /' || true
-    ASK_SHAPE=1 ASK_HISTORY=100 hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)" 2>&1 >/dev/null | sed 's/^/      /' || true
     # the gate wrote its audit line for the caller console (a line is written when the handler returns, so wait for it)
     GL=""
     for _ in $(seq 1 15); do

@@ -27,6 +27,7 @@ function reply(over: Partial<MessageReply> = {}): MessageReply {
             { name: 'osv_query_vulnerability', outcome: 'ok' },
             { name: 'fetch_fetch', outcome: 'error' },
         ],
+        tokens: { input: 1200, output: 80, cachedInput: 300, reasoning: 0, total: 1280 },
         durationMs: 1234,
         ...over,
     };
@@ -127,10 +128,14 @@ describe('Playground', () => {
             'href',
             `/traces?trace=${'a'.repeat(32)}`,
         );
-        // no tokens or cost are shown: the gate does not send them
-        expect(log).not.toHaveTextContent(/tokens|\$/);
+        // the token counts the runtime reported are shown, and no cost (the console has no price)
+        expect(log).toHaveTextContent('1,200 tokens in');
+        expect(log).toHaveTextContent('80 tokens out');
+        expect(log).toHaveTextContent('25% of input from cache');
+        expect(log).not.toHaveTextContent(/cost|\$/i);
         await user.type(box, 'and now?{Enter}');
         await within(log).findByText('Second answer.');
+        expect(within(log).getAllByText(/tokens in/)).toHaveLength(2);
         expect(w.sent[1]!.body).toEqual({ message: 'and now?', contextId: 'ctx-1' });
     });
 

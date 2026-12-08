@@ -530,6 +530,15 @@ components:
         contextId: {type: string}
         traceId: {type: string, description: "The W3C trace id the console started for this turn. It may not be in the trace store."}
         tools: {type: array, items: {$ref: "#/components/schemas/ToolCall"}}
+        tokens:
+          type: object
+          description: "What the agent runtime reported for the turn. Absent when it reported none."
+          properties:
+            input: {type: integer}
+            output: {type: integer}
+            cachedInput: {type: integer}
+            reasoning: {type: integer}
+            total: {type: integer}
         durationMs: {type: integer, description: "Measured by the console around the call to the gate."}
         agent: {type: string}
         caller: {type: string, const: console}

@@ -194,6 +194,14 @@ export interface ToolCall {
     outcome: 'ok' | 'error' | 'unknown';
 }
 
+export interface Tokens {
+    input: number;
+    output: number;
+    cachedInput: number;
+    reasoning: number;
+    total: number;
+}
+
 export interface MessageReply {
     agent: string;
     caller: string;
@@ -205,6 +213,8 @@ export interface MessageReply {
     contextId?: string;
     traceId?: string;
     tools: ToolCall[];
+    /** What the agent runtime reported for the turn. Absent when it reported none. There is no cost: the console has no price. */
+    tokens?: Tokens;
     durationMs: number;
     demo?: boolean;
 }

@@ -2,7 +2,7 @@
     // Playground (UI-SPEC 6.4): one conversation with one Ready agent, through the A2A gate, as the caller `console`.
     // The message and the answer live in this page's memory only: nothing is stored in the browser, and the console API keeps
     // neither. A turn shows what the console measured (its duration) and the names and outcomes of the tools the agent used;
-    // tool arguments and results are never passed on, and tokens and cost are not in the gate's answer, so they are not shown.
+    // tool arguments and results are never passed on. Token counts are shown when the agent runtime reports them; a cost is not (the console has no price).
     import { page } from '$app/state';
     import { api, ApiError } from '$lib/api';
     import { ctx } from '$lib/context.svelte';

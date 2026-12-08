@@ -44,17 +44,22 @@ func gateServer(t *testing.T, status int, body string, rec *seen) *httptest.Serv
 	}))
 }
 
+// completed is the shape a kagent agent answers with through the gate (seen in the e2e run of issue #1): the tool call and its result are
+// data parts of an artifact (name, id, args, response), the answer is a text part, and the token counts are in the task metadata.
 const completed = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","contextId":"ctx-1",
  "status":{"state":"TASK_STATE_COMPLETED"},
- "artifacts":[{"parts":[{"text":"Two vulnerabilities."}]}],
- "history":[
-  {"role":"ROLE_USER","parts":[{"text":"check lodash"}]},
-  {"role":"ROLE_AGENT","parts":[{"data":{"name":"osv_query","id":"c1","args":{"package":"lodash"}},"metadata":{"kagent_type":"function_call"}}]},
-  {"role":"ROLE_AGENT","parts":[{"data":{"name":"osv_query","id":"c1","response":{"result":"SECRET-RESULT"}},"metadata":{"kagent_type":"function_response"}}]},
-  {"role":"ROLE_AGENT","parts":[{"data":{"name":"fetch","id":"c2","args":{}},"metadata":{"kagent_type":"function_call"}}]},
-  {"role":"ROLE_AGENT","parts":[{"data":{"name":"fetch","id":"c2","response":{"error":"boom"}},"metadata":{"kagent_type":"function_response"}}]},
-  {"role":"ROLE_AGENT","parts":[{"data":{"name":"notify","id":"c3","args":{}},"metadata":{"kagent_type":"function_call"}}]}
- ]}}}`
+ "metadata":{"https://kagent.dev/extensions/usage/v1.inputTokens":1200,"https://kagent.dev/extensions/usage/v1.outputTokens":80,
+   "https://kagent.dev/extensions/usage/v1.cachedInputTokens":300,"https://kagent.dev/extensions/usage/v1.reasoningTokens":0,
+   "https://kagent.dev/extensions/usage/v1.totalTokens":1280},
+ "artifacts":[
+  {"artifactId":"a1","parts":[{"data":{"name":"osv_query","id":"c1","args":{"package":"lodash"}},"metadata":{"kagent.dev/a2a/part-type":"tool-call"}}]},
+  {"artifactId":"a2","parts":[{"data":{"name":"osv_query","id":"c1","response":{"output":{"text":"SECRET-RESULT"}}},"metadata":{"kagent.dev/a2a/part-type":"tool-result"}}]},
+  {"artifactId":"a3","parts":[{"data":{"name":"fetch","id":"c2","args":{}}},{"data":{"name":"fetch","id":"c2","response":{"error":"boom"}}}]},
+  {"artifactId":"a4","parts":[{"data":{"name":"merged","id":"c4","args":{"x":1},"response":{"output":{"text":"fine"}}}}]},
+  {"artifactId":"a5","parts":[{"data":{"name":"notify","id":"c3","args":{}}}]},
+  {"artifactId":"a6","parts":[{"text":"Two vulnerabilities."}]}
+ ],
+ "history":[{"role":"ROLE_USER","parts":[{"text":"check lodash"}]}]}}}`
 
 func newGate(url, tokFile string) *Gate {
 	return &Gate{URL: url, TokenFile: tokFile, Timeout: 5 * time.Second, Log: slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))}
@@ -92,7 +97,7 @@ func TestSendCompleted(t *testing.T) {
 	if rep.Answer != "Two vulnerabilities." || rep.State != "completed" || rep.ContextID != "ctx-1" || rep.TraceID == "" {
 		t.Fatalf("reply = %+v", rep)
 	}
-	want := []ToolCall{{Name: "osv_query", Outcome: "ok"}, {Name: "fetch", Outcome: "error"}, {Name: "notify", Outcome: "unknown"}}
+	want := []ToolCall{{Name: "osv_query", Outcome: "ok"}, {Name: "fetch", Outcome: "error"}, {Name: "merged", Outcome: "ok"}, {Name: "notify", Outcome: "unknown"}}
 	if len(rep.Tools) != len(want) {
 		t.Fatalf("tools = %+v", rep.Tools)
 	}
@@ -101,9 +106,22 @@ func TestSendCompleted(t *testing.T) {
 			t.Fatalf("tool %d = %+v want %+v", i, rep.Tools[i], w)
 		}
 	}
+	if rep.Tokens == nil || *rep.Tokens != (Tokens{Input: 1200, Output: 80, CachedInput: 300, Total: 1280}) {
+		t.Fatalf("tokens = %+v", rep.Tokens)
+	}
 	b, _ := json.Marshal(rep)
 	if strings.Contains(string(b), "SECRET-RESULT") || strings.Contains(string(b), "package") {
 		t.Fatalf("tool arguments or results leaked into the reply: %s", b)
+	}
+}
+
+func TestNoTokensWhenTheRuntimeSendsNone(t *testing.T) {
+	body := `{"result":{"task":{"id":"t","contextId":"c","status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"parts":[{"text":"hi"}]}]}}}`
+	srv := gateServer(t, 200, body, nil)
+	defer srv.Close()
+	rep, err := newGate(srv.URL, tokenFile(t, "t")).Send(context.Background(), req())
+	if err != nil || rep.Tokens != nil || len(rep.Tools) != 0 {
+		t.Fatalf("rep=%+v err=%v: nothing is invented when the answer has no usage and no tool part", rep, err)
 	}
 }
 

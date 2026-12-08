@@ -21,7 +21,7 @@ import (
 	"github.com/openagentix/openagentix/services/console/internal/server"
 )
 
-const probeText = "QUESTION-TEXT-9f3c"
+const probeText = "the question that must stay out of every log"
 
 // recSender records what the server hands to the sender and answers from reply/err.
 type recSender struct {

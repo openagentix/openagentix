@@ -65,6 +65,24 @@ describe('turnFooter', () => {
     it('shows the duration the console measured and nothing it did not measure', () => {
         expect(turnFooter({ durationMs: 1234, state: 'completed' })).toEqual(['1.23 s']);
     });
+    it('adds the tokens the runtime reported, with a thousands separator and the share read from cache', () => {
+        expect(
+            turnFooter({
+                durationMs: 1234,
+                state: 'completed',
+                tokens: { input: 1200, output: 80, cachedInput: 300, reasoning: 0, total: 1280 },
+            }),
+        ).toEqual(['1.23 s', '1,200 tokens in', '80 tokens out', '25% of input from cache']);
+    });
+    it('leaves the cache share out when nothing came from the cache', () => {
+        expect(
+            turnFooter({
+                durationMs: 900,
+                state: 'completed',
+                tokens: { input: 10, output: 5, cachedInput: 0, reasoning: 0, total: 15 },
+            }),
+        ).toEqual(['900 ms', '10 tokens in', '5 tokens out']);
+    });
     it('says when the task did not complete', () => {
         expect(turnFooter({ durationMs: 400, state: 'failed' })).toEqual(['400 ms', 'failed']);
     });

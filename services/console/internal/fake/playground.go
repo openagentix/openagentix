@@ -46,6 +46,7 @@ func (p *Playground) Send(ctx context.Context, r playground.Request) (playground
 		rep.State, rep.Error = "failed", "The model gateway refused the call (demo data)."
 		return rep, nil
 	}
+	rep.Tokens = &playground.Tokens{Input: 1840, Output: 96, CachedInput: 920, Total: 1936}
 	rep.Answer = "Demo data, not a real agent. " + r.Agent + " would answer here. lodash 4.17.20 has 3 known vulnerabilities; the most severe is GHSA-35jh-r3h4-6jhm. Move to 4.17.21."
 	if r.Agent == "researcher" || r.Agent == "profile-demo" {
 		rep.Tools = []playground.ToolCall{{Name: "osv_query_vulnerability", Outcome: "ok"}, {Name: "knowledge_kb_search", Outcome: "ok"}}

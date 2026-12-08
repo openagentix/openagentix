@@ -334,7 +334,8 @@ Answer 200:
 | `contextId` | string | Send it back in the next turn to continue |
 | `traceId` | string | The trace id the console started. It may not be in the trace store |
 | `tools` | array | Each has `name` and `outcome` (`ok`, `error`, or `unknown` when the answer has no result for the call). Arguments and results are never copied |
-| `durationMs` | integer | Measured by the console around the call to the gate. Tokens and cost are not in the gate's answer, so they are not here |
+| `tokens` | object | `input`, `output`, `cachedInput`, `reasoning`, `total`, from the usage the runtime writes into the task metadata. Absent when it reports none. There is no cost |
+| `durationMs` | integer | Measured by the console around the call to the gate |
 | `demo` | boolean | True in demo mode: the answer is fixed demo text |
 
 Errors: 400 `invalid` (blank message, bad context id, bad name), 401, 403 `forbidden` (viewer), `cross_origin`, `gate_forbidden`, 404 `not_found` or `agent_not_found`, 409 `not_ready`, 413 `too_large`, 415, 429 `busy` (more than 4 turns open at once) or `budget_or_rate_limit`, 502 `gate_unreachable`, `gate_rejected_token`, `agent_error` or `response_too_large`, 503 `playground_unavailable`, `token_unavailable` or `gate_busy`, 504 `timeout` (`CONSOLE_PLAYGROUND_TIMEOUT`, default 2 minutes; this route does not use the short request timeout of the other routes).
