@@ -24,6 +24,7 @@ import (
 	"github.com/openagentix/openagentix/services/console/internal/kube"
 	"github.com/openagentix/openagentix/services/console/internal/observe"
 	"github.com/openagentix/openagentix/services/console/internal/platform"
+	"github.com/openagentix/openagentix/services/console/internal/playground"
 	"github.com/openagentix/openagentix/services/console/internal/server"
 	"github.com/openagentix/openagentix/services/console/web"
 )
@@ -127,7 +128,15 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		}
 		obs = comp
 	}
+	var play playground.Sender
+	switch {
+	case cfg.DevFake:
+		play = &fake.Playground{}
+	case cfg.A2AURL != "":
+		play = &playground.Gate{URL: cfg.A2AURL, TokenFile: cfg.A2ATokenFile, Timeout: cfg.PlaygroundTimeout, Log: d.Log}
+	}
 	h := server.New(server.Options{
+		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout,
 		Observe: obs, Schedules: sch, Access: acc,
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},
 		Audit:  builtin.LogAudit{Log: slog.New(slog.NewJSONHandler(d.Stdout, nil))},

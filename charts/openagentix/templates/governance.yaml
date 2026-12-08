@@ -174,7 +174,10 @@ spec:
     matchLabels: {app: a2a-gate}
   policyTypes: [Ingress]
   {{- $peers := false }}
-  {{- if or .Values.bridge.enabled .Values.channels.kourier.enabled .Values.schedules .Values.networkPolicy.extraA2ACallers }}{{ $peers = true }}{{ end }}
+  {{- $cnp := .Values.console | default dict }}
+  {{- $cnpg := $cnp.playground | default dict }}
+  {{- $consolePlay := and $cnp.enabled $cnpg.enabled }}
+  {{- if or .Values.bridge.enabled .Values.channels.kourier.enabled .Values.schedules .Values.networkPolicy.extraA2ACallers $consolePlay }}{{ $peers = true }}{{ end }}
   {{- if not $peers }}
   ingress: []
   {{- else }}
@@ -194,6 +197,11 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.scheduling.namespace | quote }}}}
           podSelector:
             matchLabels: {{- toYaml .Values.scheduling.podLabel | nindent 14 }}
+        {{- end }}
+        {{- if $consolePlay }}
+        # the console's Playground (console.playground.enabled): the console pod only
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ default .Release.Namespace $cnp.namespace | quote }}}}
+          podSelector: {matchLabels: {app: console}}
         {{- end }}
         {{- range .Values.networkPolicy.extraA2ACallers }}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .namespace | quote }}}}

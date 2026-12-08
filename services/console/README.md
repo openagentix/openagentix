@@ -25,7 +25,7 @@ this program builds.
 | Route | Does |
 |---|---|
 | `GET /healthz` | liveness and readiness; no token |
-| `GET /api/v1/session` | who am I (`console`), role (`operator` or `viewer`), `canWrite`, `capabilities` (`create`, `update`, `delete`, `validate`: what the Authorizer allows for a bare resource; `canWrite` is true only when the first three are), `demo`, version, namespace |
+| `GET /api/v1/session` | who am I (`console`), role (`operator` or `viewer`), `canWrite`, `playground` (`enabled`, `caller`, `userId`: whether this session can send messages, and as whom), `capabilities` (`create`, `update`, `delete`, `validate`, `message`: what the Authorizer allows for a bare resource; `canWrite` is true only when the first three are), `demo`, version, namespace |
 | `GET /api/v1/platform` | catalog and policy summary read from the two mounted JSON files (the policy includes `suspendAll` and `egress.inClusterDestinations`); no secrets, no images |
 | `GET /api/v1/agents` | built definitions (with `effectiveTools` and `effectiveEgress` from their status) plus chart agents (`source: "chart"`, read-only), `used` = built definitions counted by `maxAgents`; `truncated` and `cap` when the cluster holds more than the console reads (see "Bounded reads") |
 | `GET /api/v1/metrics/summary` | spend, tokens, requests, cache-read share, spend per gateway user and a 24-point spend series for `?window=24h` (default) or `7d`, read from the metrics store named by `CONSOLE_METRICS_URL`. The queries are fixed text in `internal/observe` (the ones of README "Observability"); the browser chooses only the window name, nothing else reaches the store. Bounded: 8 s timeout, 1 MiB per answer, 100 series, 20 users. Any failure is 503 `metrics_unavailable` with one sentence; what the store said is only logged. `GET /api/v1/platform` carries `metrics.available` (true when a store is configured) |
@@ -38,6 +38,7 @@ this program builds.
 | `GET /api/v1/agents/{name}` | spec, status, conditions, YAML text; for a chart agent what could be read of it, `readOnly: true`; `unmanaged` lists spec fields the console cannot edit (see "Saving keeps what it does not know") |
 | `PUT /api/v1/agents/{name}` | update `spec`; body `{resourceVersion, spec}`; 409 `conflict` when the version is stale |
 | `DELETE /api/v1/agents/{name}` | delete a definition; 202 (the controller's finalizer removes the rest) |
+| `POST /api/v1/agents/{name}/messages` | the Playground: send one message to a Ready agent through the A2A gate, as caller `console` with user id `console:<session>`. Body `{"message": "...", "contextId": "..."}` (contextId optional, to continue a conversation). Answers `state`, `answer`, `tools` (name and outcome only), `durationMs`, `contextId`, `traceId`. 503 when the playground is off, 403 in viewer mode, 409 when the agent is not Ready |
 | `/` | any other path: the web app for `GET` and `HEAD` (files, then `index.html` for single-page routes), a JSON 404 or 405 otherwise |
 
 Everything under `/api/` needs `Authorization: Bearer <token>` (401 otherwise, `WWW-Authenticate: Bearer`). Methods other than
@@ -100,6 +101,9 @@ are shown as tags. Chart agents are read from kagent objects and mapped to the s
 | `CONSOLE_CONTEXT` | empty | text shown under the wordmark (for example `kind-openagentix · kagent`) |
 | `CONSOLE_SCHEDULES_NAMESPACE` | empty | namespace of the chart's schedule CronJobs; the chart sets it when `schedules` is not empty. Empty means the Schedules page says no schedules are defined |
 | `CONSOLE_GATE_NAMESPACE` | empty | namespace of the A2A gate's rules ConfigMap; the chart sets it when `governance.a2a.enabled` is true. Empty means the Access page says the gate is off |
+| `CONSOLE_A2A_URL` | empty | base URL of the A2A gate (`http://a2a-gate.openagentix-gateway.svc.cluster.local:8080`, no path). Set together with `CONSOLE_A2A_TOKEN_FILE` it turns the Playground on; the chart sets both when `console.playground.enabled` is true. Demo mode refuses both (it has its own fake) |
+| `CONSOLE_A2A_TOKEN_FILE` | empty | the console's projected ServiceAccount token for the gate (audience of the gate, short lived). It is read again on every call and never kept or logged. Required with `CONSOLE_A2A_URL` |
+| `CONSOLE_PLAYGROUND_TIMEOUT` | `2m` | how long one Playground turn may take (5s to 10m); the other routes keep `CONSOLE_REQUEST_TIMEOUT` |
 | `CONSOLE_METRICS_URL` | empty | base URL of a Prometheus-compatible query API (the bundled VictoriaMetrics, `http://victoria-metrics.openagentix-observability.svc:8428`); empty means no metrics and the Overview and Costs pages say so. In demo mode (`CONSOLE_DEV_FAKE`) fixed, invented numbers are served instead |
 | `CONSOLE_TRACES_URL` | empty | base URL of the bundled Jaeger query API (`http://jaeger.openagentix-observability.svc:16686`); empty means no traces. `GET /api/v1/platform` carries `traces.available` |
 | `CONSOLE_REQUEST_TIMEOUT` | `15s` | per-request deadline, also passed to the Kubernetes calls |

@@ -102,6 +102,7 @@ All routes are **available** unless the table says otherwise.
 | GET | `/api/v1/agents/{name}` | yes | read | Read one agent |
 | PUT | `/api/v1/agents/{name}` | yes | update | Change an agent definition |
 | DELETE | `/api/v1/agents/{name}` | yes | delete | Delete an agent definition |
+| POST | `/api/v1/agents/{name}/messages` | yes | message | The Playground: send one message to a Ready agent through the A2A gate (**available but off by default**) |
 | GET | `/api/v1/metrics/summary` | yes | read | Spend and tokens (**available but off by default**) |
 | GET | `/api/v1/schedules` | yes | read | The chart's schedules |
 | GET | `/api/v1/access` | yes | read | The A2A gate's caller rules |
@@ -124,7 +125,8 @@ Answer 200:
 | `subject` | string | Always `console` in the community build |
 | `role` | string | `operator`, or `viewer` when the Authorizer refuses create, update or delete |
 | `canWrite` | boolean | True only when `capabilities.create`, `update` and `delete` are all true |
-| `capabilities` | object of booleans | Keys `create`, `update`, `delete`, `validate`. What the Authorizer allows for a bare resource |
+| `capabilities` | object of booleans | Keys `create`, `update`, `delete`, `validate`, `message`. What the Authorizer allows for a bare resource |
+| `playground` | object | `enabled` (boolean), and when true `caller` (`console`) and `userId` (`console:<session>`, the id the agent sees). False when the playground is off or the Authorizer refuses `message` (viewer mode) |
 | `demo` | boolean | True in demo mode, or when the catalog says `"demo": true` |
 | `version` | string | Build version, `dev` for a local build |
 | `edition` | string | Always `community` |
@@ -307,6 +309,37 @@ Answer 200:
 The `predicted` list is not the controller's answer. After you save, `status.violations` is the authority.
 
 Limit: `CONSOLE_VALIDATE_PER_MINUTE` per identity, default 60. Over the limit: 429 `rate_limited` and `Retry-After`.
+
+### POST /api/v1/agents/`{name}`/messages
+
+The Playground. It sends one message to a Ready agent through the A2A gate. It needs `console.playground.enabled` in chart values (the console gets `CONSOLE_A2A_URL` and `CONSOLE_A2A_TOKEN_FILE`). Without it the route answers 503 `playground_unavailable`. A console in viewer mode answers 403 `forbidden`: sending a message makes an agent act, so the action `message` is refused like a write and is audited like one.
+
+How the console calls the gate: caller `console`, its own projected ServiceAccount token (audience of the gate, 10 minutes, read from the file on every call, never kept), the user id `console:<session>` and the JSON-RPC method `SendMessage`. `<session>` is 16 hex characters derived from the sign-in; it is the same for one token and does not reveal it. The gate's rule for `console` names the agents it may reach; any other agent gets 403 `gate_forbidden`.
+
+Request body (at most 64 KiB, `application/json`, no other field):
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `message` | string | yes | At most 16 KiB. Not blank |
+| `contextId` | string | no | The id an earlier answer returned, to continue that conversation. 1 to 128 characters of letters, digits and `._:-` |
+
+Answer 200:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `agent`, `caller`, `userId` | string | The agent, `console`, and the user id sent |
+| `state` | string | The task state: `completed`, `failed`, `rejected`, `canceled`, `input_required` or `auth_required` |
+| `answer` | string | The agent's text. Empty when the task did not complete |
+| `error` | string | When the task did not complete: the agent's own short reason (at most 300 characters) |
+| `contextId` | string | Send it back in the next turn to continue |
+| `traceId` | string | The trace id the console started. It may not be in the trace store |
+| `tools` | array | Each has `name` and `outcome` (`ok`, `error`, or `unknown` when the answer has no result for the call). Arguments and results are never copied |
+| `durationMs` | integer | Measured by the console around the call to the gate. Tokens and cost are not in the gate's answer, so they are not here |
+| `demo` | boolean | True in demo mode: the answer is fixed demo text |
+
+Errors: 400 `invalid` (blank message, bad context id, bad name), 401, 403 `forbidden` (viewer), `cross_origin`, `gate_forbidden`, 404 `not_found` or `agent_not_found`, 409 `not_ready`, 413 `too_large`, 415, 429 `busy` (more than 4 turns open at once) or `budget_or_rate_limit`, 502 `gate_unreachable`, `gate_rejected_token`, `agent_error` or `response_too_large`, 503 `playground_unavailable`, `token_unavailable` or `gate_busy`, 504 `timeout` (`CONSOLE_PLAYGROUND_TIMEOUT`, default 2 minutes; this route does not use the short request timeout of the other routes).
+
+The console logs one audit line (who, action `message`, agent, outcome, status, request id). It never logs or stores the message, the answer, the tool names or the token, and nothing from the gate's body is copied into an error.
 
 ### PUT /api/v1/agents/`{name}`
 

@@ -184,6 +184,29 @@ export interface Session {
     edition: string;
     namespace: string;
     context: string;
+    /** Whether this sign-in can send messages to agents (the Playground), and as whom. */
+    playground?: { enabled: boolean; caller?: string; userId?: string };
+}
+
+/** POST /api/v1/agents/{name}/messages (the Playground). Tool calls are names and outcomes only. */
+export interface ToolCall {
+    name: string;
+    outcome: 'ok' | 'error' | 'unknown';
+}
+
+export interface MessageReply {
+    agent: string;
+    caller: string;
+    userId: string;
+    /** completed, failed, rejected, canceled, input_required or auth_required. */
+    state: string;
+    answer: string;
+    error?: string;
+    contextId?: string;
+    traceId?: string;
+    tools: ToolCall[];
+    durationMs: number;
+    demo?: boolean;
 }
 
 export interface Profile {

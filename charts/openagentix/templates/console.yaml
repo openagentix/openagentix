@@ -40,6 +40,15 @@
 {{- range $x := $c.apiServerPorts }}
 {{- if not (and (or (kindIs "float64" $x) (kindIs "int64" $x) (kindIs "int" $x)) (ge (int $x) 1) (le (int $x) 65535)) }}{{ fail (printf "console.apiServerPorts entry %v is not a port number" $x) }}{{ end }}
 {{- end }}
+{{- $pg := $c.playground | default dict }}
+{{- if hasKey $pg "enabled" }}{{ if not (kindIs "bool" $pg.enabled) }}{{ fail "console.playground.enabled must be true or false" }}{{ end }}{{ end }}
+{{- if hasKey $pg "allChartAgents" }}{{ if not (kindIs "bool" $pg.allChartAgents) }}{{ fail "console.playground.allChartAgents must be true or false" }}{{ end }}{{ end }}
+{{- if and (hasKey $pg "agents") (not (kindIs "slice" $pg.agents)) }}{{ fail "console.playground.agents must be a list" }}{{ end }}
+{{- $playOn := $pg.enabled | default false }}
+{{- if $playOn }}
+{{- if not (include "oa.a2aGateOn" .) }}{{ fail "console.playground.enabled needs governance.a2a.enabled=true: the Playground reaches agents only through the A2A gate" }}{{ end }}
+{{- if $c.viewer }}{{ fail "console.playground.enabled is not allowed with console.viewer=true: a viewer console refuses to send messages" }}{{ end }}
+{{- end }}
 {{- $kns := .Values.kagent.namespace }}
 {{- $sa := "openagentix-console" }}
 {{- $catalogJSON := include "oa.cpCatalog" . }}
@@ -217,6 +226,10 @@ spec:
             {{- if $c.viewer }}
             - {name: CONSOLE_VIEWER, value: "1"}
             {{- end }}
+            {{- if $playOn }}
+            - {name: CONSOLE_A2A_URL, value: {{ include "oa.a2aGateUrl" . | quote }}}
+            - {name: CONSOLE_A2A_TOKEN_FILE, value: /var/run/secrets/openagentix/a2a/token}
+            {{- end }}
             {{- if $tURL }}
             - {name: CONSOLE_TRACES_URL, value: {{ $tURL | quote }}}
             {{- end }}
@@ -230,6 +243,9 @@ spec:
             - {name: token, mountPath: /etc/console/token, readOnly: true}
             - {name: catalog, mountPath: /etc/console/catalog, readOnly: true}
             - {name: policy, mountPath: /etc/console/policy, readOnly: true}
+            {{- if $playOn }}
+            - {name: a2a-token, mountPath: /var/run/secrets/openagentix/a2a, readOnly: true}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -259,6 +275,18 @@ spec:
           configMap: {name: openagentix-control-plane-catalog}
         - name: policy
           configMap: {name: openagentix-control-plane-policy}
+        {{- if $playOn }}
+        # The console's own credential for the A2A gate: a projected ServiceAccount token with the gate's audience. The kubelet renews it
+        # before it expires (10 minutes is the shortest it allows) and the console reads the file on every call. It is no Secret.
+        - name: a2a-token
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.governance.a2a.audience | quote }}
+                  expirationSeconds: 600
+                  path: token
+        {{- end }}
 ---
 # ClusterIP only, no Ingress: it is reached with kubectl port-forward, which does not pass through a NetworkPolicy.
 apiVersion: v1
@@ -333,6 +361,14 @@ spec:
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
+    {{- end }}
+    {{- if $playOn }}
+    # The Playground: the A2A gate's port, nothing else in that namespace.
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.governance.a2a.namespace | quote }}}}
+          podSelector: {matchLabels: {app: a2a-gate}}
+      ports:
+        - {protocol: TCP, port: 8080}
     {{- end }}
     {{- if $mBundled }}
     # The bundled metrics store's query port, nothing else in that namespace.

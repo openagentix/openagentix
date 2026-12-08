@@ -269,3 +269,16 @@ Each slice: tests first, chart render assertions (default render unchanged), Go 
 | Snapshot CPU on the 6 CPU / 8 GB node | `maxAgents: 5`, serialized reconciles |
 | Disabling the switch must not delete agents | CRD kept on uninstall of the switch; the uninstaller deletes definitions first, on purpose |
 | Open core | Open: CRD, controller, policy, console as described. Enterprise later: team policy and tenancy, single sign-on and per-user writes, approvals, audit history, key rotation, as new kinds, without changing `AgentDefinition` fields |
+
+## Amendment 1 (2026-12-08, issue #1): the Playground
+
+Status: Proposed. The maintainer accepts it at merge.
+
+The decision above says the Playground goes through the A2A gate as caller `console` with user id `console:<session>`. It leaves four points open. This amendment fixes them, and changes nothing else.
+
+- **Which agents the console may reach.** Only the agents the operator names in chart values (`console.playground.agents`, an `agents[]` name or `namespace/name`). The chart derives one gate rule for the caller `console` from that list: the console's own ServiceAccount, user ids with the prefix `console:`, the method `SendMessage` only, no memory service, no event block. With no agent named the render fails (deny by default). `console.playground.allChartAgents: true` adds every name in `agents[]`; built agents are never covered by it. There is no wildcard: the gate matches names exactly, so a new built agent needs its line and a `helm upgrade`, like any other caller.
+- **The credential.** A projected ServiceAccount token of the console pod with the gate's audience (`governance.a2a.audience`), 10 minutes, renewed by the kubelet. The console reads the file on every call and keeps nothing. No Secret, no key, no long-lived token. The console's network policy gets one egress rule to the gate pod on 8080, and the gate's ingress policy admits the console pod.
+- **The user id.** `console:<session>`, where `<session>` is the first 16 hex characters of a SHA-256 over a fixed label and the sign-in credential. One sign-in keeps one session (and one memory scope for agents that remember), another token gives another one, and the token cannot be read back. The browser cannot choose it. The community edition has one operator identity (rule 5 above), so the id names a sign-in, not a person.
+- **Viewer mode and audit.** Sending a message makes an agent act. A viewer console refuses it (the new action `message` counts as a write for the Authorizer and the audit sink), and the chart refuses `console.playground.enabled` with `console.viewer`. The console writes one audit line per message (who, agent, outcome, status, request id). It never logs or stores the message, the answer, tool names or the token, and nothing from the gate's body is copied into an error.
+
+Not decided here: per-user identity in the console (still the enterprise line), and tokens, cost and model calls in the turn footer (the gate's answer does not carry them; they come with the tracing work, ADR 0009).

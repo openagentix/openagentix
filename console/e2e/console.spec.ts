@@ -435,6 +435,63 @@ test('the theme toggle persists', async ({ page }) => {
     await done();
 });
 
+test('Playground: send a message, see the answer and the tool rows, and see the error states', async ({ page }) => {
+    const done = await watch(page, [/status of 429/]); // the refusal itself is logged by the browser
+    await signIn(page);
+    await goTo(page, '/agents');
+    await goTo(page, '/agents/playground');
+    await expect(page.getByRole('heading', { level: 1, name: 'Playground' })).toBeVisible();
+    await expect(page.getByText('Not available yet')).toHaveCount(0);
+    // the caller and the user id the agent sees are shown
+    await expect(page.getByTestId('pg-user')).toHaveText(/^console:[0-9a-f]{16}$/);
+    await expect(page.locator('#pg-agent')).toHaveValue('assistant');
+    await expect(page.getByRole('option', { name: /release-notes/ })).toBeDisabled();
+    await expect(page.getByRole('option', { name: /cve-triage/ })).toBeDisabled();
+    await page.locator('#pg-agent').selectOption('researcher');
+    await expect(page.getByText('This agent remembers')).toBeVisible();
+
+    const box = page.getByLabel('Message');
+    const log = page.getByTestId('pg-log');
+    // Shift+Enter writes a new line and sends nothing
+    await box.fill('check lodash');
+    await box.press('Shift+Enter');
+    await expect(box).toHaveValue('check lodash\n');
+    await expect(log).toContainText('No messages yet');
+    // Enter sends
+    await box.press('Enter');
+    await expect(log).toContainText('check lodash');
+    await expect(log).toContainText('Demo data');
+    await expect(log).toContainText('lodash 4.17.20 has 3 known vulnerabilities');
+    await expect(box).toHaveValue('');
+    // the tool calls are collapsed rows, opened on demand
+    const tools = log.locator('details.pg-tools');
+    await expect(tools).not.toHaveAttribute('open', '');
+    await expect(log.locator('[data-tool="osv_query_vulnerability"]')).toBeHidden();
+    await tools.getByText('2 tool calls').click();
+    await expect(log.locator('[data-tool="osv_query_vulnerability"]')).toBeVisible();
+    await expect(log.locator('[data-tool="knowledge_kb_search"]')).toBeVisible();
+    await expect(log.locator('.foot').first()).toContainText(/\d+ ms|\d\.\d+ s/);
+    // no tokens or cost are shown: the gate does not send them
+    await expect(log).not.toContainText(/tokens|cost/i);
+
+    // a refusal keeps the text and says why
+    await box.fill('demo:budget');
+    await box.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('over its budget or its rate limit');
+    await expect(box).toHaveValue('demo:budget');
+    // a task that failed shows its reason
+    await box.fill('demo:failed');
+    await box.press('Enter');
+    await expect(log).toContainText('did not finish (failed)');
+    // a new conversation clears the page
+    await page.getByRole('button', { name: 'New conversation' }).click();
+    await expect(log).toContainText('No messages yet');
+    expect(
+        await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.cookie),
+    ).not.toContain('lodash');
+    await done();
+});
+
 test.describe('390 px wide', () => {
     test.use({ viewport: { width: 390, height: 844 } });
     test('no page scrolls sideways, and the drawer works', async ({ page }) => {
@@ -463,6 +520,12 @@ test.describe('390 px wide', () => {
         await noScroll('models');
         await goTo(page, '/governance');
         await noScroll('governance');
+        await goTo(page, '/agents');
+        await goTo(page, '/agents/playground');
+        await page.getByLabel('Message').fill('check lodash');
+        await page.getByRole('button', { name: 'Send' }).click();
+        await expect(page.getByTestId('pg-log')).toContainText('lodash 4.17.20');
+        await noScroll('playground');
         await goTo(page, '/');
         await noScroll('overview with data');
         await done();

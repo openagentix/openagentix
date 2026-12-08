@@ -470,6 +470,8 @@ What is not in the form, by design: model config, image, harness, tool server, e
 
 Purpose: talk to one agent through the gate, as caller `console` with user id `console:<session>`.
 
+Status (2026-12-08, issue #1): built and tested offline and in demo mode; the CI `e2e` job checks the route on the quick start. What the page shows today: the agent select, the caller and user id, the conversation, tool calls as collapsed rows (name and outcome, no arguments or results), the duration of the turn, the memory warning, the error states, and "Open trace" when traces are on. What it does not show, because the gate's answer does not carry it: model calls, tokens, cache share and cost in the turn footer. A conversation continues with the A2A context id the answer returned. There is no Stop on the server side: Stop ends the wait in the browser and the request. Details: ADR 0007, Amendment 1.
+
 - Header: agent select (Ready agents only; others disabled with their reason), caller and user id shown in mono, "New conversation".
 - Conversation: user and agent messages, tool calls as collapsed rows inside the agent's message (`osv_query_vulnerability · 2.9 s`), and a turn footer: model calls, input and output tokens, cache read share, cost, duration, link "Open trace".
 - Composer: textarea, Enter sends, Shift+Enter new line. While a turn runs: "Stop" and the state text "Waiting for the agent".
