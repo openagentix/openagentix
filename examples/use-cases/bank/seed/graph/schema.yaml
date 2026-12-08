@@ -3,7 +3,7 @@
 # (examples/use-cases/records): a case id has the year (any year) and four digits, a merchant starts with its id, a device is the hashed fingerprint, a reason code starts with its scheme code, a role with its role id. An evidence kind, a rule and a pattern have no id in the seed, so they have no key. A key is not checked on
 # aliases (short ids such as M-560 are aliases of the full name). The schema checks the form of a name; the test internal/bank/graphseed_test.go checks that
 # an id exists in the records seed. Change it in steps (see hack/kb-graph-schema.sh): a version must be higher than the stored one.
-version: 1
+version: 2
 entityTypes:
   - {name: case, key: "Case DSP-[0-9]{4}-[0-9]{4}", description: "A dispute case of the records service"}
   - {name: merchant, key: "M-[0-9]{3} .+", description: "A merchant, named with its id"}

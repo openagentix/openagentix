@@ -14,3 +14,7 @@ console:
   playground:
     enabled: true
     agents: [assistant, kagent/researcher]
+  # The Knowledge page: collections, documents, chunks, last ingest and graph counts (counts and times only, never text). The console uses its own
+  # reader value for one route of the knowledge base; install.sh makes it. Turn it off with `knowledge: {enabled: false}` to see the page say so.
+  knowledge:
+    enabled: true

@@ -3,7 +3,7 @@
 # (examples/use-cases/records): a machine serial KH4120-00317, a model KH 4120, a part number P-10006, a fault code E-317, a bulletin SB-2026-011. A key is not
 # checked on aliases (the short id D-403 and the bare dealer name are aliases of the dealer entity D-403 Copperton Machinery). The schema checks the form of a name; the test internal/equipment/usecase_seed_test.go
 # checks that an id exists in the records seed. Change it in steps (see hack/kb-graph-schema.sh): a version must be higher than the stored one.
-version: 1
+version: 2
 entityTypes:
   - {name: machine, key: "Machine KH[0-9]{4}-[0-9]{5}", description: "A machine, named with its serial"}
   - {name: model, key: "Model KH [0-9]{4}", description: "A machine model"}
