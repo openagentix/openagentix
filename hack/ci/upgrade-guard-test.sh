@@ -13,7 +13,6 @@
 set -uo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/../.." || exit 1
-REPO=$PWD
 K=${KUBECTL:-kubectl}; HELM=${HELM:-helm}
 . hack/ci/lib/require-ci-context.sh
 KUBECTL=$K; export KUBECTL
