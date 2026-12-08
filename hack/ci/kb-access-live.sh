@@ -244,7 +244,8 @@ if [ "$PHASE" = enforce ]; then
   check "in enforce mode the reader value is no caller: /mcp refuses it (401)" "$(code "$READER" -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"x","version":"0"}}}' "http://127.0.0.1:$KP/mcp")" 401
 fi
 CL=$($K logs -n "$KBNS" deploy/kb --tail=4000 2>/dev/null; $K logs -n "$CNNS" deploy/openagentix-console --tail=4000 2>/dev/null)
-check "the reader value is in no log of the knowledge base or the console" "$([ -n "$READER" ] && grep -cF -e "$READER" <<<"$CL" || echo 0)" 0
+check "the reader value is in no log of the knowledge base or the console" "$(if [ -n "$READER" ]; then grep -cF -e "$READER" <<<"$CL" || true; else echo 0; fi)" 0
+check "the reader value was found, so the check above had something to look for" "$([ -n "$READER" ] && echo yes || echo no)" yes
 unset READER ADMIN
 
 echo "# what the isolation does not stop (ADR 0030 section 7), and what ADR 0031 closes"
