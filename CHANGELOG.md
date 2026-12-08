@@ -169,13 +169,12 @@ Upgrade notes: see "Upgrade notes (budgets, issue #198)" at the end of this sect
 - Console review findings fixed: strict token length, Host allowlist against DNS rebinding, errors from the cluster are never sent to the browser.
 
 ### Known limits
-- Proven on one single-node kind cluster and one namespace only.
+- Proven on kind, k3s and one GKE run. `docs/diary/what-works.md` says which feature was proven where.
 - Chart agents (`agents[]`) are not migrated to definitions and are read-only in the console.
 - Schedules, Kourier bindings and the Telegram bridge cannot point at built agents yet.
 - Nobody can call a built agent through the A2A gate until an operator adds a caller rule.
 - Suspend is a stop, not a pause.
 - Memory for built agents needs a chart agent with memory, so that the memory stack is installed.
-- Bring your own agent is planned for 0.3, not built.
 - The end-to-end install in CI runs the quick start profile only (kind on a hosted runner), and is not yet a required check.
 - The browser UI was not driven against the real cluster in the live run, only through the API. The Playground does not exist yet.
 
