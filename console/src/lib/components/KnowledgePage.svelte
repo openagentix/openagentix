@@ -119,7 +119,10 @@
             <section class="panel" aria-labelledby="kg-h">
                 <div class="hd">
                     <h2 id="kg-h">Graph statistics</h2>
-                    <span class="sm t3">counts per collection · type labels only, never an entity name</span>
+                    <span class="sm t3"
+                        >counts per collection · type labels only where a graph schema declares them, never an entity
+                        name</span
+                    >
                 </div>
                 <div class="bd stack">
                     {#each graphs as g (g.name)}
@@ -133,6 +136,12 @@
                                     g.jobs.failed,
                                 )} failed
                             </div>
+                            {#if !g.schema}
+                                <div class="sm t3">
+                                    This collection has no graph schema, so only totals are shown. Labels chosen by a
+                                    model can name a person, so they are listed only when a schema declares them.
+                                </div>
+                            {/if}
                             {#if g.entityTypes.length}
                                 <div class="sm">
                                     <span class="t3">Entity types:</span>
@@ -163,7 +172,8 @@
         <p class="sm t3">
             Not shown, because nothing in the platform stands behind it yet: sources and their sync schedules, and the
             graph path view. Documents, chunks and search results are not shown either: the console is not allowed to
-            read them.
+            read them. Every console user, viewers included, sees the names of all collections, their counts and the
+            time of their last write.
         </p>
     {/if}
 </section>

@@ -923,9 +923,10 @@ components:
               type: array
               items:
                 type: object
-                required: [name, entities, relations, jobs, entityTypes, relationTypes]
+                required: [name, entities, relations, jobs, schema, entityTypes, relationTypes]
                 properties:
                   name: {type: string}
+                  schema: {type: boolean, description: The collection has a declared graph schema. Labels are listed only then.}
                   entities: {type: integer}
                   relations: {type: integer}
                   jobs:
@@ -940,7 +941,7 @@ components:
     KnowledgeTypeCount:
       type: object
       required: [name, count]
-      description: A type label (a plain snake_case word; anything else is added up under other) and how many.
+      description: A label of the collection's declared graph schema (anything else is added up under other) and how many.
       properties:
         name: {type: string}
         count: {type: integer}

@@ -52,7 +52,7 @@ func (f *fakeKB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 const goodBody = `{"collections":[
  {"name":"runbooks","documents":3,"chunks":41,"lastIngest":"2026-12-01T10:00:00Z"},
  {"name":"policies","documents":1,"chunks":7,"lastIngest":""}],
- "graph":{"enabled":true,"collections":[{"name":"runbooks","entities":12,"relations":9,"jobs":{"pending":1,"done":5,"failed":0},
+ "graph":{"enabled":true,"collections":[{"name":"runbooks","entities":12,"relations":9,"schema":true,"jobs":{"pending":1,"done":5,"failed":0},
    "entityTypes":[{"name":"service","count":8},{"name":"other","count":4}],"relationTypes":[{"name":"depends_on","count":9}]}]}}`
 
 func newClient(t *testing.T, f *fakeKB) *knowledge.KB {
@@ -101,7 +101,7 @@ func TestOnlyTheListedFieldsPassThrough(t *testing.T) {
 	f := &fakeKB{body: `{"collections":[{"name":"runbooks","documents":1,"chunks":2,"lastIngest":"2026-12-01T10:00:00Z",
 	  "text":"SECRET DOCUMENT TEXT","title":"SECRET TITLE","sample":["SECRET CHUNK"]}],
 	  "results":[{"text":"SECRET HIT"}],
-	  "graph":{"enabled":true,"collections":[{"name":"runbooks","entities":1,"relations":0,"jobs":{"pending":0,"done":0,"failed":0},
+	  "graph":{"enabled":true,"collections":[{"name":"runbooks","entities":1,"relations":0,"schema":true,"jobs":{"pending":0,"done":0,"failed":0},
 	  "entityTypes":[{"name":"service","count":1,"example":"SECRET ENTITY"}],"relationTypes":[],"names":["SECRET NAME"]}]}}`}
 	o, err := newClient(t, f).Knowledge(context.Background())
 	if err != nil {
@@ -119,7 +119,7 @@ func TestValuesAreCheckedNotTrusted(t *testing.T) {
 	  {"name":"ok","documents":-5,"chunks":3,"lastIngest":"not a time"},
 	  {"name":"has space and <b>markup</b>","documents":1,"chunks":1,"lastIngest":"2026-12-01T10:00:00Z"},
 	  {"name":"` + long + `","documents":1,"chunks":1,"lastIngest":""}],
-	  "graph":{"enabled":true,"collections":[{"name":"ok","entities":1,"relations":1,"jobs":{"pending":0,"done":0,"failed":0},
+	  "graph":{"enabled":true,"collections":[{"name":"ok","entities":1,"relations":1,"schema":true,"jobs":{"pending":0,"done":0,"failed":0},
 	  "entityTypes":[{"name":"Not A Label With Spaces","count":1},{"name":"fine_type","count":-3}],"relationTypes":[]}]}}`}
 	o, err := newClient(t, f).Knowledge(context.Background())
 	if err != nil {
@@ -131,6 +131,24 @@ func TestValuesAreCheckedNotTrusted(t *testing.T) {
 	et := o.Graph.Collections[0].EntityTypes
 	if len(et) != 1 || et[0].Name != "fine_type" || et[0].Count != 0 {
 		t.Fatalf("entity types: %+v", et)
+	}
+}
+
+// Without a declared graph schema the labels are what a model chose, possibly a person's name: the console shows totals only, whatever it is sent.
+func TestLabelsWithoutASchemaAreDropped(t *testing.T) {
+	f := &fakeKB{body: `{"collections":[],"graph":{"enabled":true,"collections":[{"name":"kg","entities":3,"relations":2,"schema":false,"jobs":{"pending":0,"done":0,"failed":0},
+	  "entityTypes":[{"name":"john_smith","count":2}],"relationTypes":[{"name":"alice_meets_bob","count":1}]}]}}`}
+	o, err := newClient(t, f).Knowledge(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := o.Graph.Collections[0]
+	if g.Schema || g.Entities != 3 || g.Relations != 2 || len(g.EntityTypes) != 0 || len(g.RelationTypes) != 0 {
+		t.Fatalf("%+v", g)
+	}
+	raw, _ := json.Marshal(o)
+	if strings.Contains(string(raw), "john_smith") || strings.Contains(string(raw), "alice_meets_bob") {
+		t.Fatalf("a label passed without a schema: %s", raw)
 	}
 }
 

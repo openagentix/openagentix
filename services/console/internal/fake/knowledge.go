@@ -21,10 +21,12 @@ func (Knowledge) Knowledge(context.Context) (knowledge.Overview, error) {
 			{Name: "demo-empty", Documents: 0, Chunks: 0},
 		},
 		Graph: knowledge.Graph{Enabled: true, Collections: []knowledge.GraphCollection{
-			{Name: "demo-runbooks", Entities: 57, Relations: 83, Jobs: knowledge.Jobs{Pending: 2, Done: 31, Failed: 1},
+			// a collection with a declared schema shows its labels
+			{Name: "demo-runbooks", Entities: 57, Relations: 83, Jobs: knowledge.Jobs{Pending: 2, Done: 31, Failed: 1}, Schema: true,
 				EntityTypes:   []knowledge.TypeCount{{Name: "service", Count: 24}, {Name: "team", Count: 9}, {Name: "system", Count: 7}, {Name: "other", Count: 17}},
 				RelationTypes: []knowledge.TypeCount{{Name: "depends_on", Count: 41}, {Name: "owned_by", Count: 29}, {Name: "other", Count: 13}}},
-			{Name: "demo-policies", Entities: 0, Relations: 0, EntityTypes: []knowledge.TypeCount{}, RelationTypes: []knowledge.TypeCount{}},
+			// one without a schema shows totals only
+			{Name: "demo-policies", Entities: 14, Relations: 9, EntityTypes: []knowledge.TypeCount{}, RelationTypes: []knowledge.TypeCount{}},
 		}},
 	}, nil
 }

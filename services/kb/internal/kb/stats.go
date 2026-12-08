@@ -2,22 +2,18 @@ package kb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"regexp"
 	"time"
 
 	"github.com/openagentix/openagentix/services/kb/internal/store"
 )
 
-// The console's stats (ADR 0007, Amendment 2). Everything here is a count, a collection name, a type label or a time. No document text, no chunk
-// text, no title, no source address, no entity name, no evidence. The JSON field names are the contract with the console.
+// The console's stats (ADR 0007, Amendment 2). Everything here is a count, a collection name, a label the operator declared or a time. No document
+// text, no chunk text, no title, no source address, no entity name, no evidence. The JSON field names are the contract with the console.
 
 // maxStatsTypes is how many entity types and how many relation types are listed for one collection; the rest is added up under "other".
 const maxStatsTypes = 20
-
-// typeLabelRe is what a type or a predicate must look like to be shown. Entity types of an unchecked graph are free text that a model chose, so
-// anything else is folded into "other" instead of being copied.
-var typeLabelRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
 // ErrStatsUnsupported is returned when the store has no store.StatsReader.
 var ErrStatsUnsupported = errors.New("the store cannot give statistics")
@@ -43,12 +39,14 @@ type GraphJobsView struct {
 	Failed  int `json:"failed"`
 }
 
-// GraphView is the graph of one collection.
+// GraphView is the graph of one collection. Labels are listed only when the collection has a declared graph schema (ADR 0030); without one the
+// entity types and predicates are free text that a model chose and may be a person's name, so only the totals are shown.
 type GraphView struct {
 	Name          string          `json:"name"`
 	Entities      int             `json:"entities"`
 	Relations     int             `json:"relations"`
 	Jobs          GraphJobsView   `json:"jobs"`
+	Schema        bool            `json:"schema"`
 	EntityTypes   []TypeCountView `json:"entityTypes"`
 	RelationTypes []TypeCountView `json:"relationTypes"`
 }
@@ -63,6 +61,32 @@ type GraphSection struct {
 type ConsoleStatsView struct {
 	Collections []CollectionView `json:"collections"`
 	Graph       GraphSection     `json:"graph"`
+}
+
+// schemaLabels returns the entity type and relation type names a collection's schema declares, or ok false when it has no schema.
+func (s *Service) schemaLabels(ctx context.Context, collection string) (ent, rel map[string]bool, ok bool, err error) {
+	if !s.SchemasEnabled() {
+		return nil, nil, false, nil
+	}
+	x, err := s.Store.GetGraphSchema(ctx, collection)
+	if errors.Is(err, store.ErrSchemaNotFound) {
+		return nil, nil, false, nil
+	}
+	if err != nil {
+		return nil, nil, false, err
+	}
+	var g store.GraphSchema
+	if err := json.Unmarshal(x.Body, &g); err != nil {
+		return nil, nil, false, nil // an unreadable body shows no labels
+	}
+	ent, rel = map[string]bool{}, map[string]bool{}
+	for _, e := range g.EntityTypes {
+		ent[e.Name] = true
+	}
+	for _, r := range g.RelationTypes {
+		rel[r.Name] = true
+	}
+	return ent, rel, true, nil
 }
 
 // ConsoleStats reads the metadata the console shows. It is not scoped to a caller: the route that serves it is the console's own.
@@ -92,26 +116,38 @@ func (s *Service) ConsoleStats(ctx context.Context) (ConsoleStatsView, error) {
 		if err != nil {
 			return ConsoleStatsView{}, err
 		}
-		sh, err := sr.GraphShape(ctx, c.Name)
+		gv := GraphView{
+			Name: c.Name, Entities: st.Entities, Relations: st.Relations,
+			Jobs:        GraphJobsView{Pending: st.JobsPending, Done: st.JobsDone, Failed: st.JobsFailed},
+			EntityTypes: []TypeCountView{}, RelationTypes: []TypeCountView{},
+		}
+		ent, rel, has, err := s.schemaLabels(ctx, c.Name)
 		if err != nil {
 			return ConsoleStatsView{}, err
 		}
-		out.Graph.Collections = append(out.Graph.Collections, GraphView{
-			Name: c.Name, Entities: st.Entities, Relations: st.Relations,
-			Jobs:        GraphJobsView{Pending: st.JobsPending, Done: st.JobsDone, Failed: st.JobsFailed},
-			EntityTypes: sanitizeTypes(sh.EntityTypes), RelationTypes: sanitizeTypes(sh.RelationTypes),
-		})
+		if has {
+			sh, err := sr.GraphShape(ctx, c.Name)
+			if err != nil {
+				return ConsoleStatsView{}, err
+			}
+			gv.Schema = true
+			gv.EntityTypes, gv.RelationTypes = foldTypes(sh.EntityTypes, ent), foldTypes(sh.RelationTypes, rel)
+		}
+		out.Graph.Collections = append(out.Graph.Collections, gv)
 	}
 	return out, nil
 }
 
-// sanitizeTypes keeps the labels that look like plain snake_case words, at most maxStatsTypes of them (the input is sorted by count), and adds
-// up the rest under "other". The counts always add up to the input's.
-func sanitizeTypes(in []store.TypeCount) []TypeCountView {
+// foldTypes keeps the labels in the allowed set (the labels of the collection's schema), at most maxStatsTypes of them (the input is sorted by count),
+// and adds up the rest under "other". The counts always add up to the input's. An empty allowed set gives no list.
+func foldTypes(in []store.TypeCount, allowed map[string]bool) []TypeCountView {
 	out := make([]TypeCountView, 0, len(in))
+	if len(allowed) == 0 {
+		return out
+	}
 	other := 0
 	for _, t := range in {
-		if typeLabelRe.MatchString(t.Name) && len(out) < maxStatsTypes {
+		if allowed[t.Name] && len(out) < maxStatsTypes {
 			out = append(out, TypeCountView{Name: t.Name, Count: t.Count})
 			continue
 		}

@@ -73,10 +73,12 @@ type Jobs struct {
 
 // GraphCollection is the graph of one collection.
 type GraphCollection struct {
-	Name          string      `json:"name"`
-	Entities      int         `json:"entities"`
-	Relations     int         `json:"relations"`
-	Jobs          Jobs        `json:"jobs"`
+	Name      string `json:"name"`
+	Entities  int    `json:"entities"`
+	Relations int    `json:"relations"`
+	Jobs      Jobs   `json:"jobs"`
+	// Schema: the collection has a declared graph schema (ADR 0030). Labels are listed only then; without one they are free text that a model chose.
+	Schema        bool        `json:"schema"`
 	EntityTypes   []TypeCount `json:"entityTypes"`
 	RelationTypes []TypeCount `json:"relationTypes"`
 }
@@ -120,6 +122,7 @@ type wireGraph struct {
 	Name      string `json:"name"`
 	Entities  int    `json:"entities"`
 	Relations int    `json:"relations"`
+	Schema    bool   `json:"schema"`
 	Jobs      struct {
 		Pending int `json:"pending"`
 		Done    int `json:"done"`
@@ -232,11 +235,15 @@ func build(w wire) Overview {
 			o.Truncated = true
 			break
 		}
-		o.Graph.Collections = append(o.Graph.Collections, GraphCollection{
-			Name: g.Name, Entities: nonNeg(g.Entities), Relations: nonNeg(g.Relations),
+		gc := GraphCollection{
+			Name: g.Name, Entities: nonNeg(g.Entities), Relations: nonNeg(g.Relations), Schema: g.Schema,
 			Jobs:        Jobs{Pending: nonNeg(g.Jobs.Pending), Done: nonNeg(g.Jobs.Done), Failed: nonNeg(g.Jobs.Failed)},
-			EntityTypes: labels(g.EntityTypes), RelationTypes: labels(g.RelationTypes),
-		})
+			EntityTypes: []TypeCount{}, RelationTypes: []TypeCount{},
+		}
+		if g.Schema { // a label of a collection without a declared schema is never shown, whatever is sent
+			gc.EntityTypes, gc.RelationTypes = labels(g.EntityTypes), labels(g.RelationTypes)
+		}
+		o.Graph.Collections = append(o.Graph.Collections, gc)
 	}
 	return o
 }

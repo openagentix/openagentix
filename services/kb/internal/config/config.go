@@ -58,6 +58,8 @@ type Config struct {
 	// StatsReaderFile is the path of the file that holds the console's own bearer value (ADR 0007, Amendment 2). Empty means no stats route. The
 	// value is a file, never an environment value.
 	StatsReaderFile string
+	// StatsAddr is the address of the stats listener (default :8081), set only with StatsReaderFile. That listener serves GET /v1/stats and nothing else.
+	StatsAddr string
 
 	Graph GraphConfig
 }
@@ -204,13 +206,13 @@ func Load(getenv func(string) string) (Config, error) {
 	default:
 		return c, fmt.Errorf("KB_MCP_STATELESS: must be true or false, got %q", v)
 	}
-	if c.StatsReaderFile = getenv("KB_STATS_READER_FILE"); c.StatsReaderFile != "" && !filepath.IsAbs(c.StatsReaderFile) {
-		return c, fmt.Errorf("KB_STATS_READER_FILE must be an absolute path")
-	}
 	if err := loadAccess(getenv, &c); err != nil {
 		return c, err
 	}
 	if err := loadMetrics(getenv, &c); err != nil {
+		return c, err
+	}
+	if err := loadStats(getenv, &c); err != nil {
 		return c, err
 	}
 	switch c.LogLevel {
@@ -265,6 +267,42 @@ func loadAccess(getenv func(string) string, c *Config) error {
 	if !filepath.IsAbs(c.AccessFile) || !filepath.IsAbs(c.AccessCallersDir) {
 		return fmt.Errorf("KB_ACCESS_FILE and KB_ACCESS_CALLERS_DIR must be absolute paths")
 	}
+	return nil
+}
+
+// DefaultStatsAddr is where the console's stats listener binds when KB_STATS_READER_FILE is set and KB_STATS_ADDR is not.
+const DefaultStatsAddr = ":8081"
+
+// loadStats reads the console's stats route (ADR 0007, Amendment 2). The route is served on its own listener, so that the one pod that may reach that
+// port reaches nothing else of the knowledge base. It must not share a port with the main listener or the metrics listener.
+func loadStats(getenv func(string) string, c *Config) error {
+	c.StatsReaderFile = getenv("KB_STATS_READER_FILE")
+	addr := getenv("KB_STATS_ADDR")
+	if c.StatsReaderFile == "" {
+		if addr != "" {
+			return fmt.Errorf("KB_STATS_ADDR is set without KB_STATS_READER_FILE")
+		}
+		return nil
+	}
+	if !filepath.IsAbs(c.StatsReaderFile) {
+		return fmt.Errorf("KB_STATS_READER_FILE must be an absolute path")
+	}
+	if addr == "" {
+		addr = DefaultStatsAddr
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return fmt.Errorf("KB_STATS_ADDR: %q must be host:port or :port", addr)
+	}
+	for name, other := range map[string]string{"KB_ADDR": c.Addr, "KB_METRICS_ADDR": c.MetricsAddr} {
+		if other == "" || port == "0" {
+			continue
+		}
+		if _, op, err := net.SplitHostPort(other); err == nil && op == port {
+			return fmt.Errorf("KB_STATS_ADDR: port %s is also in %s; the stats route needs a port of its own", port, name)
+		}
+	}
+	c.StatsAddr = addr
 	return nil
 }
 

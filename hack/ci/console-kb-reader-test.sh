@@ -69,6 +69,25 @@ OUT=$(run)
 t "the other direction: repaired" "$(grep -c 'repaired$' <<<"$OUT")" 1
 t "same value again" "$(cat "$KB")" "$CANARY"
 
+echo "# two different values: the knowledge base's wins, the console's is overwritten"
+printf '%s' "other0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab" > "$CN"
+: > "$D/openssl-calls"
+OUT=$(run)
+t "the console's Secret now holds the knowledge base's value" "$(cat "$CN")" "$CANARY"
+t "the knowledge base's Secret is unchanged" "$(cat "$KB")" "$CANARY"
+t "reported as repaired, once" "$(grep -c 'repaired$' <<<"$OUT")" 1
+t "no new value was made" "$(wc -l < "$D/openssl-calls" | tr -d ' ')" 0
+t "the other value is in no output line and no call" "$(grep -c 'other0123' <<<"$OUT")/$(grep -c 'other0123' "$D/calls")" 0/0
+
+echo "# a read error that is not NotFound writes nothing"
+printf '%s' "other0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab" > "$CN"
+OUT=$(FAKE_GET_FAIL=1 run)
+t "exit 1" "$(grep -c '^exit=1$' <<<"$OUT")" 1
+t "no apply call was made" "$(grep -c '^kubectl apply' "$D/calls")" 0
+t "no value was made" "$(wc -l < "$D/openssl-calls" | tr -d ' ')" 0
+t "both Secrets are as they were" "$(cat "$KB")/$(cat "$CN")" "$CANARY/other0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab"
+printf '%s' "$CANARY" > "$CN"
+
 echo "# failures stop the run, change nothing and never print the value"
 OUT=$(FAKE_GET_FAIL=1 run)
 t "an API server that cannot be asked is an error" "$(grep -c '^exit=1$' <<<"$OUT")" 1

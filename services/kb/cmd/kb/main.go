@@ -34,6 +34,9 @@ var version = "dev"
 // onMetricsListen, if set (tests), receives the bound address of the metrics listener.
 var onMetricsListen func(addr string)
 
+// onStatsListen, if set (tests), receives the bound address of the stats listener.
+var onStatsListen func(addr string)
+
 func main() {
 	level := slog.LevelInfo
 	if v := os.Getenv("KB_LOG_LEVEL"); v != "" {
@@ -68,8 +71,13 @@ func run(ctx context.Context, getenv func(string) string, log *slog.Logger, onLi
 		if az != nil {
 			isCaller = func(h string) bool { return az.Identify(h).Known }
 		}
+		// A value that is too short or is another identity stops the start. A file that is missing or empty only warns: the Secret may come later, the
+		// route refuses everyone until it does, and the rest of the knowledge base must not wait for a page of the console.
 		if err := api.CheckStatsReaderFile(cfg.StatsReaderFile, cfg.AdminToken, isCaller); err != nil {
-			return err
+			if !api.IsStatsFileUnusable(err) {
+				return err
+			}
+			log.Warn("stats reader value file is not usable; the stats route refuses every request until it is", "cause", err.Error())
 		}
 	}
 	var m *obs.Metrics // nil unless KB_METRICS_ADDR is set: every call on it is a no-op
@@ -131,6 +139,27 @@ func run(ctx context.Context, getenv func(string) string, log *slog.Logger, onLi
 	log.Info("kb starting", append(cfg.LogAttrs(), "version", version, "listen", ln.Addr().String(), "access", accessMode(az))...)
 	if cfg.AdminToken == "" && !cfg.AdminAllowAnonymous {
 		log.Warn("admin API disabled: set KB_ADMIN_TOKEN to enable ingestion")
+	}
+	if cfg.StatsReaderFile != "" {
+		sln, err := net.Listen("tcp", cfg.StatsAddr)
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("stats listen: %w", err)
+		}
+		log.Info("stats listening", "listen", sln.Addr().String())
+		if onStatsListen != nil {
+			onStatsListen(sln.Addr().String())
+		}
+		sctx, sstop := context.WithCancel(ctx)
+		var swg sync.WaitGroup
+		swg.Add(1)
+		go func() {
+			defer swg.Done()
+			if err := server.RunStats(sctx, api.NewStats(svc, api.Config{AdminToken: cfg.AdminToken, StatsReaderFile: cfg.StatsReaderFile}, log), sln, log, time.Second); err != nil {
+				log.Error("stats listener stopped", "err", err)
+			}
+		}()
+		defer func() { sstop(); swg.Wait() }()
 	}
 	if onListen != nil {
 		onListen(ln.Addr().String())

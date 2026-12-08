@@ -418,7 +418,7 @@ The prompt, the token and the user id of a schedule are not read into the answer
 
 **Available but off by default.** Needs `CONSOLE_KB_URL` and `CONSOLE_KB_TOKEN_FILE`; the chart sets them with `console.knowledge.enabled`. Without them the answer is 200 with `"configured": false` and empty lists. Allowed in viewer mode: it reads counts and times only.
 
-The console reads `GET /v1/stats` of the knowledge base with its own value, a file it reads again on every call. That value opens nothing else there. The answer is copied field by field, so a field that is not listed below never reaches the browser.
+The console reads `GET /v1/stats` (the knowledge base's own stats port, 8081) with its own value, a file it reads again on every call. That value opens nothing else there. The answer is copied field by field, so a field that is not listed below never reaches the browser.
 
 Answer 200: `{"configured": true, "demo": false, "truncated": false, "collections": [...], "graph": {"enabled": true, "collections": [...]}}`.
 
@@ -430,7 +430,8 @@ Answer 200: `{"configured": true, "demo": false, "truncated": false, "collection
 | `graph.enabled` | boolean | The knowledge base runs its graph. When false the graph list is empty |
 | `graph.collections[].entities`, `.relations` | integer | Counts |
 | `graph.collections[].jobs` | object | `pending`, `done` and `failed` extraction jobs |
-| `graph.collections[].entityTypes`, `.relationTypes` | array | `{name, count}`, at most 21 each. A label that is not a plain snake_case word, and every label past the 20th, is added up under `other` |
+| `graph.collections[].schema` | boolean | The collection has a declared graph schema (ADR 0030) |
+| `graph.collections[].entityTypes`, `.relationTypes` | array | `{name, count}`, at most 21 each, and only when `schema` is true: the schema's own labels, and everything else added up under `other`. Without a schema both are empty (labels a model chose can name a person) |
 | `truncated` | boolean | The knowledge base has more than 500 collections; the first 500 are listed |
 | `demo` | boolean | True in demo mode, where the data is invented |
 

@@ -25,11 +25,21 @@ const FULL: KnowledgeOverview = {
                 entities: 57,
                 relations: 83,
                 jobs: { pending: 2, done: 31, failed: 1 },
+                schema: true,
                 entityTypes: [
                     { name: 'service', count: 24 },
                     { name: 'other', count: 17 },
                 ],
                 relationTypes: [{ name: 'depends_on', count: 41 }],
+            },
+            {
+                name: 'notes',
+                entities: 9,
+                relations: 4,
+                jobs: { pending: 0, done: 3, failed: 0 },
+                schema: false,
+                entityTypes: [],
+                relationTypes: [],
             },
         ],
     },
@@ -65,6 +75,19 @@ describe('Knowledge', () => {
         expect(g).toHaveTextContent('service');
         expect(g).toHaveTextContent('depends_on');
         expect(g).toHaveTextContent('1 failed');
+    });
+
+    it('lists type labels only for a collection with a graph schema, and says why not for the rest', async () => {
+        serve(() => json(FULL));
+        render(KnowledgePage);
+        const g = await screen.findByRole('region', { name: 'Graph statistics' });
+        const notes = within(g).getByText('notes').closest('.tile') as HTMLElement;
+        expect(notes).toHaveTextContent('9');
+        expect(notes).not.toHaveTextContent('Entity types');
+        expect(notes).toHaveTextContent('no graph schema');
+        const runbooks = within(g).getByText('runbooks').closest('.tile') as HTMLElement;
+        expect(runbooks).toHaveTextContent('Entity types');
+        expect(runbooks).not.toHaveTextContent('no graph schema');
     });
 
     it('says the graph is off when it is, and shows no graph card', async () => {

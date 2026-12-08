@@ -36,7 +36,7 @@ func Handler(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcpserver.New(d.Svc, d.Log, mcpserver.Options{Stateless: d.Cfg.MCPStateless, Version: d.Version, Timeout: d.Cfg.RequestTimeout, Metrics: d.Metrics, Access: d.Access}))
 	mux.Handle("/v1/", api.New(d.Svc, api.Config{
-		AdminToken: d.Cfg.AdminToken, AllowAnonymous: d.Cfg.AdminAllowAnonymous, MaxBodyBytes: d.Cfg.MaxBodyBytes, StatsReaderFile: d.Cfg.StatsReaderFile,
+		AdminToken: d.Cfg.AdminToken, AllowAnonymous: d.Cfg.AdminAllowAnonymous, MaxBodyBytes: d.Cfg.MaxBodyBytes,
 	}, d.Log))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -183,6 +183,29 @@ func Run(ctx context.Context, d Deps, ln net.Listener) error {
 	}
 	d.Log.Info("shutting down", "grace", d.Cfg.ShutdownGrace.String())
 	sctx, cancel := context.WithTimeout(context.Background(), d.Cfg.ShutdownGrace)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		_ = srv.Close()
+		return err
+	}
+	if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// RunStats serves h, the stats handler of package api, on ln until ctx is cancelled. It is the console's own listener (ADR 0007, Amendment 2): the
+// handler has GET /v1/stats and no other route, and nothing else shares the port.
+func RunStats(ctx context.Context, h http.Handler, ln net.Listener, log *slog.Logger, grace time.Duration) error {
+	srv := &http.Server{Handler: recoverer(log, h), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
 		_ = srv.Close()

@@ -331,6 +331,8 @@ export interface KnowledgeGraphCollection {
     entities: number;
     relations: number;
     jobs: { pending: number; done: number; failed: number };
+    /** The collection has a declared graph schema. Labels are listed only then. */
+    schema: boolean;
     entityTypes: KnowledgeTypeCount[];
     relationTypes: KnowledgeTypeCount[];
 }

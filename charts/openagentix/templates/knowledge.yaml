@@ -134,6 +134,9 @@ spec:
           imagePullPolicy: {{ $kb.image.pullPolicy }}
           ports:
             - {name: http, containerPort: 8080}
+            {{- if $kbStats }}
+            - {name: stats, containerPort: 8081}
+            {{- end }}
             {{- if include "oa.obsOn" . }}
             - {name: metrics, containerPort: {{ include "oa.obsMetricsPort" (dict "root" . "svc" "knowledge") }}}
             {{- end }}
@@ -163,6 +166,7 @@ spec:
             {{- end }}
             {{- if $kbStats }}
             - {name: KB_STATS_READER_FILE, value: /var/run/secrets/openagentix/kb-stats/token}
+            - {name: KB_STATS_ADDR, value: ":8081"}
             {{- end }}
             {{- if $embURL }}
             - {name: KB_EMBEDDINGS_URL, value: {{ $embURL | quote }}}
@@ -241,6 +245,7 @@ spec:
         - name: kb-stats
           secret:
             secretName: kb-stats-reader
+            optional: true   # a missing Secret must not stop the knowledge base: the stats route then refuses everyone and the start logs a warning
             defaultMode: 292   # 0444
             items:
               - {key: token, path: token}
@@ -274,6 +279,9 @@ spec:
   selector: {app: kb}
   ports:
     - {name: http, port: 8080, targetPort: http}
+    {{- if $kbStats }}
+    - {name: stats, port: 8081, targetPort: stats}
+    {{- end }}
 {{- if $pg.enabled }}
 ---
 apiVersion: v1
@@ -581,8 +589,9 @@ spec:
     {{- end }}
 {{- if $kbStats }}
 ---
-# The console's Knowledge page (console.knowledge.enabled): the console pod may reach the knowledge base's port. Policies add up, so kb-ingress is unchanged.
-# What the console may do there is the knowledge base's own check: only its reader value opens GET /v1/stats, and that value opens nothing else.
+# The console's Knowledge page (console.knowledge.enabled): the console pod may reach the knowledge base's STATS port 8081 only, which serves GET /v1/stats and
+# nothing else. It may not reach port 8080 (/mcp and the admin API). Policies add up, so kb-ingress is unchanged. On the stats port the knowledge base also
+# checks the console's own value, and that value opens nothing else.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -594,7 +603,7 @@ spec:
     matchLabels: {app: kb}
   policyTypes: [Ingress]
   ingress:
-    - ports: [{protocol: TCP, port: 8080}]
+    - ports: [{protocol: TCP, port: 8081}]
       from:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ default .Release.Namespace .Values.console.namespace | quote }}}}
           podSelector: {matchLabels: {app: console}}

@@ -229,15 +229,17 @@ KNOW=$(curl -s -m 20 -K <(printf 'header = "Authorization: Bearer %s"\n' "$($K g
 check "GET /api/v1/knowledge is configured and lists the three collections with their document counts" "$(jq -r '[.configured, ([.collections[]|select(.name|startswith("ci-"))|.name+"="+(.documents|tostring)]|sort|join(","))]|join(" ")' <<<"$KNOW" 2>/dev/null)" "true ci-alpha=1,ci-beta=1,ci-shared=1"
 check "every collection has chunks and a last ingest time" "$(jq -r '[.collections[]|select(.name|startswith("ci-"))|select(.chunks>0 and .lastIngest!="")]|length' <<<"$KNOW" 2>/dev/null)" 3
 check "the answer holds no document text (no marker, no query word)" "$(printf '%s' "$KNOW" | grep -cE "zebracrossing|pelican")" 0
-KP=$(fwd "$KBNS" kb 8080)
+KP=$(fwd "$KBNS" kb 8080); SP=$(fwd "$KBNS" kb 8081)
 READER=$($K get secret kb-stats-reader -n "$KBNS" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d 2>/dev/null)
 ADMIN=$($K get secret kb-admin -n "$KBNS" -o jsonpath='{.data.KB_ADMIN_TOKEN}' 2>/dev/null | base64 -d 2>/dev/null)
 code() { curl -s -o /dev/null -m 20 -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$1") "${@:2}"; }
-check "the reader value opens GET /v1/stats on the knowledge base" "$(code "$READER" "http://127.0.0.1:$KP/v1/stats")" 200
-check "the admin token does not open GET /v1/stats" "$(code "$ADMIN" "http://127.0.0.1:$KP/v1/stats")" 401
+check "the reader value opens GET /v1/stats on the knowledge base" "$(code "$READER" "http://127.0.0.1:$SP/v1/stats")" 200
+check "the admin token does not open GET /v1/stats" "$(code "$ADMIN" "http://127.0.0.1:$SP/v1/stats")" 401
+check "the stats port serves nothing but GET /v1/stats (/mcp and /v1/collections are 404 there, with the reader value)" "$(code "$READER" "http://127.0.0.1:$SP/mcp")/$(code "$READER" "http://127.0.0.1:$SP/v1/collections")" "404/404"
+check "the tool port 8080 no longer serves /v1/stats" "$([ "$(code "$READER" "http://127.0.0.1:$KP/v1/stats")" != 200 ] && echo not-served || echo served)" not-served
 check "the reader value does not open the admin API (GET /v1/collections)" "$(code "$READER" "http://127.0.0.1:$KP/v1/collections")" 401
 check "the reader value cannot write (PUT a document)" "$(code "$READER" -X PUT -H 'Content-Type: application/json' -d '{"text":"x"}' "http://127.0.0.1:$KP/v1/collections/ci-alpha/documents/console-probe")" 401
-check "the stats answer holds no document text" "$(curl -s -m 20 -K <(printf 'header = "Authorization: Bearer %s"\n' "$READER") "http://127.0.0.1:$KP/v1/stats" | grep -cE "zebracrossing|pelican")" 0
+check "the stats answer holds no document text" "$(curl -s -m 20 -K <(printf 'header = "Authorization: Bearer %s"\n' "$READER") "http://127.0.0.1:$SP/v1/stats" | grep -cE "zebracrossing|pelican")" 0
 if [ "$PHASE" = enforce ]; then
   check "in enforce mode the reader value is no caller: /mcp refuses it (401)" "$(code "$READER" -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"x","version":"0"}}}' "http://127.0.0.1:$KP/mcp")" 401
 fi
