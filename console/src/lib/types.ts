@@ -314,6 +314,38 @@ export interface ScheduleList {
     items: Schedule[];
 }
 
+/** GET /api/v1/knowledge. Names, counts, times and type labels only: no document, chunk, title, source address, entity name or search result. */
+export interface KnowledgeCollection {
+    name: string;
+    documents: number;
+    chunks: number;
+    /** RFC 3339, or '' when the collection holds no document. */
+    lastIngest: string;
+}
+export interface KnowledgeTypeCount {
+    name: string;
+    count: number;
+}
+export interface KnowledgeGraphCollection {
+    name: string;
+    entities: number;
+    relations: number;
+    jobs: { pending: number; done: number; failed: number };
+    /** The collection has a declared graph schema. Labels are listed only then. */
+    schema: boolean;
+    entityTypes: KnowledgeTypeCount[];
+    relationTypes: KnowledgeTypeCount[];
+}
+export interface KnowledgeOverview {
+    /** false: the console was not told where the knowledge base is (console.knowledge.enabled is off). */
+    configured: boolean;
+    demo: boolean;
+    /** More collections than the console lists. */
+    truncated: boolean;
+    collections: KnowledgeCollection[];
+    graph: { enabled: boolean; collections: KnowledgeGraphCollection[] };
+}
+
 /** GET /api/v1/access. The user id value, keys and hashes are never in it. */
 export interface Caller {
     name: string;

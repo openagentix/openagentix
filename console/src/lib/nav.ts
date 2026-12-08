@@ -42,7 +42,7 @@ export const NAV: NavGroup[] = [
         items: [
             { id: 'models', label: 'Models', href: '/models', icon: 'i-model', mark: 'readonly' },
             { id: 'tools', label: 'Tools', href: '/tools', icon: 'i-tool', mark: 'readonly' },
-            { id: 'knowledge', label: 'Knowledge', href: '/knowledge', icon: 'i-book', mark: 'nodata' },
+            { id: 'knowledge', label: 'Knowledge', href: '/knowledge', icon: 'i-book', mark: 'readonly' },
             { id: 'channels', label: 'Channels and triggers', href: '/channels', icon: 'i-channel', mark: 'nodata' },
             { id: 'schedules', label: 'Schedules', href: '/schedules', icon: 'i-clock', mark: 'readonly' },
         ],

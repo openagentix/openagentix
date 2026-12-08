@@ -194,6 +194,29 @@ func Run(ctx context.Context, d Deps, ln net.Listener) error {
 	return nil
 }
 
+// RunStats serves h, the stats handler of package api, on ln until ctx is cancelled. It is the console's own listener (ADR 0007, Amendment 2): the
+// handler has GET /v1/stats and no other route, and nothing else shares the port.
+func RunStats(ctx context.Context, h http.Handler, ln net.Listener, log *slog.Logger, grace time.Duration) error {
+	srv := &http.Server{Handler: recoverer(log, h), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		_ = srv.Close()
+		return err
+	}
+	if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
 // RunMetrics serves GET /metrics on ln, and nothing else, until ctx is
 // cancelled. It carries no authentication: bind it to a pod-local or cluster
 // network port that a NetworkPolicy opens only to the scraper.

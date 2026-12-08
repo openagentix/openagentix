@@ -322,6 +322,29 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/knowledge:
+    get:
+      tags: [governance]
+      summary: The Knowledge page. Collection names, counts, times and type labels only. Off by default (needs console.knowledge.enabled).
+      operationId: getKnowledge
+      responses:
+        "200":
+          description: The overview. Empty with configured false when the console was not told where the knowledge base is. In demo mode demo is true.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/KnowledgeOverview"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "429": {$ref: "#/components/responses/TooManyAttempts"}
+        "502":
+          description: knowledge_refused (the knowledge base did not accept the console's value) or knowledge_no_route (no stats route). The upstream text is only in the console log.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: knowledge_not_ready (no value file yet) or knowledge_unavailable (unreachable, or an answer that is not the contract).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
   /api/v1/access:
     get:
       tags: [governance]
@@ -873,6 +896,55 @@ components:
               lastScheduled: {type: string, description: Time, or empty if it never ran.}
               lastSucceeded: {type: string, description: Time, or empty.}
               created: {type: string}
+    KnowledgeOverview:
+      type: object
+      required: [configured, demo, truncated, collections, graph]
+      description: Names, counts, times and type labels. Never a document, a chunk, a title, a source address, an entity name or a search result.
+      properties:
+        configured: {type: boolean}
+        demo: {type: boolean}
+        truncated: {type: boolean, description: More collections than the console lists (500).}
+        collections:
+          type: array
+          items:
+            type: object
+            required: [name, documents, chunks, lastIngest]
+            properties:
+              name: {type: string}
+              documents: {type: integer}
+              chunks: {type: integer}
+              lastIngest: {type: string, description: Time of the newest document write, or empty.}
+        graph:
+          type: object
+          required: [enabled, collections]
+          properties:
+            enabled: {type: boolean}
+            collections:
+              type: array
+              items:
+                type: object
+                required: [name, entities, relations, jobs, schema, entityTypes, relationTypes]
+                properties:
+                  name: {type: string}
+                  schema: {type: boolean, description: The collection has a declared graph schema. Labels are listed only then.}
+                  entities: {type: integer}
+                  relations: {type: integer}
+                  jobs:
+                    type: object
+                    required: [pending, done, failed]
+                    properties:
+                      pending: {type: integer}
+                      done: {type: integer}
+                      failed: {type: integer}
+                  entityTypes: {type: array, maxItems: 21, items: {$ref: "#/components/schemas/KnowledgeTypeCount"}}
+                  relationTypes: {type: array, maxItems: 21, items: {$ref: "#/components/schemas/KnowledgeTypeCount"}}
+    KnowledgeTypeCount:
+      type: object
+      required: [name, count]
+      description: A label of the collection's declared graph schema (anything else is added up under other) and how many.
+      properties:
+        name: {type: string}
+        count: {type: integer}
     AccessList:
       type: object
       required: [configured, namespace, items]
