@@ -4,6 +4,14 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+## [0.3.0-rc.1] - 2026-12-08
+
+This is a release candidate for 0.3, not the final release. It holds everything since 0.2.0.
+Main themes, from the entries below: bring your own A2A agent (container agents, a conformance checker, a Python sample, a console builder page); the control plane and console; three sample use cases with an evaluation tool and event triggers; budget classes, event callers on the A2A gate and knowledge base isolation per tool group; the `cluster-read` diagnostics server; install on a remote cluster, k3s and GKE; and a release workflow with signing, SBOMs and provenance.
+Limits: the proof is on kind, k3s and one GKE run. The signing steps have not run on a real tag before this one. Several features were built and tested offline only; each entry says so.
+Upgrade notes: see "Upgrade notes (budgets, issue #198)" at the end of this section, and the entry about the model gateway Service, which is now `ClusterIP`.
+`docs/diary/what-works.md` is the record of what is proven and what is not.
+
 ### Added
 - Test and finding (issue #307): after the loss of a worker the quick start agent can be Ready and answer without its profile tool until the node returns. Cause, from the logs of nightly run 47658134800: the tool server `osv` made by ToolHive is a Deployment plus a StatefulSet, the StatefulSet pod stays Terminating on the lost node, so `tools-lookup` has no healthy backend and lists no tool; the agent asks again on every request and is not stale. Not fixed (it is how ToolHive runs a tool server, and the AgentDefinition status does not look at the tool list); recorded in `docs/diary/what-works.md`. `hack/ci/node-failure-test.sh` now treats `mcp-tools/osv` (allowlist, `smoke`, #307) and any workload with a waiting Deployment and a stuck StatefulSet of the same name as its own explanation of a failed smoke test; offline test cases added.
 - `cluster-read` shows scheduling constraints and Services (issue #258, ADR 0025 Amendment 2, proposed). `pods_get` and the pod template of `workloads_get` return `node_selector`, `tolerations` and `affinity`, the node tools return node `labels` (at most 50), and two new read-only tools, `services_list` and `services_get`, show Services and a summary of their EndpointSlices (ready and not ready counts, target pod and node, no addresses, no annotation values). The ClusterRole `openagentix-cluster-read` gains get and list on `services` and on `endpointslices` (`discovery.k8s.io`), nothing else. The admission policy, the rights check, the shared vMCP forbids (ten tools now) and the CI checks follow. Writer-set fields are shown only in the shape Kubernetes allows (else `[invalid]`) and then redacted; `nodes_list` shows a fixed set of node labels, a list result over 192 KiB drops rows from the end (`truncated`, `rows_omitted`) and any other result over it is refused (audit outcome `too_large`), namespaces that are not listed and EndpointSlices of another manager are counted, not shown. Built and tested offline only (Go tests with canaries, chart tests, the admission policy executed with the CEL code); not run on a cluster yet. The sample pod root-cause agent still lists the eight earlier tools. With diagnostics off the render is unchanged.
@@ -162,13 +170,12 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 - Console review findings fixed: strict token length, Host allowlist against DNS rebinding, errors from the cluster are never sent to the browser.
 
 ### Known limits
-- Proven on one single-node kind cluster and one namespace only.
+- Proven on kind, k3s and one GKE run. `docs/diary/what-works.md` says which feature was proven where.
 - Chart agents (`agents[]`) are not migrated to definitions and are read-only in the console.
 - Schedules, Kourier bindings and the Telegram bridge cannot point at built agents yet.
 - Nobody can call a built agent through the A2A gate until an operator adds a caller rule.
 - Suspend is a stop, not a pause.
 - Memory for built agents needs a chart agent with memory, so that the memory stack is installed.
-- Bring your own agent is planned for 0.3, not built.
 - The end-to-end install in CI runs the quick start profile only (kind on a hosted runner), and is not yet a required check.
 - The browser UI was not driven against the real cluster in the live run, only through the API. The Playground does not exist yet.
 
