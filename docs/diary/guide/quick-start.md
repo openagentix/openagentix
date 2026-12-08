@@ -53,6 +53,20 @@ Then open `http://127.0.0.1:8080`. The sign-in token is in the Secret `openagent
 
 `hack/demo.sh` creates an agent, asks it, shows its gateway key and budget, reads the audit line, makes a call that is denied and checks the console. See the [demo walkthrough](./demo.md).
 
+## Install from a release (no build)
+
+Run once live, with limits: in CI (workflow `e2e-release`, run 48119032295) the quick start installed from the images of `v0.3.0-rc.1` with nothing built and the smoke test passed 14 of 14. The packages were private, so the job logged in, pulled the four quick start images and loaded them into kind; a node pulling from ghcr.io without a login is not proven. The installer was a later checkout than the tag. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate; the chart then has to match the images.
+
+With `RELEASE_VERSION` the installer builds nothing. The nodes pull the release images `ghcr.io/openagentix/<name>:X.Y.Z`. They are signed at release; this installer does not check the signature (see [Verify a release](./verify-release.md)), so you need no Go or Node toolchain and no `docker build`. From the next release candidate on, clone the same tag, so that the chart matches the images (the images of `v0.3.0-rc.1` are used with a checkout of `main`, and the match is not guaranteed):
+
+```sh
+git clone https://github.com/openagentix/openagentix && cd openagentix
+RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh
+hack/ci/smoke.sh   # optional: checks the quick start end to end
+```
+
+It works on kind, k3d and `CLUSTER_TYPE=remote` (see [Install on GKE](./install-gke.md); no `IMAGE_REGISTRY` is needed or allowed). Limits: the images are pulled by tag, not by digest, so [verify them](./verify-release.md) first if that matters to you. They are linux/amd64 only, and the packages on ghcr.io must be public (the nodes pull without a login, and the chart has no image pull secret value; the packages of `v0.3.0-rc.1` were private at first, and a pull then answers 401). With private packages, copy the images to a registry your nodes can read and set the image values, or load them into the nodes yourself. `QUICKSTART_BYO=1` still builds the sample agent image with Docker on kind and k3d, and is refused on remote.
+
 ## Other clusters
 
 The quick start also runs on k3s in Docker (`CLUSTER_TYPE=k3d`): see [Install on k3s](./install-k3s.md).
