@@ -4,6 +4,9 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+- Release workflow: the release body is cut down when the changelog section is too long for a GitHub release (125000 characters). The first real tag, `v0.3.0-rc.1`, built, pushed, signed and verified every image and the chart, then failed to create the release for this reason. `hack/release-notes.sh --max-chars N --changelog-url URL` keeps the intro, gives the number of entries under each heading and links the full text.
+
 ## [0.3.0-rc.1] - 2026-12-08
 
 This is a release candidate for 0.3, not the final release. It holds everything since 0.2.0.
