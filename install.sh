@@ -33,7 +33,7 @@
 #                        ghcr.io/openagentix (the signed release images, ADR 0018) is refused. With QUICKSTART_BYO=1 the sample agent goes to
 #                        IMAGE_REGISTRY/openagentix-examples/echo-a2a and only that prefix is allowed for container agents (an own prefix list in
 #                        your values must name it). hack/images.sh.
-#   RELEASE_VERSION=vX.Y.Z  install the signed release images, build nothing (ADR 0018 Amendment 1). Every platform image becomes
+#   RELEASE_VERSION=vX.Y.Z  install the release images (signed at release; not checked here), build nothing (ADR 0018 Amendment 1). Every platform image becomes
 #                        ghcr.io/openagentix/<name>:X.Y.Z (the tag is the version without the v) and the nodes pull it: no docker build, no buildx, no
 #                        kind or k3d image load, no Go or Node toolchain. Works on kind, k3d and remote. The chart is the one in this checkout. Example:
 #                        RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh . Refused, before anything changes: a version that is not vX.Y.Z or

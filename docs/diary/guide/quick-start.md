@@ -55,9 +55,9 @@ Then open `http://127.0.0.1:8080`. The sign-in token is in the Secret `openagent
 
 ## Install from a release (no build)
 
-Not yet proven live. It is tested offline with fake tools, and it has not yet been run against the images of the release candidate `v0.3.0-rc.1`. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate; the chart then has to match the images.
+Run once live, with limits: in CI (workflow `e2e-release`, run 48119032295) the quick start installed from the images of `v0.3.0-rc.1` with nothing built and the smoke test passed 14 of 14. The packages were private, so the job logged in, pulled the four quick start images and loaded them into kind; a node pulling from ghcr.io without a login is not proven. The installer was a later checkout than the tag. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate; the chart then has to match the images.
 
-With `RELEASE_VERSION` the installer builds nothing. The nodes pull the signed release images `ghcr.io/openagentix/<name>:X.Y.Z`, so you need no Go or Node toolchain and no `docker build`. From the next release candidate on, clone the same tag, so that the chart matches the images (the images of `v0.3.0-rc.1` are used with a checkout of `main`, and the match is not guaranteed):
+With `RELEASE_VERSION` the installer builds nothing. The nodes pull the release images `ghcr.io/openagentix/<name>:X.Y.Z`. They are signed at release; this installer does not check the signature (see [Verify a release](./verify-release.md)), so you need no Go or Node toolchain and no `docker build`. From the next release candidate on, clone the same tag, so that the chart matches the images (the images of `v0.3.0-rc.1` are used with a checkout of `main`, and the match is not guaranteed):
 
 ```sh
 git clone https://github.com/openagentix/openagentix && cd openagentix

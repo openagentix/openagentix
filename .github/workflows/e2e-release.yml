@@ -54,13 +54,14 @@ jobs:
         id: anon
         env:
           VERSION: ${{ inputs.version }}
+          LOGIN: ${{ inputs.login }}
         run: |
           ok=true
           for n in stub-model control-plane console a2a-gate; do
             docker manifest inspect "ghcr.io/openagentix/$n:${VERSION#v}" > /dev/null 2>&1 || { echo "not readable without a login: ghcr.io/openagentix/$n:${VERSION#v}"; ok=false; }
           done
           echo "public=$ok" >> "$GITHUB_OUTPUT"
-          if [ "$ok" = false ] && [ "${{ inputs.login }}" != true ]; then
+          if [ "$ok" = false ] && [ "$LOGIN" != true ]; then
             echo "::error::the packages are private (or missing), so the nodes could not pull them. Make them public, or run again with login=true (a workaround that loads the images into kind)."; exit 1
           fi
       - name: workaround for private packages (login=true only)
@@ -68,9 +69,10 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
         run: |
           # the nodes cannot log in, so pull here, make the cluster as install.sh would, and load the images into it (the chart pulls IfNotPresent)
-          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           kind create cluster --name openagentix --config hack/kind-config.yaml
           for n in stub-model control-plane console a2a-gate; do
             docker pull -q "ghcr.io/openagentix/$n:${VERSION#v}"
@@ -114,9 +116,10 @@ jobs:
         env:
           INSTALL_S: ${{ steps.install.outputs.install_seconds }}
           SMOKE_S: ${{ steps.smoke.outputs.smoke_seconds }}
+          VERSION: ${{ inputs.version }}
         run: |
           {
-            echo "## Install from release ${{ inputs.version }} (RELEASE_VERSION, nothing built)"
+            echo "## Install from release $VERSION (RELEASE_VERSION, nothing built)"
             echo
             echo "- install.sh: ${INSTALL_S:-n/a} s; smoke test: ${SMOKE_S:-n/a} s"
             echo "### Images the pods run"

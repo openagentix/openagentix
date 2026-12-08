@@ -146,9 +146,9 @@ Measured times and what they are made of: `docs/diary/features/quick-start.md`. 
 
 ### Install from a release (no build)
 
-Not yet proven live: it is tested offline with fake tools, and it has not yet been run against the images of the release candidate `v0.3.0-rc.1`. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate.
+Run once live, with limits: in CI (workflow `e2e-release`, run 48119032295) the quick start installed from the images of `v0.3.0-rc.1` with nothing built and the smoke test passed 14 of 14. The packages were private, so the job logged in, pulled the four quick start images and loaded them into kind; a node pulling from ghcr.io without a login is not proven. The installer was a later checkout than the tag. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate.
 
-`install.sh` normally builds every platform image from source. With `RELEASE_VERSION` it builds nothing and the nodes pull the signed release images `ghcr.io/openagentix/<name>:X.Y.Z`. You still need this checkout (the chart and the installer come from it); you do not need a Go or Node toolchain, and you do not need `docker build`.
+`install.sh` normally builds every platform image from source. With `RELEASE_VERSION` it builds nothing and the nodes pull the release images `ghcr.io/openagentix/<name>:X.Y.Z` (signed at release; this installer does not check the signature, see [Verify a release](docs/diary/guide/verify-release.md)). You still need this checkout (the chart and the installer come from it); you do not need a Go or Node toolchain, and you do not need `docker build`.
 
 ```sh
 git clone https://github.com/openagentix/openagentix && cd openagentix
