@@ -79,11 +79,28 @@ t "repo flag: regexp escapes the dot (signature, SBOM, provenance)" "$(grep -cF 
 t "repo flag: gh gets the repo" "$(calls 'gh attestation verify .* --repo some-org/open.agentix ')" 3
 
 # the chart has no SBOM: --no-sbom skips that check only
-run --tag v1.2.3 --no-sbom "$CHART"
+# a chart is one OCI manifest, not an index
+printf '{"schemaVersion":2,"config":{},"layers":[]}\n' > "$D/manifest-chart.json"
+FAKE_MANIFEST="$D/manifest-chart.json" run --tag v1.2.3 --no-sbom "$CHART"
 t "chart: exit 0" "$rc" 0
 t "chart: no verify-attestation" "$(calls 'verify-attestation')" 0
 t "chart: signature still checked" "$(calls "cosign verify .*$CHART")" 1
 t "chart: 2 checks" "$(printf '%s\n' "$out" | grep -c '^all 2 checks passed')" 1
+# --no-sbom skips the SBOM check and nothing else: an image index is still read and every platform checked
+run --tag v1.2.3 --no-sbom "$IMG"
+t "no-sbom on an image: exit 0" "$rc" 0
+t "no-sbom on an image: the index is read" "$(calls "docker buildx imagetools inspect --raw $IMG")" 1
+t "no-sbom on an image: signature of each platform" "$(calls "cosign verify .*ghcr.io/openagentix/kb@sha256:[bc]")" 2
+t "no-sbom on an image: provenance of each platform" "$(calls "gh attestation verify oci://ghcr.io/openagentix/kb@sha256:[bc]")" 2
+t "no-sbom on an image: no SBOM check" "$(calls 'verify-attestation')" 0
+t "no-sbom on an image: 6 checks" "$(printf '%s\n' "$out" | grep -c '^all 6 checks passed')" 1
+FAKE_FAIL="sha256:$HB" run --tag v1.2.3 --no-sbom "$IMG"
+t "no-sbom: an unsigned arm64 platform image still fails" "$rc" 1
+FAKE_MANIFEST="$D/manifest-amd64.json" run --tag v1.2.3 --no-sbom "$IMG"
+t "no-sbom: an index without arm64 still fails" "$rc" 1
+run --dry-run --tag v1.2.3 --no-sbom "$IMG"
+t "no-sbom dry run: platform signatures are printed" "$(printf '%s\n' "$out" | grep -c 'would run: cosign verify .*digest of linux/arm64')" 1
+t "no-sbom dry run: no SBOM command" "$(printf '%s\n' "$out" | grep -c 'verify-attestation')" 0
 
 # --no-provenance skips gh (for a user without a GitHub login)
 run --tag v1.2.3 --no-provenance "$IMG"
@@ -121,6 +138,19 @@ t "--platforms linux/amd64 accepts an amd64-only index" "$rc" 0
 run --tag v1.2.3 --platforms linux/arm64 "$IMG"
 t "--platforms linux/arm64 checks arm64 only" "$(calls "cosign verify-attestation .* $IMGB")$(calls "cosign verify-attestation .* $IMGA")" 10
 for bad in linux "linux/" "a b/c" ""; do run --tag v1.2.3 --platforms "$bad" "$IMG"; t "refuses platforms '$bad'" "$rc" 2; done
+# an index with a platform that is not asked for fails (an unknown/unknown attestation entry is ignored)
+cat > "$D/manifest-extra.json" <<EOT
+{"schemaVersion":2,"manifests":[
+ {"digest":"sha256:$HA","platform":{"architecture":"amd64","os":"linux"}},
+ {"digest":"sha256:$HB","platform":{"architecture":"arm64","os":"linux","variant":"v8"}},
+ {"digest":"sha256:$HX","platform":{"architecture":"s390x","os":"linux"}},
+ {"digest":"sha256:$HX","platform":{"architecture":"unknown","os":"unknown"}}]}
+EOT
+FAKE_MANIFEST="$D/manifest-extra.json" run --tag v1.2.3 "$IMG"
+t "an index with an extra platform fails" "$rc" 1
+t "the extra platform is named" "$(printf '%s\n' "$out" | grep -c 'FAIL platform linux/s390x is in the image index .* but not in --platforms')" 1
+FAKE_MANIFEST="$D/manifest-extra.json" run --tag v1.2.3 --platforms linux/amd64,linux/arm64,linux/s390x "$IMG"
+t "--platforms that lists it accepts it" "$(printf '%s\n' "$out" | grep -c 'FAIL platform')" 0
 # one image manifest, not an index (a release made before multi-platform images): checked as one image
 printf '{"schemaVersion":2,"config":{},"layers":[]}\n' > "$D/manifest-single.json"
 FAKE_MANIFEST="$D/manifest-single.json" run --tag v1.2.3 "$IMG"
@@ -131,8 +161,7 @@ FAKE_MANIFEST="$D/none.json" run --tag v1.2.3 "$IMG"
 t "an unreadable index fails" "$rc" 1
 t "an unreadable index says so" "$(printf '%s\n' "$out" | grep -c 'FAIL read the manifest of')" 1
 FAKE_MANIFEST="$D/none.json" run --tag v1.2.3 --no-sbom "$CHART"
-t "chart: the registry index is not read" "$(calls 'imagetools')" 0
-t "chart: still passes without a manifest" "$rc" 0
+t "chart: an unreadable manifest fails too" "$rc" 1
 # neither docker buildx nor crane: a clear error, not a pass
 # (a PATH with only the tools the script needs: a hosted runner has a real docker in /usr/bin, which must not be found)
 mkdir -p "$D/nodocker"; for x in cosign gh jq bash env sed grep mktemp rm tail cat dirname basename; do ln -sf "$(command -v $x)" "$D/nodocker/$x"; done

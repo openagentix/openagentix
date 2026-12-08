@@ -18,7 +18,7 @@
 #                  of the release workflow from any vX.Y.Z tag is accepted. Note: anyone who may push a v* tag to the
 #                  repository, on any commit, gets a matching signature; a tag ruleset is what limits that.
 #   --repo         the repository that released it (default openagentix/openagentix).
-#   --no-sbom      skip the SBOM attestation check (the chart has no SBOM).
+#   --no-sbom      skip the SBOM attestation check only (the chart has no SBOM); an image index is still read and checked.
 #   --no-provenance skip `gh attestation verify` (it needs gh 2.83 or newer and a GitHub login).
 #   --checksums    verify SHA256SUMS with the bundle next to it (SHA256SUMS.sigstore.json), then every file it lists,
 #                  in the directory of SHA256SUMS, and the provenance of each file. Download the files first:
@@ -84,7 +84,7 @@ if [ "$dry" = 0 ]; then
   if [ "$prov" = 1 ]; then
     command -v gh >/dev/null 2>&1 || die "gh is not installed; install it or pass --no-provenance"
   fi
-  if [ "$sbom" = 1 ] && [ ${#refs[@]} -gt 0 ]; then
+  if [ ${#refs[@]} -gt 0 ]; then
     command -v jq >/dev/null 2>&1 || die "jq is not installed (needed to read the platforms of an image index)"
     if docker buildx version >/dev/null 2>&1; then lister=docker
     elif command -v crane >/dev/null 2>&1; then lister=crane
@@ -110,7 +110,7 @@ read_index(){ # read_index <ref>: the manifest of a reference, as JSON
 }
 platform_checks(){ # platform_checks <label> <ref>: signature, SBOM and provenance of one platform image
   check "signature [$1] $2" cosign verify "${signer[@]}" --certificate-github-workflow-repository "$repo" "$2"
-  check "SBOM attestation (SPDX) [$1] $2" cosign verify-attestation --type spdxjson "${signer[@]}" --certificate-github-workflow-repository "$repo" "$2"
+  if [ "$sbom" = 1 ]; then check "SBOM attestation (SPDX) [$1] $2" cosign verify-attestation --type spdxjson "${signer[@]}" --certificate-github-workflow-repository "$repo" "$2"; fi
   if [ "$prov" = 1 ]; then check "build provenance [$1] $2" gh attestation verify "oci://$2" --repo "$repo" "${gh_identity[@]}"; fi
 }
 
@@ -120,8 +120,8 @@ for r in "${refs[@]+"${refs[@]}"}"; do
   if [ "$prov" = 1 ]; then
     check "build provenance $r" gh attestation verify "oci://$r" --repo "$repo" "${gh_identity[@]}"
   fi
-  [ "$sbom" = 1 ] || continue
-  # the SBOM describes one platform image, so it is attached to that digest: check each platform of the index
+  # An image digest is the digest of an index: every platform of it is checked, whatever the flags. --no-sbom and
+  # --no-provenance only leave out their own check. (The SBOM is attached to the platform digest, not to the index.)
   base=${r%@*}
   if [ "$dry" = 1 ]; then
     for p in "${plat[@]}"; do platform_checks "$p" "$base@<digest of $p in the index>"; done
@@ -131,8 +131,9 @@ for r in "${refs[@]+"${refs[@]}"}"; do
     echo "  FAIL read the manifest of $r"; printf '%s\n' "$m" | tail -3 | sed 's/^/       /'; failed=$((failed + 1)); continue
   fi
   if ! printf '%s' "$m" | jq -e '.manifests | type == "array"' >/dev/null 2>&1; then
-    # one image manifest (not an index): its SBOM is attached to the reference itself
-    check "SBOM attestation (SPDX) $r" cosign verify-attestation --type spdxjson "${signer[@]}" --certificate-github-workflow-repository "$repo" "$r"
+    # one image manifest (not an index: a chart, or an image released before multi-platform images): its SBOM, when
+    # there is one, is attached to the reference itself
+    if [ "$sbom" = 1 ]; then check "SBOM attestation (SPDX) $r" cosign verify-attestation --type spdxjson "${signer[@]}" --certificate-github-workflow-repository "$repo" "$r"; fi
     continue
   fi
   for p in "${plat[@]}"; do
@@ -143,6 +144,12 @@ for r in "${refs[@]+"${refs[@]}"}"; do
       echo "  FAIL platform $p is not in the image index $r"; failed=$((failed + 1))
     fi
   done
+  # a platform that was not asked for is a failure too (the attestation entries, unknown/unknown, are not platforms)
+  while read -r have; do
+    [ -n "$have" ] || continue
+    found=0; for p in "${plat[@]}"; do [ "$p" = "$have" ] && found=1; done
+    if [ "$found" = 0 ]; then echo "  FAIL platform $have is in the image index $r but not in --platforms"; failed=$((failed + 1)); fi
+  done < <(printf '%s' "$m" | jq -r '.manifests[] | select(.platform.os != "unknown") | "\(.platform.os)/\(.platform.architecture)"')
 done
 
 if [ -n "$sums" ]; then
