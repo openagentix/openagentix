@@ -2163,7 +2163,7 @@ eq "Playground on: the token is mounted read-only in its own directory" "$(q "$D
 eq "Playground on: env names the gate and the token file" "$(q "$DP" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_A2A\"))|.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_A2A_TOKEN_FILE=/var/run/secrets/openagentix/a2a/token CONSOLE_A2A_URL=http://a2a-gate.openagentix-gateway.svc.cluster.local:8080"
 eq "Playground on: the audience follows governance.a2a.audience" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.audience=other-aud)" "$CNP|.volumes[]|select(.name==\"a2a-token\")|.projected.sources[0].serviceAccountToken.audience")" other-aud
 eq "Playground on: the gate URL follows governance.a2a.namespace" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.namespace=gate2)" "$CNC|.env[]|select(.name==\"CONSOLE_A2A_URL\")|.value")" http://a2a-gate.gate2.svc.cluster.local:8080
-eq "Playground on: the rest of the console is unchanged (same Role, same other env)" "$(cnrules "$DP")/$(q "$DP" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_A2A\")|not)|.name)|join(\",\")")" "$(cnrules "$D")/$(q "$D" "$CNC|.env|map(.name)|join(\",\")")"
+eq "Playground on: the rest of the console is unchanged (same Role, same other env)" "$(cnrules "$DP")/$(q "$DP" "$CNC|.env|map(select((.name|startswith(\"CONSOLE_A2A\")) or (.name==\"CONSOLE_PLAYGROUND_AGENTS\")|not)|.name)|join(\",\")")" "$(cnrules "$D")/$(q "$D" "$CNC|.env|map(.name)|join(\",\")")"
 GR='.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="console")'
 eq "Playground on: the console is a ServiceAccount caller (no key) of the console pod's ServiceAccount" "$(q "$DP" "$GR|[.serviceAccount.namespace+\"/\"+.serviceAccount.name,(has(\"key\")|tostring)]|join(\" \")")" "openagentix-system/openagentix-console false"
 eq "Playground on: the rule reaches only the named agents (a chart agent and a built one)" "$(q "$DP" "$GR|.agents|join(\",\")")" kagent/assistant,kagent/researcher
@@ -2174,6 +2174,11 @@ eq "Playground on: the console's egress adds the gate pod, port 8080, nothing el
 eq "Playground on: the gate's rules change, so the gate pod rolls" "$([ "$(q "$DP" '.[]|select(.kind=="Deployment" and .metadata.name=="a2a-gate")|.spec.template.metadata.annotations|tojson')" != "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="a2a-gate")|.spec.template.metadata.annotations|tojson')" ] && echo differs || echo same)" differs
 DAC=$(docs "${CN10P[@]}" --set 'console.playground.agents=null' --set console.playground.allChartAgents=true)
 eq "allChartAgents: every name of agents[] and nothing built" "$(q "$DAC" "$GR|.agents|sort|join(\",\")")" "$(q "$DAC" '[.[]|select(.kind=="Agent")|.metadata.namespace+"/"+.metadata.name]|sort|join(",")')"
+PGE='.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-console")|.spec.template.spec.containers[0].env|map(select(.name=="CONSOLE_PLAYGROUND_AGENTS"))|.[0].value // ""'
+eq "Playground on: the console gets the list of agents it may call, the same as the gate rule (one source in the template)" "$(q "$DP" "$PGE")" "$(q "$DP" "$GR|.agents|join(\",\")")"
+eq "Playground on: that list is the two named agents" "$(q "$DP" "$PGE")" kagent/assistant,kagent/researcher
+eq "allChartAgents: the console list and the gate rule are the same" "$(q "$DAC" "$PGE")" "$(q "$DAC" "$GR|.agents|join(\",\")")"
+eq "Playground off: no CONSOLE_PLAYGROUND_AGENTS" "$(q "$D" "$CNC|.env|map(select(.name==\"CONSOLE_PLAYGROUND_AGENTS\"))|length")" 0
 eq "Playground on: the viewer console is refused at render" "$(render_err "${CN10P[@]}" --set console.viewer=true | command grep -c 'not allowed with console.viewer=true')" 1
 eq "Playground on: without the gate is refused at render" "$(render_err "${CN10P[@]}" --set governance.a2a.enabled=false | command grep -c 'needs governance.a2a.enabled=true')" 1
 eq "Playground on: with no agent named is refused (deny by default)" "$(render_err "${CN10P[@]}" --set 'console.playground.agents=null' | command grep -c 'needs at least one agent')" 1

@@ -136,7 +136,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		play = &playground.Gate{URL: cfg.A2AURL, TokenFile: cfg.A2ATokenFile, Timeout: cfg.PlaygroundTimeout, Log: d.Log}
 	}
 	h := server.New(server.Options{
-		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout,
+		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout, PlaygroundAgents: playAgents(cfg),
 		Observe: obs, Schedules: sch, Access: acc,
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},
 		Audit:  builtin.LogAudit{Log: slog.New(slog.NewJSONHandler(d.Stdout, nil))},
@@ -163,4 +163,12 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		_ = srv.Shutdown(sctx)
 		return ctx.Err()
 	}
+}
+
+// playAgents is the list the session carries: the configured one, or in demo mode the fake cluster's.
+func playAgents(cfg config.Config) []string {
+	if cfg.DevFake && cfg.PlaygroundAgents == nil {
+		return fake.PlaygroundAgents
+	}
+	return cfg.PlaygroundAgents
 }

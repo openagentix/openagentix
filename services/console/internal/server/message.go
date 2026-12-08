@@ -37,6 +37,8 @@ type playgroundInfo struct {
 	Enabled bool   `json:"enabled"`
 	Caller  string `json:"caller,omitempty"`
 	UserID  string `json:"userId,omitempty"`
+	// Agents are the agents (namespace/name) the gate lets the console call. Absent: not known.
+	Agents []string `json:"agents,omitempty"`
 }
 
 // userSuffix is the <session> of the user id console:<session>. It is an HMAC-SHA-256 of the trimmed console token under a key of 32 random
@@ -58,7 +60,7 @@ func (s *Server) playgroundInfo(r *http.Request, c *call, allowed bool) playgrou
 	if s.o.Playground == nil || !allowed {
 		return playgroundInfo{}
 	}
-	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c)}
+	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c), Agents: s.o.PlaygroundAgents}
 }
 
 type messageIn struct {

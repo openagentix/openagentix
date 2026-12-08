@@ -59,11 +59,14 @@ test('sign in, see the registry with the demo data, and the token is never store
     await expect(page.getByText('Demo data')).toBeVisible();
     await goTo(page, '/agents');
     const rows = page.locator('#agentTable tbody tr');
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(6);
     await expect(page.locator('tr[data-agent="researcher"]')).toContainText('Ready');
     await expect(page.locator('tr[data-agent="release-notes"]')).toContainText('Pending');
     await expect(page.locator('tr[data-agent="cve-triage"]')).toContainText('Refused');
     await expect(page.locator('tr[data-agent="assistant"]')).toContainText('Chart');
+    // a chart agent on a tool profile of a tool group of its own shows that profile, not "None (shared vMCP)"
+    await expect(page.locator('tr[data-agent="dispute-agent"]')).toContainText('disputes');
+    await expect(page.locator('tr[data-agent="dispute-agent"]')).not.toContainText('None');
     await expect(page.getByTestId('used')).toContainText('3 of 5 definitions used');
     expect(
         await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.cookie),
@@ -127,8 +130,10 @@ test('Overview shows real tiles and what needs attention', async ({ page }) => {
     const tiles = page.getByRole('group', { name: 'Totals' });
     await expect(tiles).toContainText('1 pending');
     await expect(tiles).toContainText('1 refused');
-    await expect(tiles).toContainText('2 chart-managed');
+    await expect(tiles).toContainText('3 chart-managed');
     await expect(tiles.locator('.tile', { hasText: 'Definitions used' })).toContainText('3of 5');
+    // the profile of a chart agent with a tool group of its own counts: lookup and disputes, of the three the catalog and the chart name
+    await expect(page.getByText('Tool profiles in use').locator('..')).toContainText('2of 3');
     const att = page.getByRole('region', { name: 'Needs attention' });
     await expect(att.getByRole('link', { name: 'cve-triage' })).toBeVisible();
     await expect(att).toContainText('which is not in profile "lookup"');
@@ -151,6 +156,12 @@ test('Tools: choose a profile and read its tools and who uses it', async ({ page
     await goTo(page, '/tools');
     await expect(page.getByRole('heading', { level: 1, name: 'Tools' })).toBeVisible();
     await expect(page.getByRole('button', { name: /browse/ })).toContainText('Not allowed');
+    // a profile only chart agents use is listed, read-only, and says so
+    await expect(page.getByRole('button', { name: /disputes/ })).toContainText('Chart agents only');
+    await page.getByRole('button', { name: /disputes/ }).click();
+    await expect(page.getByRole('complementary')).toContainText('not selectable by a built agent');
+    await expect(page.getByRole('complementary')).toContainText('dispute-agent');
+    await expect(page.getByRole('complementary')).toContainText('records_get_case');
     await page.getByRole('button', { name: /lookup/ }).click();
     const detail = page.getByRole('complementary');
     await expect(detail).toContainText('toolhive-vmcp-lookup');
@@ -447,6 +458,11 @@ test('Playground: send a message, see the answer and the tool rows, and see the 
     await expect(page.locator('#pg-agent')).toHaveValue('assistant');
     await expect(page.getByRole('option', { name: /release-notes/ })).toBeDisabled();
     await expect(page.getByRole('option', { name: /cve-triage/ })).toBeDisabled();
+    // Ready but not in console.playground.agents: not selectable, with the reason and how to add it
+    await expect(page.getByRole('option', { name: /dispute-agent/ })).toBeDisabled();
+    await expect(page.getByRole('option', { name: /dispute-agent/ })).toContainText('not in console.playground.agents');
+    await expect(page.getByTestId('pg-not-allowed')).toContainText('console.playground.agents');
+    await expect(page.getByTestId('pg-not-allowed')).toContainText('dispute-agent');
     await page.locator('#pg-agent').selectOption('researcher');
     await expect(page.getByText('This agent remembers')).toBeVisible();
 

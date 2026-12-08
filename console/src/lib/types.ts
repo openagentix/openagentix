@@ -185,7 +185,13 @@ export interface Session {
     namespace: string;
     context: string;
     /** Whether this sign-in can send messages to agents (the Playground), and as whom. */
-    playground?: { enabled: boolean; caller?: string; userId?: string };
+    playground?: {
+        enabled: boolean;
+        caller?: string;
+        userId?: string;
+        /** The agents (namespace/name) the gate lets the console call. Absent: the console does not know, so every Ready agent is offered. */
+        agents?: string[];
+    };
 }
 
 /** POST /api/v1/agents/{name}/messages (the Playground). Tool calls are names and outcomes only. */
@@ -285,6 +291,8 @@ export interface Platform {
     gateEnabled: boolean;
     models: string[];
     profiles: Profile[];
+    /** Profiles only chart agents use (a tool group of their own, or diagnostics). Read-only: never a choice of the builder. */
+    chartProfiles: Profile[];
     knowledge: Feature;
     notify: Feature;
     memory: { available: boolean; expiryEnabled: boolean; defaultTtlDays: number; prompt: string };

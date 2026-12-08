@@ -57,3 +57,22 @@ func TestDemoModeRefusesRealGateSettings(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPlaygroundAgentsList(t *testing.T) {
+	c, err := Load(env(playRealEnv()))
+	if err != nil || c.PlaygroundAgents != nil {
+		t.Fatalf("not set means unknown (nil), got %+v %v", c.PlaygroundAgents, err)
+	}
+	m := playRealEnv()
+	m["CONSOLE_PLAYGROUND_AGENTS"] = " kagent/assistant, kagent/researcher ,,kagent/assistant"
+	c, err = Load(env(m))
+	if err != nil || strings.Join(c.PlaygroundAgents, ",") != "kagent/assistant,kagent/researcher" {
+		t.Fatalf("%+v %v", c.PlaygroundAgents, err)
+	}
+	for _, bad := range []string{"assistant", "kagent/Assistant", "kagent/a b", "*", "kagent/*"} {
+		m["CONSOLE_PLAYGROUND_AGENTS"] = bad
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "CONSOLE_PLAYGROUND_AGENTS") {
+			t.Errorf("%q: want a CONSOLE_PLAYGROUND_AGENTS error, got %v", bad, err)
+		}
+	}
+}

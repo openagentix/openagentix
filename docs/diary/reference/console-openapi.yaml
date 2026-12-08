@@ -502,6 +502,10 @@ components:
             enabled: {type: boolean}
             caller: {type: string, examples: [console]}
             userId: {type: string, examples: ["console:0123456789abcdef"]}
+            agents:
+              type: array
+              items: {type: string}
+              description: The agents (namespace/name) the A2A gate lets the console call. Absent when the console does not know the list.
         demo: {type: boolean}
         version: {type: string}
         edition: {type: string, const: community}
@@ -762,6 +766,10 @@ components:
         gateEnabled: {type: boolean}
         models: {type: array, items: {type: string}}
         profiles: {type: array, items: {$ref: "#/components/schemas/Profile"}}
+        chartProfiles:
+          type: array
+          items: {$ref: "#/components/schemas/Profile"}
+          description: Profiles only chart agents use. Read-only; not a choice of the builder.
         knowledge: {$ref: "#/components/schemas/PlatformFeature"}
         notify: {$ref: "#/components/schemas/PlatformFeature"}
         memory:

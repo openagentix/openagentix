@@ -126,7 +126,7 @@ Answer 200:
 | `role` | string | `operator`, or `viewer` when the Authorizer refuses create, update or delete |
 | `canWrite` | boolean | True only when `capabilities.create`, `update` and `delete` are all true |
 | `capabilities` | object of booleans | Keys `create`, `update`, `delete`, `validate`, `message`. What the Authorizer allows for a bare resource |
-| `playground` | object | `enabled` (boolean), and when true `caller` (`console`) and `userId` (`console:<session>`, the id the agent sees). False when the playground is off or the Authorizer refuses `message` (viewer mode) |
+| `playground` | object | `enabled` (boolean), and when true `caller` (`console`), `userId` (`console:<session>`, the id the agent sees) and `agents` (array of `namespace/name`: the agents the gate lets the console call, the chart's list for the gate rule; absent when the console does not know it, then the page offers every Ready agent and the gate decides). False when the playground is off or the Authorizer refuses `message` (viewer mode) |
 | `demo` | boolean | True in demo mode, or when the catalog says `"demo": true` |
 | `version` | string | Build version, `dev` for a local build |
 | `edition` | string | Always `community` |
@@ -145,7 +145,8 @@ Answer 200. It is built from the two mounted files (catalog and policy). It has 
 | `gatewayBaseUrl` | string | Model gateway base URL |
 | `gateEnabled` | boolean | True when the catalog has a gate URL |
 | `models` | array of string | Model names |
-| `profiles` | array of object | Each has `name`, `toolServer`, `codeMode` (boolean), `tools` (array of string) |
+| `profiles` | array of object | Each has `name`, `toolServer`, `codeMode` (boolean), `tools` (array of string). The profiles a built agent may choose |
+| `chartProfiles` | array of object | Same fields. Profiles only chart agents use (a tool group of their own, or diagnostics). Read-only: never a choice of the builder. An agent row of `GET /agents` with `source: chart` shows its profile from either list |
 | `knowledge` | object | `available` (boolean), `tools` (array), `prompt` (string) |
 | `notify` | object | Same fields as `knowledge` |
 | `memory` | object | `available`, `expiryEnabled` (boolean), `defaultTtlDays` (integer), `prompt` |

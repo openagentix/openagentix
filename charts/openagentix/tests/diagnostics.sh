@@ -284,12 +284,15 @@ echo "# diagnostics: profiles stay out of the control plane catalog and the Agen
 DCP0=$(docs "${DA[@]}" --set controlPlane.enabled=true)
 CATP='.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|[.tools.toolhive.profiles[]|.name]|sort|join(",")'
 eq "catalog, allowDefinitions false: the diagnostics profile rca is absent, lookup is there" "$(q "$DCP0" "$CATP")" lookup
+CATCH='.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|[(.tools.toolhive.chartProfiles // [])[]|.name]|sort|join(",")'
+eq "catalog, allowDefinitions false: rca is listed under chartProfiles (shown in the console, not resolved)" "$(q "$DCP0" "$CATCH")" rca
 GUARDTXT='[.[]|select(.kind=="ValidatingAdmissionPolicy")|tojson]|join(" ")'
 eq "the AgentTemplate guard names neither the server of rca nor a cluster-read tool" "$(q "$DCP0" "$GUARDTXT" | /usr/bin/grep -c 'toolhive-vmcp-rca\|cluster-read_')" 0
 DCP1=$(docs "${DA[@]}" --set controlPlane.enabled=true --set diagnostics.allowDefinitions=true)
 eq "catalog, allowDefinitions true: rca is listed, with its tools" "$(q "$DCP1" "$CATP")" "lookup,rca"
+eq "catalog, allowDefinitions true: rca is no longer chart-only" "$(q "$DCP1" "$CATCH")" ""
 eq "the guard then knows the server of rca" "$(q "$DCP1" "$GUARDTXT" | /usr/bin/grep -c 'toolhive-vmcp-rca')" 1
-eq "the control plane's own policy and the rest of the catalog are the same either way (only the profile list differs)" "$(q "$DCP0" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|del(.tools.toolhive.profiles)|tojson' | shasum -a 256)" "$(q "$DCP1" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|del(.tools.toolhive.profiles)|tojson' | shasum -a 256)"
+eq "the control plane's own policy and the rest of the catalog are the same either way (only the profile list differs)" "$(q "$DCP0" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|del(.tools.toolhive.profiles,.tools.toolhive.chartProfiles)|tojson' | shasum -a 256)" "$(q "$DCP1" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|del(.tools.toolhive.profiles,.tools.toolhive.chartProfiles)|tojson' | shasum -a 256)"
 
 echo "# diagnostics: the values of the live check (hack/ci/diagnostics-ci-values.yaml) on the quick start"
 CIV=(-f "$REPO/components/quickstart/values.yaml" -f "$REPO/hack/ci/diagnostics-ci-values.yaml" --set diagnostics.allowAnyApiServerAddress=true)   # install.sh sets the addresses itself

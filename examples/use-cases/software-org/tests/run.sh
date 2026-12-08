@@ -253,6 +253,8 @@ check "the full demo list renders, and the merge install.sh makes of it (a later
 bash "$ROOT/hack/compose-values.sh" -o "$T/fd-final.yaml" "$T/fd-base.yaml" "$FDV" > /dev/null 2> "$T/fd-compose.err"; FDC_RC=$?
 helm template t "$CHART" --api-versions agentkourier.dev/v1alpha1 -f "$T/fd-final.yaml" "${ARGS[@]}" > "$T/fd-after.yaml" 2> "$T/fd-after.err"; FDA_RC=$?
 check "the full demo list composed with values-full-demo.yaml: compose does not refuse, and the chart renders" "[ $FDC_RC = 0 ] && [ $FDA_RC = 0 ]" "$(head -3 "$T/fd-compose.err" "$T/fd-after.err")"
+CATJQ='select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.tools.toolhive'
+check "beside the full demo the catalog lists the profile rca under chartProfiles with its tools (the console shows it for the agent) and not under profiles (a definition cannot select it)" "yq -c \"\$CATJQ\" '$T/fd-after.yaml' | jq -e '(.chartProfiles|map(.name)|index(\"rca\")!=null) and (.profiles|map(.name)|index(\"rca\")==null) and (.chartProfiles[]|select(.name==\"rca\")|.tools|index(\"cluster-read_pods_get\")!=null)' >/dev/null"
 ids "$T/fd.yaml" > "$T/fd.ids"; ids "$T/fd-after.yaml" > "$T/fd-after.ids"
 comm -23 "$T/fd.ids" "$T/fd-after.ids" > "$T/fd-removed.ids"
 check "beside the full demo only objects are added: no object of the full demo is removed" "[ ! -s '$T/fd-removed.ids' ]" "$(cat "$T/fd-removed.ids")"
