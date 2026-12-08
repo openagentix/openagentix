@@ -11,6 +11,8 @@ on:
       - uninstall.sh
       - charts/**
       - hack/ci/upgrade-test.sh
+      - hack/ci/upgrade-guard-test.sh
+      - hack/guard-first.sh
       - .github/workflows/upgrade.yml
   schedule:
     - cron: '47 5 * * *'   # nightly
@@ -79,4 +81,51 @@ jobs:
           path: |
             upgrade-logs
             kind-logs
+          retention-days: 7
+
+  # Issue #317: a release with diagnostics.clusterRead on, upgraded across the widening of the guarded ClusterRole (PR 297). The old side is a commit before
+  # that PR (no release had diagnostics), installed with its own installer and values; the new side is this checkout. ONE installer run must pass.
+  upgrade-guard:
+    name: upgrade (diagnostics on, guard policy widened)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      UPGRADE_GUARD_FROM: ceb7302
+      UPGRADE_GUARD_LOG_DIR: ${{ github.workspace }}/upgrade-guard-logs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0           # the old side is a commit, not a tag
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: upgrade guard test
+        run: |
+          set -o pipefail
+          mkdir -p "$UPGRADE_GUARD_LOG_DIR"
+          hack/ci/upgrade-guard-test.sh 2>&1 | tee upgrade-guard.log
+      - name: job summary
+        if: always()
+        run: |
+          {
+            echo "## Upgrade from ${UPGRADE_GUARD_FROM} with diagnostics on, to this checkout"
+            echo '```'
+            grep -E '^(#|ok|FAIL|upgrade-guard:|      )' upgrade-guard.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding || true
+          kubectl get clusterrole openagentix-cluster-read -o yaml || true
+          helm history openagentix -n openagentix-system || true
+          kubectl get pods -A -o wide || true
+      - name: upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-guard-logs
+          path: upgrade-guard-logs
           retention-days: 7

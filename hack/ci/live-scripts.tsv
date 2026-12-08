@@ -90,6 +90,7 @@ hack/ci/release-values-diff-test.sh	offline	-	-		tests with fakes, fixtures or n
 hack/ci/sa-issuer-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/smoke.sh	user	-	-		the check people run after the install on their own cluster (documented for kind and GKE); it creates and deletes one definition, smoke-refused
 hack/ci/uninstall-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/upgrade-guard-test.sh	guard	-	UPGRADE_GUARD_CI_CONTEXT		
 hack/ci/upgrade-test-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/upgrade-test.sh	guard	-	UPGRADE_CI_CONTEXT		
 hack/ci/use-case-class-live-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
