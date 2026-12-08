@@ -32,7 +32,7 @@ policy_says_services(){ $K get validatingadmissionpolicy "$POLICY" -o json | jq 
 echo "# 1. install $FROM with its own installer and its own diagnostics values"
 git rev-parse -q --verify "$FROM^{commit}" >/dev/null || { bad "commit $FROM is not in this checkout (fetch it, for example with fetch-depth: 0)"; summary; }
 # the installer of that commit is run: it must be a full SHA and part of the history of what is checked out (the history of main, plus this change)
-case "$FROM" in [0-9a-f]????????????????????????????????????????) ;; *) bad "UPGRADE_GUARD_FROM must be a full 40-character commit SHA, not '$FROM'"; summary;; esac
+[[ "$FROM" =~ ^[0-9a-f]{40}$ ]] || { bad "UPGRADE_GUARD_FROM must be a full 40-character commit SHA, not '$FROM'"; summary; }
 [ "$(git rev-parse "$FROM^{commit}")" = "$FROM" ] || { bad "$FROM does not name a commit"; summary; }
 git merge-base --is-ancestor "$FROM" HEAD && ok "$FROM is in the history of the checked-out commit" || { bad "$FROM is not an ancestor of the checked-out commit: its installer is not run"; summary; }
 OLD="$W/old"; mkdir -p "$OLD"; git archive "$FROM" | tar -x -C "$OLD" || { bad "git archive $FROM failed"; summary; }
