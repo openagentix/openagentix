@@ -6,9 +6,6 @@ name: e2e-release
 # Run it after the tag is pushed and the release workflow is green: Actions > e2e-release > Run workflow, version v0.3.0-rc.1 (with the v).
 # The checkout is the tag itself, so the chart and the installer are the ones of the release. What it proves and what it does not: hack/ci/README.md.
 on:
-  push:
-    branches: [feat/207-install-from-release]
-    paths: [.github/workflows/e2e-release.yml]
   workflow_dispatch:
     inputs:
       version:
@@ -31,7 +28,7 @@ permissions:
   packages: read   # only used by the optional login
 
 concurrency:
-  group: e2e-release-${{ inputs.version || 'v0.3.0-rc.1' }}
+  group: e2e-release-${{ inputs.version }}
   cancel-in-progress: true
 
 jobs:
@@ -41,13 +38,13 @@ jobs:
     steps:
       - name: the version is a semantic version tag
         env:
-          VERSION: ${{ inputs.version || 'v0.3.0-rc.1' }}
+          VERSION: ${{ inputs.version }}
         run: |
           [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z-]+)*)?$ ]] \
             || { echo "::error::version must look like v0.3.0 or v0.3.0-rc.1 (got '$VERSION')"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ inputs.ref || inputs.version }}
           persist-credentials: false
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -56,20 +53,20 @@ jobs:
       - name: can the images be pulled without a login (are the packages public)?
         id: anon
         env:
-          VERSION: ${{ inputs.version || 'v0.3.0-rc.1' }}
+          VERSION: ${{ inputs.version }}
         run: |
           ok=true
           for n in stub-model control-plane console a2a-gate; do
             docker manifest inspect "ghcr.io/openagentix/$n:${VERSION#v}" > /dev/null 2>&1 || { echo "not readable without a login: ghcr.io/openagentix/$n:${VERSION#v}"; ok=false; }
           done
           echo "public=$ok" >> "$GITHUB_OUTPUT"
-          if [ "$ok" = false ] && [ "${{ inputs.login || true }}" != true ]; then
+          if [ "$ok" = false ] && [ "${{ inputs.login }}" != true ]; then
             echo "::error::the packages are private (or missing), so the nodes could not pull them. Make them public, or run again with login=true (a workaround that loads the images into kind)."; exit 1
           fi
       - name: workaround for private packages (login=true only)
-        if: steps.anon.outputs.public != 'true' && (inputs.login || github.event_name == 'push')
+        if: steps.anon.outputs.public != 'true' && inputs.login
         env:
-          VERSION: ${{ inputs.version || 'v0.3.0-rc.1' }}
+          VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # the nodes cannot log in, so pull here, make the cluster as install.sh would, and load the images into it (the chart pulls IfNotPresent)
@@ -80,10 +77,10 @@ jobs:
             kind load docker-image "ghcr.io/openagentix/$n:${VERSION#v}" --name openagentix
           done
           docker logout ghcr.io
-      - name: install from the release (RELEASE_VERSION=${{ inputs.version || 'v0.3.0-rc.1' }}, no key, no token, nothing built)
+      - name: install from the release (RELEASE_VERSION=${{ inputs.version }}, no key, no token, nothing built)
         id: install
         env:
-          RELEASE_VERSION: ${{ inputs.version || 'v0.3.0-rc.1' }}
+          RELEASE_VERSION: ${{ inputs.version }}
           PROFILE: quickstart
           AGENT_WAIT: 300s
         run: |
@@ -108,7 +105,7 @@ jobs:
           echo "smoke_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
       - name: the pods run the release images
         env:
-          VERSION: ${{ inputs.version || 'v0.3.0-rc.1' }}
+          VERSION: ${{ inputs.version }}
         run: |
           kubectl get pods -A -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{end}' | sort -u | tee images.txt
           grep -q "^ghcr.io/openagentix/control-plane:${VERSION#v}\$" images.txt
@@ -119,7 +116,7 @@ jobs:
           SMOKE_S: ${{ steps.smoke.outputs.smoke_seconds }}
         run: |
           {
-            echo "## Install from release ${{ inputs.version || 'v0.3.0-rc.1' }} (RELEASE_VERSION, nothing built)"
+            echo "## Install from release ${{ inputs.version }} (RELEASE_VERSION, nothing built)"
             echo
             echo "- install.sh: ${INSTALL_S:-n/a} s; smoke test: ${SMOKE_S:-n/a} s"
             echo "### Images the pods run"
