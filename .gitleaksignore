@@ -21,3 +21,5 @@ services/control-plane/testdata/golden-container-tools.json:generic-api-key:36
 32c9fc87d253027ba523ec05e8d05490031df521:hack/ci/diagnostics-live.sh:curl-auth-header:36
 # A made-up value after --password in the arguments of a demo workload (examples/use-cases/software-org): the planted canary of the arguments, not a credential.
 examples/use-cases/software-org/manifests/rca-demo.yaml:generic-api-key:100
+# Synthetic marker text of the Playground tests (searched for in logs and the audit line). Not a credential.
+0df79e9ed5fe989eeb5d629cc7a34ba09ae1b38b:services/console/internal/server/playground_test.go:generic-api-key:24

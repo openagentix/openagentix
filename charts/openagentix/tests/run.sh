@@ -2018,7 +2018,9 @@ eq "...and render empty allow lists"                   "$(q "$(docs --set contro
 
 echo "# console (ADR 0007, slice 3): off by default"
 CNV="$REPO/components/console/demo-values.yaml"
-CN10=("${CP9[@]}" -f "$CNV")
+# CN10 is the demo console with the Playground switched off, so the checks below see the plain console; CN10P is the demo as shipped (Playground on)
+CN10P=("${CP9[@]}" -f "$CNV")
+CN10=("${CN10P[@]}" --set console.playground.enabled=false)
 D=$(docs)
 eq "no console objects by default"                     "$(count "$D" '.metadata.name|tostring|test("console")')" 0
 CNX="$(dirname "$0")/.console-variant.yaml"
@@ -2150,6 +2152,39 @@ DCA=$(docs "${CN10[@]}" --set observability.enabled=false --set 'console.apiServ
 eq "egress with CIDRs: only those, on the API server ports" "$(q "$DCA" "$CNN|.spec.egress[1]|[(.to|map(.ipBlock.cidr)|join(\",\")),(.ports|map(.port|tostring)|join(\",\"))]|join(\" \")")" "172.18.0.0/24,10.1.2.3/32 443,6443"
 eq "networkPolicy.enabled=false renders no NetworkPolicy for the console" "$(count "$(docs "${CN10[@]}" --set networkPolicy.enabled=false)" '.kind=="NetworkPolicy" and .metadata.name=="openagentix-console"')" 0
 
+echo "# console: the Playground (ADR 0007, issue #1): off by default, a projected token, one gate rule, one network path each way"
+eq "the demo file turns the Playground on"             "$(q "$(docs "${CN10P[@]}")" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-console")|.spec.template.spec.containers[0].env|map(select(.name=="CONSOLE_A2A_URL"))|length')" 1
+eq "Playground off: no token volume, no mount, no gate env, no extra egress" "$(q "$D" "[($CNP|(.volumes|map(select(.name==\"a2a-token\"))|length),(.containers[0].env|map(select(.name|startswith(\"CONSOLE_A2A\")))|length),(.containers[0].volumeMounts|map(select(.name==\"a2a-token\"))|length)),($CNN|.spec.egress|length)]|map(tostring)|join(\",\")")" 0,0,0,2
+eq "Playground off: no rule for the caller console in the gate" "$(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|[.callers[]|select(.name=="console")]|length')" 0
+eq "Playground off: the gate admits no console pod"    "$(q "$D" '[.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")|.spec.ingress[]?.from[]?|select(.podSelector.matchLabels.app=="console")]|length')" 0
+DP=$(docs "${CN10P[@]}" --set observability.enabled=false)
+eq "Playground on: a projected ServiceAccount token with the gate's audience, 10 minutes, no Secret" "$(q "$DP" "$CNP|.volumes[]|select(.name==\"a2a-token\")|[(.projected.sources|length),.projected.sources[0].serviceAccountToken.audience,.projected.sources[0].serviceAccountToken.expirationSeconds,.projected.sources[0].serviceAccountToken.path,(has(\"secret\"))]|map(tostring)|join(\" \")")" "1 openagentix-a2a 600 token false"
+eq "Playground on: the token is mounted read-only in its own directory" "$(q "$DP" "$CNC|.volumeMounts[]|select(.name==\"a2a-token\")|.mountPath+\":\"+(.readOnly|tostring)")" /var/run/secrets/openagentix/a2a:true
+eq "Playground on: env names the gate and the token file" "$(q "$DP" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_A2A\"))|.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_A2A_TOKEN_FILE=/var/run/secrets/openagentix/a2a/token CONSOLE_A2A_URL=http://a2a-gate.openagentix-gateway.svc.cluster.local:8080"
+eq "Playground on: the audience follows governance.a2a.audience" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.audience=other-aud)" "$CNP|.volumes[]|select(.name==\"a2a-token\")|.projected.sources[0].serviceAccountToken.audience")" other-aud
+eq "Playground on: the gate URL follows governance.a2a.namespace" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.namespace=gate2)" "$CNC|.env[]|select(.name==\"CONSOLE_A2A_URL\")|.value")" http://a2a-gate.gate2.svc.cluster.local:8080
+eq "Playground on: the rest of the console is unchanged (same Role, same other env)" "$(cnrules "$DP")/$(q "$DP" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_A2A\")|not)|.name)|join(\",\")")" "$(cnrules "$D")/$(q "$D" "$CNC|.env|map(.name)|join(\",\")")"
+GR='.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="console")'
+eq "Playground on: the console is a ServiceAccount caller (no key) of the console pod's ServiceAccount" "$(q "$DP" "$GR|[.serviceAccount.namespace+\"/\"+.serviceAccount.name,(has(\"key\")|tostring)]|join(\" \")")" "openagentix-system/openagentix-console false"
+eq "Playground on: the rule reaches only the named agents (a chart agent and a built one)" "$(q "$DP" "$GR|.agents|join(\",\")")" kagent/assistant,kagent/researcher
+eq "Playground on: SendMessage only, user ids console:* only" "$(q "$DP" "$GR|(.methods|join(\",\"))+\" \"+(.userId|tojson)")" 'SendMessage {"prefix":"console:"}'
+eq "Playground on: no wildcard, no memory service, no event block in the rule" "$(q "$DP" "$GR|[(.agents|map(select(contains(\"*\")))|length),(has(\"memory\")|tostring),(has(\"event\")|tostring)]|join(\" \")")" "0 false false"
+eq "Playground on: the gate's ingress admits the console pod only, on 8080" "$(q "$DP" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")|[.spec.ingress[]|select(any(.from[]?;.podSelector.matchLabels.app=="console"))|.from[]|select(.podSelector.matchLabels.app=="console")|.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]+" "+(.podSelector.matchLabels|tojson)]|join(",")')" 'openagentix-system {"app":"console"}'
+eq "Playground on: the console's egress adds the gate pod, port 8080, nothing else" "$(q "$DP" "$CNN|[.spec.egress[]|select(any(.to[]?;.podSelector.matchLabels.app==\"a2a-gate\"))|(.to|length|tostring)+\" \"+.to[0].namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]+\" \"+(.ports|map(.protocol+(.port|tostring))|join(\",\"))]|join(\";\")")" "1 openagentix-gateway TCP8080"
+eq "Playground on: the gate's rules change, so the gate pod rolls" "$([ "$(q "$DP" '.[]|select(.kind=="Deployment" and .metadata.name=="a2a-gate")|.spec.template.metadata.annotations|tojson')" != "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="a2a-gate")|.spec.template.metadata.annotations|tojson')" ] && echo differs || echo same)" differs
+DAC=$(docs "${CN10P[@]}" --set 'console.playground.agents=null' --set console.playground.allChartAgents=true)
+eq "allChartAgents: every name of agents[] and nothing built" "$(q "$DAC" "$GR|.agents|sort|join(\",\")")" "$(q "$DAC" '[.[]|select(.kind=="Agent")|.metadata.namespace+"/"+.metadata.name]|sort|join(",")')"
+eq "Playground on: the viewer console is refused at render" "$(render_err "${CN10P[@]}" --set console.viewer=true | command grep -c 'not allowed with console.viewer=true')" 1
+eq "Playground on: without the gate is refused at render" "$(render_err "${CN10P[@]}" --set governance.a2a.enabled=false | command grep -c 'needs governance.a2a.enabled=true')" 1
+eq "Playground on: with no agent named is refused (deny by default)" "$(render_err "${CN10P[@]}" --set 'console.playground.agents=null' | command grep -c 'needs at least one agent')" 1
+eq "Playground on: an agent that is not in agents[] is refused, naming the namespace/name form" "$(render_err "${CN10P[@]}" --set 'console.playground.agents={nosuch}' | command grep -c 'not in agents\[\]')" 1
+eq "Playground on: a bad namespace/name is refused" "$(render_err "${CN10P[@]}" --set 'console.playground.agents={Bad/Name}' | command grep -c 'is not namespace/name')" 1
+eq "Playground on: a wildcard is not accepted as an agent" "$([ -n "$(render_err "${CN10P[@]}" --set 'console.playground.agents={*}')" ] && echo failed || echo rendered)" failed
+eq "Playground on: enabled must be a boolean"          "$([ -n "$(render_err "${CN10P[@]}" --set console.playground.enabled=yes)" ] && echo failed || echo rendered)" failed
+eq "a gate caller of your own may not take the name console" "$(render_err "${CN10P[@]}" --set 'governance.a2a.callers[0].name=console' --set 'governance.a2a.callers[0].serviceAccount.namespace=x' --set 'governance.a2a.callers[0].serviceAccount.name=y' --set 'governance.a2a.callers[0].agents={assistant}' --set 'governance.a2a.callers[0].userId.exact=z' | command grep -c 'reserved')" 1
+eq "console off: Playground values change nothing"     "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set console.playground.enabled=true --set 'console.playground.agents={assistant}' 2>&1 | shasum -a 256)" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" 2>&1 | shasum -a 256)"
+eq "default values: Playground values change nothing (console off)" "$(helm template openagentix "$CHART" -n openagentix-system --set console.playground.enabled=true --set 'console.playground.agents={assistant}' 2>&1 | shasum -a 256)" "$CH0"
+
 echo "# console: render failures"
 cnfail() { local d=$1; shift; eq "$d" "$([ -n "$(render_err "${CN10[@]}" "$@")" ] && echo failed || echo rendered)" failed; }
 eq "console without the control plane fails, and says why" "$(render_err --set console.enabled=true | command grep -c 'console.enabled needs controlPlane.enabled')" 1
@@ -2279,6 +2314,8 @@ eq "profile: one tool server and one profile vMCP"     "$(count "$D" '.kind=="MC
 eq "profile: bundled observability on, content capture off"  "$(count "$D" '.kind=="Deployment" and (.metadata.name|IN("jaeger","victoria-metrics"))')/$(q "$D" '[.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-observability")|.data.captureContent]|first')" 2/false
 eq "profile: the model alias goes through the gateway" "$(q "$D" '.[]|select(.kind=="AgentgatewayModel")|.metadata.name')" quickstart-model
 eq "profile: the gate has the ask rule"                "$(q "$D" '.[]|select(.kind=="ConfigMap" and (.data["rules.json"]//"")!="")|.data["rules.json"]|fromjson|.callers[]|select(.name=="quickstart-ask")|.agents[0]')" kagent/quickstart
+eq "profile: the Playground is on, and the console may reach the quick start agent only" "$(q "$D" '.[]|select(.kind=="ConfigMap" and (.data["rules.json"]//"")!="")|.data["rules.json"]|fromjson|.callers[]|select(.name=="console")|(.agents|join(","))+" "+(.userId.prefix)')" "kagent/quickstart console:"
+eq "profile: the console pod has the projected gate token and the gate admits it" "$(q "$D" '[.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-console")|.spec.template.spec.volumes[]|select(.name=="a2a-token")]|length')/$(q "$D" '[.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")|.spec.ingress[].from[]|select(.podSelector.matchLabels.app=="console")]|length')" 1/1
 eq "profile: the policy admits the alias and profile"  "$(q "$D" '[.[]|select(.kind=="ConfigMap")|.data["policy.json"]//empty|fromjson|(.allowedModels[0],.allowedProfiles[0])]|join(",")')" quickstart-model,lookup
 
 echo "# minimal profile (components/quickstart/minimal-values.yaml, on top of the quick start profile; issue #29)"
@@ -2290,6 +2327,7 @@ eq "minimal: no bundled observability"                 "$(count "$D" '.kind=="De
 eq "minimal: the governed path stays (gate, control plane, stub)" "$(count "$D" '.kind=="Deployment" and (.metadata.name|IN("openagentix-control-plane","a2a-gate","stub-model"))')" 3
 eq "minimal: one tool server and one profile vMCP"     "$(count "$D" '.kind=="MCPServer"')/$(count "$D" '.kind=="VirtualMCPServer" and (.metadata.annotations["openagentix.io/tool-profile"]//"")!=""')" 1/1
 eq "minimal: the model alias and the policy are the same" "$(q "$D" '[.[]|select(.kind=="AgentgatewayModel")|.metadata.name]|join(",")')/$(q "$D" '[.[]|select(.kind=="ConfigMap")|.data["policy.json"]//empty|fromjson|(.allowedModels[0],.allowedProfiles[0])]|join(",")')" quickstart-model/quickstart-model,lookup
+eq "minimal: no console, so no Playground caller in the gate and no console pod admitted" "$(q "$D" '.[]|select(.kind=="ConfigMap" and (.data["rules.json"]//"")!="")|.data["rules.json"]|fromjson|[.callers[]|select(.name=="console")]|length')/$(q "$D" '[.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")|.spec.ingress[]?.from[]?|select(.podSelector.matchLabels.app=="console")]|length')" 0/0
 eq "minimal: the gate keeps the ask rule"              "$(q "$D" '.[]|select(.kind=="ConfigMap" and (.data["rules.json"]//"")!="")|.data["rules.json"]|fromjson|.callers[]|select(.name=="quickstart-ask")|.agents[0]')" kagent/quickstart
 eq "minimal: no Telegram bridge, no knowledge, no notify" "$(count "$D" '.kind=="Deployment" and (.metadata.name|IN("telegram-bridge","kb","notify"))')" 0
 eq "the quick start profile alone still has the console and the observability" "$(count "$(docs -f "$QS")" '.kind=="Deployment" and (.metadata.name|IN("openagentix-console","jaeger","victoria-metrics"))')" 3

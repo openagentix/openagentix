@@ -9,6 +9,7 @@ import type {
     AgentList,
     Detail,
     Platform,
+    MessageReply,
     ScheduleList,
     Session,
     Spec,
@@ -115,6 +116,14 @@ export const api = {
         request<Detail>('PUT', `/api/v1/agents/${encodeURIComponent(name)}`, req),
     remove: (name: string) =>
         request<{ name: string; deleting: boolean }>('DELETE', `/api/v1/agents/${encodeURIComponent(name)}`),
+    /** The Playground: one turn. The message and the answer pass through this call and are kept nowhere. */
+    message: (name: string, message: string, contextId: string | undefined, signal?: AbortSignal) =>
+        request<MessageReply>(
+            'POST',
+            `/api/v1/agents/${encodeURIComponent(name)}/messages`,
+            contextId ? { message, contextId } : { message },
+            signal,
+        ),
     validate: (name: string, spec: Spec, signal?: AbortSignal) =>
         request<ValidateResult>(
             'POST',

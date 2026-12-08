@@ -12,6 +12,7 @@
         readonly?: boolean;
         rows?: number;
         oninput?: () => void;
+        onkeydown?: (e: KeyboardEvent) => void;
         textarea?: HTMLTextAreaElement;
     }
     let {
@@ -26,6 +27,7 @@
         readonly = false,
         rows = 10,
         oninput,
+        onkeydown,
         textarea = $bindable(),
     }: Props = $props();
     const uid = $props.id();
@@ -47,6 +49,7 @@
         aria-invalid={error ? 'true' : undefined}
         aria-describedby={described}
         {oninput}
+        {onkeydown}
     ></textarea>
     <div class="hint">
         <span id="{fid}-hint">{hint ?? ''}</span>

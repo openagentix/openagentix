@@ -50,6 +50,12 @@ type Config struct {
 	GateNamespace       string // CONSOLE_GATE_NAMESPACE: where the A2A gate's rules ConfigMap is; empty: the Access page says so
 	ListMax             int    // most objects of one kind a list reads (default 500)
 	AllowInsecureKube   bool   // dev only: accept an http:// Kubernetes API address
+
+	// The Playground (ADR 0007): both empty means off. A2AURL is the A2A gate's base URL; A2ATokenFile is the console's projected
+	// ServiceAccount token for the gate, read again on every call.
+	A2AURL            string
+	A2ATokenFile      string
+	PlaygroundTimeout time.Duration // how long one turn may take (default 2 minutes)
 }
 
 const (
@@ -123,6 +129,27 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		*e.dst = v
 	}
+	if c.A2AURL, err = urlEnv(getenv, "CONSOLE_A2A_URL"); err != nil {
+		return Config{}, err
+	}
+	if u, _ := url.Parse(c.A2AURL); u != nil && strings.Trim(u.Path, "/") != "" {
+		return c, errors.New("CONSOLE_A2A_URL must be the gate's base address without a path, for example http://a2a-gate.openagentix-gateway.svc.cluster.local:8080")
+	}
+	c.A2ATokenFile = strings.TrimSpace(getenv("CONSOLE_A2A_TOKEN_FILE"))
+	switch {
+	case c.A2AURL != "" && c.A2ATokenFile == "":
+		return c, errors.New("CONSOLE_A2A_URL is set without CONSOLE_A2A_TOKEN_FILE: the console calls the gate only with its projected token")
+	case c.A2AURL == "" && c.A2ATokenFile != "":
+		return c, errors.New("CONSOLE_A2A_TOKEN_FILE is set without CONSOLE_A2A_URL")
+	}
+	c.PlaygroundTimeout = 2 * time.Minute
+	if v := getenv("CONSOLE_PLAYGROUND_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 5*time.Second || d > 10*time.Minute {
+			return c, errors.New("CONSOLE_PLAYGROUND_TIMEOUT must be a duration between 5s and 10m")
+		}
+		c.PlaygroundTimeout = d
+	}
 	c.HSTS, c.AllowInsecureKube = truthy(getenv("CONSOLE_HSTS")), truthy(getenv("CONSOLE_ALLOW_INSECURE_KUBE_API"))
 	for _, h := range strings.Split(getenv("CONSOLE_ALLOWED_HOSTS"), ",") {
 		if h = strings.TrimSpace(h); h == "" {
@@ -151,7 +178,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.DevFake {
 		// A demo console must never be one that could be pointed at a cluster by accident.
 		var clash []string
-		for _, k := range []string{"CONSOLE_KUBE_API", "CONSOLE_CATALOG_FILE", "CONSOLE_POLICY_FILE", "CONSOLE_KUBE_TOKEN_FILE", "CONSOLE_KUBE_CA_FILE", "KUBERNETES_SERVICE_HOST"} {
+		for _, k := range []string{"CONSOLE_KUBE_API", "CONSOLE_CATALOG_FILE", "CONSOLE_POLICY_FILE", "CONSOLE_KUBE_TOKEN_FILE", "CONSOLE_KUBE_CA_FILE", "CONSOLE_A2A_URL", "CONSOLE_A2A_TOKEN_FILE", "KUBERNETES_SERVICE_HOST"} {
 			if getenv(k) != "" {
 				clash = append(clash, k)
 			}

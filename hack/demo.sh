@@ -109,6 +109,7 @@ LIST=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -s -K - "h
 if grep -q "\"$AGENT\"" <<<"$LIST"; then ok "with the token the console lists $AGENT"; else bad "the console does not list $AGENT" "$(printf '%s' "$LIST" | cut -c1-200)"; fi
 echo "        to open it: $K port-forward -n $CN_NS svc/openagentix-console 8080:8080   then open http://127.0.0.1:8080"
 echo "        sign-in token (read it yourself; this script does not print it): $K get secret -n $CN_NS console-token -o jsonpath='{.data.token}' | base64 -d; echo"
+echo "        then open Agents, Playground, choose quickstart and send it a message: the console asks it through the A2A gate as the caller console"
 fi
 
 if [ "${DEMO_KEEP:-0}" = 1 ]; then echo; echo "kept the AgentDefinition $AGENT (DEMO_KEEP=1). Remove it with: $K delete agentdefinition $AGENT -n $NS"

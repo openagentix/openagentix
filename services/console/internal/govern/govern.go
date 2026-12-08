@@ -238,7 +238,7 @@ func (k KubeAccess) Access(ctx context.Context) (AccessList, error) {
 	}
 	for _, c := range gr.Callers {
 		x := Caller{Name: c.Name, Source: "values", Key: c.Key, Agents: append([]string{}, c.Agents...), Memory: c.Memory, Methods: append([]string{}, c.Methods...)}
-		if c.Name == "bridge" || strings.HasPrefix(c.Name, "schedule-") || strings.HasPrefix(c.Name, "kourier-") {
+		if c.Name == "bridge" || c.Name == "console" || strings.HasPrefix(c.Name, "schedule-") || strings.HasPrefix(c.Name, "kourier-") {
 			x.Source = "chart"
 		}
 		if c.ServiceAccount != nil {

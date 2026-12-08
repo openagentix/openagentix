@@ -38,11 +38,16 @@ const (
 	ActionCreate   Action = "create"
 	ActionUpdate   Action = "update"
 	ActionDelete   Action = "delete"
+	// ActionMessage sends one message to an agent through the A2A gate (the Playground). It changes nothing in the cluster, but it
+	// makes an agent act, so it is audited and a read-only (viewer) configuration refuses it.
+	ActionMessage Action = "message"
 )
 
-// Writes reports whether the action changes the cluster. Only writes are audited and only writes are cut off by a
-// read-only (viewer) configuration.
-func (a Action) Writes() bool { return a == ActionCreate || a == ActionUpdate || a == ActionDelete }
+// Writes reports whether the action changes the cluster or makes an agent act (a message). Only these are audited and only
+// these are cut off by a read-only (viewer) configuration.
+func (a Action) Writes() bool {
+	return a == ActionCreate || a == ActionUpdate || a == ActionDelete || a == ActionMessage
+}
 
 // SpecSummary is the small part of a definition an Authorizer may decide on. It is set only on the second authorization
 // of a create or an update, after the body was decoded; the instructions and every other field stay out of it.

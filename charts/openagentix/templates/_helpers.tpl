@@ -244,13 +244,34 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- $callers = append $callers (dict "name" (printf "kourier-%s" .name) "key" true "agents" (list (printf "%s/%s" $kns .agent)) "userId" (dict "fixed" (default (printf "kourier:%s" .name) .userId)) "methods" (list "SendMessage" "SendStreamingMessage" "GetTask" "SubscribeToTask" "CancelTask")) -}}
 {{- end -}}
 {{- end -}}
+{{- /* The Playground of the console (ADR 0007): one caller, the console's own ServiceAccount, user ids console:<session>, SendMessage only, and only the agents
+       console.playground names (deny by default). The console's checks in console.yaml run when the console renders; the checks that need the agents list are here. */ -}}
+{{- $cnr := .Values.console | default dict -}}
+{{- $cpg := $cnr.playground | default dict -}}
+{{- if and $cnr.enabled $cpg.enabled -}}
+{{- $pl := list -}}
+{{- if $cpg.allChartAgents }}{{ range $agents }}{{ $pl = append $pl (printf "%s/%s" $kns .) }}{{ end }}{{ end -}}
+{{- range ($cpg.agents | default list) -}}
+{{- if not (kindIs "string" .) }}{{ fail "console.playground.agents entries must be strings (an agents[] name or namespace/name)" }}{{ end -}}
+{{- if contains "/" . -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" .) }}{{ fail (printf "console.playground.agents entry %q is not namespace/name" .) }}{{ end -}}
+{{- $pl = append $pl . -}}
+{{- else -}}
+{{- if not (has . $agents) }}{{ fail (printf "console.playground.agents: %q is not in agents[] (have: %s). For an agent built in the console write namespace/name, for example %s/%s" . (join ", " $agents) $kns .) }}{{ end -}}
+{{- $pl = append $pl (printf "%s/%s" $kns .) -}}
+{{- end -}}
+{{- end -}}
+{{- $pl = uniq $pl -}}
+{{- if not $pl }}{{ fail "console.playground.enabled needs at least one agent: list them in console.playground.agents or set console.playground.allChartAgents=true (the gate refuses every agent that has no rule)" }}{{ end -}}
+{{- $callers = append $callers (dict "name" "console" "serviceAccount" (dict "namespace" (default $.Release.Namespace $cnr.namespace) "name" "openagentix-console") "agents" $pl "userId" (dict "prefix" "console:") "methods" (list "SendMessage")) -}}
+{{- end -}}
 {{- $seen := list -}}
 {{- $evCount := 0 -}}
 {{- range $i, $c := $a.callers -}}
 {{- if not (kindIs "map" $c) }}{{ fail (printf "governance.a2a.callers[%d]: must be an object" $i) }}{{ end -}}
 {{- if not $c.name }}{{ fail (printf "governance.a2a.callers[%d]: name is required" $i) }}{{ end -}}
 {{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$" (toString $c.name)) }}{{ fail (printf "governance.a2a.callers[%d]: name %q must be letters, digits, '.', '_' or '-' (at most 63)" $i (toString $c.name)) }}{{ end -}}
-{{- if or (eq $c.name "bridge") (hasPrefix "schedule-" $c.name) (hasPrefix "kourier-" $c.name) }}{{ fail (printf "governance.a2a.callers[%d]: name %q is reserved for the callers the chart derives (bridge, schedule-*, kourier-*)" $i $c.name) }}{{ end -}}
+{{- if or (eq $c.name "bridge") (eq $c.name "console") (hasPrefix "schedule-" $c.name) (hasPrefix "kourier-" $c.name) }}{{ fail (printf "governance.a2a.callers[%d]: name %q is reserved for the callers the chart derives (bridge, console, schedule-*, kourier-*)" $i $c.name) }}{{ end -}}
 {{- if has $c.name $seen }}{{ fail (printf "governance.a2a.callers: name %q is used twice" $c.name) }}{{ end -}}
 {{- $seen = append $seen $c.name -}}
 {{- /* only the keys this helper reads: a misspelt key (evnet, userid, agent) must fail here, not be dropped and leave a caller with the defaults (ADR 0027) */ -}}
