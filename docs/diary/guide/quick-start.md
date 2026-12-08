@@ -55,17 +55,17 @@ Then open `http://127.0.0.1:8080`. The sign-in token is in the Secret `openagent
 
 ## Install from a release (no build)
 
-Not yet proven live. It is tested offline with fake tools, and the first release candidate (`v0.3.0-rc.1`) is not published yet. Until it is, use the install above.
+Not yet proven live. It is tested offline with fake tools, and it has not yet been run against the images of the release candidate `v0.3.0-rc.1`. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate; the chart then has to match the images.
 
-With `RELEASE_VERSION` the installer builds nothing. The nodes pull the signed release images `ghcr.io/openagentix/<name>:X.Y.Z`, so you need no Go or Node toolchain and no `docker build`. Clone the same tag, so that the chart matches the images:
+With `RELEASE_VERSION` the installer builds nothing. The nodes pull the signed release images `ghcr.io/openagentix/<name>:X.Y.Z`, so you need no Go or Node toolchain and no `docker build`. From the next release candidate on, clone the same tag, so that the chart matches the images (the images of `v0.3.0-rc.1` are used with a checkout of `main`, and the match is not guaranteed):
 
 ```sh
-git clone --branch v0.3.0-rc.1 https://github.com/openagentix/openagentix && cd openagentix
+git clone https://github.com/openagentix/openagentix && cd openagentix
 RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh
 hack/ci/smoke.sh   # optional: checks the quick start end to end
 ```
 
-It works on kind, k3d and `CLUSTER_TYPE=remote` (see [Install on GKE](./install-gke.md); no `IMAGE_REGISTRY` is needed or allowed). Limits: the images are pulled by tag, not by digest, so [verify them](./verify-release.md) first if that matters to you. They are linux/amd64 only, and the packages on ghcr.io must be public. `QUICKSTART_BYO=1` still builds the sample agent image with Docker on kind and k3d, and is refused on remote.
+It works on kind, k3d and `CLUSTER_TYPE=remote` (see [Install on GKE](./install-gke.md); no `IMAGE_REGISTRY` is needed or allowed). Limits: the images are pulled by tag, not by digest, so [verify them](./verify-release.md) first if that matters to you. They are linux/amd64 only, and the packages on ghcr.io must be public (the nodes pull without a login, and the chart has no image pull secret value; the packages of `v0.3.0-rc.1` were private at first, and a pull then answers 401). With private packages, copy the images to a registry your nodes can read and set the image values, or load them into the nodes yourself. `QUICKSTART_BYO=1` still builds the sample agent image with Docker on kind and k3d, and is refused on remote.
 
 ## Other clusters
 

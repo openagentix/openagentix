@@ -12,9 +12,20 @@ on:
         description: 'Release tag to install, with the v (for example v0.3.0-rc.1). It must exist and its images must be public.'
         required: true
         type: string
+      ref:
+        description: 'Git ref to check out for the installer and the chart. Empty: the tag itself. A tag made before RELEASE_VERSION existed (v0.3.0-rc.1) does not have the option, so give the branch or commit that has it. The images are always the ones of `version`.'
+        required: false
+        type: string
+        default: ''
+      login:
+        description: 'The packages are private: log in to ghcr.io with the job token (packages: read), pull the images and load them into kind. Skipped without effect when an anonymous pull works. A workaround for a private package, not what a customer does.'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  packages: read   # only used by the optional login
 
 concurrency:
   group: e2e-release-${{ inputs.version }}
@@ -33,20 +44,39 @@ jobs:
             || { echo "::error::version must look like v0.3.0 or v0.3.0-rc.1 (got '$VERSION')"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.version }}
+          ref: ${{ inputs.ref || inputs.version }}
           persist-credentials: false
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.22.0
       - run: hack/ci/install-tools.sh yq kind
-      - name: the images can be pulled without a login (the packages are public)
+      - name: can the images be pulled without a login (are the packages public)?
+        id: anon
         env:
           VERSION: ${{ inputs.version }}
         run: |
+          ok=true
           for n in stub-model control-plane console a2a-gate; do
-            docker manifest inspect "ghcr.io/openagentix/$n:${VERSION#v}" > /dev/null \
-              || { echo "::error::ghcr.io/openagentix/$n:${VERSION#v} cannot be read without a login: is the package public, and did the release workflow push it?"; exit 1; }
+            docker manifest inspect "ghcr.io/openagentix/$n:${VERSION#v}" > /dev/null 2>&1 || { echo "not readable without a login: ghcr.io/openagentix/$n:${VERSION#v}"; ok=false; }
           done
+          echo "public=$ok" >> "$GITHUB_OUTPUT"
+          if [ "$ok" = false ] && [ "${{ inputs.login }}" != true ]; then
+            echo "::error::the packages are private (or missing), so the nodes could not pull them. Make them public, or run again with login=true (a workaround that loads the images into kind)."; exit 1
+          fi
+      - name: workaround for private packages (login=true only)
+        if: steps.anon.outputs.public != 'true' && inputs.login
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # the nodes cannot log in, so pull here, make the cluster as install.sh would, and load the images into it (the chart pulls IfNotPresent)
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          kind create cluster --name openagentix --config hack/kind-config.yaml
+          for n in stub-model control-plane console a2a-gate; do
+            docker pull -q "ghcr.io/openagentix/$n:${VERSION#v}"
+            kind load docker-image "ghcr.io/openagentix/$n:${VERSION#v}" --name openagentix
+          done
+          docker logout ghcr.io
       - name: install from the release (RELEASE_VERSION=${{ inputs.version }}, no key, no token, nothing built)
         id: install
         env:
@@ -59,7 +89,7 @@ jobs:
           ./install.sh 2>&1 | tee install.log
           echo "install_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
           # nothing was built: no docker build, no image load
-          ! grep -E 'building [0-9]+ image|^kind load|docker build' install.log
+          ! grep -E 'building [0-9]+ image|^kind load|docker build' install.log   # (the login workaround loads before install.sh, outside this log)
       - name: no platform image was built on the runner
         run: |
           ! docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^openagentix/'

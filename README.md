@@ -146,16 +146,18 @@ Measured times and what they are made of: `docs/diary/features/quick-start.md`. 
 
 ### Install from a release (no build)
 
-Not yet proven live: it is tested offline with fake tools, and the first release candidate (`v0.3.0-rc.1`) does not exist yet. Until it does, build from source as above.
+Not yet proven live: it is tested offline with fake tools, and it has not yet been run against the images of the release candidate `v0.3.0-rc.1`. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate.
 
 `install.sh` normally builds every platform image from source. With `RELEASE_VERSION` it builds nothing and the nodes pull the signed release images `ghcr.io/openagentix/<name>:X.Y.Z`. You still need this checkout (the chart and the installer come from it); you do not need a Go or Node toolchain, and you do not need `docker build`.
 
 ```sh
-git clone --branch v0.3.0-rc.1 https://github.com/openagentix/openagentix && cd openagentix
+git clone https://github.com/openagentix/openagentix && cd openagentix
 RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh
 ```
 
-Use the checkout of the same tag as the version, so that the chart matches the images. It works on kind, k3d and `CLUSTER_TYPE=remote` (the nodes pull from ghcr.io; no `IMAGE_REGISTRY`). It is refused, with nothing changed, for a version that is not `vX.Y.Z` or `vX.Y.Z-rc.1`, and together with `IMAGE_REGISTRY`, `IMAGE_PLATFORM` or `IMAGE_REBUILD=1`. Limits: the images are pulled by tag, not by digest (verify them as in [Verify a release](docs/diary/guide/verify-release.md)); they are linux/amd64 only, so an arm64 local cluster cannot use them; the packages on ghcr.io must be public; `QUICKSTART_BYO=1` and the use case samples still build their own images locally.
+From the next release candidate on, use the checkout of the same tag as the version, so that the chart matches the images; with `v0.3.0-rc.1` the checkout is `main` and the match is not guaranteed. It works on kind, k3d and `CLUSTER_TYPE=remote` (the nodes pull from ghcr.io; no `IMAGE_REGISTRY`). It is refused, with nothing changed, for a version that is not `vX.Y.Z` or `vX.Y.Z-rc.1`, and together with `IMAGE_REGISTRY`, `IMAGE_PLATFORM` or `IMAGE_REBUILD=1`. Limits: the images are pulled by tag, not by digest (verify them as in [Verify a release](docs/diary/guide/verify-release.md)); they are linux/amd64 only, so an arm64 local cluster cannot use them; the packages on ghcr.io must be public (see the note below); `QUICKSTART_BYO=1` and the use case samples still build their own images locally.
+
+**The packages on ghcr.io must be public**: the nodes pull without a login, and the chart has no image pull secret value. When the packages of `v0.3.0-rc.1` were pushed they were private (a pull answers 401) until the owner made them public. With private packages, copy the images to a registry your nodes can read and set the image values, or load them into the nodes yourself.
 
 ## Prerequisites
 
