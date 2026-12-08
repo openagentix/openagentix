@@ -107,7 +107,7 @@ If a job fails, nothing later runs. Fix the cause. Do not move or force-push a t
 
 **Dry run.** In the Actions tab, run `release` by hand ("Run workflow") on any branch and give a version that has a changelog section. A manual run builds every image and the chart and prints the release body in the job summary, but it never logs in to the registry, pushes, signs, or creates a release. It still makes the SBOMs from the built images and the `SHA256SUMS` file, and its summary says what would be signed and prints the verify commands. Do this before the first tag of a release.
 
-**What is not here yet.** The signing steps have not run on a real tag. The git tag is not signed. There is no arm64 image. The chart's default image values still point at `openagentix/<name>:dev`, so install from the chart with the image values set until the chart defaults follow the release (see [what works](../diary/what-works.md): the workflow is unproven until a real tag runs).
+**What is not here yet.** The signing steps have not run on a real tag. The git tag is not signed. There is no arm64 image. The chart's default image values still point at `openagentix/<name>:dev`. `RELEASE_VERSION=vX.Y.Z ./install.sh` sets the image values of the release for you and builds nothing (ADR 0018 Amendment 1); it is tested offline only. After the first tag, run the `e2e-release` workflow by hand with that version (it installs the quick start from the published images on kind and runs the smoke test), and record the result in [what works](../diary/what-works.md). Installs by digest and from the OCI chart are not done: the installer uses the chart of the checkout and the images by tag. The workflow is unproven until a real tag runs.
 
 ## Security fixes
 

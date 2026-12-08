@@ -70,6 +70,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/kind-image-digest-test.sh
 	hack/ci/cluster-test.sh
 	hack/ci/images-test.sh
+	hack/ci/release-install-test.sh
 	hack/ci/preflight-test.sh
 	hack/ci/pdb-check-test.sh
 	hack/ci/release-values-diff-test.sh
