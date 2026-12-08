@@ -25,6 +25,11 @@
 #   image_build <image> <context> <Dockerfile or ""> <metadata file>   kind, k3d: build. remote: reuse or build and push, then check;
 #                                  the metadata file then holds containerimage.digest
 #   image_digest <metadata file>   prints containerimage.digest; fails unless it is sha256:<64 hex>
+#   release_check                  RELEASE_VERSION=vX.Y.Z[-pre] (ADR 0018 Amendment 1): refuses what makes no sense with it, before anything changes.
+#                                  With it the installer builds no platform image: every platform image is ghcr.io/openagentix/<name>:X.Y.Z (the tag
+#                                  without the v), pulled by the nodes. Not set: nothing here runs and nothing changes.
+#   release_repo <name>            ghcr.io/openagentix/<name>
+#   release_tag                    the version without the leading v (the image tag of the release workflow)
 
 IMAGE_REGISTRY_RE='^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)+$'
 
@@ -121,3 +126,20 @@ images_render_check(){
   done
   return "$bad"
 }
+
+# RELEASE_VERSION (ADR 0018 Amendment 1): install the signed release images instead of building from source.
+RELEASE_VERSION_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z-]+)*)?$'
+release_check(){
+  local v=${RELEASE_VERSION:-} ty=${CLUSTER_TYPE:-kind}
+  [ -n "$v" ] || return 0
+  [[ "$v" =~ $RELEASE_VERSION_RE ]] || { echo "ERROR: RELEASE_VERSION must be a semantic version tag with a leading v, for example v0.3.0 or v0.3.0-rc.1 (got '$v'). Nothing was changed." >&2; return 1; }
+  [ -z "${IMAGE_REGISTRY:-}" ] || { echo "ERROR: RELEASE_VERSION and IMAGE_REGISTRY do not go together: the release images are pulled from ghcr.io/openagentix and nothing is built or pushed. Unset one of them. Nothing was changed." >&2; return 1; }
+  [ -z "${IMAGE_PLATFORM:-}" ] || { echo "ERROR: RELEASE_VERSION and IMAGE_PLATFORM do not go together: the release images are linux/amd64 and nothing is built. Unset IMAGE_PLATFORM. Nothing was changed." >&2; return 1; }
+  [ "${IMAGE_REBUILD:-0}" != 1 ] || { echo "ERROR: RELEASE_VERSION and IMAGE_REBUILD=1 do not go together: nothing is built. Nothing was changed." >&2; return 1; }
+  if [ "$ty" = remote ] && [ "${QUICKSTART_BYO:-0}" = 1 ]; then
+    echo "ERROR: RELEASE_VERSION with CLUSTER_TYPE=remote and QUICKSTART_BYO=1: the sample container agent is not a release image and a remote cluster cannot get a local build. Leave QUICKSTART_BYO out, or use IMAGE_REGISTRY without RELEASE_VERSION. Nothing was changed." >&2; return 1
+  fi
+  return 0
+}
+release_repo(){ printf 'ghcr.io/openagentix/%s\n' "$1"; }
+release_tag(){ printf '%s\n' "${RELEASE_VERSION#v}"; }
