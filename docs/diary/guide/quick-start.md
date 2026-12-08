@@ -53,6 +53,9 @@ Then open `http://127.0.0.1:8080`. The sign-in token is in the Secret `openagent
 
 `hack/demo.sh` creates an agent, asks it, shows its gateway key and budget, reads the audit line, makes a call that is denied and checks the console. See the [demo walkthrough](./demo.md).
 
+## Go further
+
+[Onboard in an hour](./onboard.md) takes you on from here: the console, a real model, your own agent and tools, a budget and an upgrade.
 ## Install from a release (no build)
 
 Run once live, with limits: in CI (workflow `e2e-release`, run 48119032295) the quick start installed from the images of `v0.3.0-rc.1` with nothing built and the smoke test passed 14 of 14. The packages were private, so the job logged in, pulled the four quick start images and loaded them into kind; a node pulling from ghcr.io without a login is not proven. The installer was a later checkout than the tag. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate; the chart then has to match the images.
