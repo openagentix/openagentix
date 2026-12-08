@@ -11,9 +11,11 @@ echo \$(( \$(cat "$D/clock") + \${1:-1} )) > "$D/clock"
 EOS
 # mkpods <mode>: before | down | evicted | back. The victim node is oa-nf-worker (3 pods of the platform), oa-nf-worker2 has 1.
 #   a-1 (Deployment a, can move), pg-0 (StatefulSet pg with a PVC, cannot move), agent-ds (DaemonSet, bound to the node), d-1 (Deployment d, on the other worker)
+#   FAKE_STS_PROXY=1 adds a StatefulSet pod s-0 on the victim (no volume) and a Deployment pod of the same name on the other worker, as ToolHive makes for
+#   a tool server (issue #307): both give the workload key kagent/s; the Deployment pod waits for the StatefulSet pod, which stays Terminating on the lost node.
 #   FAKE_BARE=1 adds a pod without an owner on the victim. kube-system and local-path-storage pods are never counted.
 cat > "$D/mkpods" <<'EOS'
-jq -n --arg m "$1" --argjson bare "${FAKE_BARE:-0}" --argjson wait "${FAKE_WAITING:-0}" '
+jq -n --arg m "$1" --argjson bare "${FAKE_BARE:-0}" --argjson wait "${FAKE_WAITING:-0}" --argjson sts "${FAKE_STS_PROXY:-0}" '
  def pod($ns;$n;$node;$ok;$ownk;$own;$pvc;$del): {metadata:({namespace:$ns,name:$n}
      + (if $own=="" then {} else {ownerReferences:[{kind:$ownk,name:$own}]} end)
      + (if $del then {deletionTimestamp:"2030-01-01T00:00:00Z"} else {} end)),
@@ -30,6 +32,7 @@ jq -n --arg m "$1" --argjson bare "${FAKE_BARE:-0}" --argjson wait "${FAKE_WAITI
  + (if $wait==1 and ($m=="before" or $m=="down") then [pod("kagent";"w-1";"oa-nf-worker";($m=="before");"ReplicaSet";"w-5b8c7d6f9";false;false)] else [] end)
  + (if $wait==1 and $m=="evicted" then [pod("kagent";"w-1";"oa-nf-worker";false;"ReplicaSet";"w-5b8c7d6f9";false;true), pod("kagent";"w-2";"oa-nf-worker2";false;"ReplicaSet";"w-5b8c7d6f9";false;false)] else [] end)
  + (if $wait==1 and $m=="back" then [pod("kagent";"w-2";"oa-nf-worker2";true;"ReplicaSet";"w-5b8c7d6f9";false;false)] else [] end)
+ + (if $sts==1 then [pod("kagent";"s-0";"oa-nf-worker";($m=="before" or $m=="back");"StatefulSet";"s";false;($m=="evicted")), pod("kagent";"s-p-1";"oa-nf-worker2";($m=="before" or $m=="back");"ReplicaSet";"s-5b8c7d6f9";false;false)] else [] end)
  + (if $bare==1 and $m!="back" then [pod("kagent";"bare-runner";"oa-nf-worker";($m=="before");"";"";false;($m=="evicted"))] else [] end)
  | {items:.}'
 EOS
@@ -148,6 +151,16 @@ t "waiting workload, no smoke-flagged entry: exit 1" "$(grep -c '^exit=1$' <<<"$
 : > "$D/allow"
 OUT=$(r FAKE_WAITING=1)
 t "waiting workload, nothing allowlisted: exit 1, both named" "$(grep -c '^exit=1$' <<<"$OUT")/$(sum | grep -c 'is not allowlisted: kagent/pg')/$(sum | grep -c 'kagent/w is not Ready on the other node')" 1/1/1
+echo "kagent/pg  # #199" > "$D/allow"
+
+echo "# a StatefulSet without a volume that cannot move, with a Deployment of the same name that waits for it (the ToolHive tool server, issue #307)"
+printf 'kagent/pg  # #199\nkagent/s  smoke  # #307\n' > "$D/allow"
+OUT=$(r FAKE_STS_PROXY=1 FAKE_SMOKE_FAIL=999 NODEFAIL_BUDGET=400)
+t "stranded StatefulSet and waiting Deployment under one name, flagged smoke: exit 0" "$(grep -c '^exit=0$' <<<"$OUT")" 1
+t "that case: the smoke failure is excused by the workload" "$(sum | grep -c '| result | PASS (smoke test excused by kagent/s')" 1
+printf 'kagent/pg  # #199\nkagent/s  # #307\n' > "$D/allow"
+OUT=$(r FAKE_STS_PROXY=1 FAKE_SMOKE_FAIL=999 NODEFAIL_BUDGET=400)
+t "the same, not flagged smoke: exit 1" "$(grep -c '^exit=1$' <<<"$OUT")" 1
 echo "kagent/pg  # #199" > "$D/allow"
 
 echo "# the test cannot start"
