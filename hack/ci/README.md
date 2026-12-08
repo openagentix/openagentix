@@ -210,7 +210,7 @@ The shared guard is `hack/ci/lib/require-ci-context.sh`, one function, `require_
 | `hack/ci/netpol-test.sh` | user tool, by design | asks a cluster whether it enforces NetworkPolicy (documented for kind, k3d and GKE); makes and deletes the namespace oa-netpol-test |
 | `hack/ci/smoke.sh` | user tool, by design | the check people run after the install on their own cluster (documented for kind and GKE); it creates and deletes one definition, smoke-refused |
 | `hack/cluster.sh` | user tool, by design | creates the kind or k3d cluster for the installer (CLUSTER_TYPE) |
-| `hack/compose-values.sh`, `hack/default-storageclass.sh`, `hack/diagnostics-bearer.sh`, `hack/diagnostics-check.sh`, `hack/endpoints-check.sh`, `hack/gateway-service-type.sh` and 13 more | user tool, by design | a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given |
+| `hack/compose-values.sh`, `hack/default-storageclass.sh`, `hack/diagnostics-bearer.sh`, `hack/diagnostics-check.sh`, `hack/endpoints-check.sh`, `hack/gateway-service-type.sh` and 14 more | user tool, by design | a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given |
 | `hack/dashboard.sh` | user tool, by design | a read-only dashboard over the cluster metrics |
 | `hack/demo.sh` | user tool, by design | the demo walkthrough on a person's cluster |
 | `hack/gke/install.sh`, `hack/gke/lib.sh`, `hack/gke/up.sh` | user tool, by design | GKE tools for a person's own project and cluster (own rules: project, cost cap, login) |

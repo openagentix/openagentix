@@ -10,6 +10,9 @@
 #   PROFILE=quickstart VALUES_FILE="hack/ci/kb-access-ci-values.yaml hack/ci/kb-access-report-values.yaml" ./install.sh    then  ... KB_ACCESS_PHASE=report
 #   PROFILE=quickstart VALUES_FILE="hack/ci/kb-access-ci-values.yaml hack/ci/kb-access-enforce-values.yaml" ./install.sh   then  ... KB_ACCESS_PHASE=enforce
 # The e2e workflow runs it on request (workflow_dispatch, input `kb_access`). It is NOT a recommended configuration.
+console:
+  # the Knowledge page (ADR 0007, Amendment 2): the console reads counts and times with its own value; hack/ci/kb-access-live.sh checks the route in every phase
+  knowledge: {enabled: true}
 knowledge:
   enabled: true
   embeddings: {enabled: false}        # lexical search only: no model download in CI

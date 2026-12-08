@@ -21,6 +21,7 @@ import (
 	"github.com/openagentix/openagentix/services/console/internal/config"
 	"github.com/openagentix/openagentix/services/console/internal/fake"
 	"github.com/openagentix/openagentix/services/console/internal/govern"
+	"github.com/openagentix/openagentix/services/console/internal/knowledge"
 	"github.com/openagentix/openagentix/services/console/internal/kube"
 	"github.com/openagentix/openagentix/services/console/internal/observe"
 	"github.com/openagentix/openagentix/services/console/internal/platform"
@@ -135,7 +136,15 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	case cfg.A2AURL != "":
 		play = &playground.Gate{URL: cfg.A2AURL, TokenFile: cfg.A2ATokenFile, Timeout: cfg.PlaygroundTimeout, Log: d.Log}
 	}
+	var know knowledge.Source
+	switch {
+	case cfg.DevFake:
+		know = fake.Knowledge{}
+	case cfg.KBURL != "":
+		know = &knowledge.KB{URL: cfg.KBURL, TokenFile: cfg.KBTokenFile, Timeout: 8 * time.Second}
+	}
 	h := server.New(server.Options{
+		Knowledge:  know,
 		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout,
 		Observe: obs, Schedules: sch, Access: acc,
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openagentix/openagentix/services/kb/internal/kb"
@@ -30,6 +31,11 @@ type Config struct {
 	AdminToken     string
 	AllowAnonymous bool
 	MaxBodyBytes   int64
+	// StatsReaderFile is the file with the console's own bearer value for GET /v1/stats (ADR 0007, Amendment 2). That route is served by NewStats on its
+	// own listener, never by New. Only that value opens it, and it opens nothing else; the admin token does not open it.
+	StatsReaderFile string
+	// Now is the clock of the log rate limit; nil: time.Now.
+	Now func() time.Time
 }
 
 type server struct {
@@ -37,6 +43,9 @@ type server struct {
 	cfg Config
 	log *slog.Logger
 	tok [sha256.Size]byte
+
+	warnMu   sync.Mutex
+	lastWarn time.Time
 }
 
 // New returns a handler serving the /v1 routes.
