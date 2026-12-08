@@ -60,6 +60,11 @@ type Config struct {
 	// PlaygroundAgents (CONSOLE_PLAYGROUND_AGENTS, namespace/name entries) are the agents the gate lets the console call. The chart writes
 	// the same list into the gate rule, from one template helper. nil: not configured, so the page cannot tell and offers every Ready agent.
 	PlaygroundAgents []string
+
+	// The Knowledge page (ADR 0007, Amendment 2): both empty means off. KBURL is the knowledge base's base URL; KBTokenFile is the console's
+	// own reader value for GET /v1/stats, read again on every call. It reads counts and times only.
+	KBURL       string
+	KBTokenFile string
 }
 
 var playAgentRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
@@ -148,6 +153,21 @@ func Load(getenv func(string) string) (Config, error) {
 	case c.A2AURL == "" && c.A2ATokenFile != "":
 		return c, errors.New("CONSOLE_A2A_TOKEN_FILE is set without CONSOLE_A2A_URL")
 	}
+	if c.KBURL, err = urlEnv(getenv, "CONSOLE_KB_URL"); err != nil {
+		return Config{}, err
+	}
+	if u, _ := url.Parse(c.KBURL); u != nil && strings.Trim(u.Path, "/") != "" {
+		return c, errors.New("CONSOLE_KB_URL must be the knowledge base's base address without a path, for example http://kb.openagentix-knowledge.svc.cluster.local:8080")
+	}
+	c.KBTokenFile = strings.TrimSpace(getenv("CONSOLE_KB_TOKEN_FILE"))
+	switch {
+	case c.KBURL != "" && c.KBTokenFile == "":
+		return c, errors.New("CONSOLE_KB_URL is set without CONSOLE_KB_TOKEN_FILE: the console reads the knowledge base only with its own value")
+	case c.KBURL == "" && c.KBTokenFile != "":
+		return c, errors.New("CONSOLE_KB_TOKEN_FILE is set without CONSOLE_KB_URL")
+	case c.KBTokenFile != "" && !strings.HasPrefix(c.KBTokenFile, "/"):
+		return c, errors.New("CONSOLE_KB_TOKEN_FILE must be an absolute path")
+	}
 	for _, e := range strings.Split(getenv("CONSOLE_PLAYGROUND_AGENTS"), ",") {
 		e = strings.TrimSpace(e)
 		if e == "" || slices.Contains(c.PlaygroundAgents, e) {
@@ -194,7 +214,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.DevFake {
 		// A demo console must never be one that could be pointed at a cluster by accident.
 		var clash []string
-		for _, k := range []string{"CONSOLE_KUBE_API", "CONSOLE_CATALOG_FILE", "CONSOLE_POLICY_FILE", "CONSOLE_KUBE_TOKEN_FILE", "CONSOLE_KUBE_CA_FILE", "CONSOLE_A2A_URL", "CONSOLE_A2A_TOKEN_FILE", "KUBERNETES_SERVICE_HOST"} {
+		for _, k := range []string{"CONSOLE_KUBE_API", "CONSOLE_CATALOG_FILE", "CONSOLE_POLICY_FILE", "CONSOLE_KUBE_TOKEN_FILE", "CONSOLE_KUBE_CA_FILE", "CONSOLE_A2A_URL", "CONSOLE_A2A_TOKEN_FILE", "CONSOLE_KB_URL", "CONSOLE_KB_TOKEN_FILE", "KUBERNETES_SERVICE_HOST"} {
 			if getenv(k) != "" {
 				clash = append(clash, k)
 			}

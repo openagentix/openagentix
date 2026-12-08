@@ -67,6 +67,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/release-notes-test.sh
 	hack/use-case-eval-test.sh
 	hack/ci/verify-release-test.sh
+	hack/ci/dockerfiles-test.sh
 	hack/ci/kind-image-digest-test.sh
 	hack/ci/cluster-test.sh
 	hack/ci/images-test.sh
@@ -81,6 +82,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/gateway-service-type-test.sh
 	hack/ci/uninstall-test.sh
 	hack/ci/diagnostics-bearer-test.sh
+	hack/ci/console-kb-reader-test.sh
 	hack/ci/diagnostics-check-test.sh
 	hack/ci/kb-callers-test.sh
 	hack/ci/kb-live-mode-test.sh

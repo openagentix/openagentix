@@ -22,6 +22,12 @@ on:
         required: false
         type: boolean
         default: false
+      runner:
+        description: 'Runner label. ubuntu-24.04 (amd64, the default) or ubuntu-24.04-arm to prove the linux/arm64 images of a release. Needs a release made after multi-platform images (ADR 0018 Amendment 2).'
+        required: false
+        type: choice
+        options: [ubuntu-24.04, ubuntu-24.04-arm]
+        default: ubuntu-24.04
 
 permissions:
   contents: read
@@ -33,7 +39,7 @@ concurrency:
 
 jobs:
   e2e-release:
-    runs-on: ubuntu-24.04          # 4 vCPU / 16 GB for public repositories
+    runs-on: ${{ inputs.runner }}  # ubuntu-24.04: 4 vCPU / 16 GB for public repositories; ubuntu-24.04-arm for arm64
     timeout-minutes: 45
     steps:
       - name: the version is a semantic version tag

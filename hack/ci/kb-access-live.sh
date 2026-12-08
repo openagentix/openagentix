@@ -216,6 +216,38 @@ for ns in "$KBNS" "$MCPNS" toolhive-system; do
 done
 check "no document text is in any log line" "$DOCLEAK" 0
 
+echo "# the console's Knowledge page (ADR 0007, Amendment 2): counts and times through the console, in every mode, and the console's value opens nothing else"
+CNNS=${KB_ACCESS_CONSOLE_NS:-openagentix-system}
+fwd() {   # fwd <namespace> <svc> <remote port>: prints a local port that reaches the Service
+  local p; p=$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+  $K port-forward -n "$1" "svc/$2" "$p:$3" >/dev/null 2>&1 & PIDS+=("$!")
+  for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$p/" 2>/dev/null && break; sleep 0.2; done
+  printf '%s' "$p"
+}
+CP=$(fwd "$CNNS" openagentix-console 8080)
+KNOW=$(curl -s -m 20 -K <(printf 'header = "Authorization: Bearer %s"\n' "$($K get secret -n "$CNNS" console-token -o jsonpath='{.data.token}' | base64 -d)") "http://127.0.0.1:$CP/api/v1/knowledge")
+check "GET /api/v1/knowledge is configured and lists the three collections with their document counts" "$(jq -r '[.configured, ([.collections[]|select(.name|startswith("ci-"))|.name+"="+(.documents|tostring)]|sort|join(","))]|join(" ")' <<<"$KNOW" 2>/dev/null)" "true ci-alpha=1,ci-beta=1,ci-shared=1"
+check "every collection has chunks and a last ingest time" "$(jq -r '[.collections[]|select(.name|startswith("ci-"))|select(.chunks>0 and .lastIngest!="")]|length' <<<"$KNOW" 2>/dev/null)" 3
+check "the answer holds no document text (no marker, no query word)" "$(printf '%s' "$KNOW" | grep -cE "zebracrossing|pelican")" 0
+KP=$(fwd "$KBNS" kb 8080); SP=$(fwd "$KBNS" kb 8081)
+READER=$($K get secret kb-stats-reader -n "$KBNS" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d 2>/dev/null)
+ADMIN=$($K get secret kb-admin -n "$KBNS" -o jsonpath='{.data.KB_ADMIN_TOKEN}' 2>/dev/null | base64 -d 2>/dev/null)
+code() { curl -s -o /dev/null -m 20 -w '%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$1") "${@:2}"; }
+check "the reader value opens GET /v1/stats on the knowledge base" "$(code "$READER" "http://127.0.0.1:$SP/v1/stats")" 200
+check "the admin token does not open GET /v1/stats" "$(code "$ADMIN" "http://127.0.0.1:$SP/v1/stats")" 401
+check "the stats port serves nothing but GET /v1/stats (/mcp and /v1/collections are 404 there, with the reader value)" "$(code "$READER" "http://127.0.0.1:$SP/mcp")/$(code "$READER" "http://127.0.0.1:$SP/v1/collections")" "404/404"
+check "the tool port 8080 no longer serves /v1/stats" "$([ "$(code "$READER" "http://127.0.0.1:$KP/v1/stats")" != 200 ] && echo not-served || echo served)" not-served
+check "the reader value does not open the admin API (GET /v1/collections)" "$(code "$READER" "http://127.0.0.1:$KP/v1/collections")" 401
+check "the reader value cannot write (PUT a document)" "$(code "$READER" -X PUT -H 'Content-Type: application/json' -d '{"text":"x"}' "http://127.0.0.1:$KP/v1/collections/ci-alpha/documents/console-probe")" 401
+check "the stats answer holds no document text" "$(curl -s -m 20 -K <(printf 'header = "Authorization: Bearer %s"\n' "$READER") "http://127.0.0.1:$SP/v1/stats" | grep -cE "zebracrossing|pelican")" 0
+if [ "$PHASE" = enforce ]; then
+  check "in enforce mode the reader value is no caller: /mcp refuses it (401)" "$(code "$READER" -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"x","version":"0"}}}' "http://127.0.0.1:$KP/mcp")" 401
+fi
+CL=$($K logs -n "$KBNS" deploy/kb --tail=4000 2>/dev/null; $K logs -n "$CNNS" deploy/openagentix-console --tail=4000 2>/dev/null)
+check "the reader value is in no log of the knowledge base or the console" "$(if [ -n "$READER" ]; then grep -cF -e "$READER" <<<"$CL" || true; else echo 0; fi)" 0
+check "the reader value was found, so the check above had something to look for" "$([ -n "$READER" ] && echo yes || echo no)" yes
+unset READER ADMIN
+
 echo "# what the isolation does not stop (ADR 0030 section 7), and what ADR 0031 closes"
 SA=$($K get pods -n "$MCPNS" -l "app=virtualmcpserver,toolhive-name=tools-alpha" -o jsonpath='{.items[0].spec.serviceAccountName}' 2>/dev/null)
 CANI=$($K auth can-i get secret/kb-caller-beta -n "$MCPNS" --as="system:serviceaccount:$MCPNS:$SA" 2>/dev/null || true)

@@ -211,6 +211,18 @@ exporters:
 {{- if $a.enabled -}}true{{- end -}}
 {{- end -}}
 
+{{- /* The Knowledge page of the console (ADR 0007, Amendment 2): the console reads the knowledge base's stats route (counts and times, never text) with its own
+       value, a file from a Secret that install.sh makes. On only when the console and the knowledge base are both on; with the console off the value changes nothing. */ -}}
+{{- define "oa.consoleKnowledgeOn" -}}
+{{- $c := .Values.console | default dict -}}
+{{- $k := $c.knowledge | default dict -}}
+{{- if hasKey $k "enabled" }}{{ if not (kindIs "bool" $k.enabled) }}{{ fail "console.knowledge.enabled must be true or false" }}{{ end }}{{ end -}}
+{{- if and $c.enabled $k.enabled -}}
+{{- if not .Values.knowledge.enabled }}{{ fail "console.knowledge.enabled needs knowledge.enabled=true: the Knowledge page reads the knowledge base, and it is off" }}{{ end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "oa.a2aGateUrl" -}}
 http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- end -}}

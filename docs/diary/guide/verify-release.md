@@ -16,9 +16,9 @@ The signing steps have not run on a real tag. The first release made with them i
 
 | Artefact | Where it is | Signature | Attestations |
 |---|---|---|---|
-| Each service image | `ghcr.io/openagentix/<name>@sha256:...` | cosign, keyless | SPDX SBOM (cosign, type `spdxjson`); SLSA build provenance (GitHub) |
+| Each service image: the image index, and each platform image (`linux/amd64`, `linux/arm64`) in it | `ghcr.io/openagentix/<name>@sha256:...` | cosign, keyless, on the index and on each platform image | on each platform image: SPDX SBOM (cosign, type `spdxjson`). On the index and on each platform image: SLSA build provenance (GitHub) |
 | The Helm chart | `oci://ghcr.io/openagentix/charts/openagentix` | cosign, keyless | SLSA build provenance (GitHub) |
-| Release files: `sbom-<name>-<version>.spdx.json`, `sbom-console-web-<version>.spdx.json`, `openagentix-<version>.tgz`, `image-digests-<version>.txt` | the GitHub release page | listed in `SHA256SUMS`, which is signed (`SHA256SUMS.sigstore.json`) | SLSA build provenance for each file (GitHub) |
+| Release files: `sbom-<name>-<version>-linux-amd64.spdx.json`, `sbom-<name>-<version>-linux-arm64.spdx.json`, `sbom-console-web-<version>.spdx.json`, `openagentix-<version>.tgz`, `image-digests-<version>.txt` | the GitHub release page | listed in `SHA256SUMS`, which is signed (`SHA256SUMS.sigstore.json`) | SLSA build provenance for each file (GitHub) |
 
 "Keyless" means there is no long-lived project key. The workflow job asks GitHub for an identity token, and Sigstore's certificate authority (Fulcio) issues a certificate for ten minutes that names the workflow. The signature is written to Sigstore's public log (Rekor). When you verify, you check the name in that certificate. There is no public key to download.
 
@@ -42,6 +42,8 @@ What the identity does not prove: the tag is on `main`. Anyone who may push a `v
 - The digests. Take them from `image-digests-<version>.txt` after you have checked that file against `SHA256SUMS` (see "Check the release files"), not from text copied from the release page. The release notes list the same digests but are not signed. Always verify a digest, not a tag, and pull by that digest: a tag such as `:0.3.0` can be moved to another image, a digest cannot.
 - `--tag` (or the exact identity) instead of the regular expression. With the regular expression, an older release that is still signed also passes, so a downgrade to a release with a known bug would not be noticed. A writer who overwrites a tag on ghcr.io from a branch run cannot make a matching signature, because a branch run has a different identity (`@refs/heads/...`) and trigger.
 
+Each line of `image-digests-<version>.txt` is `<name> sha256:<64 hex>`: the image name and the digest of its **image index**. The index lists one image per platform. The SBOM describes one platform image, so it is attached to that platform's digest, not to the index. A release made before multi-platform images (`v0.3.0-rc.1`) has a single linux/amd64 image per name and its SBOM is on the digest in the file.
+
 The examples use `v0.3.0` and the `kb` image. Put in your version and digest.
 
 ```sh
@@ -53,7 +55,7 @@ ISSUER=https://token.actions.githubusercontent.com
 
 ## Check an image
 
-The signature:
+The signature of the image index (this is the digest you pull by):
 
 ```sh
 cosign verify \
@@ -66,22 +68,31 @@ cosign verify \
 
 Expected: `The following checks were performed on each of these signatures` and a JSON list. Any error means do not use the image.
 
-The SBOM attestation, and the SBOM itself:
+The index holds one image per platform, and each is signed too. Read the platform digests, then run the checks below for each (`PIMG` is the image with the platform digest). On an Apple silicon laptop the node pulls the `linux/arm64` one:
+
+```sh
+docker buildx imagetools inspect --raw "$IMG" | jq -r '.manifests[] | "\(.platform.os)/\(.platform.architecture) \(.digest)"'
+PIMG=ghcr.io/openagentix/kb@sha256:<digest of linux/arm64>
+cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+  --certificate-github-workflow-trigger push "$PIMG"
+```
+
+The SBOM attestation, and the SBOM itself. They are attached to the platform digest, so use `PIMG`, once for each platform:
 
 ```sh
 cosign verify-attestation --type spdxjson \
   --certificate-identity "$ID" \
   --certificate-oidc-issuer "$ISSUER" \
   --certificate-github-workflow-trigger push \
-  "$IMG" > /dev/null && echo "SBOM attestation ok"
+  "$PIMG" > /dev/null && echo "SBOM attestation ok"
 
 # print the package names in the signed SBOM
 cosign verify-attestation --type spdxjson \
-  --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" "$IMG" \
+  --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" "$PIMG" \
   | jq -r '.payload | @base64d | fromjson | .predicate.packages[].name' | sort -u | head
 ```
 
-The build provenance (which workflow, commit and runner built it):
+The build provenance (which workflow, commit and runner built it), for the index and for each platform image (`IMG` or `PIMG`):
 
 ```sh
 gh attestation verify "oci://$IMG" \
@@ -127,7 +138,7 @@ gh attestation verify "openagentix-${TAG#v}.tgz" --repo openagentix/openagentix 
 
 ## All at once: `hack/verify-release.sh`
 
-The script runs the same checks and prints one line per check. With `--checksums` it also checks the provenance of every file listed in `SHA256SUMS`. The release workflow runs it before it creates a release, so a release without a signature, an SBOM or provenance is not published.
+The script runs the same checks and prints one line per check. For an image digest (the index) it checks the index, reads the platform digests from the registry (it needs `jq` and `docker buildx` or `crane`), and checks signature, SBOM and provenance of each platform. A platform missing from the index is a failure. With `--checksums` it also checks the provenance of every file listed in `SHA256SUMS`. The release workflow runs it before it creates a release, so a release without a signature, an SBOM or provenance is not published.
 
 ```sh
 hack/verify-release.sh --tag v0.3.0 \
@@ -137,6 +148,7 @@ hack/verify-release.sh --tag v0.3.0 --checksums openagentix-v0.3.0/SHA256SUMS
 ```
 
 - Without `--tag`, a signature from any release tag of this workflow is accepted (the regular expression above).
+- `--platforms linux/amd64,linux/arm64` (the default) is the list of platforms the index must hold. `--platforms linux/arm64` checks only that one.
 - `--no-provenance` skips `gh`, for a machine without a GitHub login.
 - `--dry-run` prints the commands and runs nothing.
 - `--repo owner/name` checks a fork that runs the same workflow.
@@ -158,4 +170,4 @@ To refuse unsigned OpenAgentix images at admission time, use a policy engine wit
 - **Provenance is SLSA build level 2 at most:** a hosted runner and a signed statement made by the same workflow that built the image. It is not an isolated builder (SLSA build level 3).
 - **Trust is in GitHub and in Sigstore's public instance.** Both issue and record the identity that is checked here.
 - **The git tag itself is not signed yet.**
-- **Images are linux/amd64 only.**
+- **Multi-platform images are new.** The images are `linux/amd64` and `linux/arm64`. No real tag has released them yet (ADR 0018 Amendment 2, proposed). Only `stub-model` is started on arm64 by the checks. The SBOM is on each platform image and not on the index, so a policy that asks for an SBOM on the digest of the index finds none.

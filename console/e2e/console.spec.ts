@@ -86,14 +86,51 @@ test('sign in, see the registry with the demo data, and the token is never store
 test('the pages with no data source say so, and show nothing invented', async ({ page }) => {
     const done = await watch(page);
     await signIn(page);
-    for (const [href, title] of [
-        ['/knowledge', 'Knowledge'],
-        ['/channels', 'Channels and triggers'],
-    ]) {
+    for (const [href, title] of [['/channels', 'Channels and triggers']]) {
         await goTo(page, href!);
         await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
         await expect(page.getByText('Why it is not available yet')).toBeVisible();
     }
+    await done();
+});
+
+test('Knowledge shows the demo collections and graph counts, read-only, and says what it does not show', async ({
+    page,
+}) => {
+    const done = await watch(page);
+    await signIn(page);
+    await goTo(page, '/knowledge');
+    await expect(page.getByRole('heading', { level: 1, name: 'Knowledge' })).toBeVisible();
+    await expect(page.getByText('Read-only in this release').first()).toBeVisible();
+    await expect(page.getByText('Demo data').first()).toBeVisible();
+    const table = page.getByRole('region', { name: 'Collections in the knowledge base' });
+    await expect(table.getByRole('row', { name: /demo-runbooks/ })).toContainText('148');
+    await expect(table.getByRole('row', { name: /demo-runbooks/ })).toContainText('12');
+    await expect(table.getByRole('row', { name: /demo-empty/ })).toContainText('Never');
+    const graph = page.getByRole('region', { name: 'Graph statistics' });
+    await expect(graph).toContainText('57');
+    await expect(graph).toContainText('depends_on');
+    await expect(page.getByText('sources and their sync schedules')).toBeVisible();
+    await expect(page.getByText('Why it is not available yet')).toHaveCount(0);
+    // the page has no control that changes anything
+    await expect(page.getByRole('main').getByRole('button')).toHaveCount(0);
+    await done();
+});
+
+test('Knowledge fits a 390 px screen and its page is reached with the keyboard', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    const done = await watch(page);
+    await signIn(page);
+    await goTo(page, '/knowledge');
+    await expect(page.getByRole('heading', { level: 1, name: 'Knowledge' })).toBeVisible();
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(wide, 'the page scrolls sideways').toBe(false);
+    await page.keyboard.press('g');
+    await page.keyboard.press('t');
+    await expect(page.getByRole('heading', { level: 1, name: 'Tools' })).toBeVisible();
+    await page.keyboard.press('g');
+    await page.keyboard.press('k');
+    await expect(page.getByRole('heading', { level: 1, name: 'Knowledge' })).toBeVisible();
     await done();
 });
 

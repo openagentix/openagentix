@@ -2018,9 +2018,9 @@ eq "...and render empty allow lists"                   "$(q "$(docs --set contro
 
 echo "# console (ADR 0007, slice 3): off by default"
 CNV="$REPO/components/console/demo-values.yaml"
-# CN10 is the demo console with the Playground switched off, so the checks below see the plain console; CN10P is the demo as shipped (Playground on)
+# CN10 is the demo console with the Playground and the Knowledge page switched off, so the checks below see the plain console; CN10P is the demo as shipped (both on)
 CN10P=("${CP9[@]}" -f "$CNV")
-CN10=("${CN10P[@]}" --set console.playground.enabled=false)
+CN10=("${CN10P[@]}" --set console.playground.enabled=false --set console.knowledge.enabled=false)
 D=$(docs)
 eq "no console objects by default"                     "$(count "$D" '.metadata.name|tostring|test("console")')" 0
 CNX="$(dirname "$0")/.console-variant.yaml"
@@ -2163,7 +2163,7 @@ eq "Playground on: the token is mounted read-only in its own directory" "$(q "$D
 eq "Playground on: env names the gate and the token file" "$(q "$DP" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_A2A\"))|.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_A2A_TOKEN_FILE=/var/run/secrets/openagentix/a2a/token CONSOLE_A2A_URL=http://a2a-gate.openagentix-gateway.svc.cluster.local:8080"
 eq "Playground on: the audience follows governance.a2a.audience" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.audience=other-aud)" "$CNP|.volumes[]|select(.name==\"a2a-token\")|.projected.sources[0].serviceAccountToken.audience")" other-aud
 eq "Playground on: the gate URL follows governance.a2a.namespace" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.namespace=gate2)" "$CNC|.env[]|select(.name==\"CONSOLE_A2A_URL\")|.value")" http://a2a-gate.gate2.svc.cluster.local:8080
-eq "Playground on: the rest of the console is unchanged (same Role, same other env)" "$(cnrules "$DP")/$(q "$DP" "$CNC|.env|map(select((.name|startswith(\"CONSOLE_A2A\")) or (.name==\"CONSOLE_PLAYGROUND_AGENTS\")|not)|.name)|join(\",\")")" "$(cnrules "$D")/$(q "$D" "$CNC|.env|map(.name)|join(\",\")")"
+eq "Playground on: the rest of the console is unchanged (same Role, same other env)" "$(cnrules "$DP")/$(q "$DP" "$CNC|.env|map(select((.name|startswith(\"CONSOLE_A2A\"))or(.name|startswith(\"CONSOLE_KB\"))or(.name==\"CONSOLE_PLAYGROUND_AGENTS\")|not)|.name)|join(\",\")")" "$(cnrules "$D")/$(q "$D" "$CNC|.env|map(.name)|join(\",\")")"
 GR='.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="console")'
 eq "Playground on: the console is a ServiceAccount caller (no key) of the console pod's ServiceAccount" "$(q "$DP" "$GR|[.serviceAccount.namespace+\"/\"+.serviceAccount.name,(has(\"key\")|tostring)]|join(\" \")")" "openagentix-system/openagentix-console false"
 eq "Playground on: the rule reaches only the named agents (a chart agent and a built one)" "$(q "$DP" "$GR|.agents|join(\",\")")" kagent/assistant,kagent/researcher
@@ -2189,6 +2189,42 @@ eq "Playground on: enabled must be a boolean"          "$([ -n "$(render_err "${
 eq "a gate caller of your own may not take the name console" "$(render_err "${CN10P[@]}" --set 'governance.a2a.callers[0].name=console' --set 'governance.a2a.callers[0].serviceAccount.namespace=x' --set 'governance.a2a.callers[0].serviceAccount.name=y' --set 'governance.a2a.callers[0].agents={assistant}' --set 'governance.a2a.callers[0].userId.exact=z' | command grep -c 'reserved')" 1
 eq "console off: Playground values change nothing"     "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set console.playground.enabled=true --set 'console.playground.agents={assistant}' 2>&1 | shasum -a 256)" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" 2>&1 | shasum -a 256)"
 eq "default values: Playground values change nothing (console off)" "$(helm template openagentix "$CHART" -n openagentix-system --set console.playground.enabled=true --set 'console.playground.agents={assistant}' 2>&1 | shasum -a 256)" "$CH0"
+
+echo "# console: the Knowledge page (ADR 0007, Amendment 2): off by default, one reader value, one network path each way"
+KBD='.[]|select(.kind=="Deployment" and .metadata.name=="kb")|.spec.template.spec'
+KBC="$KBD|.containers[0]"
+DK=$(docs "${CN10P[@]}" --set observability.enabled=false)
+DKO=$(docs "${CN10P[@]}" --set observability.enabled=false --set console.knowledge.enabled=false)
+eq "the demo file turns the Knowledge page on"         "$(q "$DK" "$CNC|.env|map(select(.name==\"CONSOLE_KB_URL\"))|length")" 1
+eq "off: no console env, no volume, no mount for the knowledge base" "$(q "$DKO" "[($CNC|(.env|map(select(.name|startswith(\"CONSOLE_KB\")))|length),(.volumeMounts|map(select(.name==\"kb-stats\"))|length)),($CNP|.volumes|map(select(.name==\"kb-stats\"))|length)]|map(tostring)|join(\",\")")" 0,0,0
+eq "off: the knowledge base has no stats env, volume or mount" "$(q "$DKO" "[($KBC|(.env|map(select(.name==\"KB_STATS_READER_FILE\"))|length),((.volumeMounts//[])|map(select(.name==\"kb-stats\"))|length)),($KBD|((.volumes//[])|map(select(.name==\"kb-stats\"))|length))]|map(tostring)|join(\",\")")" 0,0,0
+eq "off: no policy lets the console reach the knowledge base" "$(q "$DKO" "[$CNN|.spec.egress[]|select(any(.to[]?;.podSelector.matchLabels.app==\"kb\"))]|length")/$(count "$DKO" '.kind=="NetworkPolicy" and .metadata.name=="kb-console"')" 0/0
+eq "console off: Knowledge values change nothing"      "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set console.knowledge.enabled=true 2>&1 | shasum -a 256)" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" 2>&1 | shasum -a 256)"
+eq "default values: Knowledge values change nothing (console off)" "$(helm template openagentix "$CHART" -n openagentix-system --set console.knowledge.enabled=true 2>&1 | shasum -a 256)" "$CH0"
+eq "on: env names the knowledge base's service and the value file" "$(q "$DK" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_KB\"))|.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_KB_TOKEN_FILE=/var/run/secrets/openagentix/kb-stats/token CONSOLE_KB_URL=http://kb.openagentix-knowledge.svc.cluster.local:8081"
+eq "on: the URL follows knowledge.namespace"           "$(q "$(docs "${CN10P[@]}" --set knowledge.namespace=kn2)" "$CNC|.env[]|select(.name==\"CONSOLE_KB_URL\")|.value")" http://kb.kn2.svc.cluster.local:8081
+eq "on: the console mounts its own Secret, one key, read-only" "$(q "$DK" "[($CNP|.volumes[]|select(.name==\"kb-stats\")|.secret.secretName+\" \"+(.secret.items|map(.key+\"=\"+.path)|join(\",\"))),($CNC|.volumeMounts[]|select(.name==\"kb-stats\")|.mountPath+\":\"+(.readOnly|tostring))]|join(\" \")")" "console-kb-reader token=token /var/run/secrets/openagentix/kb-stats:true"
+eq "on: the knowledge base mounts its own Secret, one key, read-only" "$(q "$DK" "[($KBD|.volumes[]|select(.name==\"kb-stats\")|.secret.secretName+\" \"+(.secret.items|map(.key+\"=\"+.path)|join(\",\"))),($KBC|.volumeMounts[]|select(.name==\"kb-stats\")|.mountPath+\":\"+(.readOnly|tostring))]|join(\" \")")" "kb-stats-reader token=token /var/run/secrets/openagentix/kb-stats:true"
+eq "on: the knowledge base is told the file, never the value" "$(q "$DK" "$KBC|.env|map(select(.name==\"KB_STATS_READER_FILE\"))|map(.value+\" \"+(has(\"valueFrom\")|tostring))|join(\",\")")" "/var/run/secrets/openagentix/kb-stats/token false"
+eq "on: the chart renders no Secret for it (the installer makes them)" "$(count "$DK" '.kind=="Secret"')" 0
+eq "on: one NetworkPolicy admits the console pod to the knowledge base's stats port 8081, nothing else" "$(q "$DK" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="kb-console")|[.spec.podSelector.matchLabels.app,(.spec.policyTypes|join(",")),(.spec.ingress|length|tostring),(.spec.ingress[0].from|map(.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]+"/"+(.podSelector.matchLabels|tojson))|join(",")),(.spec.ingress[0].ports|map(.protocol+(.port|tostring))|join(","))]|join(" ")')" 'kb Ingress 1 openagentix-system/{"app":"console"} TCP8081'
+eq "on: the console reaches neither the tool port 8080 of the knowledge base (/mcp, the admin API) nor any other port: policy and egress name 8081 only" "$(q "$DK" "[(.[]|select(.kind==\"NetworkPolicy\" and .metadata.name==\"kb-console\")|.spec.ingress[].ports[].port),($CNN|.spec.egress[]|select(any(.to[]?;.podSelector.matchLabels.app==\"kb\"))|.ports[].port)]|map(tostring)|join(\",\")")" "8081,8081"
+eq "on: the knowledge base listens on the stats port, and the stats port is its own (no other env names it)" "$(q "$DK" "$KBC|[(.env[]|select(.name==\"KB_STATS_ADDR\")|.value),(.ports|map(select(.name==\"stats\")|.containerPort|tostring)|join(\",\"))]|join(\" \")")" ":8081 8081"
+eq "on: the kb Service gets the stats port, the tool port stays" "$(q "$DK" '.[]|select(.kind=="Service" and .metadata.name=="kb" and .metadata.namespace=="openagentix-knowledge")|.spec.ports|map(.name+":"+(.port|tostring))|join(",")')" "http:8080,stats:8081"
+eq "off: the kb Service has the tool port only, the pod has no stats port" "$(q "$DKO" '.[]|select(.kind=="Service" and .metadata.name=="kb" and .metadata.namespace=="openagentix-knowledge")|.spec.ports|map(.name+":"+(.port|tostring))|join(",")')/$(q "$DKO" "$KBC|.ports|map(.name)|join(\",\")")" "http:8080/http"
+eq "on: no policy admits the console pod to the knowledge base's port 8080 (kb-ingress is unchanged and names no console)" "$(q "$DK" '[.[]|select(.kind=="NetworkPolicy" and .metadata.namespace=="openagentix-knowledge")|.spec.ingress[]?|select(any(.ports[]?;.port==8080))|.from[]?|select(.podSelector.matchLabels.app=="console")]|length')" 0
+eq "on: both Secret volumes are optional, so a missing Secret never stops the knowledge base or the console" "$(q "$DK" "[($KBD|.volumes[]|select(.name==\"kb-stats\")|.secret.optional),($CNP|.volumes[]|select(.name==\"kb-stats\")|.secret.optional)]|map(tostring)|join(\",\")")" "true,true"
+eq "on: the console's egress adds the knowledge base pod, port 8081, nothing else" "$(q "$DK" "$CNN|[.spec.egress[]|select(any(.to[]?;.podSelector.matchLabels.app==\"kb\"))|(.to|length|tostring)+\" \"+.to[0].namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]+\" \"+(.ports|map(.protocol+(.port|tostring))|join(\",\"))]|join(\";\")")" "1 openagentix-knowledge TCP8081"
+eq "on: the existing kb-ingress policy is unchanged"   "$(q "$DK" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="kb-ingress")|.spec|tojson')" "$(q "$DKO" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="kb-ingress")|.spec|tojson')"
+eq "on: the console's Role is unchanged (no Secret, no new verb)" "$(cnrules "$DK")" "$(cnrules "$DKO")"
+eq "on: the knowledge base pod does not roll (the value file is read on every request)" "$(q "$DK" "$KBD|.. |objects|select(has(\"annotations\"))|.annotations|tojson" | shasum -a 256)" "$(q "$DKO" "$KBD|.. |objects|select(has(\"annotations\"))|.annotations|tojson" | shasum -a 256)"
+DKA=$(docs "${CN10P[@]}" --set observability.enabled=false -f "$REPO/components/knowledge/access-demo-values.yaml")
+eq "with the per-group access check: the volumes of both coexist, none twice" "$(q "$DKA" "$KBD|.volumes|map(.name)|sort|join(\",\")")" "kb-access,kb-callers,kb-stats"
+eq "with the access check: the console is no caller of the knowledge base tools" "$(q "$DKA" '.[]|select(.kind=="ConfigMap" and .metadata.name=="kb-access")|.data["access.json"]|fromjson|[.callers[].name]|map(select(.=="console" or .=="kb-stats-reader"))|length')" 0
+eq "a viewer console may show the Knowledge page"      "$([ -z "$(render_err "${CN10P[@]}" --set console.playground.enabled=false --set console.viewer=true)" ] && echo rendered || echo failed)" rendered
+eq "on without the knowledge base is refused, and says why" "$(render_err -f "$REPO/components/quickstart/values.yaml" --set console.knowledge.enabled=true | command grep -c 'console.knowledge.enabled needs knowledge.enabled=true')" 1
+eq "the quick start profile leaves the Knowledge page off (it has no knowledge base)" "$(q "$(docs -f "$REPO/components/quickstart/values.yaml")" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_KB\")))|length")" 0
+eq "enabled must be a boolean"                         "$([ -n "$(render_err "${CN10P[@]}" --set console.knowledge.enabled=yes)" ] && echo failed || echo rendered)" failed
 
 echo "# console: render failures"
 cnfail() { local d=$1; shift; eq "$d" "$([ -n "$(render_err "${CN10[@]}" "$@")" ] && echo failed || echo rendered)" failed; }
