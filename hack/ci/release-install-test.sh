@@ -32,7 +32,7 @@ echo "# install.sh with RELEASE_VERSION: fake tools record every call"
 cat > "$RT/bin/kubectl" <<EOS
 #!/usr/bin/env bash
 echo "kubectl \$*" >> "$RT/calls"
-case "\$*" in *"get --raw /version"*) echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*) exit 1;; *"get clustertrustbundle"*) echo FAKE-PUBLIC-CA;; esac
+case "\$*" in *"get --raw /version"*) echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*) exit 1;; *"get validatingadmissionpolicy"*) echo '{"metadata":{"annotations":{"meta.helm.sh/release-name":"openagentix","meta.helm.sh/release-namespace":"openagentix-system"}}}';; *"get clustertrustbundle"*) echo FAKE-PUBLIC-CA;; esac
 exit 0
 EOS
 cat > "$RT/bin/docker" <<EOS
@@ -50,6 +50,7 @@ if [ "\$1" = upgrade ]; then
   "$REAL_HELM" template "\${a[@]}" | yq -r 'select(.!=null)|(.spec.template.spec.containers[]?.image, .spec.jobTemplate.spec.template.spec.containers[]?.image)' | sort -u > "$RT/rendered-images"
   exit 1
 fi
+[ "\$1" = status ] && [ -n "\${FAKE_RELEASE:-}" ] && exit 0
 [ "\$1 \$2" = "get values" ] && { echo "Error: release: not found" >&2; exit 1; }
 exit 1
 EOS
@@ -109,6 +110,15 @@ eq "every image the installer uses is one the release publishes" "$(comm -23 <(p
 OUT=$(inst CLUSTER_TYPE=kind PROFILE=quickstart QUICKSTART_BYO=1 RELEASE_VERSION=$V)
 eq "kind + QUICKSTART_BYO=1: one docker build (the sample only), one kind load of it" "$($G -c '^docker build -q -t registry.local/oa/echo-a2a:dev-' "$RT/calls")/$($G -c '^docker build' "$RT/calls")/$($G -c '^kind load docker-image registry.local/oa/echo-a2a:dev-[0-9a-f]* --name openagentix$' "$RT/calls")" 1/1/1
 eq "kind + QUICKSTART_BYO=1: the platform images are still the release ones" "$(UPG | $G -c -- "--set-string controlPlane.image.repository=$GH/control-plane")" 1
+
+# issue #317: on an upgrade (the release exists) the guard policies are applied and probed BEFORE helm upgrade; on a first install nothing of the kind is called
+OUT=$(inst CLUSTER_TYPE=remote KUBE_CONTEXT=gke_p_z_c RELEASE_VERSION=$V KOURIER_APISERVER_CIDRS=10.0.0.1/32 SKIP_SKILL=1 ANTHROPIC_API_KEY=x TELEGRAM_BOT_TOKEN=y TELEGRAM_ALLOWED_CHAT_IDS=1 VALUES_FILE="$ALLV")
+eq "first install: no guard policy is read, applied or probed" "$($G -cE 'validatingadmissionpolicy|--dry-run=server' "$RT/calls")" 0
+OUT=$(inst CLUSTER_TYPE=remote KUBE_CONTEXT=gke_p_z_c RELEASE_VERSION=$V KOURIER_APISERVER_CIDRS=10.0.0.1/32 SKIP_SKILL=1 ANTHROPIC_API_KEY=x TELEGRAM_BOT_TOKEN=y TELEGRAM_ALLOWED_CHAT_IDS=1 VALUES_FILE="$ALLV" FAKE_RELEASE=1)
+dbg
+GPOL=$($G -n 'kubectl.* get validatingadmissionpolicy ' "$RT/calls" | head -1 | cut -d: -f1); GAPPLY=$($G -n 'kubectl.* apply --server-side.*openagentix-install -f -' "$RT/calls" | head -1 | cut -d: -f1)
+GPROBE=$($G -n 'dry-run=server' "$RT/calls" | head -1 | cut -d: -f1); GHELM=$($G -n '^helm upgrade' "$RT/calls" | head -1 | cut -d: -f1)
+eq "upgrade: the policies are read, applied and probed, in that order, all before helm upgrade" "$([ -n "$GPOL" ] && [ -n "$GAPPLY" ] && [ -n "$GPROBE" ] && [ -n "$GHELM" ] && [ "$GPOL" -lt "$GAPPLY" ] && [ "$GAPPLY" -lt "$GPROBE" ] && [ "$GPROBE" -lt "$GHELM" ] && echo yes || echo "no: $GPOL $GAPPLY $GPROBE $GHELM")" yes
 
 echo "# refusals through install.sh: nothing is called"
 for case in "version without v|RELEASE_VERSION=0.3.0|must be a semantic version tag" "latest|RELEASE_VERSION=latest|must be a semantic version tag" "with IMAGE_REGISTRY|RELEASE_VERSION=$V IMAGE_REGISTRY=reg.example/p|IMAGE_REGISTRY do not go together" "with IMAGE_PLATFORM|RELEASE_VERSION=$V IMAGE_PLATFORM=linux/amd64|IMAGE_PLATFORM do not go together" "remote with QUICKSTART_BYO|CLUSTER_TYPE=remote KUBE_CONTEXT=gke_p_z_c QUICKSTART_BYO=1 RELEASE_VERSION=$V|sample container agent is not a release image"; do

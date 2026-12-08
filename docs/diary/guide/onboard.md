@@ -133,7 +133,7 @@ Not proven: EKS, AKS, more than one node, load, high availability, and a network
 
 ## 11. Upgrade, uninstall, help
 
-Upgrade: run `./install.sh` again from the new checkout (or with a new `RELEASE_VERSION`) with the same `VALUES_FILE` list and environment. Helm replaces the values on every run, and the installer stops when a run would drop something. Proven for 0.2.0 to main on kind (`hack/ci/upgrade-test.sh`); the README says what to know.
+Upgrade: run `./install.sh` again from the new checkout (or with a new `RELEASE_VERSION`) with the same `VALUES_FILE` list and environment. Helm replaces the values on every run, and the installer stops when a run would drop something. Proven for 0.2.0 to main on kind (`hack/ci/upgrade-test.sh`); the README says what to know. With `diagnostics.clusterRead` on, the installer first applies the guard policies that are already stored and waits until the API server enforces them (`hack/guard-first.sh`), so one run is enough. With Helm only, give `helm template` to `hack/guard-first.sh` (with `RELEASE` and `RELEASE_NS` set) before `helm upgrade`, or run `helm upgrade` again after the first failure.
 
 Uninstall:
 
