@@ -53,6 +53,10 @@ Then open `http://127.0.0.1:8080`. The sign-in token is in the Secret `openagent
 
 `hack/demo.sh` creates an agent, asks it, shows its gateway key and budget, reads the audit line, makes a call that is denied and checks the console. See the [demo walkthrough](./demo.md).
 
+## Go further
+
+[Onboard in an hour](./onboard.md) takes you on from here: the console, a real model, your own agent and tools, a budget and an upgrade.
+
 ## Other clusters
 
 The quick start also runs on k3s in Docker (`CLUSTER_TYPE=k3d`): see [Install on k3s](./install-k3s.md).
