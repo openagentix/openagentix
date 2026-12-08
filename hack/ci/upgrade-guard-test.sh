@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Upgrade test of a release that has diagnostics.clusterRead on, across the widening of a guarded ClusterRole (issue #317).
-#   1. extract an old commit (default ceb7302, before PR 297 widened openagentix-cluster-read and its admission policy openagentix-diagnostics-rbac) with
+#   1. extract an old commit (default the full SHA ceb73025bb7f5ddbfa25c3cda5d111a634ce7b6d, before PR 297 widened openagentix-cluster-read and its admission policy openagentix-diagnostics-rbac) with
 #      `git archive` and run ITS ./install.sh with ITS hack/ci/diagnostics-ci-values.yaml (quick start, stub model, no key, no token).
 #   2. check what the old release holds: the role has no `services`, the policy does not name services.
 #   3. run this checkout's ./install.sh with ITS values. ONE run must pass: before the fix, Helm patched the ClusterRole first (Helm applies the kinds it
@@ -17,7 +17,7 @@ K=${KUBECTL:-kubectl}; HELM=${HELM:-helm}
 . hack/ci/lib/require-ci-context.sh
 KUBECTL=$K; export KUBECTL
 require_ci_context upgrade-guard-test UPGRADE_GUARD_CI_CONTEXT allow-none   # the installer of the old commit makes the cluster
-FROM=${UPGRADE_GUARD_FROM:-ceb7302}
+FROM=${UPGRADE_GUARD_FROM:-ceb73025bb7f5ddbfa25c3cda5d111a634ce7b6d}
 RELEASE=${RELEASE:-openagentix}; RELEASE_NS=${RELEASE_NS:-openagentix-system}
 POLICY=openagentix-diagnostics-rbac; ROLE=openagentix-cluster-read
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -31,6 +31,10 @@ policy_says_services(){ $K get validatingadmissionpolicy "$POLICY" -o json | jq 
 
 echo "# 1. install $FROM with its own installer and its own diagnostics values"
 git rev-parse -q --verify "$FROM^{commit}" >/dev/null || { bad "commit $FROM is not in this checkout (fetch it, for example with fetch-depth: 0)"; summary; }
+# the installer of that commit is run: it must be a full SHA and part of the history of what is checked out (the history of main, plus this change)
+case "$FROM" in [0-9a-f]????????????????????????????????????????) ;; *) bad "UPGRADE_GUARD_FROM must be a full 40-character commit SHA, not '$FROM'"; summary;; esac
+[ "$(git rev-parse "$FROM^{commit}")" = "$FROM" ] || { bad "$FROM does not name a commit"; summary; }
+git merge-base --is-ancestor "$FROM" HEAD && ok "$FROM is in the history of the checked-out commit" || { bad "$FROM is not an ancestor of the checked-out commit: its installer is not run"; summary; }
 OLD="$W/old"; mkdir -p "$OLD"; git archive "$FROM" | tar -x -C "$OLD" || { bad "git archive $FROM failed"; summary; }
 ok "extracted $(git rev-parse --short "$FROM^{commit}") with git archive"
 ( cd "$OLD" && env PROFILE=quickstart VALUES_FILE=hack/ci/diagnostics-ci-values.yaml AGENT_WAIT=300s ./install.sh ) >"$W/old.log" 2>&1; rc=$?

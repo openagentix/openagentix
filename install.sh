@@ -1107,7 +1107,7 @@ fi
 # already stored are applied first and the script waits until the rendered objects pass them. The guard is never weakened and never off. A first install has no old policy.
 if helm_has "$RELEASE" "$RELEASE_NS"; then
   GUARD_RENDER=$(render ${SET[@]+"${SET[@]}"}) || die "the chart does not render with the final values (see above). The chart was not applied."
-  printf '%s\n' "$GUARD_RENDER" | KUBECTL=$K KUBE_CONTEXT=$CTX bash hack/guard-first.sh || die "the guard policies are not enforced yet by the API server (see above). Only the guard policies were changed: run the installer again."
+  printf '%s\n' "$GUARD_RENDER" | KUBECTL=$K KUBE_CONTEXT=$CTX RELEASE=$RELEASE RELEASE_NS=$RELEASE_NS bash hack/guard-first.sh || die "the guard policies are not enforced yet by the API server (see above). Only the guard policies were changed: run the installer again."
 fi
 log "helm upgrade --install $RELEASE"  # (adoption happens just above)
 [ "$REMOTE" = 0 ] || GW_CHECK_ON_DIE=1

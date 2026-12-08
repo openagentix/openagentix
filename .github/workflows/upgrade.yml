@@ -90,7 +90,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      UPGRADE_GUARD_FROM: ceb7302
+      UPGRADE_GUARD_FROM: ceb73025bb7f5ddbfa25c3cda5d111a634ce7b6d
       UPGRADE_GUARD_LOG_DIR: ${{ github.workspace }}/upgrade-guard-logs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
