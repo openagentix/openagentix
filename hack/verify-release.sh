@@ -5,10 +5,15 @@
 # and each has provenance too.
 #
 #   hack/verify-release.sh [--tag vX.Y.Z] [--repo owner/name] [--no-sbom] [--no-provenance] [--dry-run]
-#                          [--checksums path/to/SHA256SUMS] [REF@sha256:<digest> ...]
+#                          [--platforms linux/amd64,linux/arm64] [--checksums path/to/SHA256SUMS] [REF@sha256:<digest> ...]
 #
 #   REF            an image or OCI chart by digest, for example ghcr.io/openagentix/kb@sha256:<64 hex>. A tag such as
-#                  :0.3.0 is refused: a tag can be moved, a digest cannot. The release notes list every digest.
+#                  :0.3.0 is refused: a tag can be moved, a digest cannot. The release notes list every digest. An image
+#                  digest is the digest of the image index (linux/amd64 and linux/arm64). The index and each platform image
+#                  must have a signature and provenance, and each platform image an SBOM attestation: the script reads the
+#                  index with `docker buildx imagetools inspect --raw` (or `crane manifest`) and needs jq for that.
+#   --platforms    the platforms the index must hold, each checked on its own (default linux/amd64,linux/arm64). An
+#                  image that is a single manifest, not an index, is checked as one image.
 #   --tag          accept only signatures made by the workflow run of this tag (recommended). Without it, a signature
 #                  of the release workflow from any vX.Y.Z tag is accepted. Note: anyone who may push a v* tag to the
 #                  repository, on any commit, gets a matching signature; a tag ruleset is what limits that.
@@ -20,16 +25,16 @@
 #                  gh release download vX.Y.Z
 #   --dry-run      print the commands, run nothing.
 #
-# Needs cosign v3 (and gh for provenance). Exit 0: every check passed. 1: a check failed. 2: bad usage or a missing tool.
+# Needs cosign v3 (gh for provenance; jq and docker buildx or crane for an image index). Exit 0: every check passed. 1: a check failed. 2: bad usage or a missing tool.
 # Guide: docs/diary/guide/verify-release.md. Tests: hack/ci/verify-release-test.sh (fake cosign and gh).
 set -uo pipefail
 
 ISSUER=https://token.actions.githubusercontent.com
 WORKFLOW=.github/workflows/release.yml
-repo=openagentix/openagentix tag="" sbom=1 prov=1 dry=0 sums=""
+repo=openagentix/openagentix tag="" sbom=1 prov=1 dry=0 sums="" platforms="linux/amd64,linux/arm64"
 refs=()
 
-usage(){ sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
+usage(){ sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
 die(){ echo "verify-release: $*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
@@ -37,6 +42,7 @@ while [ $# -gt 0 ]; do
     --tag)           [ $# -ge 2 ] || die "--tag needs a value"; tag=$2; shift 2 ;;
     --repo)          [ $# -ge 2 ] || die "--repo needs a value"; repo=$2; shift 2 ;;
     --checksums)     [ $# -ge 2 ] || die "--checksums needs a file"; sums=$2; shift 2 ;;
+    --platforms)     [ $# -ge 2 ] || die "--platforms needs a list"; platforms=$2; shift 2 ;;
     --no-sbom)       sbom=0; shift ;;
     --no-provenance) prov=0; shift ;;
     --dry-run)       dry=1; shift ;;
@@ -53,6 +59,9 @@ for r in "${refs[@]+"${refs[@]}"}"; do
   [[ $r =~ ^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$ ]] \
     || die "'$r' is not a reference by digest (want registry/name@sha256:<64 hex>; a tag can be moved, a digest cannot)"
 done
+IFS=, read -r -a plat <<< "$platforms"
+[ ${#plat[@]} -gt 0 ] || die "--platforms needs at least one platform"
+for p in "${plat[@]}"; do [[ $p =~ ^[a-z0-9]+/[a-z0-9]+$ ]] || die "'$p' is not a platform (want os/arch, for example linux/arm64)"; done
 if [ -n "$sums" ]; then [ -f "$sums" ] || die "checksums file '$sums' not found"; fi
 [ ${#refs[@]} -gt 0 ] || [ -n "$sums" ] || die "nothing to check: give a reference by digest or --checksums (see --help)"
 
@@ -75,6 +84,12 @@ if [ "$dry" = 0 ]; then
   if [ "$prov" = 1 ]; then
     command -v gh >/dev/null 2>&1 || die "gh is not installed; install it or pass --no-provenance"
   fi
+  if [ "$sbom" = 1 ] && [ ${#refs[@]} -gt 0 ]; then
+    command -v jq >/dev/null 2>&1 || die "jq is not installed (needed to read the platforms of an image index)"
+    if docker buildx version >/dev/null 2>&1; then lister=docker
+    elif command -v crane >/dev/null 2>&1; then lister=crane
+    else die "neither 'docker buildx' nor crane is installed (needed to read the platforms of an image index)"; fi
+  fi
 fi
 
 passed=0 failed=0
@@ -90,12 +105,44 @@ check(){ # check <label> <command...>: run quietly, report one line
   rm -f "$err"
 }
 
+read_index(){ # read_index <ref>: the manifest of a reference, as JSON
+  if [ "$lister" = docker ]; then docker buildx imagetools inspect --raw "$1"; else crane manifest "$1"; fi
+}
+platform_checks(){ # platform_checks <label> <ref>: signature, SBOM and provenance of one platform image
+  check "signature [$1] $2" cosign verify "${signer[@]}" --certificate-github-workflow-repository "$repo" "$2"
+  check "SBOM attestation (SPDX) [$1] $2" cosign verify-attestation --type spdxjson "${signer[@]}" --certificate-github-workflow-repository "$repo" "$2"
+  if [ "$prov" = 1 ]; then check "build provenance [$1] $2" gh attestation verify "oci://$2" --repo "$repo" "${gh_identity[@]}"; fi
+}
+
 for r in "${refs[@]+"${refs[@]}"}"; do
+  # the reference itself: the image index for an image, the image for a chart
   check "signature $r" cosign verify "${signer[@]}" --certificate-github-workflow-repository "$repo" "$r"
-  [ "$sbom" = 0 ] || check "SBOM attestation (SPDX) $r" cosign verify-attestation --type spdxjson "${signer[@]}" --certificate-github-workflow-repository "$repo" "$r"
   if [ "$prov" = 1 ]; then
     check "build provenance $r" gh attestation verify "oci://$r" --repo "$repo" "${gh_identity[@]}"
   fi
+  [ "$sbom" = 1 ] || continue
+  # the SBOM describes one platform image, so it is attached to that digest: check each platform of the index
+  base=${r%@*}
+  if [ "$dry" = 1 ]; then
+    for p in "${plat[@]}"; do platform_checks "$p" "$base@<digest of $p in the index>"; done
+    continue
+  fi
+  if ! m=$(read_index "$r" 2>&1); then
+    echo "  FAIL read the manifest of $r"; printf '%s\n' "$m" | tail -3 | sed 's/^/       /'; failed=$((failed + 1)); continue
+  fi
+  if ! printf '%s' "$m" | jq -e '.manifests | type == "array"' >/dev/null 2>&1; then
+    # one image manifest (not an index): its SBOM is attached to the reference itself
+    check "SBOM attestation (SPDX) $r" cosign verify-attestation --type spdxjson "${signer[@]}" --certificate-github-workflow-repository "$repo" "$r"
+    continue
+  fi
+  for p in "${plat[@]}"; do
+    d=$(printf '%s' "$m" | jq -r --arg os "${p%/*}" --arg arch "${p#*/}" '[.manifests[] | select(.platform.os == $os and .platform.architecture == $arch)][0].digest // empty')
+    if [[ $d =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      platform_checks "$p" "$base@$d"
+    else
+      echo "  FAIL platform $p is not in the image index $r"; failed=$((failed + 1))
+    fi
+  done
 done
 
 if [ -n "$sums" ]; then

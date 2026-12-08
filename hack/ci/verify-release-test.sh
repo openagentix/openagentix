@@ -17,13 +17,33 @@ exit 0
 EOT
   chmod +x "$D/bin/$tool"
 done
-export PATH="$D/bin:$PATH" FAKE_LOG="$D/log"
+# fake docker: `buildx version` works, `buildx imagetools inspect --raw <ref>` prints the manifest in $FAKE_MANIFEST
+cat > "$D/bin/docker" <<'EOT'
+#!/usr/bin/env bash
+echo "docker $*" >> "$FAKE_LOG"
+case "$*" in
+  "buildx version") echo "github.com/docker/buildx v0.39.0"; exit 0 ;;
+  "buildx imagetools inspect --raw "*) [ -f "${FAKE_MANIFEST:-}" ] || { echo "fake docker: no manifest" >&2; exit 1; }; cat "$FAKE_MANIFEST"; exit 0 ;;
+esac
+exit 1
+EOT
+chmod +x "$D/bin/docker"
+export PATH="$D/bin:$PATH" FAKE_LOG="$D/log" FAKE_MANIFEST="$D/manifest.json"
 run(){ : > "$FAKE_LOG"; out=$("$S" "$@" 2>&1); rc=$?; }
 calls(){ grep -c -- "$1" "$FAKE_LOG"; }
 
 H=$(printf 'a%.0s' $(seq 64))
 IMG="ghcr.io/openagentix/kb@sha256:$H"
 CHART="ghcr.io/openagentix/charts/openagentix@sha256:$H"
+HA=$(printf 'b%.0s' $(seq 64)); HB=$(printf 'c%.0s' $(seq 64)); HX=$(printf 'd%.0s' $(seq 64))
+# an image index with two platforms and an attestation entry (unknown/unknown) that must be ignored
+cat > "$D/manifest.json" <<EOT
+{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[
+ {"digest":"sha256:$HA","platform":{"architecture":"amd64","os":"linux"}},
+ {"digest":"sha256:$HB","platform":{"architecture":"arm64","os":"linux","variant":"v8"}},
+ {"digest":"sha256:$HX","platform":{"architecture":"unknown","os":"unknown"}}]}
+EOT
+IMGA="ghcr.io/openagentix/kb@sha256:$HA"; IMGB="ghcr.io/openagentix/kb@sha256:$HB"
 ISSUER="--certificate-oidc-issuer https://token.actions.githubusercontent.com"
 ID_TAG="https://github.com/openagentix/openagentix/.github/workflows/release.yml@refs/tags/v1.2.3"
 ID_RE='^https://github\.com/openagentix/openagentix/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
@@ -33,23 +53,30 @@ run --tag v1.2.3 "$IMG"
 t "image with tag: exit 0" "$rc" 0
 TRIG="--certificate-github-workflow-trigger push"
 t "cosign verify called once with the exact identity and the push trigger" "$(calls "cosign verify --certificate-identity $ID_TAG $ISSUER $TRIG --certificate-github-workflow-repository openagentix/openagentix $IMG")" 1
-t "SBOM attestation checked as spdxjson" "$(calls "cosign verify-attestation --type spdxjson --certificate-identity $ID_TAG $ISSUER $TRIG")" 1
+t "SBOM attestation checked as spdxjson, once per platform image" "$(calls "cosign verify-attestation --type spdxjson --certificate-identity $ID_TAG $ISSUER $TRIG")" 2
+t "SBOM attestation of the amd64 platform image" "$(calls "cosign verify-attestation --type spdxjson .* $IMGA")" 1
+t "SBOM attestation of the arm64 platform image" "$(calls "cosign verify-attestation --type spdxjson .* $IMGB")" 1
+t "no SBOM attestation asked of the index itself" "$(calls "cosign verify-attestation .* $IMG")" 0
+t "signature of each platform image" "$(calls "cosign verify --certificate-identity $ID_TAG $ISSUER $TRIG --certificate-github-workflow-repository openagentix/openagentix ghcr.io/openagentix/kb@sha256:[bc]")" 2
+t "provenance of each platform image" "$(calls "gh attestation verify oci://ghcr.io/openagentix/kb@sha256:[bc]")" 2
+t "the index was read once" "$(calls "docker buildx imagetools inspect --raw $IMG")" 1
+t "the attestation entry (unknown/unknown) is not checked" "$(calls "sha256:$HX")" 0
 t "provenance: gh with the exact identity and the tag ref" "$(calls "gh attestation verify oci://$IMG --repo openagentix/openagentix --cert-identity $ID_TAG --source-ref refs/tags/v1.2.3")" 1
 t "provenance: no --signer-workflow (gh refuses it with --cert-identity)" "$(calls 'signer-workflow')" 0
-t "summary says all checks passed" "$(printf '%s\n' "$out" | grep -c '^all 3 checks passed')" 1
+t "summary says all checks passed" "$(printf '%s\n' "$out" | grep -c '^all 8 checks passed')" 1
 
 # no tag: identity regexp for any release tag of the workflow, no --source-ref
 run "$IMG"
 t "no tag: exit 0" "$rc" 0
-t "no tag: identity regexp" "$(grep -cF -- "cosign verify --certificate-identity-regexp $ID_RE" "$FAKE_LOG")" 1
+t "no tag: identity regexp (index and both platforms)" "$(grep -cF -- "cosign verify --certificate-identity-regexp $ID_RE" "$FAKE_LOG")" 3
 t "no tag: no exact identity" "$(calls 'certificate-identity https')" 0
 t "no tag: no source-ref" "$(calls 'source-ref')" 0
 t "no tag: gh uses the same identity regexp" "$(grep -cF -- "gh attestation verify oci://$IMG --repo openagentix/openagentix --cert-identity-regex $ID_RE" "$FAKE_LOG")" 1
 
 # another repository (a fork that releases): identity and repo follow, dots escaped in the regexp
 run --repo some-org/open.agentix "$IMG"
-t "repo flag: regexp escapes the dot (signature, SBOM, provenance)" "$(grep -cF 'some-org/open\.agentix/\.github' "$FAKE_LOG")" 3
-t "repo flag: gh gets the repo" "$(calls 'gh attestation verify .* --repo some-org/open.agentix ')" 1
+t "repo flag: regexp escapes the dot (signature, SBOM, provenance)" "$(grep -cF 'some-org/open\.agentix/\.github' "$FAKE_LOG")" 8
+t "repo flag: gh gets the repo" "$(calls 'gh attestation verify .* --repo some-org/open.agentix ')" 3
 
 # the chart has no SBOM: --no-sbom skips that check only
 run --tag v1.2.3 --no-sbom "$CHART"
@@ -65,20 +92,61 @@ t "no-provenance: gh not called" "$(calls '^gh ')" 0
 # several references: every one is checked, and a failure in one is reported and fails the run
 FAKE_FAIL="ghcr.io/openagentix/notify" run --tag v1.2.3 "$IMG" "ghcr.io/openagentix/notify@sha256:$H"
 t "a missing signature fails the run" "$rc" 1
-t "both references were checked" "$(calls '^cosign verify --certificate')" 2
-t "the failure names the reference" "$(printf '%s\n' "$out" | grep -c "FAIL .*ghcr.io/openagentix/notify")" 3
-t "the good reference is ok" "$(printf '%s\n' "$out" | grep -c "ok .*ghcr.io/openagentix/kb@")" 3
+t "both references were checked (index and two platforms each)" "$(calls '^cosign verify --certificate')" 6
+t "the failure names the reference" "$(printf '%s\n' "$out" | grep -c "FAIL .*ghcr.io/openagentix/notify")" 8
+t "the good reference is ok" "$(printf '%s\n' "$out" | grep -c "ok .*ghcr.io/openagentix/kb@")" 8
 FAKE_FAIL="verify-attestation" run --tag v1.2.3 "$IMG"
 t "a missing SBOM attestation fails" "$rc" 1
 FAKE_FAIL="attestation verify" run --tag v1.2.3 "$IMG"
 t "a missing provenance attestation fails" "$rc" 1
 
+# two platforms: each is checked on its own, and a missing or unsigned one fails the run
+FAKE_FAIL="sha256:$HB" run --tag v1.2.3 "$IMG"
+t "arm64 platform image without a signature fails" "$rc" 1
+t "arm64 failure is named" "$(printf '%s\n' "$out" | grep -c "FAIL signature \[linux/arm64\] .*sha256:$HB")" 1
+t "amd64 still ok" "$(printf '%s\n' "$out" | grep -c "ok .*\[linux/amd64\]")" 3
+FAKE_FAIL="verify-attestation --type spdxjson --certificate-identity $ID_TAG $ISSUER $TRIG --certificate-github-workflow-repository openagentix/openagentix ghcr.io/openagentix/kb@sha256:$HB" run --tag v1.2.3 "$IMG"
+t "arm64 platform image without an SBOM attestation fails" "$rc" 1
+t "arm64 SBOM failure is named" "$(printf '%s\n' "$out" | grep -c "FAIL SBOM attestation (SPDX) \[linux/arm64\]")" 1
+FAKE_FAIL="attestation verify oci://ghcr.io/openagentix/kb@sha256:$HB" run --tag v1.2.3 "$IMG"
+t "arm64 platform image without provenance fails" "$rc" 1
+cat > "$D/manifest-amd64.json" <<EOT
+{"schemaVersion":2,"manifests":[{"digest":"sha256:$HA","platform":{"architecture":"amd64","os":"linux"}}]}
+EOT
+FAKE_MANIFEST="$D/manifest-amd64.json" run --tag v1.2.3 "$IMG"
+t "an index without arm64 fails" "$rc" 1
+t "an index without arm64 says which platform" "$(printf '%s\n' "$out" | grep -c 'FAIL platform linux/arm64 is not in the image index')" 1
+FAKE_MANIFEST="$D/manifest-amd64.json" run --tag v1.2.3 --platforms linux/amd64 "$IMG"
+t "--platforms linux/amd64 accepts an amd64-only index" "$rc" 0
+run --tag v1.2.3 --platforms linux/arm64 "$IMG"
+t "--platforms linux/arm64 checks arm64 only" "$(calls "cosign verify-attestation .* $IMGB")$(calls "cosign verify-attestation .* $IMGA")" 10
+for bad in linux "linux/" "a b/c" ""; do run --tag v1.2.3 --platforms "$bad" "$IMG"; t "refuses platforms '$bad'" "$rc" 2; done
+# one image manifest, not an index (a release made before multi-platform images): checked as one image
+printf '{"schemaVersion":2,"config":{},"layers":[]}\n' > "$D/manifest-single.json"
+FAKE_MANIFEST="$D/manifest-single.json" run --tag v1.2.3 "$IMG"
+t "a single manifest is checked as one image" "$rc" 0
+t "a single manifest: 3 checks" "$(printf '%s\n' "$out" | grep -c '^all 3 checks passed')" 1
+# the manifest cannot be read: a failure, not a pass
+FAKE_MANIFEST="$D/none.json" run --tag v1.2.3 "$IMG"
+t "an unreadable index fails" "$rc" 1
+t "an unreadable index says so" "$(printf '%s\n' "$out" | grep -c 'FAIL read the manifest of')" 1
+FAKE_MANIFEST="$D/none.json" run --tag v1.2.3 --no-sbom "$CHART"
+t "chart: the registry index is not read" "$(calls 'imagetools')" 0
+t "chart: still passes without a manifest" "$rc" 0
+# neither docker buildx nor crane: a clear error, not a pass
+mkdir -p "$D/nodocker"; for x in cosign gh jq; do ln -sf "$(command -v $x)" "$D/nodocker/$x"; done
+PATH="$D/nodocker:/usr/bin:/bin" run --tag v1.2.3 "$IMG"
+t "no docker or crane: exit 2" "$rc" 2
+t "no docker or crane: says so" "$(printf '%s\n' "$out" | grep -c "neither 'docker buildx' nor crane")" 1
+
 # dry run: prints the commands, runs nothing
 run --dry-run --tag v1.2.3 "$IMG"
 t "dry run: exit 0" "$rc" 0
 t "dry run: nothing called" "$(wc -l < "$FAKE_LOG" | tr -d ' ')" 0
-t "dry run: prints cosign verify" "$(printf '%s\n' "$out" | grep -c "would run: cosign verify --certificate-identity $ID_TAG")" 1
-t "dry run: prints gh attestation verify" "$(printf '%s\n' "$out" | grep -c 'would run: gh attestation verify')" 1
+t "dry run: prints cosign verify (index and two platforms)" "$(printf '%s\n' "$out" | grep -c "would run: cosign verify --certificate-identity $ID_TAG")" 3
+t "dry run: prints gh attestation verify" "$(printf '%s\n' "$out" | grep -c 'would run: gh attestation verify')" 3
+t "dry run: names both platforms" "$(printf '%s\n' "$out" | grep -c 'digest of linux/arm64 in the index')" 3
+t "dry run: the registry is not read" "$(calls 'imagetools')" 0
 
 # refusals: mutable tags, bad digests, bad versions, bad repos, nothing to check, unknown flags
 for bad in ghcr.io/openagentix/kb:1.2.3 ghcr.io/openagentix/kb "ghcr.io/openagentix/kb@sha256:abc" "ghcr.io/openagentix/kb@sha256:${H}0" "-x"; do
@@ -124,7 +192,10 @@ t "no cosign: says so" "$(printf '%s\n' "$out" | grep -c 'cosign is not installe
 t "workflow file the identity names exists" "$(test -f .github/workflows/release.yml && echo yes)" yes
 t "guide names the same identity regexp" "$(grep -qF -- "$ID_RE" docs/diary/guide/verify-release.md 2>/dev/null && echo yes)" yes
 W=.github/workflows/release.yml
-t "workflow signs in the jobs the guide names" "$(grep -c 'cosign sign --yes' "$W")" 2
+t "workflow signs in the jobs the guide names (images and chart)" "$(grep -c 'cosign sign --yes' "$W")" 2
+t "workflow signs the image index recursively" "$(grep -c 'cosign sign --yes --recursive' "$W")" 1
+t "workflow builds linux/amd64 and linux/arm64" "$(grep -cE '^  PLATFORMS: linux/amd64,linux/arm64$' "$W")$(grep -c 'platforms: \${{ env.PLATFORMS }}' "$W")" 11
+t "workflow attaches an SBOM to each platform digest" "$(grep -c 'cosign attest --yes --type spdxjson' "$W")" 1
 t "workflow gate checks provenance of the release files" "$(grep -c -- '--no-provenance' "$W")" 0
 t "release images: no build cache" "$(grep -c 'cache-from\|cache-to' "$W")" 0
 t "release images: no-cache" "$(grep -c 'no-cache: true' "$W")" 1

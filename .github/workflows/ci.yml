@@ -259,8 +259,9 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------------------
   images:
-    # Proves every self-contained Dockerfile builds. Nothing is pushed or loaded. linux/amd64 only: the Dockerfiles do not
-    # pin a platform, so arm64 would build under QEMU emulation (slow) and is not covered yet (see hack/ci/README.md).
+    # Proves every self-contained Dockerfile builds. Nothing is pushed or loaded. The Go images build for linux/amd64 and
+    # linux/arm64 (the Go stages cross-compile on the amd64 runner, no emulation, as the release does). The Python sample
+    # stays amd64: its pip stage would run under QEMU. The job `arm64` starts one image on a real arm64 runner.
     needs: changes
     if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-24.04
@@ -278,11 +279,35 @@ jobs:
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
-          platforms: linux/amd64
+          platforms: ${{ matrix.dir == 'examples/agents/echo-a2a-python' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           push: false
           load: false
           cache-from: type=gha,scope=image-${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=image-${{ matrix.name }}
+
+  # ---------------------------------------------------------------------------------------------------------------
+  arm64:
+    # What `hack/images.sh` does on an Apple silicon laptop, on a native arm64 runner: `docker build` of stub-model, then
+    # start it and ask its health endpoint. This is the check that an arm64 image starts. It does not cover the release
+    # (the release job `arm64-start` does that after a push) or the other images.
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: docker build, as the installer does for kind and k3d
+        run: docker build -q -t stub-model:arm64-ci services/stub-model
+      - name: the image is arm64, starts, and answers its health endpoint
+        run: |
+          arch=$(docker image inspect --format '{{.Architecture}}' stub-model:arm64-ci)
+          [ "$arch" = arm64 ] || { echo "::error::built architecture is '$arch', want arm64"; exit 1; }
+          docker run -d --name stub -p 18080:8080 stub-model:arm64-ci
+          for _ in $(seq 1 20); do curl -fsS http://127.0.0.1:18080/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:18080/healthz || { docker logs stub; exit 1; }
+          echo "stub-model ($arch) started on a native arm64 runner" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------------------------------------------
   guard:
@@ -453,7 +478,7 @@ jobs:
   ci-ok:
     # The one required status check. Skipped jobs (docs-only change) count as passing; failed or cancelled ones do not.
     if: always()
-    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, guard, apiserver, console, console-audit, console-e2e, docs]
+    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, arm64, guard, apiserver, console, console-audit, console-e2e, docs]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

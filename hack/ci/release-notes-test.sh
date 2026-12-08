@@ -74,6 +74,8 @@ t "long body still lists the images" "$(printf '%s\n' "$short" | grep -c '^### I
 t "a body under the limit is unchanged" "$("$S" v1.2.3 "$D/CHANGELOG.md" --max-chars 100000 --changelog-url https://example.invalid/x | grep -c 'Thing A')" 1
 "$S" v1.2.3 "$D/CHANGELOG.md" --max-chars 30 >/dev/null 2>&1; t "refuses --max-chars without --changelog-url when the body is too long" "$?" 1
 t "the real 0.3.0-rc.1 body fits a release with the limit" "$([ "$("$S" v0.3.0-rc.1 CHANGELOG.md --max-chars 100000 --changelog-url https://example.invalid/x | wc -c)" -lt 110000 ] && echo yes)" yes
+# the digests are the digests of the image indexes (linux/amd64 and linux/arm64): the body says so
+t "the images text names both platforms and the index" "$(printf '%s\n' "$short" | grep -c 'image index.*linux/amd64.*linux/arm64')" 1
 # the real changelog: Unreleased is never a release
 "$S" vUnreleased CHANGELOG.md >/dev/null 2>&1; t "refuses Unreleased" "$?" 1
 "$S" v0.2.0 CHANGELOG.md >/dev/null 2>&1; t "real changelog has a 0.2.0 section" "$?" 0

@@ -62,3 +62,15 @@ The guide for users is `docs/diary/guide/verify-release.md`.
 - The git tag is not signed. A signed tag (`git tag -s`) is a separate step.
 - The SBOM lists what syft finds. It is not a licence review; `THIRD-PARTY.md` stays the licence record.
 - SLSA build level 3 (an isolated builder, for example the SLSA GitHub generator) is not reached and not planned for 0.3.
+
+## Amendment 2 (2026-12-09), images for linux/amd64 and linux/arm64
+
+Status: Proposed. Issue #7. Before this, release images were linux/amd64 only, so `RELEASE_VERSION=vX.Y.Z ./install.sh` could not run on arm64 nodes (Apple silicon with kind or k3d, arm64 cloud nodes).
+
+- **Image index.** Each release image is an OCI image index with `linux/amd64` and `linux/arm64` under the one tag `X.Y.Z`. The digest that is recorded, listed in the release body and in `image-digests-<version>.txt` is the index digest. The Go stages cross-compile on the amd64 runner (`--platform=$BUILDPLATFORM`, `GOOS` and `GOARCH` from the target), so there is no emulation. Base images were already pinned by index digest.
+- **Signature.** `cosign sign --recursive` on the index digest signs the index and every platform image in it. Why both: a user or policy that checks the digest it pulls by name finds a signature on the index, and a tool that resolves to one platform digest (a node's runtime, a policy on the resolved digest) finds one on that digest too.
+- **SBOM.** An SBOM describes one platform image, so syft scans each platform digest and the SBOM is attached to that digest (`cosign attest --type spdxjson`). The index gets no SBOM. Release assets: `sbom-<name>-<version>-linux-amd64.spdx.json` and `-linux-arm64`. Nothing was removed for amd64.
+- **Provenance.** `actions/attest-build-provenance` runs for the index digest and for each platform digest.
+- **Verify.** `hack/verify-release.sh` takes the index digest, checks its signature and provenance, reads the index (`docker buildx imagetools inspect --raw` or `crane manifest`, and `jq`), and checks signature, SBOM and provenance of each platform in `--platforms` (default both). A reference that is a single manifest (the amd64-only `v0.3.0-rc.1`) is checked as one image.
+- **Dry run.** Builds both platforms into an OCI archive (nothing pushed) and makes both SBOMs from it. It cannot start the image: the job `arm64-start` runs after a real push only.
+- **Not proven.** No tag has released these images. `syft` reading one platform from an OCI archive is shown by the dry run only. Only `stub-model` is started on arm64 (the `arm64` job in `ci.yml`, and `arm64-start` after a push).
