@@ -182,7 +182,7 @@ check "every relation names two entities of the file" "jq -e '([.entities[].name
 yq -c . "$HERE/seed/graph/schema.yaml" > "$T/schema.json"
 check "every entity type is one the schema of the collection declares" "jq -e --slurpfile s '$T/schema.json' '(\$s[0].entityTypes|map(.name)) as \$t | all(.entities[]; .type | IN(\$t[]))' '$T/graph.json' >/dev/null"
 check "every relation predicate is one the schema declares" "jq -e --slurpfile s '$T/schema.json' '(\$s[0].relationTypes|map(.name)) as \$t | all(.relations[]; .predicate | IN(\$t[]))' '$T/graph.json' >/dev/null"
-check "the schema is version 1 and every key is a whole-name pattern (it must not start with ^ or end with $: the knowledge base wraps it)" "jq -e '.version == 1 and all(.entityTypes[]; (.key // \"x\") | (startswith(\"^\") or endswith(\"$\")) | not)' '$T/schema.json' >/dev/null"
+check "the schema is version 2 and every key is a whole-name pattern (it must not start with ^ or end with $: the knowledge base wraps it)" "jq -e '.version == 2 and all(.entityTypes[]; (.key // \"x\") | (startswith(\"^\") or endswith(\"$\")) | not)' '$T/schema.json' >/dev/null"
 check "the graph holds the ring: five cases at one merchant on one device" "[ \"\$(jq '[.relations[] | select(.predicate==\"seen_on_device\")] | length' '$T/graph.json')\" = 5 ]"
 
 echo "# the scenario and the evaluation set"

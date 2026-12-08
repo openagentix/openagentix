@@ -35,7 +35,7 @@ for uc in bank equipment; do
   check "$uc: the knowledge base enforces, the group $g reads $c and nothing else" "[ \"\${A%% *}\" = enforce ] && printf '%s' '$A' | tr ' ' '\n' | grep -qx '$g=$c' && ! printf '%s' '$A' | tr ' ' '\n' | grep -E '^$g=' | grep -q '+'" "$A"
   check "$uc: no caller of the install reads the other use case's collection" "! printf '%s' '$A' | grep -Eq '(fernvale-disputes.*kestrel-service|kestrel-service.*fernvale-disputes)'" "$A"
   check "$uc: the tool group $g has the tool kb_graph_schema registered by the chart (the schema switch is on in the render)" "yq -r 'select(.kind==\"Deployment\" and .metadata.name==\"kb\")|.spec.template.spec.containers[0].env[]?|select(.name|test(\"SCHEMA\"))|.value' '$T/$uc.yaml' | grep -qi true"
-  check "$uc: a schema file exists, and is valid JSON-able YAML with a version and entity types" "[ \"\$(yq -r '.version' '$UC/$uc/seed/graph/schema.yaml')\" = 1 ] && [ \"\$(yq -r '.entityTypes|length' '$UC/$uc/seed/graph/schema.yaml')\" -ge 5 ]"
+  check "$uc: a schema file exists, and is valid JSON-able YAML with a version and entity types" "[ \"\$(yq -r '.version' '$UC/$uc/seed/graph/schema.yaml')\" -ge 1 ] && [ \"\$(yq -r '.entityTypes|length' '$UC/$uc/seed/graph/schema.yaml')\" -ge 5 ]"
   check "$uc: install.sh loads the collection through hack/kb-use-case-load.sh with the schema, and no longer calls the two loaders by hand" "grep -q 'kb-use-case-load' '$UC/$uc/install.sh' && grep -q 'seed/graph/schema.yaml' '$UC/$uc/install.sh' && ! grep -Eq '\"\$KB_INGEST\" \"\$HERE/seed|\"\$KB_GRAPH_LOAD\" \"\$COLLECTION\"' '$UC/$uc/install.sh'"
 done
 
