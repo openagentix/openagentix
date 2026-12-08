@@ -421,7 +421,9 @@ jobs:
           [ "$(wc -l < digests.txt)" -eq "$(echo "$MATRIX" | jq '.include | length')" ] \
             || { echo "::error::digest count does not match the image matrix"; exit 1; }
           hack/release-notes.sh "$TAG" CHANGELOG.md --digests digests.txt \
-            --registry "$REGISTRY" --chart "$CHART_REPO/openagentix" > body.md
+            --registry "$REGISTRY" --chart "$CHART_REPO/openagentix" \
+            --max-chars 100000 --changelog-url "https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md" > body.md
+          [ "$(wc -c < body.md)" -lt 120000 ] || { echo "::error::the release body is over 120000 characters; GitHub refuses 125000"; exit 1; }
           { echo; echo "Signatures, SBOMs and provenance: [how to verify a release](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/diary/guide/verify-release.md)."; } >> body.md
           { echo "### Release body for $TAG"; [ "$PUBLISH" = true ] || echo "(dry run: digests are zeros, nothing was pushed)"; echo; cat body.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: gate - every image and the chart are signed and attested, SHA256SUMS is signed, every release file is attested

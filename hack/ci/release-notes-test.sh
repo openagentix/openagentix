@@ -64,6 +64,16 @@ t "body keeps the changelog text first" "$(printf '%s\n' "$body" | sed -n 1p)" "
 printf 'kb notadigest\n' > "$D/bad.txt"
 "$S" v1.2.3 "$D/CHANGELOG.md" --digests "$D/bad.txt" >/dev/null 2>&1; t "refuses a malformed digest" "$?" 1
 "$S" v1.2.3 "$D/CHANGELOG.md" --digests "$D/none.txt" >/dev/null 2>&1; t "refuses a missing digest file" "$?" 1
+# a section too long for a GitHub release body (125000 characters): the intro and the headings stay, the entries are replaced by a link
+short=$("$S" v1.2.3 "$D/CHANGELOG.md" --max-chars 30 --changelog-url https://example.invalid/CHANGELOG.md --digests "$D/digests.txt")
+t "long body keeps the intro" "$(printf '%s\n' "$short" | sed -n 1p)" "Intro line."
+t "long body drops the entries" "$(printf '%s\n' "$short" | grep -c 'Thing A')" 0
+t "long body links the changelog" "$(printf '%s\n' "$short" | grep -c 'https://example.invalid/CHANGELOG.md')" 1
+t "long body counts the entries of each heading" "$(printf '%s\n' "$short" | grep -c '^1 entry\.')" 2
+t "long body still lists the images" "$(printf '%s\n' "$short" | grep -c '^### Images')" 1
+t "a body under the limit is unchanged" "$("$S" v1.2.3 "$D/CHANGELOG.md" --max-chars 100000 --changelog-url https://example.invalid/x | grep -c 'Thing A')" 1
+"$S" v1.2.3 "$D/CHANGELOG.md" --max-chars 30 >/dev/null 2>&1; t "refuses --max-chars without --changelog-url when the body is too long" "$?" 1
+t "the real 0.3.0-rc.1 body fits a release with the limit" "$([ "$("$S" v0.3.0-rc.1 CHANGELOG.md --max-chars 100000 --changelog-url https://example.invalid/x | wc -c)" -lt 110000 ] && echo yes)" yes
 # the real changelog: Unreleased is never a release
 "$S" vUnreleased CHANGELOG.md >/dev/null 2>&1; t "refuses Unreleased" "$?" 1
 "$S" v0.2.0 CHANGELOG.md >/dev/null 2>&1; t "real changelog has a 0.2.0 section" "$?" 0
