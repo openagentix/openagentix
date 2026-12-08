@@ -24,6 +24,7 @@ import (
 	"github.com/openagentix/openagentix/services/console/ext"
 	"github.com/openagentix/openagentix/services/console/internal/backend"
 	"github.com/openagentix/openagentix/services/console/internal/govern"
+	"github.com/openagentix/openagentix/services/console/internal/knowledge"
 	"github.com/openagentix/openagentix/services/console/internal/model"
 	"github.com/openagentix/openagentix/services/console/internal/observe"
 	"github.com/openagentix/openagentix/services/console/internal/platform"
@@ -50,6 +51,7 @@ var Routes = []string{
 	"GET /api/v1/metrics/summary",
 	"GET /api/v1/schedules",
 	"GET /api/v1/access",
+	"GET /api/v1/knowledge",
 	"GET /api/v1/traces",
 	"GET /api/v1/traces/{traceId}",
 	"POST /api/v1/agents",
@@ -84,6 +86,8 @@ type Options struct {
 	// an empty list with configured: false).
 	Schedules govern.ScheduleSource
 	Access    govern.AccessSource
+	// Knowledge reads the counts the Knowledge page shows; nil: not configured (GET /api/v1/knowledge answers configured: false).
+	Knowledge knowledge.Source
 	// Playground sends a message to an agent through the A2A gate; nil: the playground is off (POST /agents/{name}/messages
 	// answers 503 and the session says so).
 	Playground playground.Sender
@@ -147,6 +151,7 @@ func New(o Options) *Server {
 	s.handle("GET /api/v1/metrics/summary", s.api(ext.ActionRead, s.metricsSummary))
 	s.handle("GET /api/v1/schedules", s.api(ext.ActionRead, s.schedules))
 	s.handle("GET /api/v1/access", s.api(ext.ActionRead, s.access))
+	s.handle("GET /api/v1/knowledge", s.api(ext.ActionRead, s.knowledge))
 	s.handle("GET /api/v1/traces", s.api(ext.ActionRead, s.traces))
 	s.handle("GET /api/v1/traces/{traceId}", s.api(ext.ActionRead, s.traceOne))
 	s.handle("POST /api/v1/agents", s.api(ext.ActionCreate, s.create))

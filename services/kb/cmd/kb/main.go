@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/openagentix/openagentix/services/kb/internal/access"
+	"github.com/openagentix/openagentix/services/kb/internal/api"
 	"github.com/openagentix/openagentix/services/kb/internal/chunk"
 	"github.com/openagentix/openagentix/services/kb/internal/config"
 	"github.com/openagentix/openagentix/services/kb/internal/embed"
@@ -61,6 +62,15 @@ func run(ctx context.Context, getenv func(string) string, log *slog.Logger, onLi
 	}
 	if err := az.RejectAdminToken(cfg.AdminToken); err != nil {
 		return err
+	}
+	if cfg.StatsReaderFile != "" {
+		var isCaller func(string) bool
+		if az != nil {
+			isCaller = func(h string) bool { return az.Identify(h).Known }
+		}
+		if err := api.CheckStatsReaderFile(cfg.StatsReaderFile, cfg.AdminToken, isCaller); err != nil {
+			return err
+		}
 	}
 	var m *obs.Metrics // nil unless KB_METRICS_ADDR is set: every call on it is a no-op
 	if cfg.MetricsAddr != "" {

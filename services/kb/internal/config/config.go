@@ -55,6 +55,10 @@ type Config struct {
 	AccessFile       string
 	AccessCallersDir string
 
+	// StatsReaderFile is the path of the file that holds the console's own bearer value (ADR 0007, Amendment 2). Empty means no stats route. The
+	// value is a file, never an environment value.
+	StatsReaderFile string
+
 	Graph GraphConfig
 }
 
@@ -199,6 +203,9 @@ func Load(getenv func(string) string) (Config, error) {
 		c.MCPStateless = false
 	default:
 		return c, fmt.Errorf("KB_MCP_STATELESS: must be true or false, got %q", v)
+	}
+	if c.StatsReaderFile = getenv("KB_STATS_READER_FILE"); c.StatsReaderFile != "" && !filepath.IsAbs(c.StatsReaderFile) {
+		return c, fmt.Errorf("KB_STATS_READER_FILE must be an absolute path")
 	}
 	if err := loadAccess(getenv, &c); err != nil {
 		return c, err
@@ -352,7 +359,7 @@ func (c Config) LogAttrs() []any {
 		"embeddings", c.EmbeddingsEnabled(), "embeddings_model", c.EmbeddingsModel, "embeddings_dim", c.EmbeddingsDim,
 		"metrics_addr", c.MetricsAddr, "graph", c.Graph.Enabled, "graph_extract_model", c.Graph.ExtractModel, "graph_prompt_version", c.Graph.PromptVersion,
 		"graph_schemas", c.Graph.Schemas, "graph_window_chars", c.Graph.WindowChars, "graph_tokens_per_hour", c.Graph.TokensPerHour,
-		"access_file", c.AccessFile,
+		"access_file", c.AccessFile, "stats_route", c.StatsReaderFile != "",
 	}
 }
 

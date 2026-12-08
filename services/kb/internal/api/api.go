@@ -30,6 +30,9 @@ type Config struct {
 	AdminToken     string
 	AllowAnonymous bool
 	MaxBodyBytes   int64
+	// StatsReaderFile, when set, adds GET /v1/stats for the console (ADR 0007, Amendment 2). The file holds the console's own bearer value. Only that
+	// value opens the route, and it opens nothing else; the admin token does not open it.
+	StatsReaderFile string
 }
 
 type server struct {
@@ -46,6 +49,9 @@ func New(svc *kb.Service, cfg Config, log *slog.Logger) http.Handler {
 	}
 	s := &server{svc: svc, cfg: cfg, log: log, tok: sha256.Sum256([]byte(cfg.AdminToken))}
 	mux := http.NewServeMux()
+	if cfg.StatsReaderFile != "" {
+		mux.HandleFunc("GET /v1/stats", s.statsAuth(s.stats))
+	}
 	mux.HandleFunc("GET /v1/collections", s.auth(s.listCollections))
 	mux.HandleFunc("PUT /v1/collections/{collection}/documents/{id}", s.auth(s.putDocument))
 	mux.HandleFunc("DELETE /v1/collections/{collection}/documents/{id}", s.auth(s.deleteDocument))
