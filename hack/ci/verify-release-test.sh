@@ -134,8 +134,9 @@ FAKE_MANIFEST="$D/none.json" run --tag v1.2.3 --no-sbom "$CHART"
 t "chart: the registry index is not read" "$(calls 'imagetools')" 0
 t "chart: still passes without a manifest" "$rc" 0
 # neither docker buildx nor crane: a clear error, not a pass
-mkdir -p "$D/nodocker"; for x in cosign gh jq; do ln -sf "$(command -v $x)" "$D/nodocker/$x"; done
-PATH="$D/nodocker:/usr/bin:/bin" run --tag v1.2.3 "$IMG"
+# (a PATH with only the tools the script needs: a hosted runner has a real docker in /usr/bin, which must not be found)
+mkdir -p "$D/nodocker"; for x in cosign gh jq bash env sed grep mktemp rm tail cat dirname basename; do ln -sf "$(command -v $x)" "$D/nodocker/$x"; done
+PATH="$D/nodocker" run --tag v1.2.3 "$IMG"
 t "no docker or crane: exit 2" "$rc" 2
 t "no docker or crane: says so" "$(printf '%s\n' "$out" | grep -c "neither 'docker buildx' nor crane")" 1
 
