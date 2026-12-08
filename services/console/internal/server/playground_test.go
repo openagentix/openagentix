@@ -21,7 +21,7 @@ import (
 	"github.com/openagentix/openagentix/services/console/internal/server"
 )
 
-const secretText = "SECRET-QUESTION-9f3c"
+const probeText = "QUESTION-TEXT-9f3c"
 
 // recSender records what the server hands to the sender and answers from reply/err.
 type recSender struct {
@@ -71,7 +71,7 @@ const msgPath = "/api/v1/agents/researcher/messages"
 func TestPlaygroundSends(t *testing.T) {
 	s := &recSender{reply: okReply()}
 	r := playRig(t, s)
-	resp, b := r.do(t, "POST", msgPath, map[string]any{"message": "check lodash " + secretText, "contextId": "ctx-0"})
+	resp, b := r.do(t, "POST", msgPath, map[string]any{"message": "check lodash " + probeText, "contextId": "ctx-0"})
 	if resp.StatusCode != 200 {
 		t.Fatal(resp.Status, string(b))
 	}
@@ -245,7 +245,7 @@ func TestPlaygroundErrorMapping(t *testing.T) {
 		{&playground.Error{Status: 429, Code: "budget_or_rate_limit", Message: "Over budget."}, 429, "budget_or_rate_limit", ""},
 		{&playground.Error{Status: 504, Code: "timeout", Message: "No answer in time."}, 504, "timeout", ""},
 		{context.DeadlineExceeded, 504, "timeout", ""},
-		{errors.New("dial tcp: " + secretText), 500, "internal", secretText},
+		{errors.New("dial tcp: " + probeText), 500, "internal", probeText},
 	}
 	for _, c := range cases {
 		s := &recSender{err: c.err}
@@ -263,11 +263,11 @@ func TestPlaygroundErrorMapping(t *testing.T) {
 func TestPlaygroundNoMessageTextInLogsOrAudit(t *testing.T) {
 	s := &recSender{reply: playground.Reply{State: "completed", Answer: "ANSWER-TEXT-77", Tools: []playground.ToolCall{}}}
 	r := playRig(t, s)
-	r.do(t, "POST", msgPath, map[string]any{"message": secretText})
+	r.do(t, "POST", msgPath, map[string]any{"message": probeText})
 	s.err = &playground.Error{Status: 502, Code: "agent_error", Message: "failed", Detail: "gate status 500"}
-	r.do(t, "POST", msgPath, map[string]any{"message": secretText})
+	r.do(t, "POST", msgPath, map[string]any{"message": probeText})
 	for name, buf := range map[string]*bytes.Buffer{"log": r.logs, "audit": r.audit} {
-		if strings.Contains(buf.String(), secretText) || strings.Contains(buf.String(), "ANSWER-TEXT-77") {
+		if strings.Contains(buf.String(), probeText) || strings.Contains(buf.String(), "ANSWER-TEXT-77") {
 			t.Errorf("%s holds message or answer text: %s", name, buf)
 		}
 	}
