@@ -104,6 +104,7 @@ const rules = `{"callers":[
  {"name":"bridge","serviceAccount":{"namespace":"b","name":"telegram-bridge"},"agents":["kagent/assistant"],"userId":{"prefix":"telegram:"},"methods":["SendMessage"],"memory":true},
  {"name":"schedule-daily-digest","serviceAccount":{"namespace":"s","name":"schedule-daily-digest"},"agents":["kagent/assistant"],"userId":{"exact":"schedule:daily-digest"},"methods":["SendMessage"]},
  {"name":"kourier-hook","key":true,"agents":["kagent/assistant"],"userId":{"fixed":"kourier:hook-PERSONAL-1234"}},
+ {"name":"console","serviceAccount":{"namespace":"openagentix-system","name":"openagentix-console"},"agents":["kagent/quickstart"],"userId":{"prefix":"console:"},"methods":["SendMessage"]},
  {"name":"mine","serviceAccount":{"namespace":"apps","name":"caller"},"agents":["kagent/a","kagent/b"],"userId":{"prefix":"app:"}}
 ]}`
 
@@ -116,7 +117,7 @@ func TestAccessRulesShowNamesAgentsAndMethodsNeverUserIDValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !l.Configured || len(l.Items) != 4 {
+	if !l.Configured || len(l.Items) != 5 {
 		t.Fatalf("%+v", l)
 	}
 	by := map[string]govern.Caller{}
@@ -128,6 +129,9 @@ func TestAccessRulesShowNamesAgentsAndMethodsNeverUserIDValues(t *testing.T) {
 	}
 	if k := by["kourier-hook"]; k.Source != "chart" || !k.Key || k.UserIDRule != "fixed" || k.ServiceAccount != "" || len(k.Methods) != 2 {
 		t.Fatalf("default methods expected: %+v", k)
+	}
+	if c := by["console"]; c.Source != "chart" || c.UserIDRule != "prefix" {
+		t.Fatalf("the Playground's caller is derived by the chart: %+v", c)
 	}
 	if m := by["mine"]; m.Source != "values" || len(m.Agents) != 2 {
 		t.Fatalf("%+v", m)

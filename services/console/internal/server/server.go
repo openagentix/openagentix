@@ -27,6 +27,7 @@ import (
 	"github.com/openagentix/openagentix/services/console/internal/model"
 	"github.com/openagentix/openagentix/services/console/internal/observe"
 	"github.com/openagentix/openagentix/services/console/internal/platform"
+	"github.com/openagentix/openagentix/services/console/internal/playground"
 	"github.com/openagentix/openagentix/services/console/internal/predict"
 )
 
@@ -56,6 +57,7 @@ var Routes = []string{
 	"GET /api/v1/agents/{name}",
 	"PUT /api/v1/agents/{name}",
 	"DELETE /api/v1/agents/{name}",
+	"POST /api/v1/agents/{name}/messages",
 	"/", // every other path and method: the web app for GET and HEAD, a JSON 404 or 405 otherwise
 }
 
@@ -82,6 +84,11 @@ type Options struct {
 	// an empty list with configured: false).
 	Schedules govern.ScheduleSource
 	Access    govern.AccessSource
+	// Playground sends a message to an agent through the A2A gate; nil: the playground is off (POST /agents/{name}/messages
+	// answers 503 and the session says so).
+	Playground playground.Sender
+	// PlaygroundTimeout is how long one turn may take. It replaces RequestTimeout for that route only. 0: 2 minutes.
+	PlaygroundTimeout time.Duration
 
 	// AllowedHosts are host names (optionally with a port) accepted in the Host header besides localhost, 127.0.0.1 and
 	// [::1]; a future Ingress name goes here. Any other Host is answered 421 before routing.
@@ -107,12 +114,17 @@ type Server struct {
 	hosts    *hostList
 	throttle *throttle
 	vrate    *rateLimiter
+	turns    chan struct{} // open playground turns
+	sidKey   []byte        // key of the playground user ids, made at start
 }
 
 // New builds the handler.
 func New(o Options) *Server {
 	if o.RequestTimeout <= 0 {
 		o.RequestTimeout = 15 * time.Second
+	}
+	if o.PlaygroundTimeout <= 0 {
+		o.PlaygroundTimeout = 2 * time.Minute
 	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -121,6 +133,11 @@ func New(o Options) *Server {
 	s.throttle = newThrottle(o.AuthFailLimit, o.AuthFailLimitGlobal, o.ThrottleWindow, o.Now)
 	if o.ValidatePerMinute == 0 {
 		o.ValidatePerMinute = 60
+	}
+	s.turns = make(chan struct{}, maxTurns)
+	s.sidKey = make([]byte, 32)
+	if _, err := rand.Read(s.sidKey); err != nil {
+		panic("no randomness for the playground key: " + err.Error())
 	}
 	s.vrate = newRateLimiter(o.ValidatePerMinute, time.Minute, o.Now)
 	s.handle("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
@@ -137,6 +154,7 @@ func New(o Options) *Server {
 	s.handle("GET /api/v1/agents/{name}", s.api(ext.ActionRead, s.get))
 	s.handle("PUT /api/v1/agents/{name}", s.api(ext.ActionUpdate, s.update))
 	s.handle("DELETE /api/v1/agents/{name}", s.api(ext.ActionDelete, s.remove))
+	s.handle("POST /api/v1/agents/{name}/messages", s.api(ext.ActionMessage, s.message))
 	s.handle("/", s.fallback)
 	return s
 }
@@ -188,7 +206,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "The console API answers GET, HEAD, POST, PUT and DELETE only.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.o.RequestTimeout)
+	timeout := s.o.RequestTimeout
+	if isMessage(r) {
+		// one turn waits for an agent, which takes much longer than any other route; the write deadline of the connection moves with it
+		timeout = s.o.PlaygroundTimeout
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 15*time.Second))
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(context.WithValue(ctx, ridKey{}, rid))
 	sw := &statusWriter{ResponseWriter: w}
@@ -210,6 +234,7 @@ func (w *statusWriter) WriteHeader(c int) {
 	}
 	w.ResponseWriter.WriteHeader(c)
 }
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.code == 0 {
 		w.code = 200
@@ -264,17 +289,21 @@ func (s *Server) backendErr(w http.ResponseWriter, r *http.Request, err error) {
 
 // decode reads the JSON body: the right content type, at most MaxBody bytes, no unknown field, nothing after the value.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeMax(w, r, v, MaxBody)
+}
+
+func decodeMax(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		writeErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Send the body as application/json.")
 		return false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, max))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "The request body is larger than 256 KiB.")
+			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "The request body is larger than "+strconv.FormatInt(max>>10, 10)+" KiB.")
 		} else {
 			writeErr(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON for this route: "+err.Error()+".")
 		}
@@ -459,12 +488,14 @@ type sessionBody struct {
 	Edition      string          `json:"edition"`
 	Namespace    string          `json:"namespace"`
 	Context      string          `json:"context"`
+	// Playground says whether this session can send messages to agents, and as whom (user id console:<session>).
+	Playground playgroundInfo `json:"playground"`
 }
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request, c *call) {
 	res := ext.Resource{Kind: "agentdefinition"}
 	caps := map[string]bool{}
-	for _, a := range []ext.Action{ext.ActionCreate, ext.ActionUpdate, ext.ActionDelete, ext.ActionValidate} {
+	for _, a := range []ext.Action{ext.ActionCreate, ext.ActionUpdate, ext.ActionDelete, ext.ActionValidate, ext.ActionMessage} {
 		caps[string(a)] = s.o.Authorizer.Authorize(r.Context(), c.ID, a, res).Allowed
 	}
 	// canWrite is what the UI shows its write controls for: it must not promise more than the Authorizer would allow.
@@ -478,7 +509,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, c *call) {
 		demo = true
 	}
 	writeJSON(w, 200, sessionBody{Subject: c.ID.Subject, Role: role, CanWrite: can, Capabilities: caps, Demo: demo, Version: s.o.Version, Edition: "community",
-		Namespace: s.o.Namespace, Context: s.o.Context})
+		Namespace: s.o.Namespace, Context: s.o.Context, Playground: s.playgroundInfo(r, c, caps["message"])})
 }
 
 func (s *Server) both(w http.ResponseWriter) (platform.Both, bool) {

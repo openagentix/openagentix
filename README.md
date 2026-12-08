@@ -725,13 +725,13 @@ How it differs from the built-in runtime, honestly: a container agent is less is
 
 ## Console
 
-The console is a web page for the agent builder: an agents registry, a builder whose options follow the policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory and Governance show read-only data from the cluster; with the bundled observability on, the Overview and Costs pages show spend and tokens per agent and the Traces page shows recent turns. Areas without a data source say "not available yet". It is a small Go API with a bearer token and a strict Content-Security-Policy, plus a Svelte app in one image. It needs the control plane and is off by default (`console.enabled`). It has no ingress. The installer creates the token Secret `console-token`; open the console with a port-forward:
+The console is a web page for the agent builder: an agents registry, a builder whose options follow the policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory and Governance show read-only data from the cluster; with the bundled observability on, the Overview and Costs pages show spend and tokens per agent and the Traces page shows recent turns. Areas without a data source say "not available yet". The Playground sends a message to a Ready agent through the A2A gate and shows the answer and the tools it used (`console.playground.enabled`, off by default, on in the quick start). It is a small Go API with a bearer token and a strict Content-Security-Policy, plus a Svelte app in one image. It needs the control plane and is off by default (`console.enabled`). It has no ingress. The installer creates the token Secret `console-token`; open the console with a port-forward:
 
 ```sh
 kubectl port-forward -n openagentix-system svc/openagentix-console 8080:8080    # then http://127.0.0.1:8080
 ```
 
-Proven on the kind demo cluster: without a token the API answers 401; an agent created through the API became Ready in 25 s; the console's ServiceAccount cannot read Secrets. Not verified: the browser UI against the real cluster (only the API was used there; the UI was exercised in demo mode); the Playground does not exist yet. Details: [Console](docs/diary/features/console.md), `services/console/README.md`, `docs/console/UI-SPEC.md`.
+Proven on the kind demo cluster: without a token the API answers 401; an agent created through the API became Ready in 25 s; the console's ServiceAccount cannot read Secrets. Not verified: the browser UI against the real cluster (only the API was used there; the UI was exercised in demo mode); the Playground is proven only by the CI `e2e` run of the quick start and in demo mode. Details: [Console](docs/diary/features/console.md), `services/console/README.md`, `docs/console/UI-SPEC.md`.
 
 ## Availability
 

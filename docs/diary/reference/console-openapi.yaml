@@ -147,6 +147,67 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/agents/{name}/messages:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: A DNS label, at most 40 characters. The agent must be Ready.
+        schema: {$ref: "#/components/schemas/AgentName"}
+    post:
+      tags: [agents]
+      summary: The Playground. Send one message to a Ready agent through the A2A gate.
+      description: |
+        The console calls the A2A gate as the caller console with its own projected ServiceAccount token (read on every call) and the
+        user id console:<session>. It needs console.playground.enabled in chart values; a console in viewer mode refuses it. The message
+        and the answer are not logged or stored. Tool calls are names and outcomes only.
+      operationId: sendMessage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MessageRequest"}
+      responses:
+        "200":
+          description: The turn. state is the task state; a task that did not complete has error and no answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MessageReply"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403":
+          description: forbidden (viewer mode), cross_origin, or gate_forbidden (the gate has no rule that lets the console call this agent).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: not_ready. The agent is not Ready.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMediaType"}
+        "429":
+          description: busy (several turns are open), or budget_or_rate_limit (the agent is over its budget or rate limit).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "502":
+          description: gate_unreachable, gate_rejected_token, agent_error or response_too_large.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: playground_unavailable (the playground is off), token_unavailable, or gate_busy.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "504":
+          description: timeout. The agent did not answer within CONSOLE_PLAYGROUND_TIMEOUT.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
   /api/v1/agents/{name}:
     parameters:
       - name: name
@@ -420,7 +481,7 @@ components:
       pattern: "^[a-z]([-a-z0-9]*[a-z0-9])?$"
     Session:
       type: object
-      required: [subject, role, canWrite, capabilities, demo, version, edition, namespace, context]
+      required: [subject, role, canWrite, capabilities, playground, demo, version, edition, namespace, context]
       properties:
         subject: {type: string, examples: [console]}
         role: {type: string, enum: [operator, viewer]}
@@ -432,11 +493,57 @@ components:
             update: {type: boolean}
             delete: {type: boolean}
             validate: {type: boolean}
+            message: {type: boolean}
+        playground:
+          type: object
+          description: Whether this session can send messages to agents, and as whom.
+          required: [enabled]
+          properties:
+            enabled: {type: boolean}
+            caller: {type: string, examples: [console]}
+            userId: {type: string, examples: ["console:0123456789abcdef"]}
         demo: {type: boolean}
         version: {type: string}
         edition: {type: string, const: community}
         namespace: {type: string}
         context: {type: string}
+    MessageRequest:
+      type: object
+      required: [message]
+      additionalProperties: false
+      properties:
+        message: {type: string, minLength: 1, maxLength: 16384, description: "At most 16 KiB (bytes). Not blank."}
+        contextId: {type: string, pattern: "^[A-Za-z0-9._:-]{1,128}$", description: "The id an earlier answer returned, to continue that conversation."}
+    ToolCall:
+      type: object
+      required: [name, outcome]
+      properties:
+        name: {type: string}
+        outcome: {type: string, enum: [ok, error, unknown], description: "unknown when the answer has no result for the call."}
+    MessageReply:
+      type: object
+      required: [state, answer, tools, durationMs, agent, caller, userId]
+      properties:
+        state: {type: string, description: "The task state without its prefix: completed, failed, rejected, canceled, input_required or auth_required."}
+        answer: {type: string}
+        error: {type: string, description: "For a task that did not complete: the agent's own short reason."}
+        contextId: {type: string}
+        traceId: {type: string, description: "The W3C trace id the console started for this turn. It may not be in the trace store."}
+        tools: {type: array, items: {$ref: "#/components/schemas/ToolCall"}}
+        tokens:
+          type: object
+          description: "What the agent runtime reported for the turn. Absent when it reported none."
+          properties:
+            input: {type: integer}
+            output: {type: integer}
+            cachedInput: {type: integer}
+            reasoning: {type: integer}
+            total: {type: integer}
+        durationMs: {type: integer, description: "Measured by the console around the call to the gate."}
+        agent: {type: string}
+        caller: {type: string, const: console}
+        userId: {type: string}
+        demo: {type: boolean, description: "True in demo mode; the answer is fixed demo text."}
     Memory:
       type: object
       required: [enabled]
