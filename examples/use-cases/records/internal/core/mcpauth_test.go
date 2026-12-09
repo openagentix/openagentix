@@ -40,6 +40,7 @@ func guarded(t *testing.T, path string, log *slog.Logger) (http.Handler, *int) {
 
 func call(h http.Handler, method, path, auth string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader("{}"))
+	r.Host = "127.0.0.1:8081"
 	r.RemoteAddr = "10.1.2.3:4444"
 	if auth != "" {
 		r.Header.Set("Authorization", auth)

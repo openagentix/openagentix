@@ -384,6 +384,7 @@ func TestTimersAndSweepView(t *testing.T) {
 func rest(t *testing.T, d *Domain, method, path, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Host = "127.0.0.1:8081"
 	if method == "POST" {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -864,14 +865,14 @@ func TestReadyFailsOnAnUnseededStore(t *testing.T) {
 
 func TestRESTWritesNeedJSONAndRefuseCrossOrigin(t *testing.T) {
 	d, _ := newDomain(t)
-	r := httptest.NewRequest("POST", "/cases", strings.NewReader(`{}`))
+	r := httptest.NewRequest("POST", "http://127.0.0.1:8081/cases", strings.NewReader(`{}`))
 	r.Header.Set("Content-Type", "text/plain")
 	w := httptest.NewRecorder()
 	d.Handler().ServeHTTP(w, r)
 	if w.Code != 400 {
 		t.Errorf("text/plain: %d", w.Code)
 	}
-	r = httptest.NewRequest("POST", "/cases", strings.NewReader(`{}`))
+	r = httptest.NewRequest("POST", "http://127.0.0.1:8081/cases", strings.NewReader(`{}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "http://evil.example")
 	r.Header.Set("Sec-Fetch-Site", "cross-site")
@@ -940,6 +941,7 @@ func TestAgentViewLabelsEverythingWrittenThroughREST(t *testing.T) {
 func restFrom(t *testing.T, d *Domain, remote, method, path, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Host = "127.0.0.1:8081"
 	r.RemoteAddr = remote
 	if method == "POST" {
 		r.Header.Set("Content-Type", "application/json")
