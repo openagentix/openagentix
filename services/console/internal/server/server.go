@@ -871,7 +871,7 @@ func matchPath(pattern, p string) bool {
 }
 
 // HTTPServer wraps the handler in an http.Server with the limits of this service: headers at most 16 KiB (431 above),
-// and read, write and idle timeouts. There is no streaming route, so a write timeout is safe.
+// and read, write and idle timeouts. The one long answer, a streamed Playground turn, moves the write deadline of its own connection before every event (stream.go), so the 60 s here is not a limit on it.
 func HTTPServer(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, MaxHeaderBytes: MaxHeaderBytes, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
