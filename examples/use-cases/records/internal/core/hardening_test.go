@@ -26,6 +26,7 @@ func TestRESTGuardRefusesAQueryThatDoesNotParse(t *testing.T) {
 	} {
 		before := reached
 		req := httptest.NewRequest("GET", c.target, nil)
+		req.Host = "127.0.0.1:8081"
 		req.RemoteAddr = "127.0.0.1:1"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

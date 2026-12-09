@@ -177,6 +177,7 @@
       $("result").textContent = "Refused: " + e.message;
     }).then(function () {
       token = "";
+      $("token").value = ""; // the field does not keep the token after a decision
       hideConfirm();
       refresh();
     });

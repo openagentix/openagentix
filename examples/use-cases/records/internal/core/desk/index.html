@@ -15,7 +15,7 @@
   <section class="panel" aria-labelledby="token-h">
     <h2 id="token-h">Approver token</h2>
     <label for="token">Approver token</label>
-    <input id="token" type="password" autocomplete="off" spellcheck="false">
+    <input id="token" type="password" autocomplete="new-password" spellcheck="false">
     <p class="hint">Kept only in this tab, in memory. Sent only as a Bearer header when you decide. To copy it:
       <code>kubectl -n &lt;records namespace&gt; get secret records-approver-token -o jsonpath='{.data.token}' | base64 -d | pbcopy</code></p>
   </section>

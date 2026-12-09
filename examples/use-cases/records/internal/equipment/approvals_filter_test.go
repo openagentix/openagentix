@@ -19,6 +19,7 @@ func TestApprovalsListFiltersByCaseID(t *testing.T) {
 	h := d.Handler()
 	get := func(path string) (int, []map[string]any) {
 		req := httptest.NewRequest("GET", path, nil)
+		req.Host = "127.0.0.1:8081"
 		req.RemoteAddr = "127.0.0.1:1"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

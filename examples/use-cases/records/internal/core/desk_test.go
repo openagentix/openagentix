@@ -16,7 +16,9 @@ func deskMux(cfg DeskConfig) http.Handler {
 
 func deskGet(h http.Handler, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+	hr := httptest.NewRequest("GET", path, nil)
+	hr.Host = "127.0.0.1:8081"
+	h.ServeHTTP(w, hr)
 	return w
 }
 
@@ -105,7 +107,7 @@ func TestDeskTokenIsKeptOnlyInMemoryAndSentAsBearer(t *testing.T) {
 func TestDeskOnlyGET(t *testing.T) {
 	h := deskMux(DeskConfig{Title: "t"})
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("POST", "/desk", strings.NewReader("{}")))
+	h.ServeHTTP(w, httptest.NewRequest("POST", "http://127.0.0.1:8081/desk", strings.NewReader("{}")))
 	if w.Code != 405 {
 		t.Fatalf("POST /desk: %d", w.Code)
 	}
