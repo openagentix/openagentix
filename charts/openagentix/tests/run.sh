@@ -2084,7 +2084,7 @@ eq "the guard is rendered identically with the console on and off" "$(q "$D" "[(
 
 echo "# console: the Deployment"
 eq "Deployment in the console namespace"               "$(q "$D" "$CND|.metadata.namespace")" "$CNNS"
-eq "one replica"                                       "$(q "$D" "$CND|.spec.replicas")" 1
+eq "two replicas by default (ADR 0024; the quick start sets 1)" "$(q "$D" "$CND|.spec.replicas")" 2
 eq "image"                                             "$(q "$D" "$CNC|.image")" openagentix/console:dev
 eq "ServiceAccount"                                    "$(q "$D" "$CNP|.serviceAccountName")" openagentix-console
 eq "runs as non-root 65532"                            "$(q "$D" "$CNP|.securityContext|[.runAsNonRoot,.runAsUser,.runAsGroup]|map(tostring)|join(\",\")")" true,65532,65532
@@ -2628,6 +2628,8 @@ for BADPC in 'Platform_High' '-lead' 'a..b' "$(printf 'a%.0s' $(seq 1 254))"; do
   eq "priorityClassName '$(printf '%s' "$BADPC" | cut -c1-20)' fails the render and names the value" "$(printf '%s' "$E" | /usr/bin/grep -c 'availability.priorityClassName')" 1
 done
 
+# shellcheck source=charts/openagentix/tests/availability.sh
+. "$(dirname "$0")/availability.sh"   # ADR 0024, slice #199: two replicas of the gate and the console
 # shellcheck source=charts/openagentix/tests/diagnostics.sh
 . "$(dirname "$0")/diagnostics.sh"   # ADR 0025, slice 4: cluster-read
 # shellcheck source=charts/openagentix/tests/endpoints.sh

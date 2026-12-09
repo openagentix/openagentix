@@ -3,6 +3,7 @@ package builtin
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"log/slog"
@@ -33,7 +34,23 @@ type TokenAuth struct {
 	mtime time.Time
 	size  int64
 	sum   [sha256.Size]byte
+	key   []byte // the key of the Playground user ids, derived from the token when it is loaded
 	ok    bool
+}
+
+// playgroundKeyContext is the domain separator of the derived key: the token's other use is the bearer check, this is the only place that makes a key from it.
+const playgroundKeyContext = "openagentix.io/console/playground-user-id/v1"
+
+// PlaygroundKey is the key of the Playground user ids: HMAC-SHA-256 of a fixed context string under the trimmed token. Every replica that mounts the same token
+// derives the same key, so one operator has one user id on every replica without another Secret. It is made when the token is loaded, so a rotated token file gives
+// a new key at the same moment (the next request). nil when there is no usable token. The token cannot be read back from the key.
+func (t *TokenAuth) PlaygroundKey() []byte {
+	if _, ok := t.current(); !ok {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]byte(nil), t.key...)
 }
 
 func (t *TokenAuth) current() ([sha256.Size]byte, bool) {
@@ -41,7 +58,7 @@ func (t *TokenAuth) current() ([sha256.Size]byte, bool) {
 	defer t.mu.Unlock()
 	fi, err := os.Stat(t.Path)
 	if err != nil {
-		t.ok = false
+		t.ok, t.key = false, nil
 		return t.sum, false
 	}
 	if t.ok && fi.ModTime().Equal(t.mtime) && fi.Size() == t.size {
@@ -50,9 +67,12 @@ func (t *TokenAuth) current() ([sha256.Size]byte, bool) {
 	b, err := os.ReadFile(t.Path)
 	tok := strings.TrimSpace(string(b))
 	if err != nil || tok == "" || WeakToken(tok, t.MinLen, t.Reject) != "" {
-		t.ok = false
+		t.ok, t.key = false, nil
 		return t.sum, false
 	}
+	m := hmac.New(sha256.New, []byte(tok))
+	m.Write([]byte(playgroundKeyContext))
+	t.key = m.Sum(nil)
 	t.sum, t.mtime, t.size, t.ok = sha256.Sum256([]byte(tok)), fi.ModTime(), fi.Size(), true
 	return t.sum, true
 }

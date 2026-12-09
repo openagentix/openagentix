@@ -22,7 +22,7 @@ $K get svc a2a-gate -n "$GATE_NS" >/dev/null 2>&1 || { echo "ask.sh: the A2A gat
 $K get serviceaccount "$SA_NAME" -n "$SA_NS" >/dev/null 2>&1 || $K create serviceaccount "$SA_NAME" -n "$SA_NS" >/dev/null
 TOKEN=$($K create token "$SA_NAME" -n "$SA_NS" --audience openagentix-a2a --duration 10m)
 
-$K port-forward -n "$GATE_NS" svc/a2a-gate "$PORT:8080" >/dev/null 2>&1 &
+$K port-forward -n "$GATE_NS" "${ASK_TARGET:-svc/a2a-gate}" "$PORT:8080" >/dev/null 2>&1 &
 PF=$!; trap 'kill $PF 2>/dev/null || true' EXIT
 for _ in $(seq 1 50); do curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null && break; sleep 0.2; done
 

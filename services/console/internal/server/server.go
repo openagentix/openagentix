@@ -111,6 +111,9 @@ type Options struct {
 	// HSTS adds Strict-Transport-Security to every response. Turn it on when the console is served behind TLS.
 	HSTS bool
 	Now  func() time.Time // the clock of the throttles; nil: time.Now
+	// SessionKey returns the key of the playground user ids, or nil. The chart's console derives it from the console token file (builtin.TokenAuth.PlaygroundKey),
+	// so every replica gives one token one id and a rotated token gives a new one. nil, or a nil result: a random key of this process (the demo mode).
+	SessionKey func() []byte
 }
 
 // Server is the http.Handler.
@@ -122,7 +125,7 @@ type Server struct {
 	throttle *throttle
 	vrate    *rateLimiter
 	turns    chan struct{} // open playground turns
-	sidKey   []byte        // key of the playground user ids, made at start
+	sidKey   []byte        // key of the playground user ids when o.SessionKey gives none, made at start
 }
 
 // New builds the handler.

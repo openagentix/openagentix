@@ -9,6 +9,7 @@ renders a Secret. How the callers reach the gate is in bridge.yaml, schedules.ya
 {{- if not .Values.kagent.enabled }}{{ fail "governance.a2a.enabled needs kagent.enabled=true (the gate stands in front of the kagent controller)" }}{{ end }}
 {{- if not (has (toString $g.audit.userId) (list "hash" "raw")) }}{{ fail (printf "governance.a2a.audit.userId must be hash or raw, got %q" (toString $g.audit.userId)) }}{{ end }}
 {{- $ns := $g.namespace }}
+{{- $replicas := include "oa.replicas" (dict "v" $g.replicas "path" "governance.a2a.replicas") | int }}
 {{- $rules := include "oa.a2aRules" . }}
 ---
 apiVersion: v1
@@ -45,7 +46,8 @@ data:
   rules.json: {{ $rules | fromJson | toPrettyJson | toJson }}
 ---
 {{- include "oa.pdb" (dict "root" $ "name" "a2a-gate" "app" "a2a-gate" "ns" $ns) }}
-# One replica: the gate is stateless, and the node is small. A restart drops the 30 s TokenReview cache and the audit hash salt.
+# governance.a2a.replicas (ADR 0024): the gate keeps no state that a second replica breaks. Per replica: the 30 s TokenReview cache, the in-flight caps, the
+# limits of event callers and the salt of the audit user id hash. A restart drops them. RollingUpdate never goes below the wanted count of ready pods.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -55,7 +57,10 @@ metadata:
     app: a2a-gate
     {{- include "oa.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ $replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
   selector:
     matchLabels: {app: a2a-gate}
   template:
@@ -76,7 +81,11 @@ spec:
       {{- end }}
       serviceAccountName: a2a-gate
       automountServiceAccountToken: true   # its own token calls TokenReview
-      terminationGracePeriodSeconds: 30
+      # the preStop sleep (5 s) plus the 25 s drain of the server on SIGTERM (services/a2a-gate/cmd/a2a-gate/main.go)
+      terminationGracePeriodSeconds: 35
+      {{- with include "oa.spread" (dict "root" $ "app" "a2a-gate" "replicas" $replicas) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         {{- if not (include "oa.openshift" $) }}
@@ -89,6 +98,7 @@ spec:
         - name: a2a-gate
           image: {{ include "oa.image" (list $g.image "governance.a2a") | quote }}
           imagePullPolicy: {{ $g.image.pullPolicy }}
+          {{- include "oa.preStop" . | nindent 10 }}
           ports:
             - {name: http, containerPort: 8080}
           env:

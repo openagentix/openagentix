@@ -74,6 +74,10 @@ It works on kind, k3d and `CLUSTER_TYPE=remote` (see [Install on GKE](./install-
 
 The quick start also runs on k3s in Docker (`CLUSTER_TYPE=k3d`): see [Install on k3s](./install-k3s.md).
 
+## One replica or two
+
+The quick start runs one A2A gate and one console, because it targets one small node. The chart default is two of each (`governance.a2a.replicas` and `console.replicas`, [ADR 0024](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0024-availability-defaults.md)), spread over nodes when there is more than one. On an existing remote cluster (`CLUSTER_TYPE=remote`) `PROFILE=quickstart` chooses two when at least two nodes are Ready and schedulable, one otherwise; a values file of your own (`VALUES_FILE`) wins. On a cluster with two or more nodes set both to 2 yourself. On a cluster with ONE node keep both at 1: with two replicas a drain of that node does not finish. With two gate pods, a changed key hash or route list is re-read by each pod 10 s after its kubelet has synced the file, which takes up to about two minutes (a 60 s sync and a 60 s cache), so the pods can differ for that time; to apply it everywhere at once, run `kubectl rollout restart deploy/a2a-gate -n openagentix-gateway`.
+
 ## Remove everything
 
 ```sh

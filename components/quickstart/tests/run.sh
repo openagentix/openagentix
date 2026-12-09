@@ -100,6 +100,7 @@ cat > "$RT/bin/kubectl" <<EOS
 echo "kubectl \$*" >> "$RT/calls"
 case "\$*" in *"get --raw /version"*) [ "\${FAKE_API:-}" = up ] || exit 1; echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*) exit 1;;
   *"get storageclass -o json"*) [ -n "\${FAKE_SC:-}" ] || exit 1; echo "\$FAKE_SC";;
+  *"get nodes -o json"*) echo "\${FAKE_NODES:-{\"items\":[]}}";;
   *"get clustertrustbundle"*) echo FAKE-PUBLIC-CA;;
   *"apply -f "*byo.json*) cp "\${@: -1}" "$RT/byo-applied.json";; esac
 exit 0
@@ -191,6 +192,23 @@ else
   eq "remote push: no image of the chart is left on the openagentix/ default" "$(/usr/bin/grep -c '^openagentix/' "$RT/rendered-images")" 0
   eq "remote push: no kind, no k3d, no docker exec, no plain docker build, no image inspect, no docker login" "$(/usr/bin/grep -cE '^kind|^k3d|^docker (exec|build |image|login|push|tag)' "$RT/calls")" 0
   eq "remote push: a credential in the environment never reaches an argument or the log" "$(cat "$RT/calls" | /usr/bin/grep -c "$CANARY")/$(/usr/bin/grep -c "$CANARY" <<<"$OUT")" 0/0
+  # ADR 0024, decision 1: a remote quick start gets two replicas of the gate and the console only when two or more nodes are Ready and schedulable
+  node(){ printf '{"metadata":{"name":"%s"},"spec":{%s},"status":{"conditions":[{"type":"Ready","status":"%s"}]}}' "$1" "$2" "$3"; }
+  N_CP=$(node cp '"taints":[{"key":"node-role.kubernetes.io/control-plane","effect":"NoSchedule"}]' True)
+  N_W1=$(node w1 '"unschedulable":false' True); N_W2=$(node w2 '' True); N_DOWN=$(node w3 '' False); N_CORD=$(node w4 '"unschedulable":true' True)
+  # the values files helm got, merged in order (maps merge, the later file wins), then the two counts
+  qsrep(){ local n=1 f; while [ -f "$RT/values-$n" ]; do yq -c . "$RT/values-$n"; n=$((n+1)); done | jq -s -r 'reduce .[] as $x ({}; . * $x)|[.governance.a2a.replicas, .console.replicas]|map(tostring)|join(",")'; }
+  for qcase in "two ready workers|2,2|$N_CP,$N_W1,$N_W2" "one ready worker|1,1|$N_CP,$N_W1" "a ready node, one down, one cordoned|1,1|$N_W1,$N_DOWN,$N_CORD" "no answer about nodes|1,1|"; do
+    IFS='|' read -r qlabel qwant qitems <<<"$qcase"
+    OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up "${PUSH[@]}" IMAGE_REGISTRY=$REG FAKE_NODES="{\"items\":[$qitems]}")
+    eq "remote quick start, $qlabel: the gate and the console get $qwant replicas" "$(qsrep)" "$qwant"
+  done
+  eq "remote quick start: the node check only reads (get nodes)" "$(/usr/bin/grep -c ' nodes' "$RT/calls")/$(/usr/bin/grep ' nodes' "$RT/calls" | /usr/bin/grep -vc ' get nodes ')" "1/0"
+  printf 'governance: {a2a: {replicas: 1}}\nconsole: {replicas: 1}\n' > "$RT/one.yaml"
+  OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up "${PUSH[@]}" IMAGE_REGISTRY=$REG FAKE_NODES="{\"items\":[$N_W1,$N_W2]}" VALUES_FILE="$RT/one.yaml")
+  eq "remote quick start: a values file of the operator comes after and wins (replicas 1)" "$(qsrep)" "1,1"
+  OUT=$(rinst PROFILE=minimal KUBE_CONTEXT=gke_p_z_c FAKE_API=up "${PUSH[@]}" IMAGE_REGISTRY=$REG FAKE_NODES="{\"items\":[$N_W1,$N_W2]}")
+  eq "remote minimal profile keeps one gate replica whatever the nodes" "$(qsrep)" "1,1"
   # every image the installer builds (the full demo values, plus the stub model): all eight chart paths get repository, tag and digest
   printf 'gateway: {stubModel: {enabled: true}}\nskills:\n  openagentix-canary:\n    oci: reg.example/skills/openagentix-canary@sha256:%s\n' "$(printf 'c%.0s' $(seq 64))" > "$RT/all.yaml"
   ALLV="$RT/all.yaml"; for f in schedules/demo-values.yaml notify/demo-values.yaml governance/demo-values.yaml governance/profiles-demo-values.yaml control-plane/demo-values.yaml console/demo-values.yaml; do ALLV="$ALLV $ROOT/components/$f"; done
