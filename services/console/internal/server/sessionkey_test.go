@@ -20,7 +20,8 @@ func (nopSender) Send(context.Context, playground.Request) (playground.Reply, er
 	return playground.Reply{}, nil
 }
 
-const goodKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+// a test value, built here so that no key-looking literal sits in the file
+var goodKey = strings.Repeat("k3y-", 16)
 
 func keyFile(t *testing.T, content string) string {
 	t.Helper()

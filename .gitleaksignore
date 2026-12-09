@@ -23,3 +23,5 @@ services/control-plane/testdata/golden-container-tools.json:generic-api-key:36
 examples/use-cases/software-org/manifests/rca-demo.yaml:generic-api-key:100
 # Synthetic marker text of the Playground tests (searched for in logs and the audit line). Not a credential.
 0df79e9ed5fe989eeb5d629cc7a34ba09ae1b38b:services/console/internal/server/playground_test.go:generic-api-key:24
+# A made-up key in the first version of the shared session key test (issue #199): a test value, not a credential. The next commit builds it at run time.
+ac0bb518dc10fdef9fb330c3e6fb8a44267f9391:services/console/internal/server/sessionkey_test.go:generic-api-key:23
