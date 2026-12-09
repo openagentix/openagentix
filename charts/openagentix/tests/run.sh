@@ -2644,6 +2644,8 @@ done
 . "$(dirname "$0")/tool-server-accounts.sh"   # ADR 0031, slice 3: a ServiceAccount, Role and RoleBinding per tool server
 # shellcheck source=charts/openagentix/tests/servers-namespace.sh
 . "$(dirname "$0")/servers-namespace.sh"   # ADR 0031 Amendment 1: mcp.serversNamespace
+# shellcheck source=charts/openagentix/tests/playground-stream.sh
+. "$(dirname "$0")/playground-stream.sh"   # ADR 0007 Amendment 3: console.playground.stream
 
 echo
 echo "passed=$PASS failed=$FAIL"

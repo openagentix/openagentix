@@ -50,6 +50,20 @@
 {{- if not (include "oa.a2aGateOn" .) }}{{ fail "console.playground.enabled needs governance.a2a.enabled=true: the Playground reaches agents only through the A2A gate" }}{{ end }}
 {{- if $c.viewer }}{{ fail "console.playground.enabled is not allowed with console.viewer=true: a viewer console refuses to send messages" }}{{ end }}
 {{- end }}
+{{- /* console.playground.stream (ADR 0007 Amendment 3): off by default; with it off nothing below is rendered, so the default render does not change */}}
+{{- $streamOn := false }}
+{{- if hasKey $pg "stream" }}{{ if not (kindIs "bool" $pg.stream) }}{{ fail "console.playground.stream must be true or false" }}{{ end }}{{ $streamOn = $pg.stream }}{{ end }}
+{{- if and $streamOn (not $playOn) }}{{ fail "console.playground.stream needs console.playground.enabled=true: the streamed turn is the Playground's" }}{{ end }}
+{{- $maxTurns := $pg.maxTurns }}
+{{- if not (kindIs "invalid" $maxTurns) }}
+{{- if not (and (or (kindIs "float64" $maxTurns) (kindIs "int64" $maxTurns) (kindIs "int" $maxTurns)) (eq (float64 $maxTurns) (floor (float64 $maxTurns))) (ge (float64 $maxTurns) 1.0) (le (float64 $maxTurns) 1000.0)) }}{{ fail "console.playground.maxTurns must be a whole number from 1 to 1000 (open Playground turns per console replica)" }}{{ end }}
+{{- end }}
+{{- $streamMem := "" }}
+{{- if hasKey $pg "streamMemoryLimit" }}
+{{- if not (kindIs "string" $pg.streamMemoryLimit) }}{{ fail "console.playground.streamMemoryLimit must be a quantity such as 384Mi, or an empty string" }}{{ end }}
+{{- $streamMem = $pg.streamMemoryLimit }}
+{{- end }}
+{{- if and $streamMem (not (regexMatch "^[1-9][0-9]*(Mi|Gi)$" $streamMem)) }}{{ fail "console.playground.streamMemoryLimit must be a whole number of Mi or Gi, such as 384Mi, or an empty string" }}{{ end }}
 {{- $kbOn := include "oa.consoleKnowledgeOn" . }}
 {{- $kns := .Values.kagent.namespace }}
 {{- $sa := "openagentix-console" }}
@@ -240,6 +254,12 @@ spec:
             - {name: CONSOLE_A2A_TOKEN_FILE, value: /var/run/secrets/openagentix/a2a/token}
             {{- /* the same list as the gate rule of the caller console (oa.playgroundAgents): the page offers only agents the gate lets the console call */}}
             - {name: CONSOLE_PLAYGROUND_AGENTS, value: {{ include "oa.playgroundAgents" . | fromJsonArray | join "," | quote }}}
+            {{- if $streamOn }}
+            - {name: CONSOLE_PLAYGROUND_STREAM, value: "1"}
+            {{- end }}
+            {{- if or $streamOn (not (kindIs "invalid" $maxTurns)) }}
+            - {name: CONSOLE_PLAYGROUND_MAX_TURNS, value: {{ ternary 32 (int $maxTurns) (kindIs "invalid" $maxTurns) | quote }}}
+            {{- end }}
             {{- end }}
             {{- if $kbOn }}
             - {name: CONSOLE_KB_URL, value: {{ printf "http://kb.%s.svc.cluster.local:8081" .Values.knowledge.namespace | quote }}}
@@ -281,7 +301,10 @@ spec:
             httpGet: {path: /healthz, port: http, httpHeaders: [{name: Host, value: localhost}]}
             periodSeconds: 5
             timeoutSeconds: 3
-          resources: {{- toYaml $c.resources | nindent 12 }}
+          {{- /* a streamed turn holds up to about 3 MiB and the cap is 32 turns per replica: the limit rises only when the stream is on and console.playground.streamMemoryLimit is set */}}
+          {{- $res := $c.resources }}
+          {{- if and $streamOn $streamMem }}{{ $res = mustMergeOverwrite (deepCopy $c.resources) (dict "limits" (dict "memory" $streamMem)) }}{{ end }}
+          resources: {{- toYaml $res | nindent 12 }}
       volumes:
         - name: token
           secret:
