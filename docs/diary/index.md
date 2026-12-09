@@ -50,7 +50,7 @@ The installer ends with a summary: how long it took, which model is active, and 
 - Proven on one single-node kind cluster, and the keyless quick start in CI on hosted runners: first answer about 5 minutes after the start of `./install.sh` on kind (301 to 320 s in three runs, empty cache, stub model). The same quick start and smoke test also passed on k3s (k3d) in CI ([Install on k3s](./guide/install-k3s.md)). A laptop was not timed.
 - Not run yet: a managed cloud (GKE, EKS, AKS), OpenShift, several nodes, load. The remote-cluster installer and the OpenShift manifests are tested offline only.
 - Agents run on kagent with Agent Substrate. Bring your own A2A agent is proven in CI on kind only, off by default.
-- Release signing, SBOM and provenance are built but unproven until a real tag runs.
+- The first release candidate with signed images, SBOMs, provenance and linux/amd64 and linux/arm64 images is `v0.3.0-rc.2` (a pre-release). Its release workflow passed, and the quick start installed from it with no build on a GitHub amd64 runner and a GitHub arm64 runner, with the stub model. Not proven: the full demo from release images, and your own check of the signatures on your machine. No final 0.3.0 yet.
 - Not built yet: human approval, one identity per agent for every call, budgets in money, a Slack channel proven on a real workspace.
 
 ## Get involved

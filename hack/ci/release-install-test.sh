@@ -89,6 +89,15 @@ eq "remote: no docker call (not even buildx), no kind, no k3d" "$($G -cE '^docke
 eq "remote: the four platform images are from ghcr.io by tag" "$($G -c "^$GH/[a-z0-9-]*:$T\$" "$RT/rendered-images")/$($G -c 'openagentix' "$RT/rendered-images")" 4/4
 eq "remote: the render check only warns that the images are by tag (no refusal)" "$($G -c 'cannot be used on a remote cluster' <<<"$OUT")/$($G -c "WARN: .* runs $GH/" <<<"$OUT" | awk '{print ($1>0)?"warned":"none"}')" 0/warned
 
+# the arm64 warning: only the one release that is amd64 only (v0.3.0-rc.1) warns; since v0.3.0-rc.2 every release image is an index with linux/arm64 as well
+printf '#!/usr/bin/env bash\n[ "$1" = -m ] && [ -n "${FAKE_UNAME_M:-}" ] && { echo "$FAKE_UNAME_M"; exit 0; }\nexec /usr/bin/uname "$@"\n' > "$RT/bin/uname"; chmod +x "$RT/bin/uname"
+warned(){ $G -c 'WARN: the release images' <<<"$1" | awk '{print ($1>0)?"warned":"none"}'; }
+OUT=$(inst CLUSTER_TYPE=kind PROFILE=quickstart RELEASE_VERSION=v0.3.0-rc.2 FAKE_UNAME_M=arm64);   eq "arm64 + v0.3.0-rc.2: no amd64 warning" "$(warned "$OUT")" none
+OUT=$(inst CLUSTER_TYPE=kind PROFILE=quickstart RELEASE_VERSION=v0.3.0 FAKE_UNAME_M=aarch64);      eq "aarch64 + v0.3.0: no amd64 warning" "$(warned "$OUT")" none
+OUT=$(inst CLUSTER_TYPE=kind PROFILE=quickstart RELEASE_VERSION=v0.3.0-rc.1 FAKE_UNAME_M=arm64);   eq "arm64 + v0.3.0-rc.1 (amd64 only): the warning" "$(warned "$OUT")" warned
+OUT=$(inst CLUSTER_TYPE=kind PROFILE=quickstart RELEASE_VERSION=v0.3.0-rc.1 FAKE_UNAME_M=x86_64); eq "x86_64 + v0.3.0-rc.1: no amd64 warning" "$(warned "$OUT")" none
+OUT=$(inst CLUSTER_TYPE=remote KUBE_CONTEXT=gke_p_z_c PROFILE=quickstart RELEASE_VERSION=v0.3.0-rc.1 FAKE_UNAME_M=arm64); eq "arm64 + v0.3.0-rc.1 on remote: no amd64 warning (the nodes decide)" "$(warned "$OUT")" none
+
 # every platform image path: the full demo values (as in components/quickstart/tests/run.sh), plus the diagnostics server
 printf 'gateway: {stubModel: {enabled: true}}\nskills:\n  openagentix-canary:\n    oci: reg.example/skills/openagentix-canary@sha256:%s\ndiagnostics:\n  enabled: true\n  cluster: {enabled: true, logNamespaces: [diag-x], statusNamespaces: [diag-y]}\n' "$(printf 'c%.0s' $(seq 64))" > "$RT/all.yaml"
 ALLV="$RT/all.yaml"; for f in schedules/demo-values.yaml notify/demo-values.yaml governance/demo-values.yaml governance/profiles-demo-values.yaml control-plane/demo-values.yaml console/demo-values.yaml; do ALLV="$ALLV $ROOT/components/$f"; done

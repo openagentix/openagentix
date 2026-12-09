@@ -1,0 +1,15 @@
+id: evt-0001
+data: {"jsonrpc":"2.0","id":1,"result":{"task":{"id":"task-0001","contextId":"ctx-0001","history":[{"messageId":"msg-0001","contextId":"ctx-0001","metadata":{"kagent.dev/a2a/timeline-position":"2026-01-01T00:00:00Z"},"parts":[{"text":"Placeholder text 1."}],"role":"ROLE_USER"}],"status":{"state":"TASK_STATE_SUBMITTED"}}}}
+
+id: evt-0002
+data: {"jsonrpc":"2.0","id":1,"result":{"task":{"id":"task-0001","contextId":"ctx-0001","history":[{"messageId":"msg-0001","contextId":"ctx-0001","metadata":{"kagent.dev/a2a/timeline-position":"2026-01-01T00:00:00Z"},"parts":[{"text":"Placeholder text 1."}],"role":"ROLE_USER"}],"metadata":{"https://google.github.io/adk-docs/a2a/a2a-extension/":true},"status":{"state":"TASK_STATE_SUBMITTED"}}}}
+
+id: evt-0003
+data: {"jsonrpc":"2.0","id":1,"result":{"statusUpdate":{"contextId":"ctx-0001","status":{"state":"TASK_STATE_WORKING","timestamp":"2026-01-01T00:00:00Z"},"taskId":"task-0001","metadata":{"https://google.github.io/adk-docs/a2a/a2a-extension/":true}}}}
+
+id: evt-0004
+data: {"jsonrpc":"2.0","id":1,"result":{"artifactUpdate":{"artifact":{"artifactId":"art-0001","metadata":{"kagent.dev/a2a/timeline-position":"2026-01-01T00:00:00Z","kagent.dev/a2a/usage":{"candidatesTokenCount":40,"promptTokenCount":7981,"totalTokenCount":8021}},"parts":[{"text":"Placeholder text 2."}]},"contextId":"ctx-0001","lastChunk":true,"taskId":"task-0001"}}}
+
+id: evt-0005
+data: {"jsonrpc":"2.0","id":1,"result":{"task":{"id":"task-0001","artifacts":[{"artifactId":"art-0001","metadata":{"kagent.dev/a2a/timeline-position":"2026-01-01T00:00:00Z","kagent.dev/a2a/usage":{"candidatesTokenCount":40,"promptTokenCount":7981,"totalTokenCount":8021}},"parts":[{"text":"Placeholder text 2."}]}],"contextId":"ctx-0001","history":[{"messageId":"msg-0001","contextId":"ctx-0001","metadata":{"kagent.dev/a2a/timeline-position":"2026-01-01T00:00:00Z"},"parts":[{"text":"Placeholder text 1."}],"role":"ROLE_USER","taskId":"task-0001"}],"metadata":{"https://google.github.io/adk-docs/a2a/a2a-extension/":true,"https://kagent.dev/extensions/usage/v1":{"cachedInputTokens":0,"inputTokens":7981,"outputTokens":40,"reasoningTokens":0,"totalTokens":8021},"kagent.dev/a2a/task-created-at":"2026-01-01T00:00:00Z"},"status":{"state":"TASK_STATE_COMPLETED","timestamp":"2026-01-01T00:00:00Z"}}}}
+

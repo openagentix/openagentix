@@ -47,7 +47,7 @@ Measured in CI on a hosted runner with 4 vCPU and about 16 GB, with an empty ima
 
 ## Is it production ready?
 
-No. It is an early project with one maintainer. It was proven on one single-node kind cluster, and the quick start in CI on hosted runners, on kind and on k3s (k3d, one node). It was not run on a managed cloud (GKE, EKS, AKS), OpenShift, several nodes, or under load. Release signing is built but unproven until a real tag runs. Databases are development setups, most services run one replica, and there are no backups. Read [what works](../what-works.md) and the "Known limitations" section of the README before you point anything real at it.
+No. It is an early project with one maintainer. It was proven on one single-node kind cluster, and the quick start in CI on hosted runners, on kind and on k3s (k3d, one node). It was not run on a managed cloud (GKE, EKS, AKS), OpenShift, several nodes, or under load. Release signing ran on one real tag, the pre-release `v0.3.0-rc.2`, inside the release workflow; a check of the signatures on your own machine was not done, and there is no final 0.3.0 yet. Databases are development setups, most services run one replica, and there are no backups. Read [what works](../what-works.md) and the "Known limitations" section of the README before you point anything real at it.
 
 ## How is this different from running an agent as a plain Deployment?
 

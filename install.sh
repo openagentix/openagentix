@@ -36,9 +36,10 @@
 #   RELEASE_VERSION=vX.Y.Z  install the release images (signed at release; not checked here), build nothing (ADR 0018 Amendment 1). Every platform image becomes
 #                        ghcr.io/openagentix/<name>:X.Y.Z (the tag is the version without the v) and the nodes pull it: no docker build, no buildx, no
 #                        kind or k3d image load, no Go or Node toolchain. Works on kind, k3d and remote. The chart is the one in this checkout. Example:
-#                        RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh . Refused, before anything changes: a version that is not vX.Y.Z or
+#                        RELEASE_VERSION=v0.3.0-rc.2 PROFILE=quickstart ./install.sh . Refused, before anything changes: a version that is not vX.Y.Z or
 #                        vX.Y.Z-pre, IMAGE_REGISTRY, IMAGE_PLATFORM, IMAGE_REBUILD=1, and QUICKSTART_BYO=1 on remote. By tag, not by digest (the images are
-#                        linux/amd64 only; the packages on ghcr.io must be public). An image the chart does not set to openagentix/<name>:dev (your own
+#                        linux/amd64 and linux/arm64 since v0.3.0-rc.2; v0.3.0-rc.1 is linux/amd64 only and the installer warns on arm64 for it;
+#                        the packages on ghcr.io are public). An image the chart does not set to openagentix/<name>:dev (your own
 #                        values) is left alone. QUICKSTART_BYO=1 and the use case samples still build their own images with docker on kind and k3d.
 #   IMAGE_PLATFORM=linux/amd64  CLUSTER_TYPE=remote only (the default there), or linux/arm64; one platform. On Apple silicon an amd64 build runs the
 #                        Go compiler under emulation and is slow; BUILDX_BUILDER (read by buildx) can name a remote amd64 builder.
@@ -175,7 +176,8 @@ images_check || exit 1
 RELEASE_MODE=0; [ -z "${RELEASE_VERSION:-}" ] || RELEASE_MODE=1
 if [ "$RELEASE_MODE" = 1 ]; then
   echo "RELEASE_VERSION=$RELEASE_VERSION: the platform images are ghcr.io/openagentix/<name>:$(release_tag), pulled by the nodes. Nothing is built."
-  case "$(uname -m)" in arm64|aarch64) [ "$CLUSTER_TYPE" = remote ] || echo "WARN: the release images are linux/amd64 only and this machine is $(uname -m): a local cluster here has arm64 nodes that cannot pull them. Use an amd64 host or a remote amd64 cluster." >&2;; esac
+  # v0.3.0-rc.1 is the one release whose images are linux/amd64 only; from v0.3.0-rc.2 on they are multi-platform indexes (ADR 0018 Amendment 2)
+  case "$(uname -m)" in arm64|aarch64) { [ "$CLUSTER_TYPE" = remote ] || [ "$RELEASE_VERSION" != v0.3.0-rc.1 ]; } || echo "WARN: the release images of v0.3.0-rc.1 are linux/amd64 only and this machine is $(uname -m): a local cluster here has arm64 nodes that cannot pull them. Use v0.3.0-rc.2 or later, an amd64 host or a remote amd64 cluster." >&2;; esac
 fi
 if [ "$CLUSTER_TYPE" = remote ] && [ "${CREATE_CLUSTER:-}" = 1 ]; then echo "ERROR: CREATE_CLUSTER=1 with CLUSTER_TYPE=remote: the installer never creates a remote cluster. Create it with the cloud's own tool and unset CREATE_CLUSTER. Nothing was changed." >&2; exit 1; fi
 CTX=${KUBE_CONTEXT:-$(cluster_ctx)}
