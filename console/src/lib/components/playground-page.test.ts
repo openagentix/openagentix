@@ -106,6 +106,31 @@ describe('Playground', () => {
         expect(screen.getByText(/up to 15 days/)).toBeInTheDocument();
     });
 
+    it('says what the chosen agent is for: its description, model and the tools it can use, before the first message', async () => {
+        world({
+            agents: [
+                agent({
+                    name: 'researcher',
+                    description: 'Looks up known vulnerabilities of a package',
+                    effectiveTools: ['osv_query_vulnerability'],
+                    knowledge: true,
+                }),
+                agent({ name: 'tester', description: '', effectiveTools: [], toolProfile: 'lookup' }),
+            ],
+        });
+        await open();
+        const about = await screen.findByTestId('pg-about');
+        expect(within(about).getByText('Looks up known vulnerabilities of a package')).toBeInTheDocument();
+        expect(within(about).getByText('osv_query_vulnerability')).toBeInTheDocument();
+        expect(within(about).getByText('knowledge base')).toBeInTheDocument();
+        expect(within(about).getByText(/Ask for something these tools can answer/)).toBeInTheDocument();
+        // an agent with no tool list of its own shows the tools of its profile, and says when it has no description
+        await userEvent.selectOptions(screen.getByLabelText('Agent'), 'tester');
+        const a2 = await screen.findByTestId('pg-about');
+        expect(within(a2).getByText('This agent has no description.')).toBeInTheDocument();
+        expect(within(a2).getByText('osv_get_vulnerability')).toBeInTheDocument();
+    });
+
     it('sends on Enter, shows the answer, the tool rows collapsed, and the duration; the next turn continues the context', async () => {
         const w = world({ traces: true, replies: [reply(), reply({ answer: 'Second answer.', tools: [] })] });
         const user = userEvent.setup();
