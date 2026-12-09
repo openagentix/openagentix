@@ -399,6 +399,9 @@ func TestMalformedAndEndings(t *testing.T) {
 		{name: "only unknown", in: frame(map[string]any{"x": 1}), early: true, want: "started,error", code: "gate_unreachable"},
 		{name: "malformed first", in: "data: {nope\n\n", want: "started,error", code: "agent_error"},
 		{name: "rpc error first", in: "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32004,\"message\":\"" + canary + "\"}}\n\n", refused: true},
+		{name: "other rpc error first", in: "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"" + canary + "\"}}\n\n", want: "started,error", code: "agent_error"},
+		{name: "method not found first", in: "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"x\"}}\n\n", refused: true},
+		{name: "not supported by its words first", in: "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"Streaming is not supported\"}}\n\n", refused: true},
 		{name: "rpc error later", in: taskFrame("TASK_STATE_SUBMITTED", nil) + "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"" + canary + "\"}}\n\n", want: "started,error", code: "agent_error"},
 		{name: "ends without final", in: taskFrame("TASK_STATE_SUBMITTED", nil) + artifact(usageMeta), want: "started,model,error", code: "gate_unreachable"},
 		{name: "truncated last frame", in: taskFrame("TASK_STATE_SUBMITTED", nil) + strings.TrimSuffix(taskFrame("TASK_STATE_COMPLETED", nil), "\n\n"), want: "started,error", code: "gate_unreachable"},
@@ -414,7 +417,7 @@ func TestMalformedAndEndings(t *testing.T) {
 				}
 				return
 			case tc.refused:
-				if !errors.Is(r.err, ErrRefused) || len(r.events) != 0 {
+				if !errors.Is(r.err, ErrNotSupported) || len(r.events) != 0 {
 					t.Fatalf("err %v events %s", r.err, kinds(r))
 				}
 				return

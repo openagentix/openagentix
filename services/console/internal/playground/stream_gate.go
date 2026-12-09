@@ -15,7 +15,7 @@ import (
 
 // ErrFallback means the streamed call did not start and the agent cannot have received the turn, so the caller MAY send it again with Send.
 // It is returned only when nothing was passed to Emit and no byte of an event was read. The cases (decision 6): the gate refused the method
-// (403), the answer is not an event stream, the runtime refused the call at the protocol level (ErrRefused), or the stream ended with no byte
+// (403), the answer is not an event stream, the runtime says streaming is not supported (ErrNotSupported, in the first frame or as a plain JSON answer), or the stream ended with no byte
 // at all (ErrNothingRead). It is never returned once a byte was read and no event came (ErrNoFirstEvent): the agent may have acted.
 var ErrFallback = errors.New("the streamed call did not start; the turn may be sent without streaming")
 
@@ -98,7 +98,7 @@ func (g *Gate) SendStream(ctx context.Context, r Request, h StreamHooks) error {
 	}
 	err = Stream(ctx, resp.Body, StreamOptions{TraceID: traceID, Start: start, WrapFinal: h.WrapFinal}, h.Emit)
 	switch {
-	case errors.Is(err, ErrRefused):
+	case errors.Is(err, ErrNotSupported):
 		return fallback{"runtime_refused"}
 	case errors.Is(err, ErrNothingRead):
 		return fallback{"no_byte"}
