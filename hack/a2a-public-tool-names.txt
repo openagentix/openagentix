@@ -1,0 +1,13 @@
+# Tool names that may stay in a checked-in A2A stream: the public tool names of the repository examples (the bank use case).
+records_get_case
+records_list_transactions
+records_get_merchant_history
+records_get_card_status
+records_find_linked_cases
+records_attach_evidence
+records_set_route
+records_set_timer
+records_set_case_status
+knowledge-disputes_kb_search
+knowledge-disputes_kb_get_document
+knowledge-disputes_kb_graph_search

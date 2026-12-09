@@ -22,7 +22,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 // Limits.
@@ -118,22 +117,41 @@ type msg struct {
 
 type rpcResponse struct {
 	Error  json.RawMessage `json:"error"`
-	Result struct {
-		Message *msg `json:"message"`
-		Task    *struct {
-			ID        string `json:"id"`
-			ContextID string `json:"contextId"`
-			Status    struct {
-				State   string `json:"state"`
-				Message *msg   `json:"message"`
-			} `json:"status"`
-			Artifacts []struct {
-				Parts []part `json:"parts"`
-			} `json:"artifacts"`
-			History  []msg          `json:"history"`
+	Result rpcResult       `json:"result"`
+}
+
+// rpcResult is the result of one JSON-RPC answer, or of one frame of a stream. A non-streamed answer has a message or a task; a stream's
+// frames may also hold a status or an artifact update. One decode reads all of them.
+type rpcResult struct {
+	Message *msg `json:"message"`
+	Task    *struct {
+		ID        string `json:"id"`
+		ContextID string `json:"contextId"`
+		Status    struct {
+			State   string `json:"state"`
+			Message *msg   `json:"message"`
+		} `json:"status"`
+		Artifacts []struct {
+			Parts []part `json:"parts"`
+		} `json:"artifacts"`
+		// History is read for tool calls only (data parts): its text is not decoded, so a long history is not held twice.
+		History []struct {
+			Parts []struct {
+				Data json.RawMessage `json:"data"`
+			} `json:"parts"`
+		} `json:"history"`
+		Metadata map[string]any `json:"metadata"`
+	} `json:"task"`
+	StatusUpdate *struct {
+		ContextID string `json:"contextId"`
+	} `json:"statusUpdate"`
+	ArtifactUpdate *struct {
+		ContextID string `json:"contextId"`
+		Artifact  struct {
 			Metadata map[string]any `json:"metadata"`
-		} `json:"task"`
-	} `json:"result"`
+			Parts    []part         `json:"parts"`
+		} `json:"artifact"`
+	} `json:"artifactUpdate"`
 }
 
 // Send sends one message and returns the answer. An *Error is returned for everything that stops the turn before there is a task.
@@ -222,11 +240,13 @@ func buildReply(out rpcResponse, rep Reply) (Reply, error) {
 	if t == nil {
 		return rep, fail(http.StatusBadGateway, "agent_error", "The agent's answer has no task and no message.", "no task")
 	}
-	rep.ContextID = t.ContextID
+	rep.ContextID = safeContextID(t.ContextID)
 	rep.State = strings.ToLower(strings.TrimPrefix(t.Status.State, "TASK_STATE_"))
 	var calls []part
 	for _, h := range t.History {
-		calls = append(calls, h.Parts...)
+		for _, p := range h.Parts {
+			calls = append(calls, part{Data: p.Data})
+		}
 	}
 	var statusText string
 	if t.Status.Message != nil {
@@ -338,7 +358,7 @@ func toolCalls(ps []part) []ToolCall {
 		if !hasArgs && !hasResp {
 			continue
 		}
-		name := cutName(d.Name)
+		name := safeName(d.Name)
 		i, seen := idx[d.ID]
 		if !seen || d.ID == "" {
 			if len(out) >= maxTools {
@@ -365,10 +385,11 @@ const usageKey = "https://kagent.dev/extensions/usage/v1"
 
 // usage reads the token counts the runtime writes into the task metadata. nil when there are none or all are zero.
 func usage(m map[string]any) *Tokens {
+	// one source: the object the runtime sends, else the flat keys of older text
 	nested, _ := m[usageKey].(map[string]any)
 	n := func(k string) int64 {
-		v, ok := m[usagePrefix+k]
-		if !ok && nested != nil {
+		v := m[usagePrefix+k]
+		if nested != nil {
 			v = nested[k]
 		}
 		if f, ok := v.(float64); ok && f > 0 && f < 1e12 {
@@ -380,9 +401,7 @@ func usage(m map[string]any) *Tokens {
 	if t == (Tokens{}) {
 		return nil
 	}
-	if t.Total == 0 {
-		t.Total = t.Input + t.Output
-	}
+	t.Total = max(t.Total, t.Input+t.Output)
 	return &t
 }
 
@@ -405,16 +424,45 @@ func outcome(resp json.RawMessage) string {
 	return "ok"
 }
 
-// cutName shortens a tool name to 100 bytes without splitting a character.
-func cutName(s string) string {
-	if len(s) <= 100 {
-		return s
+const (
+	maxNameChars    = 100
+	maxContextChars = 128
+)
+
+func safeChar(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:/-", r)
+}
+
+// safeName makes a tool name safe to show: only letters, digits and _ . : / -, every other character becomes _, at most 100 characters.
+// A name with control or bidirectional characters cannot reach the page as it is.
+func safeName(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == maxNameChars {
+			break
+		}
+		if !safeChar(r) {
+			r = '_'
+		}
+		b.WriteRune(r)
+		n++
 	}
-	n := 100
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
+	return b.String()
+}
+
+// safeContextID returns the context id when it is short and made of safe characters, else "": a turn is not failed for it, the page just has
+// no id to continue with.
+func safeContextID(s string) string {
+	if len(s) > maxContextChars {
+		return ""
 	}
-	return s[:n]
+	for _, r := range s {
+		if !safeChar(r) {
+			return ""
+		}
+	}
+	return s
 }
 
 func clip(s string) string {

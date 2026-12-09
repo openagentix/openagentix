@@ -16,15 +16,16 @@ Two real streams of the agent runtime, recorded through the A2A gate with `SendS
 
 ## What was replaced
 
-The files are sanitised by `hack/sanitise-a2a-stream.py`. Kept: the event structure, every field name, the tool names, the token counts and the task states. Replaced:
+The files are sanitised by `hack/sanitise-a2a-stream.py`, which is an allowlist: only what it knows is kept. Kept: the framing, the JSON field names it lists, task states, roles, the part type words, the token counts and the tool names in `hack/a2a-public-tool-names.txt`. Everything else is replaced, in particular:
 
 - all message text (the user's message and every answer text) with `Placeholder text N.`; the same text gets the same placeholder;
-- tool arguments with `"placeholder"` for each value, keeping the argument names;
+- tool arguments with `{"arg":"placeholder"}`;
 - tool results with `{"output":{"result":"placeholder"}}`;
 - task, context, message, artifact, tool call and SSE event ids with `task-0001`, `ctx-0001`, `msg-0001`, `art-0001`, `call-0001` and `evt-0001` style ids;
-- every timestamp with `2026-01-01T00:00:00Z`.
+- every timestamp with `2026-01-01T00:00:00Z`;
+- every string that is not in the list above with `placeholder`, every other number with 0, and every field name it does not know with `key-NNNN`.
 
-No user id, token, host name or address is in the stream. The sanitiser refuses a line it does not know.
+A tool name that is not in the names file becomes `tool-NNNN`. A file, bytes, raw or URI part stops the run. The output is written to a temporary file and moved into place only when the whole stream was read.
 
 ## What the streams show (this runtime, this version)
 
@@ -37,9 +38,9 @@ No user id, token, host name or address is in the stream. The sanitiser refuses 
 ## Record again
 
 ```sh
-KUBE_CONTEXT=kind-<name> RECORD_SA=openagentix-system/<caller> RECORD_USER=<id the rule accepts> \
+RECORD_A2A_STREAM=1 KUBE_CONTEXT=kind-<name> RECORD_SA=openagentix-system/<caller> RECORD_USER=<id the rule accepts> \
   hack/record-a2a-stream.sh <agent> "<message>" services/console/internal/playground/testdata/<name>.sse
 UPDATE_GOLDEN=1 go test ./internal/playground -run TestFixtureGolden   # in services/console; then read the diff
 ```
 
-The script refuses a context that is not `kind-*`. The raw stream is kept in a private temporary directory and removed. Set `RECORD_OFFSETS=<file outside the repository>` to keep the arrival time of each line; that file can hold real text and is never committed. A turn may write to the agent's tools: use a caller and an agent that are meant for tests.
+The script needs `RECORD_A2A_STREAM=1` and a context named `kind-*`, and the agent and namespace must be DNS labels. The raw stream is kept in a private temporary directory and removed. Set `RECORD_OFFSETS=<file outside the repository>` to keep the arrival time of each line; that file can hold real text and is never committed. A turn may write to the agent's tools: use a caller and an agent that are meant for tests.

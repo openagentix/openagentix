@@ -130,10 +130,11 @@ hack/kind-image-digest.sh	user	-	-		a helper that install.sh and the use case in
 hack/netpol-check.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/pdb-check.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/preflight.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
-hack/record-a2a-stream.sh	user	-	-		records one streamed turn through the gate on a named kind cluster; refuses any other context; writes only a sanitised file
+hack/record-a2a-stream.sh	user	RECORD_A2A_STREAM	-		records one streamed turn through the gate; needs RECORD_A2A_STREAM=1 and a kind-* context, agent and namespace must be DNS labels; writes only a sanitised file
 hack/release-notes.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/release-values-diff.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/sa-issuer.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
+hack/sanitise-a2a-stream.py	offline	-	-		reads a stream on stdin and writes a file; no cluster call
 hack/spikes/adr_spike_lib.py	offline	-	-		a library or a step run by a guarded spike script (adr-spikes.sh, toolhive-diagnostics-spike.sh)
 hack/spikes/adr-spikes.sh	guard	-	ADR_SPIKES_CI_CONTEXT		
 hack/spikes/adr0027_gate_spike.py	offline	-	-		a library or a step run by a guarded spike script (adr-spikes.sh, toolhive-diagnostics-spike.sh)

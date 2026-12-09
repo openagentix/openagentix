@@ -17,6 +17,10 @@ import (
 // the two characters \n, so no text of an agent can end the frame or start another one. Runtime bytes are never written as frames.
 // Nothing is written when the event is over its limit (ErrEventTooLarge) or has an unknown kind.
 func EncodeEvent(w io.Writer, e Event) error {
+	if e.Kind == KindFinal && e.Encoded != nil {
+		_, err := w.Write(e.Encoded) // Stream made this frame with marshalEvent; the reply is not encoded a second time
+		return err
+	}
 	b, err := marshalEvent(e)
 	if err != nil {
 		return err
@@ -73,17 +77,16 @@ func marshalEvent(e Event) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unknown event kind %q", e.Kind)
 	}
-	data, err := json.Marshal(v)
-	if err != nil {
+	// one buffer: the encoder writes the JSON and its line end straight after the prefix, so a final of 1 MiB is held once
+	var b bytes.Buffer
+	prefix := "event: " + e.Kind + "\ndata: "
+	b.WriteString(prefix)
+	if err := json.NewEncoder(&b).Encode(v); err != nil { // the same escaping as json.Marshal; Encode ends the line
 		return nil, err
 	}
-	if len(data) > limit {
+	if b.Len()-len(prefix)-1 > limit {
 		return nil, ErrEventTooLarge
 	}
-	var b bytes.Buffer
-	b.Grow(len(data) + 32)
-	b.WriteString("event: " + e.Kind + "\ndata: ")
-	b.Write(data)
-	b.WriteString("\n\n")
+	b.WriteByte('\n')
 	return b.Bytes(), nil
 }

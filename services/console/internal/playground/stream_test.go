@@ -372,7 +372,7 @@ func TestTotalStreamBytesCap(t *testing.T) {
 		return copy(p, pad), nil
 	}), opts())
 	var pe *Error
-	if !errors.As(r.err, &pe) || pe.Code != "response_too_large" || kinds(r) != "error" {
+	if !errors.As(r.err, &pe) || pe.Code != "response_too_large" || kinds(r) != "started,error" {
 		t.Fatalf("err %v events %s", r.err, kinds(r))
 	}
 	if read > MaxStreamBytes+1<<20 {
@@ -389,14 +389,15 @@ func TestMalformedAndEndings(t *testing.T) {
 		name, in string
 		want     string // kinds
 		code     string
-		noEvents bool
+		nothing  bool // ErrNothingRead
+		early    bool // ErrNoFirstEvent
 		refused  bool
 	}{
 		{name: "malformed json", in: taskFrame("TASK_STATE_SUBMITTED", nil) + "data: {nope\n\n" + taskFrame("TASK_STATE_COMPLETED", nil), want: "started,error", code: "agent_error"},
-		{name: "empty", in: "", noEvents: true},
-		{name: "only heartbeats", in: ": hb\n\n: hb\n\n", noEvents: true},
-		{name: "only unknown", in: frame(map[string]any{"x": 1}), noEvents: true},
-		{name: "malformed first", in: "data: {nope\n\n", want: "error", code: "agent_error"},
+		{name: "empty", in: "", nothing: true},
+		{name: "only heartbeats", in: ": hb\n\n: hb\n\n", early: true, want: "started,error", code: "gate_unreachable"},
+		{name: "only unknown", in: frame(map[string]any{"x": 1}), early: true, want: "started,error", code: "gate_unreachable"},
+		{name: "malformed first", in: "data: {nope\n\n", want: "started,error", code: "agent_error"},
 		{name: "rpc error first", in: "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32004,\"message\":\"" + canary + "\"}}\n\n", refused: true},
 		{name: "rpc error later", in: taskFrame("TASK_STATE_SUBMITTED", nil) + "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"" + canary + "\"}}\n\n", want: "started,error", code: "agent_error"},
 		{name: "ends without final", in: taskFrame("TASK_STATE_SUBMITTED", nil) + artifact(usageMeta), want: "started,model,error", code: "gate_unreachable"},
@@ -407,8 +408,8 @@ func TestMalformedAndEndings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := stream(t, strings.NewReader(tc.in), opts())
 			switch {
-			case tc.noEvents:
-				if !errors.Is(r.err, ErrNoEvents) || len(r.events) != 0 {
+			case tc.nothing:
+				if !errors.Is(r.err, ErrNothingRead) || errors.Is(r.err, ErrNoFirstEvent) || len(r.events) != 0 {
 					t.Fatalf("err %v events %s", r.err, kinds(r))
 				}
 				return
@@ -420,6 +421,9 @@ func TestMalformedAndEndings(t *testing.T) {
 			}
 			if kinds(r) != tc.want {
 				t.Fatalf("kinds %s, want %s (err %v)", kinds(r), tc.want, r.err)
+			}
+			if tc.early != errors.Is(r.err, ErrNoFirstEvent) || errors.Is(r.err, ErrNothingRead) {
+				t.Fatalf("fallback class wrong for err %v (ErrNoFirstEvent want %v)", r.err, tc.early)
 			}
 			last := r.events[len(r.events)-1]
 			if tc.code != "" {

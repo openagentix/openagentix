@@ -1,20 +1,53 @@
 #!/usr/bin/env python3
-"""Sanitise a recorded A2A server-sent-event stream so it can be checked in.
+"""Sanitise a recorded A2A server-sent-event stream so it can be checked in. An allowlist: only what is known is kept.
 
-usage: sanitise-a2a-stream.py < raw.sse > clean.sse
+usage: sanitise-a2a-stream.py [--tool-names FILE] --out FILE < raw.sse
 
-Keeps the event structure, the field names and the tool names. Replaces message text, tool arguments, tool results and every id with
-short neutral placeholders (the same original value always gets the same placeholder, so ids and texts still match across events).
-Timestamps become one fixed value. Token counts are kept. The input is read from stdin and is never written anywhere else.
+Kept, because they are structure and not content: the SSE framing, the JSON field names in KNOWN_KEYS, task states, roles, the part type
+words, booleans, the token counts, and tool names that are listed in the tool names file (default hack/a2a-public-tool-names.txt, the
+public tool names of the repository's examples).
+
+Everything else is replaced:
+  - every other string with "placeholder", ids and texts with stable placeholders (the same original always gets the same one, so ids and
+    texts still match across events);
+  - every other number with 0;
+  - every JSON key that is not in KNOWN_KEYS with "key-NNNN";
+  - tool arguments with {"arg": "placeholder"}, tool results with {"output": {"result": "placeholder"}};
+  - every timestamp with one fixed value.
+A tool name that is not listed becomes "tool-NNNN", and the script says so on stderr. A part that carries a file, bytes, a raw body or a URI
+stops the run (exit 1). The output is written to a temporary file next to FILE and moved into place only when the whole stream was read: a
+failed run leaves nothing behind. The input is read from stdin and is never written anywhere else.
 """
+import argparse
 import json
+import os
+import re
 import sys
+import tempfile
 
 FIXED_TIME = "2026-01-01T00:00:00Z"
+
+# JSON keys of the A2A stream and of the runtime's metadata that carry structure. A key that is not here is renamed.
+KNOWN_KEYS = {
+    "jsonrpc", "id", "result", "error", "code", "message", "task", "statusUpdate", "artifactUpdate", "contextId", "taskId", "messageId",
+    "artifactId", "history", "artifacts", "artifact", "status", "state", "timestamp", "metadata", "parts", "role", "text", "data", "name",
+    "args", "response", "output", "lastChunk", "append", "kind",
+    "https://google.github.io/adk-docs/a2a/a2a-extension/", "https://kagent.dev/extensions/usage/v1",
+    "kagent.dev/a2a/timeline-position", "kagent.dev/a2a/usage", "kagent.dev/a2a/task-created-at", "kagent.dev/a2a/part-type",
+    "candidatesTokenCount", "promptTokenCount", "totalTokenCount", "cachedInputTokens", "inputTokens", "outputTokens", "reasoningTokens",
+    "totalTokens",
+}
 TIME_KEYS = {"timestamp", "kagent.dev/a2a/timeline-position", "kagent.dev/a2a/task-created-at"}
 ID_KEYS = {"taskId": "task", "contextId": "ctx", "messageId": "msg", "artifactId": "art"}
+COUNT_KEYS = {"candidatesTokenCount", "promptTokenCount", "totalTokenCount", "cachedInputTokens", "inputTokens", "outputTokens",
+              "reasoningTokens", "totalTokens"}
+FORBIDDEN_KEYS = {"file", "bytes", "raw", "uri", "url", "fileWithBytes", "fileWithUri"}
+STATE_RE = re.compile(r"^TASK_STATE_[A-Z_]{1,30}$")
+ROLE_RE = re.compile(r"^ROLE_[A-Z_]{1,30}$")
+PART_TYPE_RE = re.compile(r"^[a-z_-]{1,30}$")
 
 maps = {}
+unlisted = set()
 
 
 def fake(kind, value):
@@ -31,11 +64,16 @@ def fake_text(value):
     return m[value]
 
 
+def load_names(path):
+    with open(path, encoding="utf-8") as f:
+        return {l.strip() for l in f if l.strip() and not l.startswith("#")}
+
+
 def leaves(v):
     if isinstance(v, dict):
-        return {k: leaves(x) for k, x in v.items()}
+        return {"arg": "placeholder"}
     if isinstance(v, list):
-        return [leaves(x) for x in v]
+        return [leaves(x) for x in v][:1]
     if isinstance(v, bool) or v is None:
         return v
     if isinstance(v, (int, float)):
@@ -43,42 +81,113 @@ def leaves(v):
     return "placeholder"
 
 
-def walk(v, path=()):
+def refuse(msg):
+    sys.exit("sanitise-a2a-stream: " + msg)
+
+
+def walk(v, path, names):
+    """path is the tuple of keys above v."""
     if isinstance(v, list):
-        return [walk(x, path) for x in v]
-    if not isinstance(v, dict):
+        return [walk(x, path, names) for x in v]
+    if isinstance(v, dict):
+        out = {}
+        keymap = maps.setdefault("key", {})
+        for k, x in v.items():
+            if k in FORBIDDEN_KEYS:
+                refuse("a '%s' field is not allowed in a stream that is checked in" % k)
+            if k not in KNOWN_KEYS:
+                if k not in keymap:
+                    keymap[k] = "key-%04d" % (len(keymap) + 1)
+                nk = keymap[k]
+            else:
+                nk = k
+            if k == "args":
+                out[nk] = leaves(x)
+            elif k == "response":
+                out[nk] = {"output": {"result": "placeholder"}}
+            elif k in TIME_KEYS and isinstance(x, str):
+                out[nk] = FIXED_TIME
+            elif k in ID_KEYS and isinstance(x, str):
+                out[nk] = fake(ID_KEYS[k], x)
+            elif k == "id" and isinstance(x, str):
+                out[nk] = fake("task" if path[-1:] == ("task",) else "call", x)
+            elif k == "text" and isinstance(x, str):
+                out[nk] = fake_text(x)
+            elif k == "name" and isinstance(x, str) and path[-1:] == ("data",):
+                if x in names:
+                    out[nk] = x
+                else:
+                    unlisted.add(x)
+                    out[nk] = fake("tool", x)
+            else:
+                out[nk] = walk(x, path + (k,), names)
+                out[nk] = scalar(k, out[nk], path)
+        return out
+    return v
+
+
+def scalar(key, v, path):
+    """Allowlist for the scalar value under a known key; anything else is replaced."""
+    if isinstance(v, (dict, list)):
         return v
-    out = {}
-    for k, x in v.items():
-        if k in TIME_KEYS and isinstance(x, str):
-            out[k] = FIXED_TIME
-        elif k in ID_KEYS and isinstance(x, str):
-            out[k] = fake(ID_KEYS[k], x)
-        elif k == "id" and isinstance(x, str):
-            # a task id (result.task.id) or a tool call id; the JSON-RPC id is a number and is kept
-            out[k] = fake("task" if path[-1:] == ("task",) else "call", x)
-        elif k == "text" and isinstance(x, str):
-            out[k] = fake_text(x)
-        elif k == "args":
-            out[k] = leaves(x)
-        elif k == "response":
-            out[k] = {"output": {"result": "placeholder"}}
-        else:
-            out[k] = walk(x, path + (k,))
-    return out
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, (int, float)):
+        # the token counts, and the JSON-RPC id of the frame (a small number)
+        return v if key in COUNT_KEYS or (key == "id" and not path) else 0
+    if isinstance(v, str):
+        if key == "jsonrpc" and v == "2.0":
+            return v
+        if key == "state" and STATE_RE.match(v):
+            return v
+        if key == "role" and ROLE_RE.match(v):
+            return v
+        if key == "kagent.dev/a2a/part-type" and PART_TYPE_RE.match(v):
+            return v
+        return "placeholder"
+    return v
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    here = os.path.dirname(os.path.abspath(__file__))
+    ap.add_argument("--tool-names", default=os.path.join(here, "a2a-public-tool-names.txt"))
+    a = ap.parse_args()
+    names = load_names(a.tool_names)
+    lines = []
     for line in sys.stdin.buffer:
         s = line.decode("utf-8").rstrip("\r\n")
         if s.startswith("data:"):
             body = json.loads(s[5:].strip())
-            s = "data: " + json.dumps(walk(body), separators=(",", ":"), ensure_ascii=False)
+            clean = walk(body, (), names)
+            s = "data: " + json.dumps(clean, separators=(",", ":"), ensure_ascii=False)
         elif s.startswith("id:"):
             s = "id: " + fake("evt", s[3:].strip())
-        elif s and not s.startswith(":") and not s.startswith("event:") and not s.startswith("retry:"):
-            sys.exit("unexpected line in the stream: refusing to copy it")
-        sys.stdout.write(s + "\n")
+        elif s.startswith(":") or s == "":
+            pass
+        elif s.startswith("event:"):
+            word = s[6:].strip()
+            if not re.match(r"^[a-z_-]{1,30}$", word):
+                refuse("an event name that is not a plain word")
+            s = "event: " + word
+        elif s.startswith("retry:"):
+            s = "retry: 0"
+        else:
+            refuse("unexpected line in the stream: refusing to copy it")
+        lines.append(s + "\n")
+    d = os.path.dirname(os.path.abspath(a.out))
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".sanitise-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        os.replace(tmp, a.out)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    if unlisted:
+        sys.stderr.write("sanitise-a2a-stream: %d tool name(s) are not in the tool names file and were replaced\n" % len(unlisted))
 
 
 if __name__ == "__main__":
