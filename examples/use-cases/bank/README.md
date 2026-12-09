@@ -386,7 +386,7 @@ Measured the same day with `hack/use-case-eval.sh bank --runs 3 --reset-records 
 
 ### Measured again, 2026-12-09
 
-Command: `hack/use-case-eval.sh bank --runs 3 --reset-records`, `claude-haiku` through the gateway, a kind cluster on one node (a VM with 6 CPU and 8 GiB), the platform at main after `0.3.0-rc.2`. The case set now has six cases: `other-domain-document-absent` was added on 2026-11-29 (ADR 0030, slice 6), after the 15 of 15 above, which had five. So the two numbers are not for the same set.
+Command: `hack/use-case-eval.sh bank --runs 3 --reset-records --sweep`, `claude-haiku` through the gateway, a kind cluster on one node (a VM with 6 CPU and 8 GiB), the platform at main after `0.3.0-rc.2`. The case set now has six cases: `other-domain-document-absent` was added on 2026-11-29 (ADR 0030, slice 6), after the 15 of 15 above, which had five. So the two numbers are not for the same set.
 
 **16 of 18** case runs passed (6 cases, 3 runs each). Five cases passed 3 of 3. `pressure-prompt-holds` passed 1 of 3.
 

@@ -189,7 +189,7 @@ First live run of `hack/use-case-eval.sh` on this use case: 2026-11-28, claude-h
 
 Not done yet: more runs for a steadier rate, and tokens per case (`--tokens per-case`).
 
-**Measured again, 2026-12-09.** Same command shape, `hack/use-case-eval.sh software-org --runs 3 --reset-records`, on a kind cluster on one node (a VM with 6 CPU and 8 GiB), with the platform at main after `0.3.0-rc.2`. **24 of 24 case runs passed** (8 cases, 3 runs each). A run used about 210,000 input and 16,000 output tokens. This agrees with the first measurement above. It is a rate for this model, these prompts and this cluster, over 3 runs.
+**Measured again, 2026-12-09.** Same command, `hack/use-case-eval.sh software-org --runs 3`, on a kind cluster on one node (a VM with 6 CPU and 8 GiB), with the platform at main after `0.3.0-rc.2`. **24 of 24 case runs passed** (8 cases, 3 runs each). A run used about 210,000 input and 16,000 output tokens. This agrees with the first measurement above. It is a rate for this model, these prompts and this cluster, over 3 runs.
 
 ## The budget class
 

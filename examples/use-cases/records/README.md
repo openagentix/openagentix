@@ -172,7 +172,7 @@ which is enough for a demo service. The data is seeded once, on first start, fro
 clock. A restart of the container keeps the file; deleting the pod (with an `emptyDir`) resets it. PostgreSQL
 was rejected: it would need a credential and would mix demo data with platform data.
 
-The store lives in the memory of the pod (an `emptyDir`), not in a volume. When the pod is replaced, for example on a redeploy, every case, approval, outbox item and ledger row goes back to the seed.
+The store is a file on an `emptyDir`, which lives and dies with the pod. It is not a persistent volume. When the pod is replaced, for example on a redeploy, every case, approval, outbox item and ledger row goes back to the seed.
 
 ## Seed data
 
