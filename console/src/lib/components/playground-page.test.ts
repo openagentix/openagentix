@@ -131,6 +131,17 @@ describe('Playground', () => {
         expect(within(a2).getByText('osv_get_vulnerability')).toBeInTheDocument();
     });
 
+    it('renders the answer as Markdown, and keeps HTML in an answer as plain text', async () => {
+        world({ replies: [reply({ answer: '## Report\n\n- **Cause:** memory\n\n<img src=x onerror=alert(1)>' })] });
+        const { container } = await open();
+        await userEvent.type(screen.getByLabelText('Message'), 'hello{Enter}');
+        const a = await screen.findByTestId('pg-answer');
+        expect(within(a).getByRole('heading', { name: 'Report' })).toBeInTheDocument();
+        expect(within(a).getByText('Cause:').tagName).toBe('STRONG');
+        expect(within(a).getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
+        expect(container.querySelector('img')).toBeNull();
+    });
+
     it('sends on Enter, shows the answer, the tool rows collapsed, and the duration; the next turn continues the context', async () => {
         const w = world({ traces: true, replies: [reply(), reply({ answer: 'Second answer.', tools: [] })] });
         const user = userEvent.setup();
