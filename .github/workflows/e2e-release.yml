@@ -3,17 +3,18 @@ name: e2e-release
 # Live proof of the install from a release (issue #207 step 4, ADR 0018 Amendment 1): a fresh kind cluster, the quick start installed with
 # RELEASE_VERSION so that no image is built (the nodes pull ghcr.io/openagentix/<name>:X.Y.Z), then hack/ci/smoke.sh.
 # Manual only. It cannot pass before the tag exists and its packages on ghcr.io are public, so it never runs on a pull request or a schedule.
-# Run it after the tag is pushed and the release workflow is green: Actions > e2e-release > Run workflow, version v0.3.0-rc.1 (with the v).
+# Run it after the tag is pushed and the release workflow is green: Actions > e2e-release > Run workflow, version v0.3.0-rc.2 (with the v).
+# Proven so far: v0.3.0-rc.2 on ubuntu-24.04 (run 48275751603) and on ubuntu-24.04-arm (run 48276845527), smoke 27 passed, 0 failed, no login, quick start profile only.
 # The checkout is the tag itself, so the chart and the installer are the ones of the release. What it proves and what it does not: hack/ci/README.md.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag to install, with the v (for example v0.3.0-rc.1). It must exist and its images must be public.'
+        description: 'Release tag to install, with the v (for example v0.3.0-rc.2). It must exist and its images must be public.'
         required: true
         type: string
       ref:
-        description: 'Git ref to check out for the installer and the chart. Empty: the tag itself. A tag made before RELEASE_VERSION existed (v0.3.0-rc.1) does not have the option, so give the branch or commit that has it. The images are always the ones of `version`.'
+        description: 'Git ref to check out for the installer and the chart. Empty: the tag itself. A tag made before RELEASE_VERSION existed (v0.3.0-rc.1) does not have the option, so you could give the branch or commit that has it, but the rc.1 images are older than the Playground and the smoke test then fails 5 Playground checks: use the installer of the same tag. The images are always the ones of `version`.'
         required: false
         type: string
         default: ''
@@ -23,7 +24,7 @@ on:
         type: boolean
         default: false
       runner:
-        description: 'Runner label. ubuntu-24.04 (amd64, the default) or ubuntu-24.04-arm to prove the linux/arm64 images of a release. Needs a release made after multi-platform images (ADR 0018 Amendment 2).'
+        description: 'Runner label. ubuntu-24.04 (amd64, the default) or ubuntu-24.04-arm to prove the linux/arm64 images of a release. Needs a release made after multi-platform images (ADR 0018 Amendment 2): v0.3.0-rc.2 or later.'
         required: false
         type: choice
         options: [ubuntu-24.04, ubuntu-24.04-arm]

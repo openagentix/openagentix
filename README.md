@@ -51,7 +51,7 @@ The installer ends with a summary: how long it took, which model is active, and 
 - GKE: the quick start ran once on a GKE Standard cluster (one node, stub model), with the images built by hand in Cloud Build and one manual StorageClass patch; smoke test passed ([Install on GKE](docs/diary/guide/install-gke.md)). The model gateway got a public IP there (issue #165).
 - Not run yet: EKS, AKS, OpenShift, several nodes, load. The `platform: openshift` manifests are built and tested offline only ([OpenShift](docs/diary/guide/openshift.md)).
 - Agents run on kagent with Agent Substrate (gVisor sandboxes). Bring your own A2A agent (a digest-pinned container) is proven in CI on kind only, off by default.
-- Release signing, SBOM and provenance are built but unproven until a real tag runs.
+- The first release candidate with signed images, SBOMs, provenance and linux/amd64 and linux/arm64 images is `v0.3.0-rc.2` (a pre-release). Its release workflow passed, and the quick start installed from it with no build on a GitHub amd64 runner and a GitHub arm64 runner, with the stub model. Not proven: the full demo from release images, and your own check of the signatures on your machine. No final 0.3.0 yet.
 - Not built yet: an approval held by the platform (approval is decided in the system of record, ADR 0028), one identity per agent for every call, budgets in money (budgets are in tokens), a Slack channel proven on a real workspace.
 - Demo-grade parts: development databases, one replica of most services.
 
@@ -148,18 +148,26 @@ Measured times and what they are made of: `docs/diary/features/quick-start.md`. 
 
 ### Install from a release (no build)
 
-Run once live, with limits: in CI (workflow `e2e-release`, run 48119032295) the quick start installed from the images of `v0.3.0-rc.1` with nothing built and the smoke test passed 14 of 14. The packages were private, so the job logged in, pulled the four quick start images and loaded them into kind; a node pulling from ghcr.io without a login is not proven. The installer was a later checkout than the tag. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate.
+Proven with limits, on the pre-release `v0.3.0-rc.2` ([release page](https://github.com/openagentix/openagentix/releases/tag/v0.3.0-rc.2)). The tag went through the release workflow green ([run 48271563595](https://github.com/openagentix/openagentix/actions/runs/48271563595)): one image per service as a multi-platform index (linux/amd64 and linux/arm64) at `ghcr.io/openagentix/<name>:0.3.0-rc.2`, the chart as an OCI artifact, keyless cosign signatures, SBOMs, build provenance, and `hack/verify-release.sh` as a gate before the release page was made. The release has 23 files (the chart package, `SHA256SUMS` and its signature bundle, `image-digests-0.3.0-rc.2.txt` and the SBOMs). The packages on ghcr.io are public: a pull of each image and of the chart without a login answers HTTP 200.
 
-`install.sh` normally builds every platform image from source. With `RELEASE_VERSION` it builds nothing and the nodes pull the release images `ghcr.io/openagentix/<name>:X.Y.Z` (signed at release; this installer does not check the signature, see [Verify a release](docs/diary/guide/verify-release.md)). You still need this checkout (the chart and the installer come from it); you do not need a Go or Node toolchain, and you do not need `docker build`.
+Then the quick start was installed from the release with nothing built, as a user does it (workflow `e2e-release`), on a fresh kind cluster with the stub model, and the smoke test passed 27 of 27 on both architectures: on a linux/amd64 runner ([run 48275751603](https://github.com/openagentix/openagentix/actions/runs/48275751603)) and on a linux/arm64 runner, `ubuntu-24.04-arm` ([run 48276845527](https://github.com/openagentix/openagentix/actions/runs/48276845527)). Both pulled the images without a login.
+
+`install.sh` normally builds every platform image from source. With `RELEASE_VERSION` it builds nothing and the nodes pull the release images `ghcr.io/openagentix/<name>:X.Y.Z` (this installer does not check the signature, see [Verify a release](docs/diary/guide/verify-release.md)). You still need a checkout of the same tag (the chart and the installer come from it); you do not need a Go or Node toolchain, and you do not need `docker build`.
 
 ```sh
-git clone https://github.com/openagentix/openagentix && cd openagentix
-RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh
+git clone --branch v0.3.0-rc.2 https://github.com/openagentix/openagentix && cd openagentix
+RELEASE_VERSION=v0.3.0-rc.2 PROFILE=quickstart ./install.sh
 ```
 
-From the next release candidate on, use the checkout of the same tag as the version, so that the chart matches the images; with `v0.3.0-rc.1` the checkout is `main` and the match is not guaranteed. It works on kind, k3d and `CLUSTER_TYPE=remote` (the nodes pull from ghcr.io; no `IMAGE_REGISTRY`). It is refused, with nothing changed, for a version that is not `vX.Y.Z` or `vX.Y.Z-rc.1`, and together with `IMAGE_REGISTRY`, `IMAGE_PLATFORM` or `IMAGE_REBUILD=1`. Limits: the images are pulled by tag, not by digest (verify them as in [Verify a release](docs/diary/guide/verify-release.md)); they are linux/amd64 only, so an arm64 local cluster cannot use them; the packages on ghcr.io must be public (see the note below); `QUICKSTART_BYO=1` and the use case samples still build their own images locally.
+Use the installer of the same tag as the version. Images and chart must match: an install of `v0.3.0-rc.1` from a `main` checkout fails 5 Playground checks of the smoke test, because the rc.1 images are older than the Playground. `v0.3.0-rc.1` has no release page, and its images are linux/amd64 only (the tag built and signed them, then the release step failed on a too long release body, fixed in #311); use `v0.3.0-rc.2` or later. It works on kind, k3d and `CLUSTER_TYPE=remote` (the nodes pull from ghcr.io; no `IMAGE_REGISTRY`). It is refused, with nothing changed, for a version that is not `vX.Y.Z` or `vX.Y.Z-rc.1`, and together with `IMAGE_REGISTRY`, `IMAGE_PLATFORM` or `IMAGE_REBUILD=1`.
 
-**The packages on ghcr.io must be public**: the nodes pull without a login, and the chart has no image pull secret value. When the packages of `v0.3.0-rc.1` were pushed they were private (a pull answers 401) until the owner made them public. With private packages, copy the images to a registry your nodes can read and set the image values, or load them into the nodes yourself.
+Limits:
+
+- Proven on kind in GitHub runners, with the stub model and the quick start profile only. The full demo profile from release images is not proven. Release images on k3d and on a remote cluster were not run.
+- arm64 was proven on a GitHub arm64 runner, not on Apple silicon.
+- The images are pulled by tag, not by digest. The gate `hack/verify-release.sh` ran inside the release workflow, on the digests it had just pushed. Checking the signatures yourself, on your own machine, from the published files, was not done yet. Steps: [Verify a release](docs/diary/guide/verify-release.md).
+- `QUICKSTART_BYO=1` and the use case samples still build their own images locally.
+- There is no final 0.3.0 release yet; `v0.3.0-rc.2` is a release candidate.
 
 ## Prerequisites
 
