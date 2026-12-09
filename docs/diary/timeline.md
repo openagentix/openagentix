@@ -237,7 +237,7 @@ Two flaky Go tests (control plane, knowledge base) were fixed.
 ## 2026-11-27: evaluation harness, sample use cases and diagnostic tools
 
 - Availability defaults (ADR 0024): a PodDisruptionBudget for every Deployment and StatefulSet, on by default. A drain of one of two kind workers finished in CI with the budgets in place. A second replica, a one-node drain and a node failure are not proven.
-- Two replicas of the A2A gate and the console by default (issue #199, ADR 0024): soft spread, rolling update, a preStop sleep, and a shared key so the Playground user id is the same on both console replicas. Rendered and unit tested; the live rolling-restart check is the CI job `rolling` and had not run yet.
+- Two replicas of the A2A gate and the console by default (issue #199, ADR 0024): soft spread, rolling update, a preStop sleep, and a shared key so the Playground user id is the same on both console replicas. Rendered and unit tested; the live rolling-restart check ran once in CI (job `rolling`, no request failed).
 - `tools/oa-eval` (evaluation and replay of a set of cases through the A2A gate) and stub model scenario files (a scripted multi-step run). A scripted run is not the behaviour of a model, and the docs say so wherever it appears.
 - Sample use cases: `examples/use-cases/records`, a small system of record with a bank domain and then an equipment domain, and the bank dispute agent in offline mode.
 - ADR 0025: read-only cluster tools for diagnostic agents. `services/diagnostics` (`cluster-read`) and then its chart block. The live run on kind found that the server never became Ready because its rights check refused a default read of `clustertrustbundles`; the check was fixed the same day.

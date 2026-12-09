@@ -9,7 +9,7 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ### Added
 - The console Playground user id is the same on every replica (issue #199). `install.sh` makes the Secret `console-playground-key` (64 random hex characters, only when absent, never printed; kept by `uninstall.sh` unless `PURGE_SECRETS=1`), the chart mounts it as an optional file (`CONSOLE_SESSION_KEY_FILE`), and the console uses it as the HMAC key of `console:<hash>`. Without the file (a Helm-only install, or a short file) each replica keeps its own random key and logs once that ids differ per replica. To rotate it, delete the Secret, run `install.sh` and restart the console: every operator gets a new id.
-- `hack/ci/rolling-restart-test.sh` and the CI job `rolling` (`lifecycle.yml`): with two replicas, one request per second through the A2A gate and one authenticated GET to the console API during `kubectl rollout restart` of each; any request that is not 200 fails the job. Refuses a context that is not a named throwaway cluster. The first CI run is not recorded yet.
+- `hack/ci/rolling-restart-test.sh` and the CI job `rolling` (`lifecycle.yml`): with two replicas, one request per second through the A2A gate and one authenticated GET to the console API during `kubectl rollout restart` of each; any request that is not 200 fails the job. Refuses a context that is not a named throwaway cluster. First live run: CI run 48283602430 on kind with two workers, 31 requests through the gate and 31 to the console API during the two restarts, none failed (see docs/diary/what-works.md).
 
 ## [0.3.0-rc.2] - 2026-12-09
 
