@@ -30,11 +30,11 @@ PF=""; cleanup(){ [ -z "$PF" ] || kill "$PF" 2>/dev/null; }; trap cleanup EXIT
 echo "OpenAgentix demo: a governed agent, a gate, an audit line, a refusal, a console. No paid key is used."
 $K get agentdefinition quickstart -n "$NS" >/dev/null 2>&1 || { echo "demo.sh: the quick start is not installed (no AgentDefinition quickstart in $NS). Install it with: PROFILE=quickstart ./install.sh" >&2; exit 1; }
 
-# audit_line <jq filter on one audit object> : the latest matching audit line of the A2A gate, as pretty JSON; waits up to AUDIT_WAIT seconds
+# audit_line <jq filter on one audit object> : the latest matching audit line of the A2A gate (of every gate pod: the lines of the pods are sorted by their time, ADR 0024), as pretty JSON; waits up to AUDIT_WAIT seconds
 audit_line() {
   local f=$1 out="" i
   for i in $(seq 1 "$AUDIT_WAIT"); do
-    out=$($K logs -n "$GATE_NS" -l app=a2a-gate --tail=400 2>/dev/null | jq -cR "fromjson? | select(type==\"object\") | select($f)" 2>/dev/null | tail -1)
+    out=$($K logs -n "$GATE_NS" -l app=a2a-gate --tail=400 2>/dev/null | jq -cR "fromjson? | select(type==\"object\") | select($f)" 2>/dev/null | jq -cs 'sort_by(.time // "") | last // empty' 2>/dev/null)
     [ -z "$out" ] || break
     [ "$i" -lt "$AUDIT_WAIT" ] && sleep 1
   done

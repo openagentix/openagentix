@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -111,6 +113,9 @@ type Options struct {
 	// HSTS adds Strict-Transport-Security to every response. Turn it on when the console is served behind TLS.
 	HSTS bool
 	Now  func() time.Time // the clock of the throttles; nil: time.Now
+	// SessionKey is the key of the playground user ids (see LoadSessionKey). At least MinSessionKey bytes: every replica that has the same key
+	// gives the same operator the same id. Shorter or nil: a random key of this process, so each replica gives its own ids.
+	SessionKey []byte
 }
 
 // Server is the http.Handler.
@@ -142,9 +147,16 @@ func New(o Options) *Server {
 		o.ValidatePerMinute = 60
 	}
 	s.turns = make(chan struct{}, maxTurns)
-	s.sidKey = make([]byte, 32)
-	if _, err := rand.Read(s.sidKey); err != nil {
-		panic("no randomness for the playground key: " + err.Error())
+	if len(o.SessionKey) >= MinSessionKey {
+		s.sidKey = append([]byte(nil), o.SessionKey...)
+	} else {
+		s.sidKey = make([]byte, 32)
+		if _, err := rand.Read(s.sidKey); err != nil {
+			panic("no randomness for the playground key: " + err.Error())
+		}
+		if o.Playground != nil {
+			o.Log.Warn("no shared session key: the playground user ids differ per replica and per restart, so with more than one replica a conversation and the agent's memory can switch between ids. The installer makes the Secret console-playground-key for this")
+		}
 	}
 	s.vrate = newRateLimiter(o.ValidatePerMinute, time.Minute, o.Now)
 	s.handle("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
@@ -165,6 +177,29 @@ func New(o Options) *Server {
 	s.handle("POST /api/v1/agents/{name}/messages", s.api(ext.ActionMessage, s.message))
 	s.handle("/", s.fallback)
 	return s
+}
+
+// MinSessionKey is the shortest session key in bytes that the console accepts.
+const MinSessionKey = 32
+
+// LoadSessionKey reads the shared key of the playground user ids from a file (a mounted Secret key). It returns nil, and says why in the log, when path is
+// empty, the file is missing or unreadable, or the key (spaces at the ends trimmed) is shorter than MinSessionKey bytes. The server then falls back to a
+// random key of its own process. The log never holds the key or any part of it.
+func LoadSessionKey(path string, log *slog.Logger) []byte {
+	if path == "" {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		log.Warn("the session key file cannot be read; using a key of this process only", "file", path)
+		return nil
+	}
+	k := bytes.TrimSpace(b)
+	if len(k) < MinSessionKey {
+		log.Warn("the session key file holds fewer than the minimum bytes; using a key of this process only", "file", path, "min_bytes", MinSessionKey)
+		return nil
+	}
+	return k
 }
 
 // Registered returns the patterns in the mux, for the route table test.

@@ -2084,7 +2084,7 @@ eq "the guard is rendered identically with the console on and off" "$(q "$D" "[(
 
 echo "# console: the Deployment"
 eq "Deployment in the console namespace"               "$(q "$D" "$CND|.metadata.namespace")" "$CNNS"
-eq "one replica"                                       "$(q "$D" "$CND|.spec.replicas")" 1
+eq "two replicas by default (ADR 0024; the quick start sets 1)" "$(q "$D" "$CND|.spec.replicas")" 2
 eq "image"                                             "$(q "$D" "$CNC|.image")" openagentix/console:dev
 eq "ServiceAccount"                                    "$(q "$D" "$CNP|.serviceAccountName")" openagentix-console
 eq "runs as non-root 65532"                            "$(q "$D" "$CNP|.securityContext|[.runAsNonRoot,.runAsUser,.runAsGroup]|map(tostring)|join(\",\")")" true,65532,65532
@@ -2163,7 +2163,7 @@ eq "Playground on: the token is mounted read-only in its own directory" "$(q "$D
 eq "Playground on: env names the gate and the token file" "$(q "$DP" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_A2A\"))|.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_A2A_TOKEN_FILE=/var/run/secrets/openagentix/a2a/token CONSOLE_A2A_URL=http://a2a-gate.openagentix-gateway.svc.cluster.local:8080"
 eq "Playground on: the audience follows governance.a2a.audience" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.audience=other-aud)" "$CNP|.volumes[]|select(.name==\"a2a-token\")|.projected.sources[0].serviceAccountToken.audience")" other-aud
 eq "Playground on: the gate URL follows governance.a2a.namespace" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.namespace=gate2)" "$CNC|.env[]|select(.name==\"CONSOLE_A2A_URL\")|.value")" http://a2a-gate.gate2.svc.cluster.local:8080
-eq "Playground on: the rest of the console is unchanged (same Role, same other env)" "$(cnrules "$DP")/$(q "$DP" "$CNC|.env|map(select((.name|startswith(\"CONSOLE_A2A\"))or(.name|startswith(\"CONSOLE_KB\"))or(.name==\"CONSOLE_PLAYGROUND_AGENTS\")|not)|.name)|join(\",\")")" "$(cnrules "$D")/$(q "$D" "$CNC|.env|map(.name)|join(\",\")")"
+eq "Playground on: the rest of the console is unchanged (same Role, same other env)" "$(cnrules "$DP")/$(q "$DP" "$CNC|.env|map(select((.name|startswith(\"CONSOLE_A2A\"))or(.name|startswith(\"CONSOLE_KB\"))or(.name==\"CONSOLE_PLAYGROUND_AGENTS\")or(.name==\"CONSOLE_SESSION_KEY_FILE\")|not)|.name)|join(\",\")")" "$(cnrules "$D")/$(q "$D" "$CNC|.env|map(.name)|join(\",\")")"
 GR='.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="console")'
 eq "Playground on: the console is a ServiceAccount caller (no key) of the console pod's ServiceAccount" "$(q "$DP" "$GR|[.serviceAccount.namespace+\"/\"+.serviceAccount.name,(has(\"key\")|tostring)]|join(\" \")")" "openagentix-system/openagentix-console false"
 eq "Playground on: the rule reaches only the named agents (a chart agent and a built one)" "$(q "$DP" "$GR|.agents|join(\",\")")" kagent/assistant,kagent/researcher
@@ -2628,6 +2628,8 @@ for BADPC in 'Platform_High' '-lead' 'a..b' "$(printf 'a%.0s' $(seq 1 254))"; do
   eq "priorityClassName '$(printf '%s' "$BADPC" | cut -c1-20)' fails the render and names the value" "$(printf '%s' "$E" | /usr/bin/grep -c 'availability.priorityClassName')" 1
 done
 
+# shellcheck source=charts/openagentix/tests/availability.sh
+. "$(dirname "$0")/availability.sh"   # ADR 0024, slice #199: two replicas of the gate and the console
 # shellcheck source=charts/openagentix/tests/diagnostics.sh
 . "$(dirname "$0")/diagnostics.sh"   # ADR 0025, slice 4: cluster-read
 # shellcheck source=charts/openagentix/tests/endpoints.sh

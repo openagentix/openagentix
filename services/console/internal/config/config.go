@@ -65,6 +65,10 @@ type Config struct {
 	// own reader value for GET /v1/stats, read again on every call. It reads counts and times only.
 	KBURL       string
 	KBTokenFile string
+
+	// SessionKeyFile (CONSOLE_SESSION_KEY_FILE, optional): a file with the shared key of the playground user ids, so that every replica gives one
+	// operator one id (ADR 0024). Empty or unusable: each process uses a random key of its own.
+	SessionKeyFile string
 }
 
 var playAgentRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
@@ -167,6 +171,10 @@ func Load(getenv func(string) string) (Config, error) {
 		return c, errors.New("CONSOLE_KB_TOKEN_FILE is set without CONSOLE_KB_URL")
 	case c.KBTokenFile != "" && !strings.HasPrefix(c.KBTokenFile, "/"):
 		return c, errors.New("CONSOLE_KB_TOKEN_FILE must be an absolute path")
+	}
+	c.SessionKeyFile = strings.TrimSpace(getenv("CONSOLE_SESSION_KEY_FILE"))
+	if c.SessionKeyFile != "" && !strings.HasPrefix(c.SessionKeyFile, "/") {
+		return c, errors.New("CONSOLE_SESSION_KEY_FILE must be an absolute path")
 	}
 	for _, e := range strings.Split(getenv("CONSOLE_PLAYGROUND_AGENTS"), ",") {
 		e = strings.TrimSpace(e)

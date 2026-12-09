@@ -157,13 +157,21 @@ if [ "${SMOKE_BYO:-0}" = 1 ]; then
   check "the pod has a read-only root filesystem and no service account token" "$($K get pod -n "$WNS" "$POD" -o jsonpath='{.spec.containers[0].securityContext.readOnlyRootFilesystem}:{.spec.automountServiceAccountToken}' 2>/dev/null)" true:false
   # The gate learns a new agent from a route list file that the kubelet syncs into its pod from a ConfigMap (up to about two minutes after the
   # controller wrote it), so the agent can be Ready a little before the gate routes to it. Ask again until it answers; print how long it took.
-  T0=$(date +%s); TRIES=0
-  while :; do
-    TRIES=$((TRIES+1)); ANS=$(hack/ask.sh echo-go "Say hello" 2>&1); RC=$?
-    [ "$RC" = 0 ] && break
-    [ $(( $(date +%s) - T0 )) -ge "${SMOKE_ROUTE_WAIT:-120}" ] && break
-    sleep 5
+  # With two gate pods (ADR 0024) each pod syncs the file on its own, so the first answer may come from the pod that has the route already: ask EVERY gate pod
+  # (hack/ask.sh with ASK_TARGET=pod/<name>) and wait for each, within one budget.
+  T0=$(date +%s); TRIES=0; RC=1; ANS=""
+  GATE_PODS=$($K get pods -n openagentix-gateway -l app=a2a-gate --field-selector=status.phase=Running -o name 2>/dev/null)
+  [ -n "$GATE_PODS" ] || GATE_PODS=svc/a2a-gate
+  for GPOD in $GATE_PODS; do
+    while :; do
+      TRIES=$((TRIES+1)); ANS=$(ASK_TARGET=$GPOD hack/ask.sh echo-go "Say hello" 2>&1); RC=$?
+      [ "$RC" = 0 ] && break
+      [ $(( $(date +%s) - T0 )) -ge "${SMOKE_ROUTE_WAIT:-120}" ] && break
+      sleep 5
+    done
+    [ "$RC" = 0 ] || break
   done
+  echo "      gate pods asked one by one: $(printf '%s ' $GATE_PODS)"
   echo "      echo-go answered after $(( $(date +%s) - T0 )) s and $TRIES attempt(s) (exit $RC) after it was Ready"
   if [ "$RC" != 0 ]; then
     echo "      route list in the cluster:  $($K get configmap a2a-gate-routes -n openagentix-gateway -o jsonpath='{.data.routes\.json}' 2>&1 | cut -c1-300)"

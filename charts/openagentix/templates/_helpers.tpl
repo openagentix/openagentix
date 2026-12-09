@@ -874,6 +874,43 @@ Used in each pod template as: with (include "oa.priorityClass" $), then the fiel
 {{- end -}}
 {{- end -}}
 
+{{/* ADR 0024: a replica count that an operator may set (governance.a2a.replicas, console.replicas, knowledge.kb.replicas). It must be a whole number of at
+least 1; anything else (0, a negative number, a fraction, a string, nothing) fails the render with the value path and the range. Zero is refused because it
+looks like "off" and is not: the enabled switches turn a workload off. Usage: include "oa.replicas" (dict "v" $x.replicas "path" "console.replicas") */}}
+{{- define "oa.replicas" -}}
+{{- $v := .v -}}
+{{- if not (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) }}{{ fail (printf "%s must be a whole number of at least 1, got %s" .path (toString $v)) }}{{ end -}}
+{{- $f := float64 $v -}}
+{{- if or (lt $f 1.0) (ne $f (floor $f)) }}{{ fail (printf "%s must be a whole number of at least 1, got %s" .path (toString $v)) }}{{ end -}}
+{{- int $v -}}
+{{- end -}}
+
+{{/* ADR 0024: the soft spread of a workload with more than one replica over nodes and zones (a score, never a filter: on one node every replica still
+schedules). Prints nothing for one replica or with availability.topologySpread.enabled=false. matchLabelKeys counts the pods of one ReplicaSet only, so a
+rollout does not skew the new pods. Usage, in a pod spec:  with (include "oa.spread" (dict "root" $ "app" "a2a-gate" "replicas" $n)), then nindent 6 */}}
+{{- define "oa.spread" -}}
+{{- if and (gt (int .replicas) 1) .root.Values.availability.topologySpread.enabled -}}
+topologySpreadConstraints:
+{{- range $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+  - maxSkew: 1
+    topologyKey: {{ $key }}
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app: {{ $.app }}
+    matchLabelKeys: [pod-template-hash]
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/* ADR 0024: a stopping pod keeps serving for 5 s while the Service endpoints drop it, so a rollout does not refuse new connections. The built-in sleep action
+needs no shell in the image (Kubernetes 1.30 or newer). Used in the container of the gate and of the console. */}}
+{{- define "oa.preStop" -}}
+lifecycle:
+  preStop:
+    sleep: {seconds: 5}
+{{- end -}}
+
 {{/* ADR 0029: the budget classes of the one gateway policy. Validates gateway.policy.budgetClasses, the budgetClass of each chart agent and
 controlPlane.policy.budgetClasses.definitions, and prints the classes as a JSON list ("[]" when there are none). Any fault fails the render.
 Used by gateway.yaml (the conditional entries), kagent.yaml (the class of each chart agent, also with the gateway off) and

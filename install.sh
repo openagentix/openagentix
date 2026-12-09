@@ -239,6 +239,17 @@ if [ "${QUICKSTART_BYO:-0}" = 1 ]; then
     VALS+=(-f "$QS_TMP/byo-values.json")   # the prefix is set below, once every values file is known
   fi   # remote without IMAGE_REGISTRY: refused below, with the list of images it would build
 fi
+# ADR 0024, decision 1: the quick start keeps one gate and one console (one small node). On an EXISTING remote cluster it runs two of each when at least two nodes
+# are Ready and schedulable, so a drain is never blocked by our default. The file comes before VALUES_FILE, so an operator's own count wins. Read-only.
+if [ "$REMOTE" = 1 ] && [ "$PROFILE" = quickstart ] && [ "$CLUSTER_UP" = 1 ]; then
+  QS_NODES=$($K --context="$CTX" get nodes -o json 2>/dev/null | jq -r '[.items[]?|select(.spec.unschedulable!=true)
+    | select(any(.status.conditions[]?; .type=="Ready" and .status=="True"))
+    | select(all(.spec.taints[]?; .effect!="NoSchedule" and .effect!="NoExecute"))]|length' 2>/dev/null || true)
+  QS_REPLICAS=1; [ "${QS_NODES:-0}" -ge 2 ] 2>/dev/null && QS_REPLICAS=2
+  printf 'governance:\n  a2a:\n    replicas: %s\nconsole:\n  replicas: %s\n' "$QS_REPLICAS" "$QS_REPLICAS" > "$QS_TMP/replicas-values.yaml"
+  VALS+=(-f "$QS_TMP/replicas-values.yaml")
+  echo "quick start on a remote cluster: ${QS_NODES:-0} Ready schedulable node(s), so $QS_REPLICAS replica(s) of the A2A gate and of the console (set governance.a2a.replicas and console.replicas in VALUES_FILE to change)"
+fi
 for f in ${VALUES_FILE:-}; do VALS+=(-f "$f"); done
 if [ "$QS_BYO" = 1 ] && [ "$REMOTE" = 1 ] && [ -n "${IMAGE_REGISTRY:-}" ]; then
   # Helm replaces lists: the merged prefix list is the last one set (the chart default, then each values file in order). Only an empty list or
@@ -860,6 +871,12 @@ if [ -n "$CN_DEP" ]; then
   CN_TOKEN_S=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.secretName' <<<"$CN_DEP")
   CN_TOKEN_K=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.items[0].key' <<<"$CN_DEP")
   mk_random_secret "$CN_NS" "$CN_TOKEN_S" "$CN_TOKEN_K" 24
+  # The key of the Playground user ids (ADR 0024): one random value that every console replica mounts, so one operator has one user id on every replica. 64 hex characters,
+  # created only when absent (a re-run keeps every id), never printed. Only when the chart renders the volume (console.playground.enabled). The volume is optional: the
+  # console starts without the Secret and then gives each replica its own ids.
+  if [ -n "$(jq -r '.spec.template.spec.volumes[]|select(.name=="playground-key")|.name' <<<"$CN_DEP")" ]; then
+    mk_random_secret "$CN_NS" "$(jq -r '.spec.template.spec.volumes[]|select(.name=="playground-key")|.secret.secretName' <<<"$CN_DEP")" "$(jq -r '.spec.template.spec.volumes[]|select(.name=="playground-key")|.secret.items[0].key' <<<"$CN_DEP")" 32
+  fi
   # The Knowledge page (console.knowledge.enabled, ADR 0007 Amendment 2): the console's own value for the knowledge base's stats route, in two Secrets
   # (kb-stats-reader in the knowledge namespace, console-kb-reader in the console namespace). Only when the chart renders the volume. hack/console-kb-reader.sh,
   # tested without a cluster. The value is created only when absent, never printed, and is not the admin token or a caller's value.

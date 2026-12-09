@@ -44,6 +44,7 @@ mcp:
 governance:
   a2a:
     enabled: true
+    replicas: 1                      # ADR 0024: one node, small. On a real cluster with two or more nodes set 2 (the chart default).
     callers:
       # What `hack/ask.sh` uses: its ServiceAccount token is checked by the gate (TokenReview); it may ask only the quick start agent.
       - name: quickstart-ask
@@ -61,6 +62,7 @@ controlPlane:
 
 console:
   enabled: true
+  replicas: 1                        # ADR 0024: one node, small. On a real cluster with two or more nodes set 2 (the chart default).
   # The Playground page: the console sends a message to the quick start agent through the A2A gate (caller "console", its own short-lived
   # ServiceAccount token, user ids console:<session>). The chart adds a gate rule for exactly this agent.
   playground:

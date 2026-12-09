@@ -16,6 +16,9 @@ availability:
                            # false: none. Turn it off when you write your own budgets for these pods: a pod selected by
                            # two budgets cannot be evicted at all. The account that runs Helm needs create, update and
                            # delete on poddisruptionbudgets (group policy) in each platform namespace. Needs Kubernetes 1.30 or newer.
+  topologySpread:
+    enabled: true          # a soft spread (ScheduleAnyway) over nodes and zones, only for a workload with more than one replica (the gate, the console, the kb when
+                           # you raise its count). It is a score, never a filter: on one node every replica still schedules.
   priorityClassName: ""    # an existing PriorityClass for the pods of every Deployment and StatefulSet of this chart; empty: none.
                            # The chart does not create the class and cannot check that it exists: if it does not, the API server
                            # refuses the pods. Not set on CronJobs or on what the control plane creates.
@@ -620,6 +623,9 @@ governance:
   a2a:
     enabled: false
     namespace: openagentix-gateway
+    replicas: 2                       # ADR 0024. The gate keeps no state that a second replica breaks, but limits held in the process (the in-flight caps, the TokenReview concurrency
+                                      # and cache, the limits of event callers) apply PER replica, and the audit user id hash has a salt per replica. The quick start and minimal profiles
+                                      # set 1. On a ONE-NODE cluster set 1 as well: with two replicas a drain of that node does not finish. A whole number of at least 1.
     image: {repository: openagentix/a2a-gate, tag: dev, digest: "", pullPolicy: IfNotPresent}   # built from services/a2a-gate and loaded into kind by install.sh
     sourceHash: ""                    # install.sh sets it to a hash of services/a2a-gate (the tag stays "dev")
     audience: openagentix-a2a         # projected ServiceAccount tokens must carry this audience
@@ -772,6 +778,10 @@ controlPlane:
 # Its ServiceAccount may read and write AgentDefinitions in the agents namespace (viewer: read only) and list four kagent kinds; no Secret.
 console:
   enabled: false
+  replicas: 2                         # ADR 0024. The console keeps no session: each request carries the token, checked against a mounted file. The failed-login limits, the validate
+                                      # rate limit and the cap of 4 open Playground turns apply PER replica (so twice as much with two). The Playground user id needs the shared key
+                                      # Secret console-session-key (install.sh makes it); without it each replica gives its own ids. The quick start sets 1. On a ONE-NODE cluster
+                                      # set 1: with two replicas a drain of that node does not finish. A whole number of at least 1.
   image: {repository: openagentix/console, tag: dev, digest: "", pullPolicy: IfNotPresent}   # built from services/console (context: the repository root) by install.sh
   sourceHash: ""                      # install.sh sets it to a hash of services/console and console (the tag stays "dev")
   namespace: ""                       # empty = the release namespace. It must be the control plane's namespace: the console mounts the two ConfigMaps that live there

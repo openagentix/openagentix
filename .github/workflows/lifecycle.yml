@@ -5,6 +5,8 @@ name: lifecycle
 # objects and data volumes stay), install again, smoke. The offline test of the script is hack/ci/lifecycle-test-test.sh (in `make test-shell`).
 # The `drain` job (ADR 0024, issue #198) installs the same quick start on a kind cluster with two workers and drains the worker with the most platform
 # pods: the PodDisruptionBudgets of the chart must not block it (hack/ci/drain-test.sh).
+# The `rolling` job (ADR 0024, issue #199) installs the quick start with two replicas of the A2A gate and of the console on the same kind of cluster, sends one request
+# per second through the gate and to the console API from a pod in the cluster, and restarts each Deployment: no request may fail (hack/ci/rolling-restart-test.sh).
 # NOT part of the required `ci-ok` gate; see hack/ci/README.md.
 on:
   pull_request:
@@ -16,6 +18,10 @@ on:
       - hack/cluster.sh
       - hack/ci/lifecycle-test.sh
       - hack/ci/drain-test.sh
+      - hack/ci/rolling-restart-test.sh
+      - hack/ci/rolling-restart-values.yaml
+      - services/console/**
+      - services/a2a-gate/**
       - hack/kind-config-drain.yaml
       - hack/ci/smoke.sh
       - hack/ask.sh
@@ -123,3 +129,51 @@ jobs:
           kubectl get pods -A -o wide || true
           kubectl get pdb -A -o wide || true
           kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
+
+  rolling:
+    name: rolling restart (two gate and console replicas)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PROFILE: quickstart          # no key, no chat token: the built-in stub model
+      AGENT_WAIT: 300s
+      NODE_SETTINGS: daemonset     # the runtime's node sysctls on every node, not by docker exec on the control plane only
+      VALUES_FILE: hack/ci/rolling-restart-values.yaml   # two replicas of the gate and of the console (the quick start keeps one)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: kind cluster with a control plane and two workers
+        run: |
+          kind create cluster --name openagentix --config hack/kind-config-drain.yaml --wait 180s
+          kubectl get nodes -o wide
+      - name: install (PROFILE=quickstart, two replicas) on that cluster
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install.log
+      - name: restart the gate and the console under a request every second
+        run: |
+          set -o pipefail
+          hack/ci/rolling-restart-test.sh 2>&1 | tee rolling.log
+      - name: job summary
+        if: always()
+        run: |
+          {
+            echo "## Rolling restart of the A2A gate and the console, two replicas each (stub model)"
+            echo '```'
+            cat rolling.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -A -o wide || true
+          kubectl get pdb -A -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
+          kubectl logs -n openagentix-gateway -l app=a2a-gate --tail=40 --prefix || true
+          kubectl logs -n openagentix-system -l app=console --tail=40 --prefix || true

@@ -57,6 +57,7 @@
 {{- end }}
 {{- if or (lt (int $g.maxHops) 1) (gt (int $g.maxHops) 3) }}{{ fail (printf "knowledge.kb.graph.maxHops must be 1..3, got %v" $g.maxHops) }}{{ end }}
 {{- end }}
+{{- $kbReplicas := include "oa.replicas" (dict "v" $kb.replicas "path" "knowledge.kb.replicas") | int }}
 {{- include "oa.pdb" (dict "root" $ "name" "kb" "app" "kb" "ns" $ns) }}
 apiVersion: apps/v1
 kind: Deployment
@@ -82,7 +83,7 @@ metadata:
     {{- end }}
   {{- end }}
 spec:
-  replicas: {{ $kb.replicas }}
+  replicas: {{ $kbReplicas }}
   selector:
     matchLabels: {app: kb}
   template:
@@ -107,6 +108,9 @@ spec:
       {{- end }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 35
+      {{- with include "oa.spread" (dict "root" $ "app" "kb" "replicas" $kbReplicas) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         {{- if not (include "oa.openshift" $) }}

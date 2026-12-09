@@ -41,11 +41,12 @@ type playgroundInfo struct {
 	Agents []string `json:"agents,omitempty"`
 }
 
-// userSuffix is the <session> of the user id console:<session>. It is an HMAC-SHA-256 of the trimmed console token under a key of 32 random
-// bytes made when the server starts (never logged, never sent). So the same token gives the same id for the whole life of the process
-// (spaces around the token in the header make no difference), another process gives another id, and the id cannot be used to check a guess of
-// the token. One console token is one user id: everyone who signs in with it is the same user to the agent. The id changes when the console
-// restarts, so a conversation or per-user memory does not carry over a restart.
+// userSuffix is the <session> of the user id console:<session>. It is an HMAC-SHA-256 of the trimmed console token under a key. The key is the
+// shared session key from a mounted Secret (Options.SessionKey, ADR 0024), so every replica gives the same token the same id and a conversation
+// and the agent's memory stay with one identity; or, without it, 32 random bytes made when the server starts. The key is never logged and never
+// sent. Spaces around the token in the header make no difference, and the id cannot be used to check a guess of the token. One console token is
+// one user id: everyone who signs in with it is the same user to the agent. Without the shared key the id also changes when the console restarts,
+// and differs between replicas.
 func (s *Server) userSuffix(r *http.Request, c *call) string {
 	key := "subject:" + c.ID.Subject
 	if h := r.Header.Get("Authorization"); len(h) > len("Bearer ") && strings.EqualFold(h[:len("Bearer ")], "Bearer ") {

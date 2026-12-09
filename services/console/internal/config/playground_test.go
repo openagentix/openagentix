@@ -76,3 +76,20 @@ func TestPlaygroundAgentsList(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionKeyFile(t *testing.T) {
+	m := playRealEnv()
+	c, err := Load(env(m))
+	if err != nil || c.SessionKeyFile != "" {
+		t.Fatalf("default: %q %v", c.SessionKeyFile, err)
+	}
+	m["CONSOLE_SESSION_KEY_FILE"] = " /etc/console/session/key "
+	c, err = Load(env(m))
+	if err != nil || c.SessionKeyFile != "/etc/console/session/key" {
+		t.Fatalf("set: %q %v", c.SessionKeyFile, err)
+	}
+	m["CONSOLE_SESSION_KEY_FILE"] = "key"
+	if _, err = Load(env(m)); err == nil || !strings.Contains(err.Error(), "CONSOLE_SESSION_KEY_FILE") {
+		t.Fatalf("relative path: %v", err)
+	}
+}

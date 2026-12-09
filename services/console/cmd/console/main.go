@@ -150,6 +150,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},
 		Audit:  builtin.LogAudit{Log: slog.New(slog.NewJSONHandler(d.Stdout, nil))},
 		Static: web.FS(), Log: d.Log, Demo: cfg.DevFake, Namespace: ns, Context: cfg.Context, Version: version, RequestTimeout: cfg.RequestTimeout,
+		SessionKey:   server.LoadSessionKey(cfg.SessionKeyFile, d.Log),
 		AllowedHosts: cfg.AllowedHosts, AuthFailLimit: cfg.AuthFailLimit, AuthFailLimitGlobal: cfg.AuthFailLimitGlobal, ValidatePerMinute: cfg.ValidatePerMinute, HSTS: cfg.HSTS,
 	})
 	ln, err := net.Listen("tcp", cfg.Addr)
