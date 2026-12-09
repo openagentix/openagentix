@@ -30,7 +30,10 @@ metadata:
   labels: {{- include "oa.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: [pods, events]
+    resources: [pods, events, services]
+    verbs: [get, list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
     verbs: [get, list]
   - apiGroups: [events.k8s.io]
     resources: [events]
@@ -149,10 +152,11 @@ spec:
         !(variables.res == 'clusterroles' && object.metadata.name == 'openagentix-cluster-read') || !has(variables.obj.rules)
         || variables.obj.rules.all(r, has(r.apiGroups) && has(r.resources) && has(r.verbs) && !has(r.resourceNames) && !has(r.nonResourceURLs)
         && r.verbs.all(v, v in ['get', 'list'])
-        && ((r.apiGroups == [''] && r.resources.all(x, x in ['pods', 'events']))
+        && ((r.apiGroups == [''] && r.resources.all(x, x in ['pods', 'events', 'services']))
+        || (r.apiGroups == ['discovery.k8s.io'] && r.resources.all(x, x in ['endpointslices']))
         || (r.apiGroups == ['events.k8s.io'] && r.resources.all(x, x in ['events']))
         || (r.apiGroups == ['apps'] && r.resources.all(x, x in ['deployments', 'replicasets', 'statefulsets', 'daemonsets']))))
-      message: "openagentix-cluster-read may hold only get and list on pods, events (core and events.k8s.io), deployments, replicasets, statefulsets and daemonsets"
+      message: "openagentix-cluster-read may hold only get and list on pods, events (core and events.k8s.io), services, endpointslices (discovery.k8s.io), deployments, replicasets, statefulsets and daemonsets"
       reason: Forbidden
     - expression: >-
         !(variables.res == 'clusterroles' && object.metadata.name == 'openagentix-cluster-read-logs') || !has(variables.obj.rules)

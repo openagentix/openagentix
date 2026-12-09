@@ -7,7 +7,7 @@
 # What it settles (the open question R2 of the code review): does the server become Ready on a REAL API server, that is, does its rights check
 # pass with the default rights of a real ServiceAccount? And does the chain around it hold: the bearer value (the server refuses a call without
 # it, the shared vMCP pod never holds it, no log line has it), no dropped backend, and what ToolHive loaded for the dedicated profile `rca` (the
-# eight tools) and for the shared vMCP (none of them)? A tools/list through an agent needs an actor token: that is slice 5 of the ADR.
+# ten tools) and for the shared vMCP (none of them)? A tools/list through an agent needs an actor token: that is slice 5 of the ADR.
 # It reads the cluster and makes one port-forward to the server. It never prints the bearer value. Exit 1 when a check fails.
 set -u
 [ "${DIAGNOSTICS:-0}" = 1 ] || { echo "diagnostics-live: set DIAGNOSTICS=1 to run this against the current cluster (it is opt-in)"; exit 0; }
@@ -35,7 +35,7 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n       %s\n' "$1" "${2:-}"; }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "got '$2', want '$3'"; fi; }
-TOOLS="events_list nodes_get nodes_list pods_get pods_list_in_namespace pods_log workloads_get workloads_list"
+TOOLS="events_list nodes_get nodes_list pods_get pods_list_in_namespace pods_log services_get services_list workloads_get workloads_list"
 
 echo "# R2: the server is Ready on a real API server (its rights check passes)"
 if $K rollout status deployment/cluster-read -n "$DNS" --timeout=120s >/dev/null 2>&1; then ok "deployment/cluster-read is Ready (readiness is /readyz: the rights check passed)"
@@ -91,13 +91,13 @@ echo "       ConfigMaps of the vMCPs: $(jq -r --arg a "tools-$PROFILE" '[.items[
 CFG_RCA=$(jq -r --arg a "tools-$PROFILE" '.items[]|select(any(.metadata.ownerReferences[]?;.name==$a))|.data[]?' <<<"$CMS")
 CFG_SH=$(jq -r '.items[]|select(any(.metadata.ownerReferences[]?;.name=="tools"))|.data[]?' <<<"$CMS")
 N=0; for t in $TOOLS; do grep -q "$t" <<<"$CFG_RCA" && N=$((N + 1)); done
-check "the configuration of the dedicated vMCP names all eight tools" "$N" 8
+check "the configuration of the dedicated vMCP names all ten tools" "$N" 10
 check "the configuration of the dedicated vMCP hides every other tool (defaultToolVisibility deny)" "$(grep -c 'defaultToolVisibility: deny\|default_tool_visibility: deny\|"defaultToolVisibility": "deny"' <<<"$CFG_RCA" | awk '{print ($1>0)?"yes":"no"}')" yes
-# the shared vMCP's configuration does hold the eight names, in its Cedar forbid policies (the second layer): those are cut out first, what is left
+# the shared vMCP's configuration does hold the ten names, in its Cedar forbid policies (the second layer): those are cut out first, what is left
 # (the aggregation: groups, backends, filters) must not name a tool
 CFG_SH_NOFORBID=$(sed -E 's/forbid\([^;]*;//g' <<<"$CFG_SH")
 check "the shared vMCP's configuration names a tool only in its forbid policies" "$(for t in $TOOLS; do grep -c "$t" <<<"$CFG_SH_NOFORBID"; done | paste -sd+ - | bc)" 0
-check "the shared vMCP's configuration has the eight forbid policies (the second layer)" "$(grep -o 'forbid(' <<<"$CFG_SH" | wc -l | tr -d ' ')" 8
+check "the shared vMCP's configuration has the ten forbid policies (the second layer)" "$(grep -o 'forbid(' <<<"$CFG_SH" | wc -l | tr -d ' ')" 10
 check "the shared vMCP's configuration was found (the control is not empty)" "$([ -n "$CFG_SH" ] && echo yes || echo no)" yes
 echo "       kagent says: $($K get remotemcpserver -n "$KNS" "toolhive-vmcp-$PROFILE" -o jsonpath='{.status.conditions[0].reason}' 2>/dev/null)"
 
@@ -137,7 +137,7 @@ SID_RCA=-
 for _ in $(seq 1 10); do SID_RCA=$(mcp_open $RP "$TD/rca"); [ "$SID_RCA" != - ] && break; sleep 5; done
 LIST_RCA=$(mcp_post $RP "$TD/rca" "$SID_RCA" '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | jq -r '[.result.tools[]?.name]|sort|join(" ")' 2>/dev/null)
 WANT=$(for t in $TOOLS; do printf 'cluster-read_%s ' "$t"; done | sed 's/ $//')
-check "tools/list on the dedicated vMCP lists the eight tools, and only those" "$LIST_RCA" "$WANT"
+check "tools/list on the dedicated vMCP lists the ten tools, and only those" "$LIST_RCA" "$WANT"
 SID_SH=$(mcp_open $SP "$TD/shared")
 LIST_SH=$(mcp_post $SP "$TD/shared" "$SID_SH" '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')
 check "the shared vMCP answers tools/list (the control is not empty: it lists tools)" "$(jq '[.result.tools[]?]|length>0' <<<"$LIST_SH" 2>/dev/null)" true

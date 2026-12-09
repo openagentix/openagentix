@@ -54,12 +54,14 @@ var forbiddenClusterOnly = []res{
 // The read role may get and list these; it may not watch or write them.
 var readOnlyEverywhere = []res{
 	{"", "pods", ""}, {"", "events", ""}, {"apps", "deployments", ""}, {"apps", "replicasets", ""}, {"apps", "statefulsets", ""}, {"apps", "daemonsets", ""},
+	// ADR 0025 Amendment 2
+	{"", "services", ""}, {"discovery.k8s.io", "endpointslices", ""},
 }
 
 // Other resources a read server never needs to write. The rules review finds every other write;
 // these are asked about by name, at cluster scope, so that a failed rules review is not blind.
 var writeForbiddenEverywhere = []res{
-	{"", "pods", "log"}, {"", "pods", "eviction"}, {"", "pods", "binding"}, {"", "pods", "status"}, {"", "services", ""}, {"", "persistentvolumeclaims", ""},
+	{"", "pods", "log"}, {"", "pods", "eviction"}, {"", "pods", "binding"}, {"", "pods", "status"}, {"", "services", "status"}, {"", "endpoints", ""}, {"", "persistentvolumeclaims", ""},
 	{"rbac.authorization.k8s.io", "roles", ""}, {"rbac.authorization.k8s.io", "rolebindings", ""},
 	{"batch", "jobs", ""}, {"batch", "cronjobs", ""},
 	{"networking.k8s.io", "networkpolicies", ""}, {"networking.k8s.io", "ingresses", ""},
@@ -155,7 +157,8 @@ func (c Config) namespaces() []string {
 // other verb, or any other resource, with resource names or not, is a forbidden grant.
 func allowedVerbs(group, resource string, isLog bool) []string {
 	switch group + "|" + resource {
-	case "|pods", "|events", "events.k8s.io|events", "apps|deployments", "apps|replicasets", "apps|statefulsets", "apps|daemonsets", "|nodes":
+	case "|pods", "|events", "events.k8s.io|events", "apps|deployments", "apps|replicasets", "apps|statefulsets", "apps|daemonsets", "|nodes",
+		"|services", "discovery.k8s.io|endpointslices": // the last two: ADR 0025 Amendment 2
 		return []string{"get", "list"}
 	case "|pods/log":
 		if isLog {

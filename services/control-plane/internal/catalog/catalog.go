@@ -163,6 +163,11 @@ func (w *WorkloadAccess) validate(prefix, toolsNS string) []error {
 type ToolhiveSettings struct {
 	CodeModeTool string            `json:"codeModeTool"` // the name of the code-mode tool a profile with codeMode offers
 	Profiles     []ToolhiveProfile `json:"profiles"`
+	// ChartProfiles are tool profiles that only chart agents (agents[] in the chart values) use: a profile with an endpoint tool
+	// of a tool group of its own (ADR 0026 A6) and a diagnostics profile (ADR 0025), unless definitions may use them. They are
+	// listed so the console can show them. They are never resolved (Profile does not look here), so a definition that names one
+	// is refused as an unknown profile and nothing a built agent may select changes. Absent when there is none.
+	ChartProfiles []ToolhiveProfile `json:"chartProfiles,omitempty"`
 }
 
 // Profile returns the profile called name.
@@ -295,6 +300,21 @@ func (c *Catalog) validate() error {
 				}
 				if p.Workload != nil {
 					errs = append(errs, p.Workload.validate(fmt.Sprintf("tools.toolhive.profiles[%d] (%s): workload", i, p.Name), c.Namespaces.Tools)...)
+				}
+			}
+			for i, p := range t.ChartProfiles {
+				if p.Name == "" || seen[p.Name] {
+					errs = append(errs, fmt.Errorf("tools.toolhive.chartProfiles[%d]: name is empty or used twice or is also in profiles", i))
+				}
+				seen[p.Name] = true
+				if p.ToolServer == "" {
+					errs = append(errs, fmt.Errorf("tools.toolhive.chartProfiles[%d] (%s): toolServer is required", i, p.Name))
+				}
+				if len(p.Tools) == 0 {
+					errs = append(errs, fmt.Errorf("tools.toolhive.chartProfiles[%d] (%s): tools must not be empty", i, p.Name))
+				}
+				if p.Workload != nil {
+					errs = append(errs, fmt.Errorf("tools.toolhive.chartProfiles[%d] (%s): a chart-only profile is not open to container agents (no workload)", i, p.Name))
 				}
 			}
 		}

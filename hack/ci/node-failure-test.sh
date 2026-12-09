@@ -173,6 +173,13 @@ if [ -n "$NR_AT" ] && [ -n "$P" ]; then
       # waiting: a pod of the workload exists on another node but is not Ready (it waits for something that cannot move, a database)
       WAITNODE=$(pj --arg k "$k" '[live | select(key==$k and (.metadata.deletionTimestamp==null) and (.spec.nodeName!=$v) and (ready|not)) | .spec.nodeName // "no node"] | first // empty' <<<"$P")
       if [ -n "$WAITNODE" ]; then
+        # A tool server made by ToolHive is a Deployment (the proxy) and a StatefulSet of the same name (issue #307): the StatefulSet pod stays
+        # Terminating on the lost node, so the proxy on the other node waits for it. When the allowlist marks the name smoke, it explains itself.
+        if allowed_smoke "$k"; then
+          [ -n "$SMOKE_STUCK" ] || SMOKE_STUCK=$k
+          WAIT_ROWS+=$(printf '%-44s Not Ready on %s  (allowlisted)' "$k" "$WAITNODE")$'\n'
+          continue
+        fi
         WAITING+=("$k")
         WAIT_ROWS+=$(printf '%-44s Not Ready on %s' "$k" "$WAITNODE")$'\n'
         continue

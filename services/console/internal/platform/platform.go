@@ -58,6 +58,9 @@ type Adapters struct {
 type ToolSections struct {
 	Toolhive *struct {
 		Profiles []Profile `json:"profiles"`
+		// ChartProfiles are profiles only chart agents use (a tool group of their own, or diagnostics). They are shown, never offered
+		// to a built agent: nothing here is looked up by Profile or listed in Summary.Profiles.
+		ChartProfiles []Profile `json:"chartProfiles"`
 	} `json:"toolhive"`
 }
 
@@ -156,6 +159,27 @@ func (c Catalog) ToolProfiles() []Profile {
 	return c.Tools.Toolhive.Profiles
 }
 
+// ChartProfiles are the tool profiles that only chart agents use. A built agent cannot select them.
+func (c Catalog) ChartProfiles() []Profile {
+	if c.Tools.Toolhive == nil {
+		return nil
+	}
+	return c.Tools.Toolhive.ChartProfiles
+}
+
+// ProfileByServer maps a tool server name to the profile it serves, for the selectable and the chart-only profiles alike.
+// A chart agent names a tool server, and the console shows the profile.
+func (c Catalog) ProfileByServer() map[string]string {
+	m := map[string]string{}
+	for _, p := range c.ToolProfiles() {
+		m[p.ToolServer] = p.Name
+	}
+	for _, p := range c.ChartProfiles() {
+		m[p.ToolServer] = p.Name
+	}
+	return m
+}
+
 func (c Catalog) Profile(name string) (Profile, bool) {
 	for _, p := range c.ToolProfiles() {
 		if p.Name == name {
@@ -246,12 +270,14 @@ type Summary struct {
 	GateEnabled    bool       `json:"gateEnabled"`
 	Models         []string   `json:"models"`
 	Profiles       []Profile  `json:"profiles"`
-	Knowledge      Feature    `json:"knowledge"`
-	Notify         Feature    `json:"notify"`
-	Memory         Memory     `json:"memory"`
-	Skills         []Skill    `json:"skills"`
-	ReservedNames  []string   `json:"reservedNames"`
-	Policy         Policy     `json:"policy"`
+	// ChartProfiles are tool profiles that only chart agents use. They are read-only in the console and are not choices of the builder.
+	ChartProfiles []Profile `json:"chartProfiles"`
+	Knowledge     Feature   `json:"knowledge"`
+	Notify        Feature   `json:"notify"`
+	Memory        Memory    `json:"memory"`
+	Skills        []Skill   `json:"skills"`
+	ReservedNames []string  `json:"reservedNames"`
+	Policy        Policy    `json:"policy"`
 	// Container is what the builder needs to offer "bring your own agent": whether it is installed, whether the policy
 	// allows it, the registry prefixes an image must start with, and the per-namespace limit (0: none).
 	Container ContainerInfo `json:"container"`
@@ -296,6 +322,11 @@ func Summarize(b Both, demo bool) Summary {
 		pr.Workload = nil
 		profiles = append(profiles, pr)
 	}
+	chartOnly := make([]Profile, 0, len(c.ChartProfiles()))
+	for _, pr := range c.ChartProfiles() {
+		pr.Tools, pr.Workload = nz(pr.Tools), nil
+		chartOnly = append(chartOnly, pr)
+	}
 	ci := ContainerInfo{Available: c.RuntimeAvailable("container"), Allowed: slices.Contains(p.AllowedRuntimes, "container"), Images: []string{}}
 	if p.Runtimes != nil {
 		ci.Images, ci.MaxAgents = nz(p.Runtimes.Container.Images), p.Runtimes.Container.MaxAgents
@@ -306,7 +337,7 @@ func Summarize(b Both, demo bool) Summary {
 	p.Egress.InClusterDestinations = nz(p.Egress.InClusterDestinations)
 	return Summary{
 		Demo: demo || c.Demo, Adapters: c.Adapters, Namespaces: c.Namespaces, GatewayBaseURL: c.GatewayBaseURL,
-		GateEnabled: c.GateURL != "", Models: nz(c.Models), Profiles: profiles,
+		GateEnabled: c.GateURL != "", Models: nz(c.Models), Profiles: profiles, ChartProfiles: chartOnly,
 		Knowledge: c.Knowledge, Notify: c.Notify, Memory: c.Memory, Skills: skills, ReservedNames: nz(c.ReservedNames), Policy: p, Container: ci,
 	}
 }

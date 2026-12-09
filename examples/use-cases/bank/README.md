@@ -97,6 +97,8 @@ examples/use-cases/bank/ctl.sh approve APR-0001                   # 3. read it, 
 examples/use-cases/bank/ctl.sh ledger; examples/use-cases/bank/ctl.sh outbox
 ```
 
+The same approval is also a web page, the desk of the bank's back office: `kubectl -n fernvale-records port-forward deploy/records 8081:8081`, then open <http://127.0.0.1:8081/desk>. It is a sample page served by the records service itself, with one shared approver token, on loopback only. See "The desk page" in [records/README.md](../records/README.md).
+
 `approve` goes through `kubectl port-forward` to the records pod (the REST port listens on the pod's loopback only), sends the hash of the payload you read, and uses the desk lead's token from the Secret `records-approver-token`. If anything changed on the case after the request, the approval is refused.
 
 ```sh

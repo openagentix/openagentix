@@ -47,7 +47,7 @@ func TestApproversDisabledWhenNoFile(t *testing.T) {
 	if err != nil || a.Enabled() {
 		t.Fatalf("want disabled, got %v %v", a, err)
 	}
-	r := httptest.NewRequest("POST", "/x", nil)
+	r := httptest.NewRequest("POST", "http://127.0.0.1:8081/x", nil)
 	r.Header.Set("Authorization", "Bearer anything")
 	if _, ok := a.Authenticate(r); ok {
 		t.Fatal("a disabled store must authenticate nobody")
@@ -71,7 +71,7 @@ func TestApproversAuthenticate(t *testing.T) {
 		{"empty token", "Bearer ", false},
 	}
 	for _, c := range cases {
-		r := httptest.NewRequest("POST", "/x", nil)
+		r := httptest.NewRequest("POST", "http://127.0.0.1:8081/x", nil)
 		if c.header != "" {
 			r.Header.Set("Authorization", c.header)
 		}
@@ -500,7 +500,7 @@ func TestAuditTableIsBounded(t *testing.T) {
 
 func TestReadJSONRequiresJSONContentType(t *testing.T) {
 	for ct, ok := range map[string]bool{"application/json": true, "application/json; charset=utf-8": true, "text/plain": false, "": false, "application/x-www-form-urlencoded": false} {
-		r := httptest.NewRequest("POST", "/x", strings.NewReader(`{"a":1}`))
+		r := httptest.NewRequest("POST", "http://127.0.0.1:8081/x", strings.NewReader(`{"a":1}`))
 		if ct != "" {
 			r.Header.Set("Content-Type", ct)
 		}

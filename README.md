@@ -57,6 +57,8 @@ The installer ends with a summary: how long it took, which model is active, and 
 
 **Get involved:** [your first contribution in an hour](docs/diary/guide/first-contribution.md) · [good first issues](https://github.com/openagentix/openagentix/labels/good%20first%20issue) · [Discussions](https://github.com/openagentix/openagentix/discussions) · using or evaluating it? Add a row to [ADOPTERS.md](ADOPTERS.md) (evaluating counts), or tell us in [Show and tell](https://github.com/openagentix/openagentix/discussions/categories/show-and-tell).
 
+**Onboard:** [Onboard in an hour](docs/diary/guide/onboard.md), from the first answer to your own agent, tools, a budget and an upgrade.
+
 **Read next:** [Why OpenAgentix](docs/diary/guide/why.md) · [Concepts](docs/diary/guide/concepts.md) · [Quick start](docs/diary/guide/quick-start.md) · [Built with](docs/diary/guide/built-with.md) · [Use cases](docs/diary/guide/use-cases.md) · [Sample use cases](docs/diary/guide/sample-use-cases.md) · [FAQ](docs/diary/guide/faq.md) · [API reference](docs/diary/reference/index.md) · [What works](docs/diary/what-works.md) · [Docs site](https://openagentix.github.io/openagentix/) · [Roadmap](docs/roadmap.md)
 
 **Sample use cases.** Three worked examples with synthetic data are in [`examples/use-cases/`](examples/use-cases/): a bank dispute agent, an equipment service agent and a pod root-cause agent for a software organisation, on a small records service. They run with the stub model in CI and were run a few times on a real model by hand (small samples, see [what works](docs/diary/what-works.md)). Pages: [Sample use cases](docs/diary/guide/sample-use-cases.md), [bank disputes](docs/diary/guide/use-case-bank-disputes.md), [equipment service](docs/diary/guide/use-case-equipment-service.md), [pod root cause](docs/diary/guide/use-case-pod-root-cause.md). The evaluation tool is described in [Write an evaluation set](docs/diary/guide/write-an-evaluation-set.md).
@@ -144,6 +146,21 @@ Open the console (`kubectl port-forward -n openagentix-system svc/openagentix-co
 
 Measured times and what they are made of: `docs/diary/features/quick-start.md`. The same install runs in CI without any key (`.github/workflows/e2e.yml`).
 
+### Install from a release (no build)
+
+Run once live, with limits: in CI (workflow `e2e-release`, run 48119032295) the quick start installed from the images of `v0.3.0-rc.1` with nothing built and the smoke test passed 14 of 14. The packages were private, so the job logged in, pulled the four quick start images and loaded them into kind; a node pulling from ghcr.io without a login is not proven. The installer was a later checkout than the tag. The clone of that tag has no `RELEASE_VERSION` option (it was added after the tag), so use a later checkout until the next release candidate.
+
+`install.sh` normally builds every platform image from source. With `RELEASE_VERSION` it builds nothing and the nodes pull the release images `ghcr.io/openagentix/<name>:X.Y.Z` (signed at release; this installer does not check the signature, see [Verify a release](docs/diary/guide/verify-release.md)). You still need this checkout (the chart and the installer come from it); you do not need a Go or Node toolchain, and you do not need `docker build`.
+
+```sh
+git clone https://github.com/openagentix/openagentix && cd openagentix
+RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh
+```
+
+From the next release candidate on, use the checkout of the same tag as the version, so that the chart matches the images; with `v0.3.0-rc.1` the checkout is `main` and the match is not guaranteed. It works on kind, k3d and `CLUSTER_TYPE=remote` (the nodes pull from ghcr.io; no `IMAGE_REGISTRY`). It is refused, with nothing changed, for a version that is not `vX.Y.Z` or `vX.Y.Z-rc.1`, and together with `IMAGE_REGISTRY`, `IMAGE_PLATFORM` or `IMAGE_REBUILD=1`. Limits: the images are pulled by tag, not by digest (verify them as in [Verify a release](docs/diary/guide/verify-release.md)); they are linux/amd64 only, so an arm64 local cluster cannot use them; the packages on ghcr.io must be public (see the note below); `QUICKSTART_BYO=1` and the use case samples still build their own images locally.
+
+**The packages on ghcr.io must be public**: the nodes pull without a login, and the chart has no image pull secret value. When the packages of `v0.3.0-rc.1` were pushed they were private (a pull answers 401) until the owner made them public. With private packages, copy the images to a registry your nodes can read and set the image values, or load them into the nodes yourself.
+
 ## Prerequisites
 
 - Kubernetes 1.37 or newer. The installer creates a kind cluster with `kindest/node:v1.37.0`. The pod-certificate APIs that Substrate uses are only GA from 1.37.
@@ -195,6 +212,7 @@ Note: the controller's NetworkPolicy (`openagentix-kagent-controller`, on by def
 - The CRD `agentdefinitions.openagentix.io` and the control plane are new since 0.2.0 and off by default. You get them with the first upgrade that sets `controlPlane.enabled`. Kubernetes' quota controller then refuses the first `AgentDefinition` with "status unknown for quota" (issue #210) for anything from under a minute to more than five minutes. Apply it again. To end it at once, change the limit of the ResourceQuota `openagentix-agentdefinitions` in the namespace `kagent` (`count/agentdefinitions.openagentix.io`) up by one and back: `install.sh` does this for its own quick start agent.
 - An `AgentDefinition` shows `Ready=False`, reason `NoEndpoint`, while the A2A gate is off, even though the agent it built is Ready. Turn the gate on (`governance.a2a.enabled`) to get an endpoint.
 - Helm adds one revision per run (`helm history openagentix -n openagentix-system`).
+- A release with `diagnostics.clusterRead` on, upgraded from a commit before the guard policy `openagentix-diagnostics-rbac` was widened (PR 297), used to fail the first `helm upgrade` with "denied request" (issue #317): Helm patches the ClusterRole before it updates the policy. `install.sh` now applies the stored guard policies first and waits until they are enforced (`hack/guard-first.sh`). With Helm only, run `RELEASE=<release> RELEASE_NS=<namespace> hack/guard-first.sh <(helm template <release> <chart> -n <namespace> -f <your values>)` before `helm upgrade`, or run `helm upgrade` a second time.
 - Not tested: an answer from the old agent (the test calls no paid model), audit lines, a full demo install (channels, notify, graph) and upgrades from a cluster that used `PURGE_*`.
 
 To remove OpenAgentix: `./uninstall.sh`. It removes only the `openagentix` Helm release. kind, kagent, Substrate, agentgateway, ToolHive, namespaces and all Secrets stay. `PURGE_SECRETS=1` also deletes the Secrets and the key ConfigMap that `install.sh` created (the knowledge base's database credentials stay); `PURGE_DATA=1` deletes the knowledge base volumes and database credentials.
@@ -627,7 +645,7 @@ A profile server allows only tool calls and tool listing: its policy lists `call
 
 ## Read-only cluster tools for diagnostic agents (opt-in)
 
-Off by default, and the default render does not change. With `diagnostics.enabled` and `diagnostics.cluster.enabled`, the chart runs `cluster-read` (`services/diagnostics`), a small MCP server that gives an agent the facts for a root-cause analysis: pods, events, pod logs, workloads and nodes of this cluster. It has eight typed tools and no tool that writes or runs a command. It reads only the namespaces you list (`diagnostics.cluster.logNamespaces` for pods, events, workloads and logs, `statusNamespaces` for everything but logs), through its own ServiceAccount with get and list on a fixed set of resources. It cannot read a Secret or a ConfigMap, run `exec`, or watch. The design and the limits are in [ADR 0025](docs/decisions/0025-read-only-diagnostic-tools.md).
+Off by default, and the default render does not change. With `diagnostics.enabled` and `diagnostics.cluster.enabled`, the chart runs `cluster-read` (`services/diagnostics`), a small MCP server that gives an agent the facts for a root-cause analysis: pods (with their scheduling constraints), events, pod logs, workloads, Services with their endpoints, and nodes (with labels) of this cluster. It has ten typed tools and no tool that writes or runs a command. It reads only the namespaces you list (`diagnostics.cluster.logNamespaces` for pods, events, workloads and logs, `statusNamespaces` for everything but logs), through its own ServiceAccount with get and list on a fixed set of resources. It cannot read a Secret or a ConfigMap, run `exec`, or watch. The design and the limits are in [ADR 0025](docs/decisions/0025-read-only-diagnostic-tools.md).
 
 The server lives in the namespace `openagentix-diagnostics` and in a tool group of its own. A tool profile that lists a `cluster-read` tool is rendered on that group; the shared tool server never lists or calls these tools. The tool gateway sends one bearer value (a Secret that `install.sh` creates and never prints), and a NetworkPolicy admits only the profile's gateway pods. The render refuses what ADR 0025 refuses: NetworkPolicy off, content capture on, a platform namespace as a log namespace, code mode or an outbound tool such as `fetch` in the same profile, and a diagnostics profile for definitions or container agents unless `diagnostics.allowDefinitions` is true.
 
@@ -640,7 +658,7 @@ mcp:
     - name: rca
       codeMode: false
       tools:
-        cluster-read: [pods_list_in_namespace, pods_get, pods_log, events_list, workloads_list, workloads_get, nodes_list, nodes_get]
+        cluster-read: [pods_list_in_namespace, pods_get, pods_log, events_list, workloads_list, workloads_get, services_list, services_get, nodes_list, nodes_get]
 ```
 
 A small edge: after a repair of the bearer Secrets, the server sees the new value only when the kubelet has refreshed the mounted Secret (about a minute). So `install.sh` first waits, bounded, until the server answers 200 to the new value, and only then restarts the vMCPs of the group, which hold the value as an environment value. If the server never takes it within the bound, the installer says so and restarts them anyway.
@@ -710,13 +728,13 @@ How it differs from the built-in runtime, honestly: a container agent is less is
 
 ## Console
 
-The console is a web page for the agent builder: an agents registry, a builder whose options follow the policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory and Governance show read-only data from the cluster; with the bundled observability on, the Overview and Costs pages show spend and tokens per agent and the Traces page shows recent turns. Areas without a data source say "not available yet". It is a small Go API with a bearer token and a strict Content-Security-Policy, plus a Svelte app in one image. It needs the control plane and is off by default (`console.enabled`). It has no ingress. The installer creates the token Secret `console-token`; open the console with a port-forward:
+The console is a web page for the agent builder: an agents registry, a builder whose options follow the policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory and Governance show read-only data from the cluster; with the bundled observability on, the Overview and Costs pages show spend and tokens per agent and the Traces page shows recent turns. Areas without a data source say "not available yet". The Playground sends a message to a Ready agent through the A2A gate and shows the answer and the tools it used (`console.playground.enabled`, off by default, on in the quick start). It is a small Go API with a bearer token and a strict Content-Security-Policy, plus a Svelte app in one image. It needs the control plane and is off by default (`console.enabled`). It has no ingress. The installer creates the token Secret `console-token`; open the console with a port-forward:
 
 ```sh
 kubectl port-forward -n openagentix-system svc/openagentix-console 8080:8080    # then http://127.0.0.1:8080
 ```
 
-Proven on the kind demo cluster: without a token the API answers 401; an agent created through the API became Ready in 25 s; the console's ServiceAccount cannot read Secrets. Not verified: the browser UI against the real cluster (only the API was used there; the UI was exercised in demo mode); the Playground does not exist yet. Details: [Console](docs/diary/features/console.md), `services/console/README.md`, `docs/console/UI-SPEC.md`.
+Proven on the kind demo cluster: without a token the API answers 401; an agent created through the API became Ready in 25 s; the console's ServiceAccount cannot read Secrets. Not verified: the browser UI against the real cluster (only the API was used there; the UI was exercised in demo mode); the Playground is proven only by the CI `e2e` run of the quick start and in demo mode. Details: [Console](docs/diary/features/console.md), `services/console/README.md`, `docs/console/UI-SPEC.md`.
 
 ## Availability
 

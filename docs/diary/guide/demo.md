@@ -68,6 +68,8 @@ kubectl port-forward -n openagentix-system svc/openagentix-console 8080:8080
 
 Then open `http://127.0.0.1:8080`. The sign-in token is in the Secret `openagentix-system/console-token`; the script prints the command to read it and never prints the token.
 
+Try the Playground: open Agents, then Playground, choose `quickstart` and send it a message. The console sends it through the A2A gate as the caller `console`, with its own short-lived token and the user id `console:<session>` (the page shows both). You see the answer, the tools the agent used (collapsed, names and outcomes only) and how long the turn took. The quick start turns this on with `console.playground` in `components/quickstart/values.yaml`, and the gate rule it adds reaches `quickstart` only. The gate writes an audit line for the caller `console`; look for it the way step 4 does. The CI `e2e` job checks this route in `hack/ci/smoke.sh` (check 5b), not this script.
+
 ## Settings
 
 | Variable | Default | What it does |

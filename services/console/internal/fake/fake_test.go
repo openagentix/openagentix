@@ -8,6 +8,7 @@ import (
 
 	"github.com/openagentix/openagentix/services/console/internal/backend"
 	"github.com/openagentix/openagentix/services/console/internal/model"
+	"github.com/openagentix/openagentix/services/console/internal/platform"
 )
 
 func TestSeedMatchesTheMockup(t *testing.T) {
@@ -17,8 +18,8 @@ func TestSeedMatchesTheMockup(t *testing.T) {
 	for _, a := range l.Items {
 		got[a.Name] = a.State
 	}
-	want := map[string]model.State{"assistant": "ready", "profile-demo": "ready", "researcher": "ready", "cve-triage": "refused", "release-notes": "pending"}
-	if len(got) != 5 || l.Used != 3 {
+	want := map[string]model.State{"assistant": "ready", "profile-demo": "ready", "researcher": "ready", "dispute-agent": "ready", "cve-triage": "refused", "release-notes": "pending"}
+	if len(got) != 6 || l.Used != 3 {
 		t.Fatal(got, l.Used)
 	}
 	for k, v := range want {
@@ -80,5 +81,31 @@ func TestContainerAgentNeedsNoInstructionsAndIsAcceptedByTheDemoPolicy(t *testin
 	now = now.Add(6 * time.Second)
 	if d, _ = b.Get(ctx, "bad"); d.State != model.StateRefused {
 		t.Fatal(d.State)
+	}
+}
+
+// A chart agent on a tool profile of a tool group of its own shows that profile. The profile is shown on the Tools page but is
+// not offered to a built agent, and the Playground may not call that agent.
+func TestDemoHasAChartAgentOnADedicatedProfile(t *testing.T) {
+	b := New(nil, 0)
+	d, err := b.Get(context.Background(), "dispute-agent")
+	if err != nil || d.Agent.ToolProfile != "disputes" || d.Agent.Source != "chart" {
+		t.Fatalf("%+v %v", d.Agent, err)
+	}
+	p := Platform()
+	if _, ok := p.Catalog.Profile("disputes"); ok {
+		t.Fatal("a dedicated profile must not be selectable")
+	}
+	s := platform.Summarize(p, true)
+	if len(s.ChartProfiles) != 1 || s.ChartProfiles[0].Name != "disputes" || len(s.Profiles) != 2 {
+		t.Fatalf("%+v", s)
+	}
+	for _, a := range PlaygroundAgents {
+		if a == "kagent/dispute-agent" {
+			t.Fatal("the demo's dispute-agent is Ready but not allowed in the Playground")
+		}
+	}
+	if len(PlaygroundAgents) == 0 {
+		t.Fatal("the demo names the agents the Playground may call")
 	}
 }

@@ -62,3 +62,27 @@ The guide for users is `docs/diary/guide/verify-release.md`.
 - The git tag is not signed. A signed tag (`git tag -s`) is a separate step.
 - The SBOM lists what syft finds. It is not a licence review; `THIRD-PARTY.md` stays the licence record.
 - SLSA build level 3 (an isolated builder, for example the SLSA GitHub generator) is not reached and not planned for 0.3.
+
+## Amendment 1: install from the release images (proposed)
+
+Status: Proposed (the maintainer accepts at merge). Issue: #207, step 4.
+
+The release is of little use if installing still needs a Go and Node toolchain and a local image build. `install.sh` gets one option, `RELEASE_VERSION=vX.Y.Z` (or `vX.Y.Z-rc.1`). Not set, nothing changes and the default chart render is the same.
+
+- **What it does.** Every platform image the chart would use from `openagentix/<name>:dev` is set to `ghcr.io/openagentix/<name>` with the tag `X.Y.Z` (the version without the `v`), through the chart's own `<path>.image.repository` and `.tag` values. Nothing is built, pushed or loaded (no `docker build`, `buildx`, `kind load` or `k3d image import`), so it works on kind, k3d and `CLUSTER_TYPE=remote`; the nodes pull. The names are those of the release workflow (`hack/ci/dockerfiles.sh` without `examples/`); a test checks that every image the installer uses is among them. An image the chart does not leave on the default (your own values) is left alone. The hashes of the local source (`*.sourceHash`) are not passed.
+- **The chart** is the one in the checkout. Use the checkout of the same tag. Installing from the OCI chart is not part of this change.
+- **Refused before anything changes:** a version that is not a semantic version tag with a leading `v` (no build metadata: it is not a valid image tag), `IMAGE_REGISTRY` (this also keeps `ghcr.io/openagentix` closed to developer pushes), `IMAGE_PLATFORM`, `IMAGE_REBUILD=1`, and `QUICKSTART_BYO=1` on remote.
+- **Not covered.** The images are used by tag, not by digest: a tag in ghcr.io can be moved by someone with push rights, so verify the images as `docs/diary/guide/verify-release.md` says, or pin `<path>.image.digest` yourself. Pinning by the digests in the release asset `image-digests-X.Y.Z.txt` after checking `SHA256SUMS` is a later step. The images are linux/amd64 only. The packages must be public: the nodes pull without a login and the chart has no pull secret value. No release asset is needed (no digest list, no `SHA256SUMS`): the tag is enough. The sample agent and the use case `records` images are not released and still build locally on kind and k3d.
+- **Proof.** Offline: `hack/ci/release-install-test.sh`. Live: the manual workflow `e2e-release.yml`, after a tag exists. Until it has run, `what-works.md` says unproven.
+
+## Amendment 2 (2026-12-09), images for linux/amd64 and linux/arm64
+
+Status: Proposed. Issue #7. Before this, release images were linux/amd64 only, so `RELEASE_VERSION=vX.Y.Z ./install.sh` could not run on arm64 nodes (Apple silicon with kind or k3d, arm64 cloud nodes).
+
+- **Image index.** Each release image is an OCI image index with `linux/amd64` and `linux/arm64` under the one tag `X.Y.Z`. The digest that is recorded, listed in the release body and in `image-digests-<version>.txt` is the index digest. The Go stages cross-compile on the amd64 runner (`--platform=$BUILDPLATFORM`, `GOOS` and `GOARCH` from the target), so there is no emulation. Base images were already pinned by index digest.
+- **Signature.** `cosign sign --recursive` on the index digest signs the index and every platform image in it. Why both: a user or policy that checks the digest it pulls by name finds a signature on the index, and a tool that resolves to one platform digest (a node's runtime, a policy on the resolved digest) finds one on that digest too.
+- **SBOM.** An SBOM describes one platform image, so syft scans each platform digest and the SBOM is attached to that digest (`cosign attest --type spdxjson`). The index gets no SBOM. Release assets: `sbom-<name>-<version>-linux-amd64.spdx.json` and `-linux-arm64`. Nothing was removed for amd64.
+- **Provenance.** `actions/attest-build-provenance` runs for the index digest and for each platform digest.
+- **Verify.** `hack/verify-release.sh` takes the index digest, checks its signature and provenance, reads the index (always, also with `--no-sbom`, which skips only the SBOM check) (`docker buildx imagetools inspect --raw` or `crane manifest`, and `jq`), and checks signature, SBOM and provenance of each platform in `--platforms` (default both). A platform in the index that is not in `--platforms` (other than the unknown/unknown attestation entries) is a failure. A reference that is a single manifest (the amd64-only `v0.3.0-rc.1`) is checked as one image.
+- **Dry run.** Builds both platforms into an OCI archive (nothing pushed) and makes both SBOMs from it. It cannot start the image: the job `arm64-start` runs after a real push only.
+- **Not proven.** No tag has released these images. The dry run makes one SBOM file per platform from the OCI archive, but it does not check that the arm64 file describes arm64 packages, so it shows that both files are made, not that each holds its own platform. Only `stub-model` is started on arm64 (the `arm64` job in `ci.yml`, and `arm64-start` after a push).

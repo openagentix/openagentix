@@ -45,7 +45,7 @@ func TestMCPEndToEnd(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"events_list", "nodes_get", "nodes_list", "pods_get", "pods_list_in_namespace", "pods_log", "workloads_get", "workloads_list"}
+	want := []string{"events_list", "nodes_get", "nodes_list", "pods_get", "pods_list_in_namespace", "pods_log", "services_get", "services_list", "workloads_get", "workloads_list"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("tools = %v", names)
 	}

@@ -20,7 +20,7 @@ func guardFixture(t *testing.T) *RESTGuard {
 }
 
 func req(remote, token string) *http.Request {
-	r := httptest.NewRequest("POST", "/x", strings.NewReader(`{}`))
+	r := httptest.NewRequest("POST", "http://127.0.0.1:8081/x", strings.NewReader(`{}`))
 	r.RemoteAddr = remote
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -86,11 +86,30 @@ func TestGuardWrapRefusesCrossOriginAndLimitsWrites(t *testing.T) {
 	if codes[200] != 5 || codes[429] != 3 {
 		t.Errorf("write limit: %v", codes)
 	}
-	get := httptest.NewRequest("GET", "/x", nil)
+	get := httptest.NewRequest("GET", "http://127.0.0.1:8081/x", nil)
 	get.RemoteAddr = "10.1.2.3:1"
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, get)
 	if w.Code != 200 {
 		t.Errorf("reads are not limited: %d", w.Code)
+	}
+}
+
+// A browser page on another name that resolves to 127.0.0.1 (DNS rebinding) would be same-origin with the port-forward.
+// The guard therefore answers only to a loopback host name.
+func TestGuardWrapAnswersOnlyToALoopbackHostName(t *testing.T) {
+	g := guardFixture(t)
+	h := g.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	for host, want := range map[string]int{
+		"127.0.0.1:8081": 204, "localhost:8081": 204, "localhost": 204, "[::1]:8081": 204, "127.0.0.1": 204,
+		"evil.example:8081": 421, "example.com": 421, "127.0.0.1.evil.example:8081": 421, "": 421, "localhost.evil.example": 421,
+	} {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:8081/approvals", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("Host %q: got %d, want %d", host, w.Code, want)
+		}
 	}
 }

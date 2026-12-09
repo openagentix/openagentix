@@ -33,6 +33,13 @@
 #                        ghcr.io/openagentix (the signed release images, ADR 0018) is refused. With QUICKSTART_BYO=1 the sample agent goes to
 #                        IMAGE_REGISTRY/openagentix-examples/echo-a2a and only that prefix is allowed for container agents (an own prefix list in
 #                        your values must name it). hack/images.sh.
+#   RELEASE_VERSION=vX.Y.Z  install the release images (signed at release; not checked here), build nothing (ADR 0018 Amendment 1). Every platform image becomes
+#                        ghcr.io/openagentix/<name>:X.Y.Z (the tag is the version without the v) and the nodes pull it: no docker build, no buildx, no
+#                        kind or k3d image load, no Go or Node toolchain. Works on kind, k3d and remote. The chart is the one in this checkout. Example:
+#                        RELEASE_VERSION=v0.3.0-rc.1 PROFILE=quickstart ./install.sh . Refused, before anything changes: a version that is not vX.Y.Z or
+#                        vX.Y.Z-pre, IMAGE_REGISTRY, IMAGE_PLATFORM, IMAGE_REBUILD=1, and QUICKSTART_BYO=1 on remote. By tag, not by digest (the images are
+#                        linux/amd64 only; the packages on ghcr.io must be public). An image the chart does not set to openagentix/<name>:dev (your own
+#                        values) is left alone. QUICKSTART_BYO=1 and the use case samples still build their own images with docker on kind and k3d.
 #   IMAGE_PLATFORM=linux/amd64  CLUSTER_TYPE=remote only (the default there), or linux/arm64; one platform. On Apple silicon an amd64 build runs the
 #                        Go compiler under emulation and is slow; BUILDX_BUILDER (read by buildx) can name a remote amd64 builder.
 #   (PodDisruptionBudget check) Before helm upgrade, on every cluster type, hack/pdb-check.sh reads the budgets of the platform namespaces and stops with
@@ -146,7 +153,8 @@
 # Dockerfile builds the web app, so Docker and network access are needed), loads it into the cluster, passes the hash of both sources and the API server addresses to the
 # chart, creates the login token Secret console-token (48 random characters, only when absent, never printed, kept on re-runs), waits for the Deployment and tells
 # you how to open it (kubectl port-forward; the token is read with a command it prints, never echoed by the installer). Nobody can connect to the console
-# inside the cluster, and there is no Ingress.
+# inside the cluster, and there is no Ingress. With console.knowledge.enabled it also makes the console's own value for the knowledge base's stats route (Secrets
+# kb-stats-reader and console-kb-reader, one random value, only when absent, never printed; hack/console-kb-reader.sh).
 # Long-term memory (agents[].memory.enabled): needs pgvector in kagent's PostgreSQL; step 3b below enables it. The embedding
 # ModelConfig's gateway key (Secret memory-virtual-key in the kagent namespace) is created like the agents' keys.
 # The knowledge block creates (only when absent, never overwritten, so they stay stable across re-runs) the Secrets
@@ -162,7 +170,13 @@ CLUSTER=${CLUSTER:-openagentix}
 cluster_check_type || exit 1
 # shellcheck source=hack/images.sh
 . hack/images.sh   # IMAGE_REGISTRY and IMAGE_PLATFORM (ADR 0022): build and push on remote; kind and k3d build and load as before
+release_check || exit 1   # RELEASE_VERSION (ADR 0018 Amendment 1): before images_check, so its own message names what is wrong
 images_check || exit 1
+RELEASE_MODE=0; [ -z "${RELEASE_VERSION:-}" ] || RELEASE_MODE=1
+if [ "$RELEASE_MODE" = 1 ]; then
+  echo "RELEASE_VERSION=$RELEASE_VERSION: the platform images are ghcr.io/openagentix/<name>:$(release_tag), pulled by the nodes. Nothing is built."
+  case "$(uname -m)" in arm64|aarch64) [ "$CLUSTER_TYPE" = remote ] || echo "WARN: the release images are linux/amd64 only and this machine is $(uname -m): a local cluster here has arm64 nodes that cannot pull them. Use an amd64 host or a remote amd64 cluster." >&2;; esac
+fi
 if [ "$CLUSTER_TYPE" = remote ] && [ "${CREATE_CLUSTER:-}" = 1 ]; then echo "ERROR: CREATE_CLUSTER=1 with CLUSTER_TYPE=remote: the installer never creates a remote cluster. Create it with the cloud's own tool and unset CREATE_CLUSTER. Nothing was changed." >&2; exit 1; fi
 CTX=${KUBE_CONTEXT:-$(cluster_ctx)}
 export CLUSTER CLUSTER_TYPE KUBE_CONTEXT=$CTX   # the component scripts (runtime, gateway, tools) read all three
@@ -372,7 +386,7 @@ DIAG_DEP=$(jq -c 'select(.kind=="Deployment" and .metadata.name=="cluster-read")
 SET=()
 # Images are queued here and built in parallel by run_builds (BUILD_JOBS at a time, default 3; 1 = one after the other).
 BUILD_Q=()
-queue_build(){ BUILD_Q+=("$1|$2|${3:-}|${4:-}"); }   # image | context | optional Dockerfile | chart value path (remote: gets .image.digest)
+queue_build(){ [ "$RELEASE_MODE" = 0 ] || [ -z "${4:-}" ] || return 0; BUILD_Q+=("$1|$2|${3:-}|${4:-}"); }   # image | context | optional Dockerfile | chart value path (remote: gets .image.digest)
 # tag_image <image var> <chart value path> <source dir>...: retag the image with dev-<hash of its source> and hand the tag to the chart.
 # kind load and k3d image import keep an existing tag on the node, so a fixed ":dev" would leave the OLD image running after a source change (hack/image-tag.sh).
 # shellcheck source=hack/image-tag.sh
@@ -382,7 +396,12 @@ queue_build(){ BUILD_Q+=("$1|$2|${3:-}|${4:-}"); }   # image | context | optiona
 # remote (ADR 0022): the repository becomes IMAGE_REGISTRY/openagentix/<name>, <name> the last part of the first source dir (hack/ci/dockerfiles.sh),
 # and the tag dev-<hash>-<arch>, so two installs for different platforms never share a tag.
 tag_image(){
-  local v=$1 path=$2 t r; shift 2; t=$(src_tag "$@"); r=${!v%:*}
+  local v=$1 path=$2 t r; shift 2
+  if [ "$RELEASE_MODE" = 1 ]; then   # RELEASE_VERSION: the signed release image, pulled by the nodes (nothing is built: queue_build skips it)
+    r=$(release_repo "$(basename "$1")"); t=$(release_tag)
+    SET+=(--set-string "$path.image.repository=$r" --set-string "$path.image.tag=$t"); printf -v "$v" '%s:%s' "$r" "$t"; return 0
+  fi
+  t=$(src_tag "$@"); r=${!v%:*}
   if [ "$REMOTE" = 1 ] && [ -n "${IMAGE_REGISTRY:-}" ]; then r=$(image_repo "$(basename "$1")"); t=$(image_remote_tag "$t"); SET+=(--set-string "$path.image.repository=$r"); fi
   printf -v "$v" '%s:%s' "$r" "$t"; SET+=(--set-string "$path.image.tag=$t")
 }
@@ -841,6 +860,16 @@ if [ -n "$CN_DEP" ]; then
   CN_TOKEN_S=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.secretName' <<<"$CN_DEP")
   CN_TOKEN_K=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.items[0].key' <<<"$CN_DEP")
   mk_random_secret "$CN_NS" "$CN_TOKEN_S" "$CN_TOKEN_K" 24
+  # The Knowledge page (console.knowledge.enabled, ADR 0007 Amendment 2): the console's own value for the knowledge base's stats route, in two Secrets
+  # (kb-stats-reader in the knowledge namespace, console-kb-reader in the console namespace). Only when the chart renders the volume. hack/console-kb-reader.sh,
+  # tested without a cluster. The value is created only when absent, never printed, and is not the admin token or a caller's value.
+  if [ -n "$(jq -r '.spec.template.spec.volumes[]|select(.name=="kb-stats")|.name' <<<"$CN_DEP")" ]; then
+    log "console reader value for the knowledge base"
+    # shellcheck source=hack/console-kb-reader.sh
+    . hack/console-kb-reader.sh
+    CKR_KB_NS=$(jq -rs '[.[]|select(.kind=="Deployment" and .metadata.name=="kb")|.metadata.namespace]|first' <<<"$RENDERED")
+    ckr_ensure "$K" "$CKR_KB_NS" "$CN_NS" || die "could not create the console's value for the knowledge base (see above). The chart was not applied."
+  fi
 fi
 
 # --- 4f. diagnostics: the bearer value between the tool gateway and cluster-read (ADR 0025 section 5) ---------------------------------------------
@@ -1058,10 +1087,27 @@ if [ -n "$CP_DEP" ] && $K get crd agentdefinitions.openagentix.io >/dev/null 2>&
   echo "adopted crd/agentdefinitions.openagentix.io"; adopted=$((adopted+1))
 fi
 
+# RELEASE_VERSION: the hashes of the local source say nothing about the release images, so they are not passed (the tag rolls the pods)
+if [ "$RELEASE_MODE" = 1 ]; then
+  RSET=(); i=0
+  while [ "$i" -lt ${#SET[@]} ]; do   # SET is a list of flag and value pairs
+    case "${SET[$((i+1))]:-}" in *.sourceHash=*) ;; *) RSET+=("${SET[$i]}" "${SET[$((i+1))]}");; esac
+    i=$((i+2))
+  done
+  SET=(${RSET[@]+"${RSET[@]}"})
+fi
+
 # --- 6. the chart ---------------------------------------------------------------------------------------------
 if [ "$REMOTE" = 1 ]; then   # ADR 0022: no unqualified image, all under IMAGE_REGISTRY when set, built ones by digest; the operator's by tag with a warning
   FINAL=$(render ${SET[@]+"${SET[@]}"}) || die "the chart does not render with the image values (see above). The chart was not applied."
   images_render_check "$FINAL" ${BUILT_PATHS[@]+"${BUILT_PATHS[@]}"} || die "an image of the platform cannot be used on a remote cluster (see the ERROR lines above). The chart was not applied."
+fi
+# Guard policies first (issue #317). On an upgrade that widens an object and the admission policy that guards it, Helm applies both in one pass, and the API server
+# still enforces the OLD policy for a moment after the new one is stored: the first helm upgrade then fails with "denied request". So the policies that are
+# already stored are applied first and the script waits until the rendered objects pass them. The guard is never weakened and never off. A first install has no old policy.
+if helm_has "$RELEASE" "$RELEASE_NS"; then
+  GUARD_RENDER=$(render ${SET[@]+"${SET[@]}"}) || die "the chart does not render with the final values (see above). The chart was not applied."
+  printf '%s\n' "$GUARD_RENDER" | KUBECTL=$K KUBE_CONTEXT=$CTX RELEASE=$RELEASE RELEASE_NS=$RELEASE_NS bash hack/guard-first.sh || die "the guard policies are not enforced yet by the API server (see above). Only the guard policies were changed: run the installer again."
 fi
 log "helm upgrade --install $RELEASE"  # (adoption happens just above)
 [ "$REMOTE" = 0 ] || GW_CHECK_ON_DIE=1

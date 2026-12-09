@@ -52,6 +52,7 @@ hack/ci/budget-classes-live.sh	guard	BUDGET_CLASSES_LIVE=1	BUDGET_CLASSES_CI_CON
 hack/ci/cluster-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/compose-values-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/default-storageclass-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/console-kb-reader-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/diagnostics-bearer-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/diagnostics-check-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/diagnostics-live.sh	guard	DIAGNOSTICS=1	DIAGNOSTICS_CI_CONTEXT		
@@ -65,9 +66,11 @@ hack/ci/event-live.sh	guard	EVENT_LIVE=1	EVENT_LIVE_CI_CONTEXT
 hack/ci/events-live-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/events-live.sh	guard	EVENTS_LIVE=1	EVENTS_CI_CONTEXT	bank on	
 hack/ci/gateway-service-type-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/guard-first-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/guard-probe.sh	user	-	-		read-only diagnostic: a server-side dry run, creates nothing
 hack/ci/image-tag-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/images-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/release-install-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/install-tools.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/key-entry-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/kind-image-digest-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
@@ -89,11 +92,13 @@ hack/ci/release-values-diff-test.sh	offline	-	-		tests with fakes, fixtures or n
 hack/ci/sa-issuer-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/smoke.sh	user	-	-		the check people run after the install on their own cluster (documented for kind and GKE); it creates and deletes one definition, smoke-refused
 hack/ci/uninstall-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/upgrade-guard-test.sh	guard	-	UPGRADE_GUARD_CI_CONTEXT		
 hack/ci/upgrade-test-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/upgrade-test.sh	guard	-	UPGRADE_CI_CONTEXT		
 hack/ci/use-case-class-live-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/use-case-class-live.sh	guard	USE_CASE_CLASS_LIVE=1	USE_CASE_CLASS_CI_CONTEXT	bank	
 hack/ci/use-case-classes-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/verify-release-test.sh	offline	-	-		tests with a fake cosign, gh and docker
 hack/cluster.sh	user	-	-		creates the kind or k3d cluster for the installer (CLUSTER_TYPE)
 hack/compose-values.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/dashboard.sh	user	-	-		a read-only dashboard over the cluster metrics
@@ -103,6 +108,7 @@ hack/dashboard/tests/run.sh	offline	-	-		tests with fakes, fixtures or no cluste
 hack/default-storageclass.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/demo-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/demo.sh	user	-	-		the demo walkthrough on a person's cluster
+hack/console-kb-reader.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/diagnostics-bearer.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/diagnostics-check.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/docs/gen-reference.sh	offline	-	-		no cluster call (documentation tooling or a local server)
@@ -113,6 +119,7 @@ hack/gke/install.sh	user	-	-		GKE tools for a person's own project and cluster (
 hack/gke/lib.sh	user	-	-		GKE tools for a person's own project and cluster (own rules: project, cost cap, login)
 hack/gke/tests/run.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/gke/up.sh	user	-	-		GKE tools for a person's own project and cluster (own rules: project, cost cap, login)
+hack/guard-first.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/image-tag.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/images.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/kb-graph-canary.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
@@ -138,6 +145,7 @@ hack/spikes/toolhive-diagnostics-spike.sh	own	-	-		creates its own kind cluster 
 hack/trace-turn.sh	user	-	-		reads the traces of one turn
 hack/use-case-eval-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/use-case-eval.sh	user	-	-		measures a use case on a real model; kind only, named cluster, no default
+hack/verify-release.sh	offline	-	-		only reads a registry and checks signatures (cosign, gh, docker buildx imagetools inspect); no cluster
 services/a2a-gate/Makefile	docker	-	-		builds and tests with docker (images, throwaway database containers named by the Makefile and stopped by it); no cluster
 services/console/Makefile	docker	-	-		builds and tests with docker (images, throwaway database containers named by the Makefile and stopped by it); no cluster
 services/control-plane/Makefile	docker	-	-		builds and tests with docker (images, throwaway database containers named by the Makefile and stopped by it); no cluster

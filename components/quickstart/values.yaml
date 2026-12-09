@@ -61,3 +61,8 @@ controlPlane:
 
 console:
   enabled: true
+  # The Playground page: the console sends a message to the quick start agent through the A2A gate (caller "console", its own short-lived
+  # ServiceAccount token, user ids console:<session>). The chart adds a gate rule for exactly this agent.
+  playground:
+    enabled: true
+    agents: ["kagent/quickstart"]

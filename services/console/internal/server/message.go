@@ -1,0 +1,162 @@
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/openagentix/openagentix/services/console/internal/model"
+	"github.com/openagentix/openagentix/services/console/internal/playground"
+)
+
+// The Playground (ADR 0007, UI-SPEC 6.4): one message to one agent through the A2A gate, as the console's own caller.
+// The console never logs or keeps the message or the answer. The audit line names who, which agent and the outcome.
+const (
+	// PlaygroundCaller is the gate caller the console acts as (rule "console" in the gate's rules).
+	PlaygroundCaller = "console"
+	userIDPrefix     = "console:"
+	maxTurns         = 4
+	// maxMessageBody is the largest request body: the message at its limit, JSON escaping and a context id.
+	maxMessageBody = playground.MaxMessageBytes*2 + 1<<10
+)
+
+var contextIDRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+func isMessage(r *http.Request) bool {
+	return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/agents/") && strings.HasSuffix(r.URL.Path, "/messages")
+}
+
+type playgroundInfo struct {
+	Enabled bool   `json:"enabled"`
+	Caller  string `json:"caller,omitempty"`
+	UserID  string `json:"userId,omitempty"`
+	// Agents are the agents (namespace/name) the gate lets the console call. Absent: not known.
+	Agents []string `json:"agents,omitempty"`
+}
+
+// userSuffix is the <session> of the user id console:<session>. It is an HMAC-SHA-256 of the trimmed console token under a key of 32 random
+// bytes made when the server starts (never logged, never sent). So the same token gives the same id for the whole life of the process
+// (spaces around the token in the header make no difference), another process gives another id, and the id cannot be used to check a guess of
+// the token. One console token is one user id: everyone who signs in with it is the same user to the agent. The id changes when the console
+// restarts, so a conversation or per-user memory does not carry over a restart.
+func (s *Server) userSuffix(r *http.Request, c *call) string {
+	key := "subject:" + c.ID.Subject
+	if h := r.Header.Get("Authorization"); len(h) > len("Bearer ") && strings.EqualFold(h[:len("Bearer ")], "Bearer ") {
+		key = "token:" + strings.TrimSpace(h[len("Bearer "):])
+	}
+	m := hmac.New(sha256.New, s.sidKey)
+	m.Write([]byte(key))
+	return hex.EncodeToString(m.Sum(nil)[:8])
+}
+
+func (s *Server) playgroundInfo(r *http.Request, c *call, allowed bool) playgroundInfo {
+	if s.o.Playground == nil || !allowed {
+		return playgroundInfo{}
+	}
+	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c), Agents: s.o.PlaygroundAgents}
+}
+
+type messageIn struct {
+	Message   string `json:"message"`
+	ContextID string `json:"contextId"`
+}
+
+type messageOut struct {
+	playground.Reply
+	Agent  string `json:"agent"`
+	Caller string `json:"caller"`
+	UserID string `json:"userId"`
+	Demo   bool   `json:"demo,omitempty"`
+}
+
+// message is POST /api/v1/agents/{name}/messages.
+func (s *Server) message(w http.ResponseWriter, r *http.Request, c *call) {
+	if s.o.Playground == nil {
+		writeErr(w, http.StatusServiceUnavailable, "playground_unavailable",
+			"The playground is off. Turn on console.playground.enabled in chart values (it needs governance.a2a.enabled).")
+		return
+	}
+	name := r.PathValue("name")
+	if !model.NameRE.MatchString(name) || len(name) > model.MaxName {
+		writeErr(w, http.StatusBadRequest, "invalid", "That is not an agent name.")
+		return
+	}
+	var in messageIn
+	if !decodeMax(w, r, &in, maxMessageBody) {
+		return
+	}
+	switch {
+	case strings.TrimSpace(in.Message) == "":
+		writeErr(w, http.StatusBadRequest, "invalid", "Write a message first.")
+		return
+	case !utf8.ValidString(in.Message) || strings.ContainsRune(in.Message, utf8.RuneError) || strings.ContainsRune(in.Message, 0):
+		writeErr(w, http.StatusBadRequest, "invalid", "The message is not valid text.")
+		return
+	case len(in.Message) > playground.MaxMessageBytes:
+		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "The message is longer than 16 KiB. Send a shorter one.")
+		return
+	case in.ContextID != "" && !contextIDRE.MatchString(in.ContextID):
+		writeErr(w, http.StatusBadRequest, "invalid", "The conversation id is not valid. Start a new conversation.")
+		return
+	}
+	if !s.preWrite(w, r, c) {
+		return
+	}
+	d, err := s.o.Backend.Get(r.Context(), name)
+	if err != nil {
+		s.backendErr(w, r, err)
+		return
+	}
+	if d.State != model.StateReady {
+		why := d.StateReason
+		if why == "" {
+			why = string(d.State)
+		}
+		writeErr(w, http.StatusConflict, "not_ready", name+" is not Ready ("+why+"). Messages are sent once it is.")
+		return
+	}
+	select {
+	case s.turns <- struct{}{}:
+		defer func() { <-s.turns }()
+	default:
+		tooMany(w, "busy", "Several messages are waiting for agents. Wait for one to finish.", 5*time.Second)
+		return
+	}
+	user := userIDPrefix + s.userSuffix(r, c)
+	rep, err := s.o.Playground.Send(r.Context(), playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID})
+	if err != nil {
+		s.playgroundErr(w, r, c, err)
+		return
+	}
+	if rep.Tools == nil {
+		rep.Tools = []playground.ToolCall{}
+	}
+	writeJSON(w, http.StatusOK, messageOut{Reply: rep, Agent: name, Caller: PlaygroundCaller, UserID: user, Demo: s.o.Demo})
+}
+
+// playgroundErr answers with the sentence of the error. What is logged is the request id and a status code, never text of the
+// message, the answer or the gate.
+func (s *Server) playgroundErr(w http.ResponseWriter, r *http.Request, c *call, err error) {
+	var pe *playground.Error
+	switch {
+	case errors.As(err, &pe):
+		if pe.Detail != "" {
+			s.o.Log.Warn("playground", "request_id", c.RID, "code", pe.Code, "detail", pe.Detail)
+		}
+		writeErr(w, pe.Status, pe.Code, pe.Message)
+	case errors.Is(err, context.DeadlineExceeded):
+		writeErr(w, http.StatusGatewayTimeout, "timeout", "The agent did not answer in time. Try again, or ask for something smaller.")
+	case errors.Is(err, context.Canceled):
+		writeErr(w, 499, "canceled", "The request was canceled.")
+	default:
+		s.o.Log.Error("playground", "request_id", c.RID)
+		writeErr(w, http.StatusInternalServerError, "internal", "The console failed to send the message. Check the console log for the request id "+c.RID+".")
+	}
+}

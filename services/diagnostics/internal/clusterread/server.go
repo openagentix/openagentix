@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -75,7 +76,7 @@ type Options struct {
 	CallsPerMinute, LogsPerMinute, RefusedAuditPerMinute int
 }
 
-// Server serves the eight tools.
+// Server serves the ten tools.
 type Server struct {
 	cfg    Config
 	kube   kubernetes.Interface
@@ -156,6 +157,13 @@ type WorkloadsGetArgs struct {
 	Kind      string `json:"kind" jsonschema:"deployment, statefulset, daemonset or replicaset"`
 	Name      string `json:"name" jsonschema:"workload name"`
 }
+type ServicesListArgs struct {
+	Namespace string `json:"namespace" jsonschema:"a namespace the operator listed"`
+}
+type ServicesGetArgs struct {
+	Namespace string `json:"namespace" jsonschema:"a namespace the operator listed"`
+	Name      string `json:"name" jsonschema:"service name"`
+}
 type NodesGetArgs struct {
 	Name string `json:"name" jsonschema:"node name"`
 }
@@ -165,6 +173,42 @@ type NodesGetArgs struct {
 type info struct {
 	target, object string
 	lines, red     int
+	// listKey names the rows of a list tool in the result: a result over the size limit drops rows from
+	// the end instead of being refused, because a list takes nothing to narrow.
+	listKey string
+}
+
+// shrink drops rows from the end of a list until the result fits. It reports the new size, or false when
+// even an empty list does not fit.
+func shrink(res Result, key string) (int, bool) {
+	rows, ok := res[key].([]map[string]any)
+	if !ok {
+		return 0, false
+	}
+	size := func(k int) int {
+		res[key] = rows[:k]
+		b, err := json.Marshal(res)
+		if err != nil {
+			return maxResultBytes + 1
+		}
+		return len(b)
+	}
+	res["truncated"] = true
+	lo, hi := 0, len(rows) // the largest k that fits is in [lo, hi]
+	if size(0) > maxResultBytes {
+		return 0, false
+	}
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if size(mid) <= maxResultBytes {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	n := size(lo)
+	res["rows_omitted"] = len(rows) - lo
+	return n, true
 }
 
 // do runs one call: validation, readiness, rate limit, timeout, error mapping and the audit line.
@@ -233,11 +277,24 @@ func (s *Server) do(ctx context.Context, tool, target, object string, isLog bool
 	if b, err := json.Marshal(res); err == nil {
 		size = len(b)
 	}
+	if size > maxResultBytes {
+		if n, ok := 0, false; in.listKey != "" {
+			if n, ok = shrink(res, in.listKey); ok {
+				size = n
+				in.lines = len(res[in.listKey].([]map[string]any))
+				return res, nil
+			}
+		}
+		// a fixed sentence: the caller can narrow the request, and the model is not flooded.
+		// The outcome is its own: it is not one of the outcomes whose audit lines are bounded.
+		outcome = "too_large"
+		return nil, refuse("result too large, narrow the request")
+	}
 	return res, nil
 }
 
 func (s *Server) builder(ns string) *builder {
-	return &builder{sc: s.sc, now: s.now(), status: s.cfg.kind(ns) != nsLog}
+	return &builder{sc: s.sc, now: s.now(), status: s.cfg.kind(ns) != nsLog, allowNS: func(n string) bool { return s.cfg.kind(n) != nsNone }}
 }
 
 // ---- validation ----
@@ -321,7 +378,7 @@ func (s *Server) PodsList(ctx context.Context, a PodsListArgs) (Result, error) {
 		for i := range items {
 			rows = append(rows, b.podRow(&items[i]))
 		}
-		in.lines, in.red = len(rows), b.red
+		in.lines, in.red, in.listKey = len(rows), b.red, "pods"
 		return Result{"namespace": a.Namespace, "pods": rows, "truncated": truncated}, nil
 	})
 }
@@ -453,7 +510,7 @@ func (s *Server) EventsList(ctx context.Context, a EventsListArgs) (Result, erro
 		for i := range items {
 			rows = append(rows, b.event(&items[i]))
 		}
-		in.lines, in.red = len(rows), b.red
+		in.lines, in.red, in.listKey = len(rows), b.red, "events"
 		return Result{"namespace": a.Namespace, "events": rows, "truncated": truncated}, nil
 	})
 }
@@ -552,7 +609,7 @@ func (s *Server) WorkloadsList(ctx context.Context, a WorkloadsListArgs) (Result
 		for _, w := range items {
 			rows = append(rows, b.workloadRow(w))
 		}
-		in.lines, in.red = len(rows), b.red
+		in.lines, in.red, in.listKey = len(rows), b.red, "workloads"
 		return Result{"namespace": a.Namespace, "kind": a.Kind, "workloads": rows, "truncated": truncated}, nil
 	})
 }
@@ -598,7 +655,7 @@ func (s *Server) NodesList(ctx context.Context) (Result, error) {
 		for i := range items {
 			rows = append(rows, b.node(&items[i], false))
 		}
-		in.lines, in.red = len(rows), b.red
+		in.lines, in.red, in.listKey = len(rows), b.red, "nodes"
 		return Result{"nodes": rows, "truncated": truncated}, nil
 	})
 }
@@ -614,6 +671,52 @@ func (s *Server) NodesGet(ctx context.Context, a NodesGetArgs) (Result, error) {
 		}
 		b := &builder{sc: s.sc, now: s.now(), status: true}
 		res := Result{"node": b.node(n, true)}
+		in.red = b.red
+		return res, nil
+	})
+}
+
+// ServicesList lists the Services of a namespace (ADR 0025 Amendment 2).
+func (s *Server) ServicesList(ctx context.Context, a ServicesListArgs) (Result, error) {
+	return s.do(ctx, "services_list", a.Namespace, "", false, func() error {
+		return s.checkNS(a.Namespace, false)
+	}, func(ctx context.Context, in *info) (Result, error) {
+		list, err := s.kube.CoreV1().Services(a.Namespace).List(ctx, metav1.ListOptions{Limit: maxServices})
+		if err != nil {
+			return nil, err
+		}
+		b := s.builder(a.Namespace)
+		items := list.Items
+		sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+		truncated := list.Continue != "" || len(items) > maxServices
+		if len(items) > maxServices {
+			items = items[:maxServices]
+		}
+		rows := make([]map[string]any, 0, len(items))
+		for i := range items {
+			rows = append(rows, b.serviceRow(&items[i]))
+		}
+		in.lines, in.red, in.listKey = len(rows), b.red, "services"
+		return Result{"namespace": a.Namespace, "services": rows, "truncated": truncated}, nil
+	})
+}
+
+// ServicesGet returns one Service and a summary of its EndpointSlices.
+func (s *Server) ServicesGet(ctx context.Context, a ServicesGetArgs) (Result, error) {
+	return s.do(ctx, "services_get", a.Namespace, a.Name, false, func() error {
+		return firstErr(s.checkNS(a.Namespace, false), checkName("name", a.Name, dnsLabel))
+	}, func(ctx context.Context, in *info) (Result, error) {
+		svc, err := s.kube.CoreV1().Services(a.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		sl, err := s.kube.DiscoveryV1().EndpointSlices(a.Namespace).List(ctx, metav1.ListOptions{
+			LabelSelector: discoveryv1.LabelServiceName + "=" + a.Name, Limit: maxSlices})
+		if err != nil {
+			return nil, err
+		}
+		b := s.builder(a.Namespace)
+		res := Result{"service": b.service(svc), "endpoints": b.endpoints(sl.Items, sl.Continue != "")}
 		in.red = b.red
 		return res, nil
 	})

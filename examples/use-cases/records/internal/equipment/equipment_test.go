@@ -633,6 +633,7 @@ func rest(t *testing.T, d *Domain, method, path, token, body string) *httptest.R
 func restFrom(t *testing.T, d *Domain, remote, method, path, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Host = "127.0.0.1:8081"
 	r.RemoteAddr = remote
 	if method == "POST" {
 		r.Header.Set("Content-Type", "application/json")
@@ -724,7 +725,7 @@ func TestRESTFaultEventsValidationAndNoReleaseRoutes(t *testing.T) {
 			t.Errorf("%s %s: %d", c[0], c[1], w.Code)
 		}
 	}
-	r := httptest.NewRequest("POST", "/faults", strings.NewReader(`{}`))
+	r := httptest.NewRequest("POST", "http://127.0.0.1:8081/faults", strings.NewReader(`{}`))
 	r.Header.Set("Content-Type", "text/plain")
 	w := httptest.NewRecorder()
 	d.Handler().ServeHTTP(w, r)
@@ -978,7 +979,7 @@ func TestSpoofedForwardingHeadersDoNotMakeACallerLoopback(t *testing.T) {
 	for _, h := range []map[string]string{
 		{"X-Forwarded-For": "127.0.0.1"}, {"X-Real-IP": "127.0.0.1"}, {"Forwarded": "for=127.0.0.1"}, {"X-Forwarded-For": "::1", "X-Forwarded-Host": "localhost"},
 	} {
-		r := httptest.NewRequest("POST", "/approvals", strings.NewReader(body))
+		r := httptest.NewRequest("POST", "http://127.0.0.1:8081/approvals", strings.NewReader(body))
 		r.RemoteAddr = "10.9.8.7:4444"
 		r.Header.Set("Content-Type", "application/json")
 		for k, v := range h {

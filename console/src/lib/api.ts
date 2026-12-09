@@ -8,7 +8,9 @@ import type {
     AccessList,
     AgentList,
     Detail,
+    KnowledgeOverview,
     Platform,
+    MessageReply,
     ScheduleList,
     Session,
     Spec,
@@ -101,6 +103,7 @@ export const api = {
     session: (signal?: AbortSignal) => request<Session>('GET', '/api/v1/session', undefined, signal),
     platform: (signal?: AbortSignal) => request<Platform>('GET', '/api/v1/platform', undefined, signal),
     schedules: (signal?: AbortSignal) => request<ScheduleList>('GET', '/api/v1/schedules', undefined, signal),
+    knowledge: (signal?: AbortSignal) => request<KnowledgeOverview>('GET', '/api/v1/knowledge', undefined, signal),
     access: (signal?: AbortSignal) => request<AccessList>('GET', '/api/v1/access', undefined, signal),
     metrics: (window: '24h' | '7d', signal?: AbortSignal) =>
         request<MetricsSummary>('GET', `/api/v1/metrics/summary?window=${window}`, undefined, signal),
@@ -115,6 +118,14 @@ export const api = {
         request<Detail>('PUT', `/api/v1/agents/${encodeURIComponent(name)}`, req),
     remove: (name: string) =>
         request<{ name: string; deleting: boolean }>('DELETE', `/api/v1/agents/${encodeURIComponent(name)}`),
+    /** The Playground: one turn. The message and the answer pass through this call and are kept nowhere. */
+    message: (name: string, message: string, contextId: string | undefined, signal?: AbortSignal) =>
+        request<MessageReply>(
+            'POST',
+            `/api/v1/agents/${encodeURIComponent(name)}/messages`,
+            contextId ? { message, contextId } : { message },
+            signal,
+        ),
     validate: (name: string, spec: Spec, signal?: AbortSignal) =>
         request<ValidateResult>(
             'POST',

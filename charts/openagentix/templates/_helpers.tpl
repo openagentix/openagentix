@@ -211,6 +211,18 @@ exporters:
 {{- if $a.enabled -}}true{{- end -}}
 {{- end -}}
 
+{{- /* The Knowledge page of the console (ADR 0007, Amendment 2): the console reads the knowledge base's stats route (counts and times, never text) with its own
+       value, a file from a Secret that install.sh makes. On only when the console and the knowledge base are both on; with the console off the value changes nothing. */ -}}
+{{- define "oa.consoleKnowledgeOn" -}}
+{{- $c := .Values.console | default dict -}}
+{{- $k := $c.knowledge | default dict -}}
+{{- if hasKey $k "enabled" }}{{ if not (kindIs "bool" $k.enabled) }}{{ fail "console.knowledge.enabled must be true or false" }}{{ end }}{{ end -}}
+{{- if and $c.enabled $k.enabled -}}
+{{- if not .Values.knowledge.enabled }}{{ fail "console.knowledge.enabled needs knowledge.enabled=true: the Knowledge page reads the knowledge base, and it is off" }}{{ end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "oa.a2aGateUrl" -}}
 http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- end -}}
@@ -219,6 +231,33 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- define "oa.wholeBetween" -}}
 {{- $v := .v -}}
 {{- if and (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) (eq (float64 $v) (float64 (int64 $v))) (ge (int64 $v) (int64 .min)) (le (int64 $v) (int64 .max)) -}}ok{{- end -}}
+{{- end -}}
+
+{{- /* The agents the console's Playground may call, as a JSON list of namespace/name (uniq, in the order of allChartAgents then console.playground.agents).
+       ONE source: the gate rule of the caller console (oa.a2aRules) and the console's own env CONSOLE_PLAYGROUND_AGENTS (console.yaml) both use it, so the
+       page offers exactly the agents the gate lets the console call. [] when the console or the Playground is off. Fails for a bad entry. */ -}}
+{{- define "oa.playgroundAgents" -}}
+{{- $kns := .Values.kagent.namespace -}}
+{{- $agents := list -}}{{- range .Values.agents }}{{ $agents = append $agents .name }}{{ end -}}
+{{- $cnr := .Values.console | default dict -}}
+{{- $cpg := $cnr.playground | default dict -}}
+{{- $pl := list -}}
+{{- if and $cnr.enabled $cpg.enabled -}}
+{{- if $cpg.allChartAgents }}{{ range $agents }}{{ $pl = append $pl (printf "%s/%s" $kns .) }}{{ end }}{{ end -}}
+{{- range ($cpg.agents | default list) -}}
+{{- if not (kindIs "string" .) }}{{ fail "console.playground.agents entries must be strings (an agents[] name or namespace/name)" }}{{ end -}}
+{{- if contains "/" . -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" .) }}{{ fail (printf "console.playground.agents entry %q is not namespace/name" .) }}{{ end -}}
+{{- $pl = append $pl . -}}
+{{- else -}}
+{{- if not (has . $agents) }}{{ fail (printf "console.playground.agents: %q is not in agents[] (have: %s). For an agent built in the console write namespace/name, for example %s/%s" . (join ", " $agents) $kns .) }}{{ end -}}
+{{- $pl = append $pl (printf "%s/%s" $kns .) -}}
+{{- end -}}
+{{- end -}}
+{{- $pl = uniq $pl -}}
+{{- if not $pl }}{{ fail "console.playground.enabled needs at least one agent: list them in console.playground.agents or set console.playground.allChartAgents=true (the gate refuses every agent that has no rule)" }}{{ end -}}
+{{- end -}}
+{{- $pl | toJson -}}
 {{- end -}}
 
 {{- /* The caller rules of the A2A gate, as JSON. Derived from the bridge, the schedules and the Kourier bindings, plus
@@ -244,13 +283,21 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- $callers = append $callers (dict "name" (printf "kourier-%s" .name) "key" true "agents" (list (printf "%s/%s" $kns .agent)) "userId" (dict "fixed" (default (printf "kourier:%s" .name) .userId)) "methods" (list "SendMessage" "SendStreamingMessage" "GetTask" "SubscribeToTask" "CancelTask")) -}}
 {{- end -}}
 {{- end -}}
+{{- /* The Playground of the console (ADR 0007): one caller, the console's own ServiceAccount, user ids console:<session>, SendMessage only, and only the agents
+       console.playground names (deny by default). The console's checks in console.yaml run when the console renders; the checks that need the agents list are here. */ -}}
+{{- $cnr := .Values.console | default dict -}}
+{{- $cpg := $cnr.playground | default dict -}}
+{{- if and $cnr.enabled $cpg.enabled -}}
+{{- $pl := include "oa.playgroundAgents" . | fromJsonArray -}}
+{{- $callers = append $callers (dict "name" "console" "serviceAccount" (dict "namespace" (default $.Release.Namespace $cnr.namespace) "name" "openagentix-console") "agents" $pl "userId" (dict "prefix" "console:") "methods" (list "SendMessage")) -}}
+{{- end -}}
 {{- $seen := list -}}
 {{- $evCount := 0 -}}
 {{- range $i, $c := $a.callers -}}
 {{- if not (kindIs "map" $c) }}{{ fail (printf "governance.a2a.callers[%d]: must be an object" $i) }}{{ end -}}
 {{- if not $c.name }}{{ fail (printf "governance.a2a.callers[%d]: name is required" $i) }}{{ end -}}
 {{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$" (toString $c.name)) }}{{ fail (printf "governance.a2a.callers[%d]: name %q must be letters, digits, '.', '_' or '-' (at most 63)" $i (toString $c.name)) }}{{ end -}}
-{{- if or (eq $c.name "bridge") (hasPrefix "schedule-" $c.name) (hasPrefix "kourier-" $c.name) }}{{ fail (printf "governance.a2a.callers[%d]: name %q is reserved for the callers the chart derives (bridge, schedule-*, kourier-*)" $i $c.name) }}{{ end -}}
+{{- if or (eq $c.name "bridge") (eq $c.name "console") (hasPrefix "schedule-" $c.name) (hasPrefix "kourier-" $c.name) }}{{ fail (printf "governance.a2a.callers[%d]: name %q is reserved for the callers the chart derives (bridge, console, schedule-*, kourier-*)" $i $c.name) }}{{ end -}}
 {{- if has $c.name $seen }}{{ fail (printf "governance.a2a.callers: name %q is used twice" $c.name) }}{{ end -}}
 {{- $seen = append $seen $c.name -}}
 {{- /* only the keys this helper reads: a misspelt key (evnet, userid, agent) must fail here, not be dropped and leave a caller with the defaults (ADR 0027) */ -}}
@@ -562,16 +609,20 @@ adapter's own section (runtime.kagent, tools.toolhive). It holds no secret: name
 {{- $k := .Values.kagent -}}
 {{- $models := list -}}{{- range .Values.gateway.models }}{{ $models = append $models .name }}{{ end -}}
 {{- $profiles := list -}}
+{{- $chartProfiles := list -}}
 {{- if and .Values.mcp.enabled $k.remoteMCPServer.enabled -}}
 {{- $_ := include "oa.profilesCheck" . -}}
 {{- $wl := dict -}}{{- range $w := (include "oa.caToolProfiles" . | fromJsonArray) }}{{ $_ := set $wl $w.name $w }}{{ end -}}
 {{- range $p := (.Values.mcp.profiles | default list) -}}
 {{- /* a diagnostics profile is left out of the catalog, and so of the AgentTemplate guard, unless definitions may use it (ADR 0025) */ -}}
 {{- /* a profile that lists an endpoint tool is left out too, unless every endpoint has allowDefinitions (ADR 0026 A6) */ -}}
-{{- if and (or (not (include "oa.diagProfile" (dict "root" $ "profile" $p))) (($.Values.diagnostics | default dict).allowDefinitions)) (include "oa.epOpen" (dict "root" $ "profile" $p)) -}}
+{{- /* A profile left out is listed under chartProfiles instead: the console shows it (chart agents use it), the controller never resolves it, so what a definition may select does not change. */ -}}
 {{- $e := dict "name" $p.name "toolServer" (printf "%s-%s" $k.remoteMCPServer.name $p.name) "codeMode" (eq (toString (default false $p.codeMode)) "true") "tools" (include "oa.profileToolNames" (dict "root" $ "profile" $p) | fromJsonArray) -}}
+{{- if and (or (not (include "oa.diagProfile" (dict "root" $ "profile" $p))) (($.Values.diagnostics | default dict).allowDefinitions)) (include "oa.epOpen" (dict "root" $ "profile" $p)) -}}
 {{- with (get $wl $p.name) }}{{ $_ := set $e "workload" (dict "url" .url "audience" .audience "namespace" $.Values.mcp.namespace "podSelector" (dict "app" "virtualmcpserver" "toolhive-name" .server) "port" (int .port)) }}{{ end -}}
 {{- $profiles = append $profiles $e -}}
+{{- else -}}
+{{- $chartProfiles = append $chartProfiles $e -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -620,6 +671,7 @@ the users from the render and fails if one is missing. */ -}}
     "gateUrl" $gate
     "reservedNames" $reserved -}}
 {{- if include "oa.epOn" . }}{{ $_ := set $cat.namespaces "endpoints" (include "oa.epNamespaces" . | fromJsonArray) }}{{ end -}}
+{{- if $chartProfiles }}{{ $_ := set $cat.tools.toolhive "chartProfiles" $chartProfiles }}{{ end -}}
 {{- if include "oa.serversNs" . }}{{ $_ := set $cat.namespaces "servers" (include "oa.serversNs" .) }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $ca := .Values.controlPlane.containerAgents -}}
