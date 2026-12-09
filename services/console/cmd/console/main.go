@@ -149,6 +149,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	h := server.New(server.Options{
 		Knowledge:  know,
 		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout, PlaygroundAgents: playAgents(cfg),
+		PlaygroundStream: cfg.PlaygroundStream, PlaygroundMaxTurns: cfg.PlaygroundMaxTurns,
 		Observe: obs, Schedules: sch, Access: acc,
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},
 		Audit:  builtin.LogAudit{Log: slog.New(slog.NewJSONHandler(d.Stdout, nil))},
@@ -171,6 +172,8 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
+		// open streamed turns end with a server_shutdown error event now, so they are done well inside the drain (ADR 0024: 10 s)
+		h.BeginDrain()
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sctx)

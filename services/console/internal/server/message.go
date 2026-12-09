@@ -39,6 +39,8 @@ type playgroundInfo struct {
 	UserID  string `json:"userId,omitempty"`
 	// Agents are the agents (namespace/name) the gate lets the console call. Absent: not known.
 	Agents []string `json:"agents,omitempty"`
+	// Stream is true only when the console answers a message request with Accept: text/event-stream as a stream (ADR 0007 Amendment 3).
+	Stream bool `json:"stream,omitempty"`
 }
 
 // userSuffix is the <session> of the user id console:<session>. It is an HMAC-SHA-256 of the trimmed console token, cut to 8 bytes. The key is derived from the
@@ -61,11 +63,17 @@ func (s *Server) userSuffix(r *http.Request, c *call) string {
 	return hex.EncodeToString(m.Sum(nil)[:8])
 }
 
+// streams reports whether the streamed turn is available: the feature is on and the sender can stream.
+func (s *Server) streams() bool {
+	_, ok := s.o.Playground.(playground.Streamer)
+	return s.o.PlaygroundStream && ok
+}
+
 func (s *Server) playgroundInfo(r *http.Request, c *call, allowed bool) playgroundInfo {
 	if s.o.Playground == nil || !allowed {
 		return playgroundInfo{}
 	}
-	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c), Agents: s.o.PlaygroundAgents}
+	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c), Agents: s.o.PlaygroundAgents, Stream: s.streams()}
 }
 
 type messageIn struct {
@@ -135,6 +143,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	user := userIDPrefix + s.userSuffix(r, c)
+	if st, ok := s.o.Playground.(playground.Streamer); ok && s.o.PlaygroundStream && wantsStream(r) {
+		s.streamTurn(w, r, c, st, playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID}, name, user)
+		return
+	}
 	rep, err := s.o.Playground.Send(r.Context(), playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID})
 	if err != nil {
 		s.playgroundErr(w, r, c, err)

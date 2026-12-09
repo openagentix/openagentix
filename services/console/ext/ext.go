@@ -97,6 +97,8 @@ type AuditEvent struct {
 	Outcome   string // ok, denied, conflict, not_found, invalid or error; "pending" in a PreWrite call
 	Status    int    // the HTTP status sent to the caller; 0 in a PreWrite call
 	RequestID string
+	// Duration is how long a streamed Playground turn took; zero for every other event. Outcome is then completed, failed, client_gone or fallback.
+	Duration time.Duration
 }
 
 // AuditSink receives one event per write.

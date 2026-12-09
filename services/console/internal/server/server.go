@@ -19,6 +19,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openagentix/openagentix/services/console/ext"
@@ -96,6 +98,15 @@ type Options struct {
 	// PlaygroundAgents are the namespace/name entries of the agents the A2A gate lets the console call (the chart's list for the console's gate rule).
 	// The session carries them so the page offers only those. nil: not known, the page offers every Ready agent and the gate decides.
 	PlaygroundAgents []string
+	// PlaygroundStream turns on the streamed turn (ADR 0007 Amendment 3): a message request with Accept: text/event-stream is answered as a stream of
+	// the console's own events, when Playground can stream (playground.Streamer). Off: the Accept header changes nothing.
+	PlaygroundStream bool
+	// PlaygroundMaxTurns is the most open turns of this process, streamed or not. 0: 4.
+	PlaygroundMaxTurns int
+	// StreamHeartbeat is how often a streamed turn sends a comment line. 0: 15 s. StreamWriteTimeout is the deadline of each write of a stream; a
+	// browser that does not read for that long loses the stream. 0: 10 s. Both are for tests to shorten.
+	StreamHeartbeat    time.Duration
+	StreamWriteTimeout time.Duration
 
 	// AllowedHosts are host names (optionally with a port) accepted in the Host header besides localhost, 127.0.0.1 and
 	// [::1]; a future Ingress name goes here. Any other Host is answered 421 before routing.
@@ -126,6 +137,10 @@ type Server struct {
 	vrate    *rateLimiter
 	turns    chan struct{} // open playground turns
 	sidKey   []byte        // key of the playground user ids when o.SessionKey gives none, made at start
+
+	open      atomic.Int64  // open streamed turns
+	drain     chan struct{} // closed by BeginDrain
+	drainOnce sync.Once
 }
 
 // New builds the handler.
@@ -144,7 +159,12 @@ func New(o Options) *Server {
 	if o.ValidatePerMinute == 0 {
 		o.ValidatePerMinute = 60
 	}
-	s.turns = make(chan struct{}, maxTurns)
+	turns := maxTurns
+	if o.PlaygroundMaxTurns > 0 {
+		turns = o.PlaygroundMaxTurns
+	}
+	s.turns = make(chan struct{}, turns)
+	s.drain = make(chan struct{})
 	s.sidKey = make([]byte, 32)
 	if _, err := rand.Read(s.sidKey); err != nil {
 		panic("no randomness for the playground key: " + err.Error())
@@ -349,6 +369,9 @@ type call struct {
 	// Name is what the audit line names. A handler whose name comes from the body (create) sets it.
 	Name   string
 	action ext.Action
+	// outcome and duration are set by a streamed turn: the audit line then says completed, failed, client_gone or fallback, and how long it took.
+	outcome  string
+	duration time.Duration
 }
 
 // api wraps a handler of the API: throttle, authentication, authorisation, and the audit line of a write.
@@ -382,7 +405,7 @@ func (s *Server) api(action ext.Action, h func(http.ResponseWriter, *http.Reques
 			if len(res.Name) > 64 {
 				res.Name = res.Name[:64]
 			}
-			s.record(r.Context(), rid, ext.AuditEvent{Time: time.Now().UTC(), Subject: id.Subject, Action: action, Resource: res, Outcome: outcome, Status: sw.code, RequestID: rid})
+			s.record(r.Context(), rid, ext.AuditEvent{Time: time.Now().UTC(), Subject: id.Subject, Action: action, Resource: res, Outcome: outcome, Status: sw.code, RequestID: rid, Duration: c.duration})
 		}
 		if d := s.o.Authorizer.Authorize(r.Context(), id, action, res); !d.Allowed {
 			writeErr(sw, http.StatusForbidden, "forbidden", d.Reason)
@@ -396,7 +419,11 @@ func (s *Server) api(action ext.Action, h func(http.ResponseWriter, *http.Reques
 			}
 		}
 		h(sw, r, c)
-		audit(outcomeOf(sw.code))
+		if c.outcome != "" {
+			audit(c.outcome)
+		} else {
+			audit(outcomeOf(sw.code))
+		}
 	}
 }
 

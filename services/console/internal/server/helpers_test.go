@@ -209,6 +209,7 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 type rig struct {
 	api   *fakeAPI
 	ts    *httptest.Server
+	srv   *server.Server
 	audit *bytes.Buffer
 	logs  *bytes.Buffer
 }
@@ -273,6 +274,7 @@ func newRig(t *testing.T, opts ...func(*rigOpt)) *rig {
 		o.mod(&sopts)
 	}
 	h := server.New(sopts)
+	r.srv = h
 	r.ts = httptest.NewServer(h)
 	t.Cleanup(r.ts.Close)
 	return r

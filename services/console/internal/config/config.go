@@ -60,6 +60,10 @@ type Config struct {
 	// PlaygroundAgents (CONSOLE_PLAYGROUND_AGENTS, namespace/name entries) are the agents the gate lets the console call. The chart writes
 	// the same list into the gate rule, from one template helper. nil: not configured, so the page cannot tell and offers every Ready agent.
 	PlaygroundAgents []string
+	// PlaygroundStream (CONSOLE_PLAYGROUND_STREAM) turns on the streamed turn: the message route answers text/event-stream to a request that asks for it
+	// (ADR 0007 Amendment 3). PlaygroundMaxTurns (CONSOLE_PLAYGROUND_MAX_TURNS, 1 to 1000) is the most open turns of this process; 0: the code's 4.
+	PlaygroundStream   bool
+	PlaygroundMaxTurns int
 
 	// The Knowledge page (ADR 0007, Amendment 2): both empty means off. KBURL is the knowledge base's base URL; KBTokenFile is the console's
 	// own reader value for GET /v1/stats, read again on every call. It reads counts and times only.
@@ -185,6 +189,10 @@ func Load(getenv func(string) string) (Config, error) {
 			return c, errors.New("CONSOLE_PLAYGROUND_TIMEOUT must be a duration between 5s and 10m")
 		}
 		c.PlaygroundTimeout = d
+	}
+	c.PlaygroundStream = truthy(getenv("CONSOLE_PLAYGROUND_STREAM"))
+	if c.PlaygroundMaxTurns, err = intEnv(getenv, "CONSOLE_PLAYGROUND_MAX_TURNS", 0, 1, 1000); err != nil {
+		return c, err
 	}
 	c.HSTS, c.AllowInsecureKube = truthy(getenv("CONSOLE_HSTS")), truthy(getenv("CONSOLE_ALLOW_INSECURE_KUBE_API"))
 	for _, h := range strings.Split(getenv("CONSOLE_ALLOWED_HOSTS"), ",") {

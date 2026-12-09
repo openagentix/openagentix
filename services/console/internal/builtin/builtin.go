@@ -143,7 +143,7 @@ type LogAudit struct{ Log *slog.Logger }
 
 // Record implements ext.AuditSink.
 func (l LogAudit) Record(ctx context.Context, e ext.AuditEvent) error {
-	l.Log.LogAttrs(ctx, slog.LevelInfo, "audit",
+	attrs := []slog.Attr{
 		slog.Bool("audit", true),
 		slog.String("who", e.Subject),
 		slog.String("action", string(e.Action)),
@@ -152,6 +152,10 @@ func (l LogAudit) Record(ctx context.Context, e ext.AuditEvent) error {
 		slog.String("outcome", e.Outcome),
 		slog.Int("status", e.Status),
 		slog.String("request_id", e.RequestID),
-	)
+	}
+	if e.Duration > 0 { // only a streamed turn has one, so every other line is as it was
+		attrs = append(attrs, slog.Int64("duration_ms", e.Duration.Milliseconds()))
+	}
+	l.Log.LogAttrs(ctx, slog.LevelInfo, "audit", attrs...)
 	return nil
 }
