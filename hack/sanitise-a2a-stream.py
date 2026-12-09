@@ -42,9 +42,10 @@ ID_KEYS = {"taskId": "task", "contextId": "ctx", "messageId": "msg", "artifactId
 COUNT_KEYS = {"candidatesTokenCount", "promptTokenCount", "totalTokenCount", "cachedInputTokens", "inputTokens", "outputTokens",
               "reasoningTokens", "totalTokens"}
 FORBIDDEN_KEYS = {"file", "bytes", "raw", "uri", "url", "fileWithBytes", "fileWithUri"}
-STATE_RE = re.compile(r"^TASK_STATE_[A-Z_]{1,30}$")
-ROLE_RE = re.compile(r"^ROLE_[A-Z_]{1,30}$")
-PART_TYPE_RE = re.compile(r"^[a-z_-]{1,30}$")
+STATES = {"TASK_STATE_" + s for s in ("SUBMITTED", "WORKING", "COMPLETED", "FAILED", "REJECTED", "CANCELED", "INPUT_REQUIRED", "AUTH_REQUIRED", "UNSPECIFIED")}
+ROLES = {"ROLE_USER", "ROLE_AGENT", "ROLE_UNSPECIFIED"}
+PART_TYPES = {"function_call", "function_response", "tool-call", "tool-result"}
+EVENT_NAMES = {"message"}
 
 maps = {}
 unlisted = set()
@@ -138,11 +139,11 @@ def scalar(key, v, path):
     if isinstance(v, str):
         if key == "jsonrpc" and v == "2.0":
             return v
-        if key == "state" and STATE_RE.match(v):
+        if key == "state" and v in STATES:
             return v
-        if key == "role" and ROLE_RE.match(v):
+        if key == "role" and v in ROLES:
             return v
-        if key == "kagent.dev/a2a/part-type" and PART_TYPE_RE.match(v):
+        if key == "kagent.dev/a2a/part-type" and v in PART_TYPES:
             return v
         return "placeholder"
     return v
@@ -168,8 +169,8 @@ def main():
             pass
         elif s.startswith("event:"):
             word = s[6:].strip()
-            if not re.match(r"^[a-z_-]{1,30}$", word):
-                refuse("an event name that is not a plain word")
+            if word not in EVENT_NAMES:
+                refuse("an event name that is not known")
             s = "event: " + word
         elif s.startswith("retry:"):
             s = "retry: 0"
