@@ -23,3 +23,5 @@ services/control-plane/testdata/golden-container-tools.json:generic-api-key:36
 examples/use-cases/software-org/manifests/rca-demo.yaml:generic-api-key:100
 # Synthetic marker text of the Playground tests (searched for in logs and the audit line). Not a credential.
 0df79e9ed5fe989eeb5d629cc7a34ba09ae1b38b:services/console/internal/server/playground_test.go:generic-api-key:24
+# A made-up marker string of the sanitiser test (it looked like a key to the scanner in one commit). Not a credential.
+9da2ec366510e5e83d92ee45dfceaac58172cb02:services/console/internal/playground/stream_hardening_test.go:generic-api-key:311

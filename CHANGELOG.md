@@ -4,11 +4,12 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
-### Fixed
-- Installer: `RELEASE_VERSION` on an arm64 machine no longer warns that the release images are linux/amd64 only. The warning is now shown only for `v0.3.0-rc.1`, the one release whose images are amd64 only; images from `v0.3.0-rc.2` on have linux/arm64 too. `hack/ci/release-install-test.sh` checks arm64 with rc.2 (no warning), arm64 with rc.1 (warning) and amd64 (none).
-
 ### Changed
 - Docs: the README, the quick start and onboarding guides, the release workflow guide, the verify guide, `what-works.md`, the roadmap and `hack/ci/README.md` now say what the first real tags proved: `v0.3.0-rc.2` passed the release workflow (run 48271563595), and the quick start installed from its images with no build on a linux/amd64 and a linux/arm64 GitHub runner (runs 48275751603 and 48276845527, smoke test 27 of 27 each, kind, stub model). The install examples use `v0.3.0-rc.2`. Limits are stated there: quick start profile only, a check of the signatures outside the workflow not done, no final 0.3.0 yet. ADR 0018 got a dated proof note (no decision or status changed).
+
+### Fixed
+- Installer: `RELEASE_VERSION` on an arm64 machine no longer warns that the release images are linux/amd64 only. The warning is now shown only for `v0.3.0-rc.1`, the one release whose images are amd64 only; images from `v0.3.0-rc.2` on have linux/arm64 too. `hack/ci/release-install-test.sh` checks arm64 with rc.2 (no warning), arm64 with rc.1 (warning) and amd64 (none).
+- The Playground reply now carries token counts for the built-in runtime. They were missing because the runtime nests them in an object, and the console read only flat keys.
 
 ## [0.3.0-rc.2] - 2026-12-09
 
