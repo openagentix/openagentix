@@ -430,3 +430,32 @@ func TestPerSessionCapIsAtLeastOne(t *testing.T) {
 		t.Fatalf("second turn of one session: %s", resp.Status)
 	}
 }
+
+// the first frame of the stream is a JSON-RPC error: only "not supported" sends the turn again
+func TestFirstFrameErrorFallsBackOnlyWhenNotSupported(t *testing.T) {
+	first := func(code int, msg string) string {
+		return "data: " + `{"jsonrpc":"2.0","id":1,"error":{"code":` + mustJSON(code) + `,"message":` + mustJSON(msg) + `}}` + "\n\n"
+	}
+	for _, c := range []struct {
+		name, frame, calls, kinds string
+	}{
+		{"not supported", first(-32004, "unsupported operation"), "SendStreamingMessage,SendMessage", "started,final"},
+		{"method not found", first(-32601, "method not found"), "SendStreamingMessage,SendMessage", "started,final"},
+		{"an internal error", first(-32603, "internal error: the tool ran"), "SendStreamingMessage", "started,error"},
+		{"another error", first(-32000, "the model refused"), "SendStreamingMessage", "started,error"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newFakeGate(t, slowSSE(c.frame, 0))
+			r := newStreamRig(t, g)
+			resp := r.post(t, context.Background(), "hi")
+			evs, raw := readAll(t, resp.Body)
+			resp.Body.Close()
+			if names(evs) != c.kinds || g.seen() != c.calls {
+				t.Fatalf("events %s, the gate saw %s", names(evs), g.seen())
+			}
+			if strings.Contains(raw, "the tool ran") || strings.Contains(raw, "the model refused") {
+				t.Fatalf("text of the gate reached the browser: %s", raw)
+			}
+		})
+	}
+}

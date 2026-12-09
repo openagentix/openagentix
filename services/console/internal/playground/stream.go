@@ -59,9 +59,11 @@ var (
 	// ErrNothingRead means not one byte came from the stream before it ended or failed. The request may not have reached the agent, so the
 	// caller MAY fall back to the non-streamed call (decision 6). Nothing was sent to emit.
 	ErrNothingRead = errors.New("no byte was read from the stream")
-	// ErrRefused means the runtime's first frame was a JSON-RPC error (for example "not supported"): the call was refused at the protocol
-	// level and the agent did not run. The caller MAY fall back to the non-streamed call. Nothing was sent to emit.
-	ErrRefused = errors.New("the runtime refused the streamed call")
+	// ErrNotSupported means the runtime's first frame was a JSON-RPC error that says streaming is not supported (code -32004 or -32601, or those
+	// words: see notSupported): the runtime refused the method before it did anything. The caller MAY fall back to the non-streamed call. Nothing
+	// was sent to emit. Any other JSON-RPC error as the first frame is NOT this: the runtime may have started work, so it ends the turn with a
+	// started and an error event and the caller must not send the turn again.
+	ErrNotSupported = errors.New("the runtime says streaming is not supported")
 	// ErrNoFirstEvent means bytes were read (headers' body, comments, frames the console does not know) and then the stream ended before the
 	// first event. The agent may already be working or have acted, so the caller MUST NOT send the turn again. Stream has sent a started and
 	// an error event; the returned error is an *Error that also matches this one with errors.Is.
@@ -122,7 +124,7 @@ type StreamOptions struct {
 // (with what is known), so a page has one state machine.
 //
 // Fallback to the non-streamed call is safe only when the agent cannot have received the turn. Stream tells the two cases apart:
-//   - ErrNothingRead or ErrRefused: nothing was sent to emit and the caller MAY fall back;
+//   - ErrNothingRead or ErrNotSupported: nothing was sent to emit and the caller MAY fall back;
 //   - ErrNoFirstEvent: bytes were read but no event came. The caller MUST NOT send the turn again (the agent may already have acted). The
 //     error event has been sent.
 //
@@ -256,8 +258,8 @@ func (m *mapper) frame(data []byte) (done bool, err error) {
 		return false, m.fail(fail(502, "agent_error", "The agent's answer was not in the expected form.", "malformed"))
 	}
 	if len(out.Error) > 0 && string(out.Error) != "null" {
-		if !m.started {
-			return false, ErrRefused
+		if !m.started && notSupported(out.Error) {
+			return false, ErrNotSupported
 		}
 		return false, m.fail(fail(502, "agent_error", "The agent returned an error and no answer.", "rpc error"))
 	}
