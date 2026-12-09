@@ -1102,6 +1102,13 @@ if [ "$REMOTE" = 1 ]; then   # ADR 0022: no unqualified image, all under IMAGE_R
   FINAL=$(render ${SET[@]+"${SET[@]}"}) || die "the chart does not render with the image values (see above). The chart was not applied."
   images_render_check "$FINAL" ${BUILT_PATHS[@]+"${BUILT_PATHS[@]}"} || die "an image of the platform cannot be used on a remote cluster (see the ERROR lines above). The chart was not applied."
 fi
+# Guard policies first (issue #317). On an upgrade that widens an object and the admission policy that guards it, Helm applies both in one pass, and the API server
+# still enforces the OLD policy for a moment after the new one is stored: the first helm upgrade then fails with "denied request". So the policies that are
+# already stored are applied first and the script waits until the rendered objects pass them. The guard is never weakened and never off. A first install has no old policy.
+if helm_has "$RELEASE" "$RELEASE_NS"; then
+  GUARD_RENDER=$(render ${SET[@]+"${SET[@]}"}) || die "the chart does not render with the final values (see above). The chart was not applied."
+  printf '%s\n' "$GUARD_RENDER" | KUBECTL=$K KUBE_CONTEXT=$CTX RELEASE=$RELEASE RELEASE_NS=$RELEASE_NS bash hack/guard-first.sh || die "the guard policies are not enforced yet by the API server (see above). Only the guard policies were changed: run the installer again."
+fi
 log "helm upgrade --install $RELEASE"  # (adoption happens just above)
 [ "$REMOTE" = 0 ] || GW_CHECK_ON_DIE=1
 helm upgrade --install $RELEASE $CHART -n "$RELEASE_NS" --create-namespace ${VALS[@]+"${VALS[@]}"} ${SET[@]+"${SET[@]}"} --wait --timeout 5m || die "helm upgrade --install $RELEASE failed or timed out (see above). The chart may be partly applied: run the installer again, or check helm status $RELEASE -n $RELEASE_NS"
