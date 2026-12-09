@@ -354,7 +354,7 @@ A broken stream is **not resumed** in this amendment. The page says "the connect
 | `final` | exactly the JSON body of today's answer (`messageOut`) | once, last |
 | `error` | `code`, `message`: the same code and sentence as today's error answers | once, last |
 
-Never in an event: tool arguments, tool results, the status text of a working task, any runtime field not listed above. At most 2,000 events per turn; past that the console sends no more `model`, `tool` or `text` events and still sends `final`. Each event is at most 64 KiB. Example:
+Never in an event: tool arguments, tool results, the status text of a working task, any runtime field not listed above. At most 2,000 events per turn; past that the console sends no more `model`, `tool` or `text` events and still sends `final`. Each `started`, `model`, `tool`, `text` and `error` event is at most 64 KiB. `final` carries the whole answer, so it has its own bound of 2 MiB. Example:
 
 ```
 event: tool
@@ -365,8 +365,8 @@ The page ends in the same state as with the JSON route, because `final` carries 
 
 **3. No state, and the cost at scale.** The stream lives only on its one request path: browser, one console replica, one gate replica, the runtime's controller, the agent pod. No broker, no shared memory, no fan-out, no sticky sessions. Any replica serves any turn, because the request carries all it needs. The cost is per watched turn, never per agent: a thousand idle agents cost nothing here.
 
-- Per open stream in the console: about three goroutines (handler, gate reader, heartbeat), a 64 KiB read buffer, and the answer it collects for `final` (at most 1 MiB, as today). Under 2 MiB in the worst case.
-- Caps: `maxTurns` stays the cap on open turns per process, streamed or not, and becomes the chart value `console.playground.maxTurns`, **default 32 per console replica** (today the code has 4, fixed). At about 2 MiB per stream, 32 turns bound the stream memory of one replica at about 64 MiB; the console's memory limit rises to match (the chart value `console.resources`). A turn ends at `PlaygroundTimeout`, streamed or not.
+- Per open stream in the console: about three goroutines (handler, gate reader, heartbeat), a 64 KiB read buffer, and the answer it collects for `final` (at most 1 MiB, as today). Measured in slice 1 with a final frame of 1 MiB (the largest allowed): about 3 MiB allocated for the whole stream, and a peak of 2.1 to 3 MiB held at once. The first figure of this amendment, "under 2 MiB", was an estimate and was too low.
+- Caps: `maxTurns` stays the cap on open turns per process, streamed or not, and becomes the chart value `console.playground.maxTurns`, **default 32 per console replica** (today the code has 4, fixed). At up to 3 MiB per stream, 32 turns bound the stream memory of one replica at about 100 MiB (most turns need far less: a typical final frame is tens of KiB); the console's memory limit rises to match (the chart value `console.resources`). A turn ends at `PlaygroundTimeout`, streamed or not.
 - Fairness: today one console token is one operator (Amendment 1), so there is no per-person cap; the cap is per replica. A per-person cap comes with console login (OpenID Connect, 0.4).
 - A slow browser: each write has a 10 s deadline. A browser that reads nothing for 10 s loses the stream and its slot; the gate call then runs to its end, as for any dropped connection. The console never queues events without a bound.
 - The gate holds no per-stream state: a stream is one request in flight for its whole life, counted in `MaxInFlight` (128 per gate replica). Nothing new.
@@ -380,7 +380,7 @@ The page ends in the same state as with the JSON route, because `final` carries 
 
 **5. The gate.** No new rule kind. The chart's `console` caller gets `methods: [SendMessage, SendStreamingMessage, CancelTask]` when `console.playground.stream` is true, and keeps `[SendMessage]` otherwise, so the default render does not change. Audit stays one line per turn at the end, in the gate and in the console, with status, duration and outcome. No line per event.
 
-**6. Fallback.** The console falls back to the non-streamed `SendMessage` when the gate refuses the stream (403), the answer is not `text/event-stream`, the runtime answers a JSON-RPC error (for example `-32004`, not supported), or the stream ends before its first event. The page then shows "the agent is working: N s", as today. A stream that fails after its first event is not retried, because the agent may already have acted; it ends with `error`. The JSON route stays byte-compatible for other clients.
+**6. Fallback.** The console falls back to the non-streamed `SendMessage` when the gate refuses the stream (403), the answer is not `text/event-stream`, the runtime answers a JSON-RPC error (for example `-32004`, not supported), or the stream ends before a single byte of it was read. If bytes were read (even only comment lines) and the stream then ends before its first event, the console does not fall back and does not send the message again: the agent may already have acted, and a second send could run its tools twice. The page shows an error for that turn. The page then shows "the agent is working: N s", as today. A stream that fails after its first event is not retried, because the agent may already have acted; it ends with `error`. The JSON route stays byte-compatible for other clients.
 
 **7. What the security review must test.**
 
