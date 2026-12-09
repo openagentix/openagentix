@@ -308,7 +308,7 @@ func TestSanitiserIsAnAllowlist(t *testing.T) {
 	}
 	names := filepath.Join(t.TempDir(), "names")
 	_ = os.WriteFile(names, []byte("get_pods\n"), 0o600)
-	const secret = "CANARY-SANITISER-91ab"
+	const secret = "canary-for-the-sanitiser-test"
 	hostile := `id: ` + secret + "\n" +
 		`data: {"jsonrpc":"2.0","id":1,"result":{"task":{"id":"` + secret + `","contextId":"` + secret + `","status":{"state":"` + secret + `","message":{"parts":[{"text":"` + secret + `"}]}},` +
 		`"metadata":{"` + secret + `":"` + secret + `","kagent.dev/a2a/user-id":"` + secret + `","https://kagent.dev/extensions/usage/v1":{"inputTokens":` + "1234567" + `,"` + secret + `":"` + secret + `"}},` +
