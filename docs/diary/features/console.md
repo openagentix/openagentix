@@ -17,7 +17,7 @@ It needs the control plane. It is off by default (`console.enabled`).
 Two parts, one image:
 
 - `services/console`: a small Go API. It has fixed routes, a bearer token and a strict Content-Security-Policy. It does not proxy requests to the cluster. It uses only the standard library.
-- `console/`: a SvelteKit single-page app, built into the Go binary. It has a shell, an agents registry, an agent builder whose options follow the platform policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory, Governance, Schedules and Access show read-only data from the cluster. With the bundled observability on, Overview and Costs show spend and tokens per agent and Traces shows recent turns. Areas without a data source (Knowledge, Channels and triggers, Playground) say "not available yet".
+- `console/`: a SvelteKit single-page app, built into the Go binary. It has a shell, an agents registry, an agent builder whose options follow the platform policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory, Governance, Schedules and Access show read-only data from the cluster. With the bundled observability on, Overview and Costs show spend and tokens per agent and Traces shows recent turns. Areas without a data source (Knowledge, Channels and triggers) say "not available yet". The Playground sends a message to a Ready agent through the A2A gate (off by default, `console.playground`; see "Playground" below).
 
 The design contract is `docs/console/UI-SPEC.md`. The approved mockup is `docs/console/mockup.html`.
 
@@ -165,10 +165,22 @@ A bug found on a live install, 2026-11-26: the builder's Tool profile list was e
 
 The second review of the control plane ran after the console was built. Its console findings were fixed (token strength, Host allowlist, no upstream error text in answers).
 
+## Playground
+
+Issue #1, 2026-12-08. The page `/agents/playground` sends a message to one Ready agent and shows the answer. The console calls the A2A gate as the caller `console`, with its own projected ServiceAccount token (audience of the gate, 10 minutes, read on every call) and the user id `console:<id>` (a keyed hash of the console token: one token is one user id, shared by everyone who signs in with it, and it changes when the console restarts). Switch it on with `console.playground.enabled` and name the agents in `console.playground.agents`; the chart adds a gate rule for exactly those agents, the console's egress to the gate and the gate's ingress from the console. It is off by default, and on in the quick start (agent `quickstart`) and in `components/console/demo-values.yaml` (`assistant` and `kagent/researcher`). A viewer console refuses it. The console logs one audit line per message and never the text. The decisions are in ADR 0007, Amendment 1; the route is in the [Console API reference](../reference/console-api.md).
+
+What the page shows: the agent select (Ready agents only), the caller and the user id, the conversation (kept in the page only), tool calls as collapsed rows with a name and an outcome, the duration the console measured, the error states, and "Open trace" when the trace store is on. Token counts come from the usage in the A2A task metadata when the runtime reports it. It does not show cost or model calls (the console has no price, and the answer has no count of model calls). Arguments and results of tools are never copied.
+
+Tested offline and in demo mode: Go tests of the route (sign-in, cross-site refusal, viewer refusal, body and message limits, the token file read on every call, the gate's errors, no message text in the log or the audit line, a turn longer than the short request timeout, at most four open turns), of the gate client against a fake gate, of the config and of the demo fake; 29 vitest tests; a Playwright flow (send, answer, tool rows, refusal, failed task, 390 px); chart render tests for both states. Live: the `e2e` job runs check 5b of `hack/ci/smoke.sh` on the quick start with the stub model (the route answers 200, state completed, the gate has an audit line for the caller `console`, no message text in the gate's or the console's log). The tool calls are read from the data parts of the task's artifacts (name, id, args, response), the shape the e2e log showed for the quick start agent; the live check expects the stub run's `osv_query_vulnerability` call to be listed with outcome ok. Other runtimes may put them elsewhere.
+
+## Knowledge
+
+Issue #1, 2026-12-09. The page `/knowledge` shows the collections of the knowledge base (name, documents, chunks, last ingest) and, where the graph is on, a card per collection with entity and relation counts, extraction job counts and type labels. It is off by default (`console.knowledge.enabled`) and reads counts and times only: the knowledge base has a new route `GET /v1/stats` that only the console's own value opens, and the console copies only the fields it lists. Sources, sync schedules and the graph path view are not built, and the page says so. Decision: ADR 0007 Amendment 2 (proposed). Tested offline and in demo mode; the live check is written in `hack/ci/kb-access-live.sh` and has not run yet.
+
 ## Known limits
 
 - The browser UI was not driven against the real cluster. In the live run only the API was used. The UI was exercised in demo mode.
-- The Playground (a chat with the agent inside the console) does not exist yet.
+- The Playground shows the answer, the tool names with their outcome, and the duration. It does not show cost or model calls, tool arguments or results (never copied), or streaming. The tool list depends on what the agent runtime puts in the A2A task (read for kagent; see the Playground section).
 - A container agent can be created in the builder but not edited there: it opens read-only. To change its image, port or variables create a new agent, or edit the definition with kubectl. The form has no resource limits, and a private registry is not supported (ADR 0015). The builder's rules are a copy of the controller's; the controller stays the authority.
 - Chart agents are read-only. Areas without a data source show "not available yet".
 - Schedules shows the CronJob's own times, not the result of single runs. Access shows the kind of user id rule, never its value. Neither reads `Schedule` or `AgentAccess` resources, which do not exist yet.

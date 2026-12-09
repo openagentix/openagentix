@@ -387,6 +387,7 @@ func Run(t *testing.T, f Factory) {
 		}
 	})
 
+	runStats(t, f, run)
 	if f.Graph {
 		runGraph(t, f, run)
 	}

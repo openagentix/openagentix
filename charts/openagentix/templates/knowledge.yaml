@@ -7,6 +7,8 @@
 {{- if .Values.knowledge.enabled }}
 {{- $k := .Values.knowledge }}
 {{- $kbAccess := include "oa.kbAccessOn" . }}
+{{- /* ADR 0007, Amendment 2: the console's own value for GET /v1/stats, a file from a Secret that install.sh makes */ -}}
+{{- $kbStats := include "oa.consoleKnowledgeOn" . }}
 {{- $kbCallers := include "oa.kbCallers" . | fromJsonArray }}
 {{- $ns := $k.namespace }}
 {{- $emb := $k.embeddings }}
@@ -132,6 +134,9 @@ spec:
           imagePullPolicy: {{ $kb.image.pullPolicy }}
           ports:
             - {name: http, containerPort: 8080}
+            {{- if $kbStats }}
+            - {name: stats, containerPort: 8081}
+            {{- end }}
             {{- if include "oa.obsOn" . }}
             - {name: metrics, containerPort: {{ include "oa.obsMetricsPort" (dict "root" . "svc" "knowledge") }}}
             {{- end }}
@@ -158,6 +163,10 @@ spec:
             {{- if $kbAccess }}
             - {name: KB_ACCESS_FILE, value: /etc/openagentix/kb-access/access.json}
             - {name: KB_ACCESS_CALLERS_DIR, value: /var/run/secrets/openagentix/kb-callers}
+            {{- end }}
+            {{- if $kbStats }}
+            - {name: KB_STATS_READER_FILE, value: /var/run/secrets/openagentix/kb-stats/token}
+            - {name: KB_STATS_ADDR, value: ":8081"}
             {{- end }}
             {{- if $embURL }}
             - {name: KB_EMBEDDINGS_URL, value: {{ $embURL | quote }}}
@@ -204,13 +213,19 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 3
           resources: {{- toYaml $kb.resources | nindent 12 }}
-          {{- if $kbAccess }}
+          {{- if or $kbAccess $kbStats }}
           volumeMounts:
+            {{- if $kbAccess }}
             - {name: kb-access, mountPath: /etc/openagentix/kb-access, readOnly: true}
             - {name: kb-callers, mountPath: /var/run/secrets/openagentix/kb-callers, readOnly: true}
+            {{- end }}
+            {{- if $kbStats }}
+            - {name: kb-stats, mountPath: /var/run/secrets/openagentix/kb-stats, readOnly: true}
+            {{- end }}
           {{- end }}
-      {{- if $kbAccess }}
+      {{- if or $kbAccess $kbStats }}
       volumes:
+        {{- if $kbAccess }}
         # ADR 0030: the mode and the lists (names only), from the chart's values
         - name: kb-access
           configMap: {name: kb-access}
@@ -223,6 +238,18 @@ spec:
               {{- range $c := $kbCallers }}
               - {key: {{ $c.name | quote }}, path: {{ $c.name | quote }}}
               {{- end }}
+        {{- end }}
+        {{- if $kbStats }}
+        # ADR 0007, Amendment 2: the console's own value for GET /v1/stats. It is no tool group's value and opens nothing but that route. The installer makes the Secret;
+        # the chart renders only this reference. The file is read on every request, so a new value needs no restart.
+        - name: kb-stats
+          secret:
+            secretName: kb-stats-reader
+            optional: true   # a missing Secret must not stop the knowledge base: the stats route then refuses everyone and the start logs a warning
+            defaultMode: 292   # 0444
+            items:
+              - {key: token, path: token}
+        {{- end }}
       {{- end }}
 {{- if $kbAccess }}
 ---
@@ -252,6 +279,9 @@ spec:
   selector: {app: kb}
   ports:
     - {name: http, port: 8080, targetPort: http}
+    {{- if $kbStats }}
+    - {name: stats, port: 8081, targetPort: stats}
+    {{- end }}
 {{- if $pg.enabled }}
 ---
 apiVersion: v1
@@ -557,6 +587,27 @@ spec:
         {{- end }}
     {{- else }} []
     {{- end }}
+{{- if $kbStats }}
+---
+# The console's Knowledge page (console.knowledge.enabled): the console pod may reach the knowledge base's STATS port 8081 only, which serves GET /v1/stats and
+# nothing else. It may not reach port 8080 (/mcp and the admin API). Policies add up, so kb-ingress is unchanged. On the stats port the knowledge base also
+# checks the console's own value, and that value opens nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kb-console
+  namespace: {{ $ns }}
+  labels: {{- include "oa.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: kb}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{protocol: TCP, port: 8081}]
+      from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ default .Release.Namespace .Values.console.namespace | quote }}}}
+          podSelector: {matchLabels: {app: console}}
+{{- end }}
 {{- if and (include "oa.obsOn" .) .Values.observability.bundled.enabled }}
 ---
 # The bundled VictoriaMetrics scrapes the kb's metrics port (no authentication, counts and timings only). Nothing else may reach it.

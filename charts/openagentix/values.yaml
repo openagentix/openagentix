@@ -791,6 +791,29 @@ console:
   metrics: {url: ""}
   # Traces for the Traces page: the bundled Jaeger query API (port 16686) under the same conditions, or this URL for your own Jaeger query API.
   traces: {url: ""}
+  # The Playground page (ADR 0007, UI-SPEC 6.4): a console user sends a message to a Ready agent and sees the answer and the tools it used.
+  # OFF by default. The console calls the A2A gate as the caller "console" with its own ServiceAccount token (a projected volume with the
+  # audience governance.a2a.audience, short lived and renewed by the kubelet, never a Secret) and the user id console:<session>. It needs
+  # governance.a2a.enabled and a console that is not a viewer. Deny by default: the chart adds a gate rule for the caller "console" that
+  # reaches only the agents named here, and the render fails when none is named.
+  #   agents: names from agents[], or namespace/name (kagent/researcher for an agent built in the console).
+  #   allChartAgents: true adds every name in agents[]. Agents built from AgentDefinitions are never covered by it: list each one.
+  # The gate matches agent names exactly, so a new built agent needs its line here and a helm upgrade.
+  playground:
+    enabled: false
+    agents: []
+    allChartAgents: false
+  # The Knowledge page (ADR 0007, Amendment 2): collections with documents, chunks and the last ingest, and graph counts where the graph is on.
+  # OFF by default. The console reads only counts, times, collection names and type labels, never a document, a chunk or a search result. It uses
+  # its own value for one route of the knowledge base (GET /v1/stats); that value opens nothing else there, and the knowledge base refuses it on its
+  # other routes and on /mcp. install.sh makes the value (Secrets kb-stats-reader and console-kb-reader, only when absent, never printed). It needs
+  # knowledge.enabled. Allowed with console.viewer. Opens one more network path: console to the knowledge base's own stats port 8081, which serves
+  # GET /v1/stats and nothing else. The console pod cannot reach port 8080 (/mcp, the admin API). Both Secret volumes are optional: a missing Secret
+  # never stops the knowledge base or the console; the page then says the knowledge base is not ready. Graph type labels are shown only for a
+  # collection that has a declared graph schema (ADR 0030); without one only totals are shown. EVERY console role, viewers included, sees the names
+  # of all collections (of every tool group), their counts and the time of their last write.
+  knowledge:
+    enabled: false
   resources:
     requests: {cpu: 10m, memory: 32Mi}
     limits: {cpu: 250m, memory: 128Mi}

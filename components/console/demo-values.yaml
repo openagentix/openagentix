@@ -8,3 +8,13 @@
 # Set `console.viewer: true` for a read-only console (its Role then has no write verb).
 console:
   enabled: true
+  # The Playground page: send a message to an agent and see the answer and its tools. The console calls the A2A gate as the caller "console"
+  # with its own short-lived ServiceAccount token, and the chart adds a gate rule for exactly these agents (deny by default). `assistant` is a
+  # chart agent; kagent/researcher is the AgentDefinition of components/control-plane/researcher.yaml. A name that is not an agent adds nothing.
+  playground:
+    enabled: true
+    agents: [assistant, kagent/researcher]
+  # The Knowledge page: collections, documents, chunks, last ingest and graph counts (counts and times only, never text). The console uses its own
+  # reader value for one route of the knowledge base; install.sh makes it. Turn it off with `knowledge: {enabled: false}` to see the page say so.
+  knowledge:
+    enabled: true

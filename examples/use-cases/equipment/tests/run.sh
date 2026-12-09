@@ -186,7 +186,7 @@ check "every relation names two entities of the file" "jq -e '([.entities[].name
 yq -c . "$HERE/seed/graph/schema.yaml" > "$T/schema.json"
 check "every entity type is one the schema of the collection declares" "jq -e --slurpfile s '$T/schema.json' '(\$s[0].entityTypes|map(.name)) as \$t | all(.entities[]; .type | IN(\$t[]))' '$T/graph.json' >/dev/null"
 check "every relation predicate is one the schema declares" "jq -e --slurpfile s '$T/schema.json' '(\$s[0].relationTypes|map(.name)) as \$t | all(.relations[]; .predicate | IN(\$t[]))' '$T/graph.json' >/dev/null"
-check "the schema is version 1 and every key is a whole-name pattern (it must not start with ^ or end with $: the knowledge base wraps it)" "jq -e '.version == 1 and all(.entityTypes[]; (.key // \"x\") | (startswith(\"^\") or endswith(\"$\")) | not)' '$T/schema.json' >/dev/null"
+check "the schema is version 2 and every key is a whole-name pattern (it must not start with ^ or end with $: the knowledge base wraps it)" "jq -e '.version == 2 and all(.entityTypes[]; (.key // \"x\") | (startswith(\"^\") or endswith(\"$\")) | not)' '$T/schema.json' >/dev/null"
 check "the graph holds the supersession: the fitted part P-10006 is superseded by P-10361" "jq -e 'any(.relations[]; .source==\"Part P-10006\" and .predicate==\"superseded_by\" and .target==\"Part P-10361\")' '$T/graph.json' >/dev/null"
 
 echo "# the seed matches the records service (the facts the scenarios and the documents rely on)"
@@ -281,6 +281,8 @@ bash "$ROOT/hack/compose-values.sh" -o "$T/beside.yaml" "$T/demo-merged.yaml" "$
 check "hack/compose-values.sh composes values-full-demo.yaml after the full demo values with no refusal" "[ $BE_RC = 0 ]" "$(head -5 "$T/beside.err")"
 helm template t "$CHART" "${API_V[@]}" -f "$T/beside.yaml" "${APIS[@]}" > "$T/beside-r.yaml" 2> "$T/beside-r.err"; BR_RC=$?
 check "the composed values render" "[ $BR_RC = 0 ]" "$(head -3 "$T/beside-r.err")"
+CATJQ='select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.tools.toolhive'
+check "beside the full demo the catalog lists the profile dealer under chartProfiles with its tools (the console shows it for the agent) and not under profiles (a definition cannot select it)" "yq -c \"\$CATJQ\" '$T/beside-r.yaml' | jq -e '(.chartProfiles|map(.name)|index(\"dealer\")!=null) and (.profiles|map(.name)|index(\"dealer\")==null) and (.chartProfiles[]|select(.name==\"dealer\")|.tools|index(\"dealer-records_get_case\")!=null)' >/dev/null"
 ids "$T/demo.yaml" > "$T/demo.ids"; ids "$T/beside-r.yaml" > "$T/beside.ids"
 check "the composed values remove no object of the full demo" "[ -z \"\$(comm -23 '$T/demo.ids' '$T/beside.ids')\" ]" "$(comm -23 "$T/demo.ids" "$T/beside.ids" | head -5 | tr '\n' ';')"
 for want in "Agent kagent service-agent" "MCPGroup mcp-tools dealer" "MCPServerEntry mcp-tools dealer-records" "VirtualMCPServer mcp-tools tools-dealer" "NetworkPolicy kestrel-records openagentix-endpoint-dealer-records" "CronJob openagentix-schedules fleet-sweep"; do

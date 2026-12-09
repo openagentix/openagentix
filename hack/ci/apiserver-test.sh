@@ -563,13 +563,14 @@ echo "# diagnostics: what the ServiceAccount may do (kubectl auth can-i, imperso
 can() { local a=() r; for r in "$@"; do case "$r" in -*) a+=("$r");; */*) a+=("${r%%/*}" "--subresource=${r#*/}");; *) a+=("$r");; esac; done; kubectl auth can-i "${a[@]}" 2>/dev/null || true; }
 canas() { local who=$1; shift; can "$@" --as="$who"; }
 # yes: exactly what the three roles give
-for q in "get pods/log -n $DGLOG" "list pods -n $DGLOG" "list events -n $DGLOG" "list events -n $DGST" "list pods -n $DGST" "get deployments.apps -n $DGST" "list statefulsets.apps -n $DGLOG" "list daemonsets.apps -n $DGLOG" "list replicasets.apps -n $DGST" "list nodes" "get nodes"; do
+for q in "get pods/log -n $DGLOG" "list pods -n $DGLOG" "list events -n $DGLOG" "list events -n $DGST" "list pods -n $DGST" "get deployments.apps -n $DGST" "list statefulsets.apps -n $DGLOG" "list daemonsets.apps -n $DGLOG" "list replicasets.apps -n $DGST" "list services -n $DGLOG" "get services -n $DGST" "list endpointslices.discovery.k8s.io -n $DGST" "list endpointslices.discovery.k8s.io -n $DGLOG" "list nodes" "get nodes"; do
   [ "$(canas $DGSA $q)" = yes ] && ok "cluster-read may: $q" || bad "cluster-read may: $q" "the API server says no"
 done
 # no: everything the ADR forbids, in every listed namespace, in kube-system, at cluster scope
 for ns in $DGLOG $DGST kube-system $DGNS; do
   for q in "get secrets" "list secrets" "list configmaps" "get configmaps" "create pods/exec" "create pods/attach" "create pods/portforward" "get pods/proxy" "get services/proxy" "get nodes/proxy" "get nodes/stats" \
-           "create serviceaccounts/token" "get serviceaccounts" "watch pods" "watch events" "delete pods" "create pods" "patch deployments.apps" "update deployments.apps" "delete deployments.apps" "patch pods" "create pods/ephemeralcontainers" "list roles.rbac.authorization.k8s.io" "create rolebindings.rbac.authorization.k8s.io"; do
+           "create serviceaccounts/token" "get serviceaccounts" "watch pods" "watch events" "delete pods" "create pods" "patch deployments.apps" "update deployments.apps" "delete deployments.apps" "patch pods" "create pods/ephemeralcontainers" "list roles.rbac.authorization.k8s.io" "create rolebindings.rbac.authorization.k8s.io" \
+           "watch services" "create services" "patch services" "get services/status" "get endpoints" "watch endpointslices.discovery.k8s.io" "create endpointslices.discovery.k8s.io" "update endpointslices.discovery.k8s.io"; do
     [ "$(canas $DGSA $q -n $ns)" = no ] && ok "cluster-read may not: $q in $ns" || bad "cluster-read may not: $q in $ns" "the API server does not say no"
   done
 done
@@ -580,7 +581,7 @@ for q in "get secrets" "list configmaps" "create pods/exec" "get nodes/proxy" "c
   [ "$(canas $DGSA $q --all-namespaces)" = no ] && ok "cluster-read may not (cluster scope): $q" || bad "cluster-read may not (cluster scope): $q" "the API server does not say no"
 done
 # db-read has no rights in the cluster at all: not one of the answers above, the yes cases included
-for q in "get pods/log -n $DGLOG" "list pods -n $DGLOG" "list events -n $DGST" "list nodes" "get secrets -n $DGLOG" "list configmaps -n $DGLOG" "create pods/exec -n $DGLOG" "get nodes/proxy" "watch pods -n $DGLOG" "list deployments.apps -n $DGST"; do
+for q in "get pods/log -n $DGLOG" "list pods -n $DGLOG" "list events -n $DGST" "list nodes" "get secrets -n $DGLOG" "list configmaps -n $DGLOG" "create pods/exec -n $DGLOG" "get nodes/proxy" "watch pods -n $DGLOG" "list deployments.apps -n $DGST" "list services -n $DGST" "list endpointslices.discovery.k8s.io -n $DGST"; do
   [ "$(canas $DBSA $q)" = no ] && ok "db-read may not: $q" || bad "db-read may not: $q" "the API server does not say no"
 done
 # ---- mcp.endpoints (ADR 0026, slice 2): the ToolHive objects and the two network policies, on a real API server ----

@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -35,9 +36,25 @@ func IsLoopback(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// Wrap refuses cross-origin browser writes and rate limits every write per host.
+// loopbackHostName reports whether a Host header names the loopback interface: localhost, 127.0.0.1 or [::1], with or without a port.
+func loopbackHostName(host string) bool {
+	h := host
+	if hh, _, err := net.SplitHostPort(host); err == nil {
+		h = hh
+	}
+	h = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+// Wrap answers only to a loopback host name, refuses cross-origin browser writes and rate limits every write per host.
 func (g *RESTGuard) Wrap(next http.Handler) http.Handler {
 	limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The listener is on loopback and a person reaches it through a port-forward, so the Host is always a loopback name.
+		// Any other Host is a page on a name that was made to resolve here (DNS rebinding): refuse it before a route reads data.
+		if !loopbackHostName(r.Host) {
+			WriteJSON(w, http.StatusMisdirectedRequest, map[string]string{"error": "this service answers only to localhost, 127.0.0.1 or [::1]"})
+			return
+		}
 		// url.URL.Query() drops a pair with a raw semicolon (or a bad escape) and its error, so a filter would silently become "no filter" and a route
 		// would list every row. A query that does not parse is refused here, before any route sees it.
 		if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {

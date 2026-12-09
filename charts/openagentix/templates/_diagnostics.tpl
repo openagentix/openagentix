@@ -10,7 +10,7 @@ Everything here prints nothing unless diagnostics.enabled and diagnostics.cluste
 
 {{/* The tool names of cluster-read (services/diagnostics, ADR 0025 section 2), as a JSON list. */}}
 {{- define "oa.diagClusterTools" -}}
-{{- list "pods_list_in_namespace" "pods_get" "pods_log" "events_list" "workloads_list" "workloads_get" "nodes_list" "nodes_get" | toJson -}}
+{{- list "pods_list_in_namespace" "pods_get" "pods_log" "events_list" "workloads_list" "workloads_get" "services_list" "services_get" "nodes_list" "nodes_get" | toJson -}}
 {{- end -}}
 
 {{/* The chart's own reply paths that are known to send without link previews (ADR 0025 section 6, "Reply channels do not fetch links"):

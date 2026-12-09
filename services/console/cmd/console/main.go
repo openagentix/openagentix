@@ -21,9 +21,11 @@ import (
 	"github.com/openagentix/openagentix/services/console/internal/config"
 	"github.com/openagentix/openagentix/services/console/internal/fake"
 	"github.com/openagentix/openagentix/services/console/internal/govern"
+	"github.com/openagentix/openagentix/services/console/internal/knowledge"
 	"github.com/openagentix/openagentix/services/console/internal/kube"
 	"github.com/openagentix/openagentix/services/console/internal/observe"
 	"github.com/openagentix/openagentix/services/console/internal/platform"
+	"github.com/openagentix/openagentix/services/console/internal/playground"
 	"github.com/openagentix/openagentix/services/console/internal/server"
 	"github.com/openagentix/openagentix/services/console/web"
 )
@@ -127,7 +129,23 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		}
 		obs = comp
 	}
+	var play playground.Sender
+	switch {
+	case cfg.DevFake:
+		play = &fake.Playground{}
+	case cfg.A2AURL != "":
+		play = &playground.Gate{URL: cfg.A2AURL, TokenFile: cfg.A2ATokenFile, Timeout: cfg.PlaygroundTimeout, Log: d.Log}
+	}
+	var know knowledge.Source
+	switch {
+	case cfg.DevFake:
+		know = fake.Knowledge{}
+	case cfg.KBURL != "":
+		know = &knowledge.KB{URL: cfg.KBURL, TokenFile: cfg.KBTokenFile, Timeout: 8 * time.Second}
+	}
 	h := server.New(server.Options{
+		Knowledge:  know,
+		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout, PlaygroundAgents: playAgents(cfg),
 		Observe: obs, Schedules: sch, Access: acc,
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},
 		Audit:  builtin.LogAudit{Log: slog.New(slog.NewJSONHandler(d.Stdout, nil))},
@@ -154,4 +172,12 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		_ = srv.Shutdown(sctx)
 		return ctx.Err()
 	}
+}
+
+// playAgents is the list the session carries: the configured one, or in demo mode the fake cluster's.
+func playAgents(cfg config.Config) []string {
+	if cfg.DevFake && cfg.PlaygroundAgents == nil {
+		return fake.PlaygroundAgents
+	}
+	return cfg.PlaygroundAgents
 }

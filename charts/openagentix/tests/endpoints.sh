@@ -123,6 +123,11 @@ DCP=$(docs "${EA[@]}" --set controlPlane.enabled=true)
 eq "catalog: the profile with an endpoint tool is absent, the shared-group profile is there" "$(q "$DCP" "$CATP")" lookup
 DCS=$(docs "${EA[@]}" --set controlPlane.enabled=true --set 'controlPlane.policy.allowedProfiles={*}')
 eq "catalog with allowedProfiles [*]: still absent" "$(q "$DCS" "$CATP")" lookup
+CATCH='.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|[(.tools.toolhive.chartProfiles // [])[]|.name]|sort|join(",")'
+eq "catalog: the profile with an endpoint tool is listed under chartProfiles (the console shows it; nothing resolves it)" "$(q "$DCP" "$CATCH")" disputes
+eq "catalog with allowedProfiles [*]: chartProfiles the same" "$(q "$DCS" "$CATCH")" disputes
+eq "catalog: the chart-only profile names its tool server and its tools" "$(q "$DCP" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.tools.toolhive.chartProfiles[0]|[.toolServer,(.tools|index("records_get_case")!=null),.codeMode]|tojson')" '["toolhive-vmcp-disputes",true,false]'
+eq "catalog without a chart-only profile has no chartProfiles key (byte-identical catalog)" "$(q "$(docs --set controlPlane.enabled=true)" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.tools.toolhive|has("chartProfiles")')" false
 CATNS='.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.namespaces'
 eq "the catalog names the namespaces of the endpoints (the guard and the controller refuse their hosts in every form, whatever the shape of the namespace name)" "$(q "$DCP" "$CATNS|.endpoints|tojson")" '["records-ns"]'
 eq "the catalog has no endpoints key without an endpoint (byte-identical catalog)" "$(q "$(docs --set controlPlane.enabled=true)" "$CATNS|has(\"endpoints\")")" false

@@ -6,7 +6,8 @@
 #   3. a tool that the profile does not offer gets no data (the tool profile refuses it)
 #   4. a definition that the policy forbids is refused (Accepted=False) and no agent is built for it
 #   5. the console API answers 401 without the token, lists the agent with it, and lists the tool profiles the policy allows
-# SMOKE_CONSOLE=0 skips check 5 (PROFILE=minimal has no console).
+#   5b. the Playground: the console sends a message through the gate as caller console and returns the answer; the gate and the console log it without the text
+# SMOKE_CONSOLE=0 skips check 5 (PROFILE=minimal has no console). SMOKE_PLAYGROUND=0 skips 5b (console.playground is off).
 # SMOKE_STUB=1 (default) expects the stub model's scripted answers; SMOKE_STUB=0 (a real model) only checks that an answer arrives.
 # Prints one line per check; exit 1 on the first failure. Never prints the console token.
 set -uo pipefail
@@ -88,6 +89,50 @@ if [ "${SMOKE_CONSOLE:-1}" = 1 ]; then
   if [ "$NPROF" != error ] && [ "$NPROF" -gt 0 ]; then ok "GET /api/v1/platform lists $NPROF tool profile(s)"; else bad "GET /api/v1/platform lists no tool profile" "$(printf '%s' "$PLAT" | cut -c1-200)"; fi
   MISSING=$(python3 -I -c 'import json,sys;d=json.load(sys.stdin);have={p["name"] for p in d.get("profiles") or []};print(" ".join(n for n in d["policy"].get("allowedProfiles") or [] if n!="*" and n not in have))' <<<"$PLAT" 2>/dev/null || echo error)
   check "every profile the policy allows is in the console's platform answer" "$MISSING" ""
+  # The Playground (issue #1): the console sends one message through the A2A gate as the caller "console", with its own projected
+  # token, and answers with the text, the task state and the tool calls. SMOKE_PLAYGROUND=0 skips it (console.playground is off).
+  if [ "${SMOKE_PLAYGROUND:-1}" = 1 ]; then
+    echo "# 5b. the Playground route (console -> gate -> agent)"
+    CNS=${SMOKE_CONSOLE_NS:-openagentix-system}; GNS=${SMOKE_GATE_NS:-openagentix-gateway}
+    MURL="http://127.0.0.1:$PORT/api/v1/agents/quickstart/messages"
+    MBODY='{"message":"Look up known vulnerabilities of lodash 4.17.20 (npm)"}'
+    check "POST /api/v1/agents/quickstart/messages without a token is 401" "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "$MBODY" "$MURL")" 401
+    TOKEN=$($K get secret -n "$CNS" console-token -o jsonpath='{.data.token}' | base64 -d)
+    mcurl(){ printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -s -K - -X POST -H 'Content-Type: application/json' "$@"; }
+    check "a cross-site request is refused before the gate is called (403)" "$(mcurl -o /dev/null -w '%{http_code}' -H 'Sec-Fetch-Site: cross-site' -d "$MBODY" "$MURL")" 403
+    check "a message to an agent that does not exist is 404" "$(mcurl -o /dev/null -w '%{http_code}' -d "$MBODY" "http://127.0.0.1:$PORT/api/v1/agents/no-such-agent/messages")" 404
+    MR=$(mcurl --max-time "${SMOKE_PLAYGROUND_WAIT:-300}" -w '\n%{http_code}' -d "$MBODY" "$MURL"); unset TOKEN
+    MCODE=${MR##*$'\n'}; MR=${MR%$'\n'*}
+    check "POST /api/v1/agents/quickstart/messages answers 200" "$MCODE" 200
+    if [ "$MCODE" = 200 ]; then
+      echo "      answer: $(jq -r '.answer' <<<"$MR" | tr '\n' ' ' | cut -c1-200)"
+      check "the task state is completed, the caller is console" "$(jq -r '[.state,.caller]|join(" ")' <<<"$MR")" "completed console"
+      check "the user id is console:<session>" "$(jq -r '.userId|test("^console:[0-9a-f]{16}$")' <<<"$MR")" true
+      if [ "$STUB" = 1 ]; then
+        grep -q 'stub model' <<<"$(jq -r '.answer' <<<"$MR")" && ok "the answer says it comes from the stub" || bad "the playground answer does not say it is the stub"
+      else
+        [ -n "$(jq -r '.answer' <<<"$MR")" ] && ok "a real model answered through the playground" || bad "empty playground answer"
+      fi
+      echo "      tool calls: $(jq -c '[.tools[]|.name+":"+.outcome]' <<<"$MR")   tokens: $(jq -c '.tokens // "none reported"' <<<"$MR")   duration: $(jq -r '.durationMs' <<<"$MR") ms"
+      if [ "$STUB" = 1 ]; then
+        check "the tool the agent used is listed with its outcome" "$(jq -r '[.tools[]|select(.name=="osv_query_vulnerability")|.outcome]|join(",")' <<<"$MR")" ok
+      fi
+      check "the response carries a duration and no tool arguments or results" "$(jq -r '[(.durationMs>0),(tostring|contains("lodash 4.17.20 (npm)")|not)]|map(tostring)|join(" ")' <<<"$MR")" "true true"
+    fi
+    # the gate wrote its audit line for the caller console (a line is written when the handler returns, so wait for it)
+    GL=""
+    for _ in $(seq 1 15); do
+      GL=$($K logs -n "$GNS" -l app=a2a-gate --tail=400 2>/dev/null | jq -cR 'fromjson? | select(type=="object") | select(.caller=="console" and .rpc=="SendMessage" and .status==200)' 2>/dev/null | tail -1)
+      [ -z "$GL" ] || break; sleep 2
+    done
+    [ -n "$GL" ] && ok "the gate logged an audit line for caller console (SendMessage, 200, agent $(jq -r .agent <<<"$GL"))" || bad "no gate audit line for caller console" "$($K logs -n "$GNS" -l app=a2a-gate --tail=5 2>&1 | cut -c1-300)"
+    check "the gate's audit line holds no message text" "$(grep -c 'lodash' <<<"$GL")" 0
+    CL=$($K logs -n "$CNS" deploy/openagentix-console --tail=400 2>/dev/null)
+    check "the console logged one audit line for the message (who, action, agent, outcome)" "$(jq -cR 'fromjson? | select(type=="object") | select(.action=="message" and .agent=="quickstart" and .outcome=="ok") | .who' <<<"$CL" 2>/dev/null | tail -1)" '"console"'
+    check "the console log holds no message text and no answer text" "$(grep -c -i 'lodash\|stub model' <<<"$CL")" 0
+  else
+    echo "# 5b. the Playground route (skipped: SMOKE_PLAYGROUND=0)"
+  fi
 else
   echo "# 5. console API (skipped: SMOKE_CONSOLE=0, the profile has no console)"
 fi

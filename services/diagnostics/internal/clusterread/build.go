@@ -34,6 +34,8 @@ type builder struct {
 	now    time.Time
 	status bool // the namespace is status only
 	red    int  // redactions so far
+	// allowNS says whether a namespace is on the server's lists (pod affinity may name other namespaces)
+	allowNS func(string) bool
 }
 
 func (b *builder) s(v string, max int) string {
@@ -81,14 +83,9 @@ func (b *builder) age(t metav1.Time) any {
 	return int64(b.now.Sub(t.Time).Seconds())
 }
 
+// strMap lists labels with shape checked keys and values. Keys that end up the same are kept apart.
 func (b *builder) strMap(m map[string]string) map[string]string {
-	if len(m) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[b.s(k, maxShort)] = b.s(v, maxShort)
-	}
+	out, _ := b.labelMap(m, len(m))
 	return out
 }
 
@@ -225,6 +222,7 @@ func (b *builder) podSpec(spec *corev1.PodSpec, initSt, st, ephSt []corev1.Conta
 	if vols != nil {
 		out["volumes"] = vols
 	}
+	b.scheduling(spec, out)
 	return out
 }
 
@@ -654,6 +652,7 @@ func (b *builder) node(n *corev1.Node, full bool) map[string]any {
 		"name": b.name(n.Name), "ready": ready, "pressure": pressure, "capacity": b.quantities(n.Status.Capacity),
 		"allocatable": b.quantities(n.Status.Allocatable), "taints": taints, "kubelet_version": b.short(n.Status.NodeInfo.KubeletVersion),
 	}
+	b.nodeLabels(n.Labels, !full, m)
 	if full {
 		m["conditions"] = conds
 	}

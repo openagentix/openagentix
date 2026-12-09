@@ -23,7 +23,7 @@ type Record struct {
 }
 
 // Outcomes is the closed set of outcome values.
-var Outcomes = map[string]bool{"ok": true, "refused": true, "rate_limited": true, "not_ready": true, "not_found": true, "timeout": true, "error": true}
+var Outcomes = map[string]bool{"ok": true, "refused": true, "rate_limited": true, "not_ready": true, "not_found": true, "timeout": true, "error": true, "too_large": true}
 
 var (
 	toolRe = regexp.MustCompile(`^[a-z_]{1,40}$`)

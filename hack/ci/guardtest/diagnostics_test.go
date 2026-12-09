@@ -181,6 +181,16 @@ func TestDiagnosticsPolicy(t *testing.T) {
 			{"create on pods", m{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"create"}}},
 			{"patch on deployments", m{"apiGroups": []any{"apps"}, "resources": []any{"deployments"}, "verbs": []any{"patch"}}},
 			{"delete on pods", m{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"delete"}}},
+			// ADR 0025 Amendment 2: services and endpoint slices are get and list in role 1 only, and nothing around them
+			{"the verb watch on services", m{"apiGroups": []any{""}, "resources": []any{"services"}, "verbs": []any{"watch"}}},
+			{"create on services", m{"apiGroups": []any{""}, "resources": []any{"services"}, "verbs": []any{"create"}}},
+			{"services/proxy", m{"apiGroups": []any{""}, "resources": []any{"services/proxy"}, "verbs": []any{"get"}}},
+			{"services/status", m{"apiGroups": []any{""}, "resources": []any{"services/status"}, "verbs": []any{"get"}}},
+			{"the legacy endpoints resource", m{"apiGroups": []any{""}, "resources": []any{"endpoints"}, "verbs": []any{"get"}}},
+			{"the verb watch on endpointslices", m{"apiGroups": []any{"discovery.k8s.io"}, "resources": []any{"endpointslices"}, "verbs": []any{"watch"}}},
+			{"update on endpointslices", m{"apiGroups": []any{"discovery.k8s.io"}, "resources": []any{"endpointslices"}, "verbs": []any{"update"}}},
+			{"the verb * on endpointslices", m{"apiGroups": []any{"discovery.k8s.io"}, "resources": []any{"endpointslices"}, "verbs": []any{"*"}}},
+			{"another resource of discovery.k8s.io", m{"apiGroups": []any{"discovery.k8s.io"}, "resources": []any{"*"}, "verbs": []any{"get"}}},
 			{"impersonate", m{"apiGroups": []any{""}, "resources": []any{"users"}, "verbs": []any{"impersonate"}}},
 			{"bind", m{"apiGroups": []any{rbacGroup}, "resources": []any{"clusterroles"}, "verbs": []any{"bind"}}},
 			{"escalate", m{"apiGroups": []any{rbacGroup}, "resources": []any{"clusterroles"}, "verbs": []any{"escalate"}}},
@@ -217,6 +227,22 @@ func TestDiagnosticsPolicy(t *testing.T) {
 		o3 := deepCopy(objs["ClusterRole/openagentix-cluster-read"])
 		o3["rules"] = append(o3["rules"].([]any), m{"apiGroups": []any{""}, "resources": []any{"nodes"}, "verbs": []any{"get"}})
 		cases = append(cases, dexp("deny role 1 with nodes", "CREATE", o3, nil, false))
+		// Amendment 2: the new rights belong to role 1 only, and only in their own API group
+		o4 := deepCopy(objs["ClusterRole/openagentix-cluster-read-logs"])
+		o4["rules"] = append(o4["rules"].([]any), m{"apiGroups": []any{""}, "resources": []any{"services"}, "verbs": []any{"get", "list"}})
+		cases = append(cases, dexp("deny the logs role with services", "CREATE", o4, nil, false))
+		o5 := deepCopy(objs["ClusterRole/openagentix-cluster-read-nodes"])
+		o5["rules"] = append(o5["rules"].([]any), m{"apiGroups": []any{"discovery.k8s.io"}, "resources": []any{"endpointslices"}, "verbs": []any{"get", "list"}})
+		cases = append(cases, dexp("deny the nodes role with endpointslices", "CREATE", o5, nil, false))
+		o6 := deepCopy(objs["ClusterRole/openagentix-cluster-read"])
+		o6["rules"] = append(o6["rules"].([]any), m{"apiGroups": []any{""}, "resources": []any{"endpointslices"}, "verbs": []any{"get"}})
+		cases = append(cases, dexp("deny role 1 with endpointslices in the core group", "CREATE", o6, nil, false))
+		o7 := deepCopy(objs["ClusterRole/openagentix-cluster-read"])
+		o7["rules"] = append(o7["rules"].([]any), m{"apiGroups": []any{"discovery.k8s.io"}, "resources": []any{"services"}, "verbs": []any{"get"}})
+		cases = append(cases, dexp("deny role 1 with services in discovery.k8s.io", "CREATE", o7, nil, false))
+		o8 := deepCopy(objs["ClusterRole/openagentix-cluster-read"])
+		o8["rules"] = append(o8["rules"].([]any), m{"apiGroups": []any{"discovery.k8s.io"}, "resources": []any{"endpointslices"}, "verbs": []any{"get", "list"}})
+		cases = append(cases, dexp("allow role 1 with a repeated endpointslices rule (the same rights)", "CREATE", o8, nil, true))
 	}
 	// an unrelated ClusterRole is nobody's business of this policy (including one that has the rights it refuses here)
 	cases = append(cases, dexp("allow an unrelated ClusterRole with secrets", "CREATE",

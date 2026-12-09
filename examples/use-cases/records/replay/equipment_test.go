@@ -202,6 +202,7 @@ func (e *eqEnv) run(user string) string {
 func (e *eqEnv) do(method, path, token, body string) (int, map[string]any) {
 	e.t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Host = "127.0.0.1:8081"
 	req.RemoteAddr = "127.0.0.1:1"
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")

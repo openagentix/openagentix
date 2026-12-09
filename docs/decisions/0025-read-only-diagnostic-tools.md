@@ -25,6 +25,42 @@ The spike of slice 2 ran on a throwaway kind cluster with ToolHive 0.67.1 ([diar
 
 **Note (2026-11-27), from the first live run of slice 4.** The rights check of `cluster-read` accepts these default grants that the API server gives to every authenticated identity, and no others outside the three roles: the self-review rules (`selfsubjectaccessreviews`, `selfsubjectrulesreviews`, `selfsubjectreviews`, create), the non-resource paths of the default discovery, health, version and issuer roles, and, seen on kind with Kubernetes 1.37, get, list and watch on `clustertrustbundles` (the built-in ClusterRole `system:cluster-trust-bundle-discovery`; these hold public CA certificates). The first live run failed on that last grant, so the list is now checked against a real cluster. Run `make test-apiserver` and the live check on each Kubernetes version bump: a new default grant stops the server from becoming Ready until it is listed here and in the code.
 
+## Amendment 2 (2026-12-01), scheduling constraints and Services
+
+Status: Proposed. The owner accepts it at merge. Issue: https://github.com/openagentix/openagentix/issues/258
+
+**Why.** The first real-model run of the pod root-cause agent named two things it could not see. A Pending pod: the scheduler event says a selector does not match, but not which label the selector asks for, or whether any node has it. A pod that cannot reach a dependency: the Service may be missing, name another port, or have no ready endpoint, and the tools could not tell the three apart. Both are cluster facts that hold no Secret value.
+
+**What is added.**
+
+- `pods_get` and the pod template of `workloads_get` show `node_selector`, `tolerations` and `affinity` (node affinity, pod affinity and pod anti-affinity: required and preferred terms, with keys, operators, values, weights, topology keys and namespaces). At most 20 terms in all (node and pod terms together), 40 node requirements in all and 20 values per requirement; more are counted, not listed. In pod affinity, `namespaces` and the namespace names of a `namespace_selector` show only namespaces on the server's two lists; the others are counted (`namespaces_omitted`, `namespace_selector_omitted`).
+- `nodes_get` shows node `labels` (at most 50, in key order), so "does any node match this selector" can be answered for one node. `nodes_list` shows only a fixed set of well-known labels (`topology.kubernetes.io/zone` and `region`, `node.kubernetes.io/instance-type`, `kubernetes.io/arch`, `os` and `hostname`, `node-role.kubernetes.io/control-plane`, and the node pool labels of GKE, EKS, AKS, Karpenter and DigitalOcean) and counts the rest (`labels_omitted`). A node object is read already; no new right.
+- Two new tools. `services_list` (`namespace`): at most 200 rows with name, type, cluster IP, selector, ports (name, port, target port, protocol). `services_get` (`namespace`, `name`): the same for one Service, with annotation names only, and a summary of its EndpointSlices: for each slice the address type, ports, and per endpoint the ready, serving and terminating flags, the target pod name and the node name (at most 100 endpoints, the rest counted). Only slices that carry the label `endpointslice.kubernetes.io/managed-by=endpointslice-controller.k8s.io` are summarised and counted as ready or not ready; any other slice is only counted (`other_slices`), because anyone who can create a slice can label it for a Service. Pod IP addresses are not returned. The count of tools is now ten.
+- Namespaces: the same two lists as for pods. Services are read in log and status namespaces alike, because they hold no container output.
+
+**Exact RBAC added.** To the ClusterRole `openagentix-cluster-read` only (bound by RoleBinding in each listed namespace, as before):
+
+```yaml
+- apiGroups: [""]
+  resources: [services]            # added to the existing pods, events rule
+  verbs: [get, list]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [get, list]
+```
+
+No other role changes. The key allowlist of `openagentix-diagnostics-rbac` gains `services` in the core group and the group `discovery.k8s.io` with `endpointslices`, with get and list only. The rights check of the server treats `services` and `endpointslices` as read-only (watch and every write verb are still asked about and must be denied) and `services/proxy` stays forbidden. The legacy `endpoints` resource is not granted: EndpointSlices carry the same facts.
+
+**What stays refused.** Secrets, ConfigMaps, `watch`, every write verb, `services/proxy`, `pods/exec` and every other right in "Forbidden rights". No env values, no annotation values, no `managedFields`. `status.loadBalancer`, `externalIPs` and `externalName` are not returned.
+
+**Shape, redaction and size.** Fields that a person writes are shown only when they have the shape Kubernetes allows, and anything else becomes `[invalid]`: label keys (optional DNS prefix, then a name of at most 63 characters), label values (at most 63 characters of letters, digits, `-`, `_` and `.`), object and node names (DNS names), port names (DNS labels), and operators, effects, types, kinds and protocols (the identifier check used for event reasons). What passes is then redacted like every other string, so a token-shaped label value becomes `[redacted]`. Two keys that become equal after that (two redacted keys) both stay, the second with the suffix `#2`. Selectors are written from checked parts, never copied as text. Service annotation values are never returned, only names. One result may not exceed 192 KiB as JSON. A list tool (`pods_list_in_namespace`, `events_list`, `workloads_list`, `nodes_list`, `services_list`) takes nothing to narrow, so it drops rows from the end until the result fits and sets `truncated: true` and `rows_omitted`. Any other tool refuses with the fixed sentence "result too large, narrow the request", and the audit outcome `too_large` (its lines are not bounded like those of refused calls). In a `namespace_selector`, a rule on `kubernetes.io/metadata.name` whose values are all outside the lists is written as a placeholder such as `in ([1 not listed])`, never dropped, because a missing rule would read as all namespaces. Tests with canaries and with hostile text in each new field pin all of this.
+
+**Limits.** The shape check keeps sentences out of these fields, but a value of the allowed shape is still chosen by whoever wrote the object, so it is data, not an instruction, and the server's instructions say so. Free text stays only in `untrusted_text` fields. A `namespace_selector` can still show names that other labels carry (for example `name=<namespace>`): only `kubernetes.io/metadata.name` and `namespaces` are filtered against the lists. Node labels can show provider resource names (the node pool, the cluster name in a pool label, the zone, the instance type), within the fixed set for `nodes_list` and up to 50 labels for `nodes_get`.
+
+**Compatibility.** Off with diagnostics off: the default render is byte-identical. With diagnostics on, the ClusterRole text changes and the shared vMCP gets two more Cedar `forbid` lines. A profile that lists the old eight tools keeps working and shows the new pod and node fields; it needs `services_list` and `services_get` in its tool list to use the Services.
+
+**Proof.** Built and tested offline (Go tests with the fake client, chart tests, the admission policy executed in `make test-guard`). Not proven on a cluster. Slice 5 style live proof, with `make test-apiserver`, is still to do.
+
 ## Context
 
 Release 0.3 aims at adoption, and the reference use cases of #229 must run on a single-node kind cluster with what is already installed. Two of the agents there have no tools:
