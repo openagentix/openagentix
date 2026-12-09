@@ -56,14 +56,30 @@
 {{- if and $streamOn (not $playOn) }}{{ fail "console.playground.stream needs console.playground.enabled=true: the streamed turn is the Playground's" }}{{ end }}
 {{- $maxTurns := $pg.maxTurns }}
 {{- if not (kindIs "invalid" $maxTurns) }}
-{{- if not (and (or (kindIs "float64" $maxTurns) (kindIs "int64" $maxTurns) (kindIs "int" $maxTurns)) (eq (float64 $maxTurns) (floor (float64 $maxTurns))) (ge (float64 $maxTurns) 1.0) (le (float64 $maxTurns) 1000.0)) }}{{ fail "console.playground.maxTurns must be a whole number from 1 to 1000 (open Playground turns per console replica)" }}{{ end }}
+{{- if not (and (or (kindIs "float64" $maxTurns) (kindIs "int64" $maxTurns) (kindIs "int" $maxTurns)) (eq (float64 $maxTurns) (floor (float64 $maxTurns))) (ge (float64 $maxTurns) 1.0) (le (float64 $maxTurns) 128.0)) }}{{ fail "console.playground.maxTurns must be a whole number from 1 to 128 (open Playground turns per console replica; 128 is what one gate replica handles at once by default)" }}{{ end }}
 {{- end }}
+{{- /* The turns a console replica may hold at once: 32 with the stream on and no value, else the value (the code's own 4 is not rendered). */}}
+{{- $turns := 32 }}
+{{- if not (kindIs "invalid" $maxTurns) }}{{ $turns = int $maxTurns }}{{ end }}
+{{- /* MEMORY. A streamed turn peaks at about 3 MiB (measured: 2.8 MiB with a 1 MiB answer: the answer, its JSON event and the buffers held together), and
+       every open turn may finish at once. The console needs its base (128Mi, the chart's default limit, which the idle console fits in with room) plus 3Mi for
+       each turn: need = 128 + 3 x maxTurns (Mi). With nothing set the limit is need rounded up to the next 64Mi (32 turns: 224 -> 256Mi), or the limit of
+       console.resources when that is larger. A console.playground.streamMemoryLimit below need is refused with the number. */}}
+{{- $needMi := add 128 (mul 3 $turns) }}
+{{- $wantMi := mul (div (add $needMi 63) 64) 64 }}
 {{- $streamMem := "" }}
 {{- if hasKey $pg "streamMemoryLimit" }}
-{{- if not (kindIs "string" $pg.streamMemoryLimit) }}{{ fail "console.playground.streamMemoryLimit must be a quantity such as 384Mi, or an empty string" }}{{ end }}
+{{- if not (kindIs "string" $pg.streamMemoryLimit) }}{{ fail "console.playground.streamMemoryLimit must be a quantity such as 512Mi, or an empty string (the limit then follows maxTurns)" }}{{ end }}
 {{- $streamMem = $pg.streamMemoryLimit }}
 {{- end }}
-{{- if and $streamMem (not (regexMatch "^[1-9][0-9]*(Mi|Gi)$" $streamMem)) }}{{ fail "console.playground.streamMemoryLimit must be a whole number of Mi or Gi, such as 384Mi, or an empty string" }}{{ end }}
+{{- if and $streamMem (not (regexMatch "^[1-9][0-9]*(Mi|Gi)$" $streamMem)) }}{{ fail "console.playground.streamMemoryLimit must be a whole number of Mi or Gi, such as 512Mi, or an empty string (the limit then follows maxTurns)" }}{{ end }}
+{{- if and $streamOn $streamMem (lt (int (include "oa.miOf" $streamMem)) $needMi) }}{{ fail (printf "console.playground.streamMemoryLimit %s is below what %d open streamed turns need: 128Mi for the console plus 3Mi for each turn, so it needs %dMi or more. Raise it, leave it empty, or lower console.playground.maxTurns." $streamMem $turns $needMi) }}{{ end }}
+{{- /* GATE. Every open turn is one request in flight at the gate (A2A_GATE_MAX_INFLIGHT, governance.a2a.maxInFlight, 128 per replica by default), and the next one gets 503. */}}
+{{- if or $streamOn (not (kindIs "invalid" $maxTurns)) }}
+{{- $gateRep := include "oa.replicas" (dict "v" .Values.governance.a2a.replicas "path" "governance.a2a.replicas") | int }}
+{{- $gateMax := .Values.governance.a2a.maxInFlight | default 128 | int }}
+{{- if gt (mul $replicas $turns) (mul $gateRep $gateMax) }}{{ fail (printf "console.playground.maxTurns: %d console replicas x %d turns = %d is more than %d in flight x %d gate replicas = %d that the A2A gate handles at once. Lower maxTurns, or raise governance.a2a.replicas or governance.a2a.maxInFlight." $replicas $turns (mul $replicas $turns) $gateMax $gateRep (mul $gateRep $gateMax)) }}{{ end }}
+{{- end }}
 {{- $kbOn := include "oa.consoleKnowledgeOn" . }}
 {{- $kns := .Values.kagent.namespace }}
 {{- $sa := "openagentix-console" }}
@@ -301,9 +317,15 @@ spec:
             httpGet: {path: /healthz, port: http, httpHeaders: [{name: Host, value: localhost}]}
             periodSeconds: 5
             timeoutSeconds: 3
-          {{- /* a streamed turn holds up to about 3 MiB and the cap is 32 turns per replica: the limit rises only when the stream is on and console.playground.streamMemoryLimit is set */}}
+          {{- /* with the stream on the memory limit follows maxTurns (see the formula at the top): the explicit value, else the computed one, never less than console.resources has */}}
           {{- $res := $c.resources }}
-          {{- if and $streamOn $streamMem }}{{ $res = mustMergeOverwrite (deepCopy $c.resources) (dict "limits" (dict "memory" $streamMem)) }}{{ end }}
+          {{- if $streamOn }}
+          {{- $setMi := 0 }}
+          {{- if and $c.resources $c.resources.limits $c.resources.limits.memory }}{{ $setMi = int (include "oa.miOf" (toString $c.resources.limits.memory)) }}{{ end }}
+          {{- $lim := printf "%dMi" $wantMi }}
+          {{- if $streamMem }}{{ $lim = $streamMem }}{{ else if ge $setMi $wantMi }}{{ $lim = toString $c.resources.limits.memory }}{{ end }}
+          {{- $res = mustMergeOverwrite (deepCopy $c.resources) (dict "limits" (dict "memory" $lim)) }}
+          {{- end }}
           resources: {{- toYaml $res | nindent 12 }}
       volumes:
         - name: token

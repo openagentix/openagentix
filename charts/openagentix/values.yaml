@@ -813,17 +813,21 @@ console:
   #     console caller of the gate then gets the methods SendMessage and SendStreamingMessage (CancelTask is NOT added: whether the runtime stops on it is not
   #     measured yet, so Stop closes the connection only). An ingress or load balancer in front of the console must not buffer the message route and must have
   #     an idle timeout above 15 s and a total timeout above the Playground timeout (2 minutes). See services/console/README.md.
-  #   maxTurns: open Playground turns per console replica (a streamed turn holds one until it ends). null: the code's 4 when stream is off, 32 when it is on.
-  #     Watched turns per cluster = console replicas x maxTurns; the gate's MaxInFlight (128 per replica) must cover them. A whole number from 1 to 1000.
-  #   streamMemoryLimit: the console container's memory limit while stream is on (a stream holds up to about 3 MiB, 32 streams about 100 MiB). Ignored when
-  #     stream is off. An empty string keeps console.resources as it is.
+  #   maxTurns: open Playground turns per console replica, streamed or plain, a whole number from 1 to 128. null: the code's 4 when stream is off, 32 when
+  #     it is on. Watched turns per cluster = console replicas x maxTurns, and the render fails when that is more than the gate handles at once
+  #     (governance.a2a.maxInFlight, 128 per replica, times governance.a2a.replicas), with the numbers. 128 is also the upper bound here.
+  #     One session may hold a quarter of them (at least 1) as streamed turns; until console login a session is the console token, so this is per replica
+  #     and per token. A streamed turn that falls back to a plain call, and a turn in all, end at the Playground timeout (2 minutes) counted from the start.
+  #   streamMemoryLimit: the console container's memory limit while stream is on. Empty (the default): computed from maxTurns as 128Mi + 3Mi for each turn
+  #     (a streamed turn peaks at about 3 MiB), rounded up to the next 64Mi, and never less than console.resources has (32 turns: 224Mi, so 256Mi). A value
+  #     below that need fails the render and names the number. Ignored when stream is off.
   playground:
     enabled: false
     agents: []
     allChartAgents: false
     stream: false
     maxTurns: null
-    streamMemoryLimit: 384Mi
+    streamMemoryLimit: ""
   # The Knowledge page (ADR 0007, Amendment 2): collections with documents, chunks and the last ingest, and graph counts where the graph is on.
   # OFF by default. The console reads only counts, times, collection names and type labels, never a document, a chunk or a search result. It uses
   # its own value for one route of the knowledge base (GET /v1/stats); that value opens nothing else there, and the knowledge base refuses it on its

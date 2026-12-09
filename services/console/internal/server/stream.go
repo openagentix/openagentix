@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +38,7 @@ var (
 	errDraining   = errors.New("the console is shutting down")
 )
 
-// Audit outcomes of a streamed turn. The line holds no text, only the outcome and the duration.
+// Audit outcomes of a streamed turn. The line holds no text, only the outcome and the duration. A fallback that ends in an error is failed.
 const (
 	outcomeCompleted  = "completed"
 	outcomeFailed     = "failed"
@@ -45,13 +46,21 @@ const (
 	outcomeFallback   = "fallback"
 )
 
-// wantsStream reports whether the request asks for the event stream: an Accept header that names text/event-stream.
+// wantsStream reports whether the request asks for the event stream: an Accept header that lists text/event-stream, in any case, with a quality above 0
+// (q=0 says "not this type").
 func wantsStream(r *http.Request) bool {
 	for _, h := range r.Header.Values("Accept") {
 		for _, part := range strings.Split(h, ",") {
-			if mt, _, err := mime.ParseMediaType(strings.TrimSpace(part)); err == nil && mt == "text/event-stream" {
-				return true
+			mt, params, err := mime.ParseMediaType(strings.TrimSpace(part))
+			if err != nil || mt != "text/event-stream" {
+				continue
 			}
+			if q, ok := params["q"]; ok {
+				if f, err := strconv.ParseFloat(q, 64); err == nil && f <= 0 {
+					continue
+				}
+			}
+			return true
 		}
 	}
 	return false
@@ -93,6 +102,7 @@ func (e *sseWriter) begin() error {
 		return e.failed
 	}
 	e.begun = true
+	_ = e.rc.SetWriteDeadline(time.Now().Add(e.timeout)) // the deadline of the connection moves before the first byte, not only before each event
 	h := e.w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
@@ -164,13 +174,45 @@ type turn struct {
 	errSet   bool
 }
 
-// streamTurn answers one turn as an event stream. The caller holds the turn slot and has run every check of the JSON route.
+// sessionSlot takes one of the open streamed turns a session may hold; it reports false when the session is at its cap. Until console login a session
+// is the console token (the user id is derived from it), so the cap is per replica and per token. release gives the slot back.
+func (s *Server) sessionSlot(user string) (release func(), ok bool) {
+	limit := s.o.PlaygroundSessionCap
+	if limit <= 0 {
+		limit = max(1, cap(s.turns)/4)
+	}
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
+	if s.sess[user] >= limit {
+		return nil, false
+	}
+	s.sess[user]++
+	return func() {
+		s.sessMu.Lock()
+		defer s.sessMu.Unlock()
+		if s.sess[user]--; s.sess[user] <= 0 {
+			delete(s.sess, user)
+		}
+	}, true
+}
+
+const shutdownMessage = "The console is restarting. The agent may still be working. Send the message again in a moment."
+
+// streamTurn answers one turn as an event stream. The caller holds the turn slot and has run every check of the JSON route. What can still be refused
+// with a plain JSON error and its status is decided here before the gate is called: the drain and the session cap. From then on the stream is open
+// (headers and a first comment line are sent at once, so no proxy sees a silent connection) and every failure is an event.
 func (s *Server) streamTurn(w http.ResponseWriter, r *http.Request, c *call, st playground.Streamer, req playground.Request, name, user string) {
 	start := time.Now()
 	if s.draining() {
 		writeErr(w, http.StatusServiceUnavailable, "shutting_down", "The console is restarting. Send the message again in a moment.")
 		return
 	}
+	release, ok := s.sessionSlot(user)
+	if !ok {
+		tooMany(w, "busy", "You already have several turns running. Wait for one to finish.", 5*time.Second)
+		return
+	}
+	defer release()
 	s.open.Add(1)
 	defer s.open.Add(-1)
 
@@ -209,6 +251,11 @@ func (s *Server) streamTurn(w http.ResponseWriter, r *http.Request, c *call, st 
 	}()
 	defer func() { close(stopHelper); <-helperDone }()
 
+	// the stream starts now, before the wait for the gate
+	if sw.begin() == nil {
+		sw.heartbeat()
+	}
+
 	var t turn
 	wrap := func(rep playground.Reply) any {
 		if rep.Tools == nil {
@@ -231,33 +278,30 @@ func (s *Server) streamTurn(w http.ResponseWriter, r *http.Request, c *call, st 
 		t.events++
 		return playground.EncodeEvent(sw, e)
 	}
-	opened := func() { _ = sw.begin() } // the gate answered with a stream: the headers go out now
 
-	err := st.SendStream(ctx, req, playground.StreamHooks{Opened: opened, Emit: emit, WrapFinal: wrap})
+	err := st.SendStream(ctx, req, playground.StreamHooks{Emit: emit, WrapFinal: wrap})
 	cause := context.Cause(ctx)
 	outcome := outcomeCompleted
 	switch {
 	case errors.Is(err, playground.ErrFallback):
 		outcome = outcomeFallback
-		if !s.streamFallback(ctx, w, r, c, sw, &t, emit, req, playground.FallbackReason(err)) {
-			outcome = "" // a JSON error was sent: the audit line says what the status says
-		}
-		if cause == errClientGone || sw.err() != nil {
-			outcome = outcomeClientGone
-		}
+		s.streamFallback(ctx, sw, &t, emit, req, playground.FallbackReason(err), c.RID)
 	case err == nil:
 	case cause == errDraining:
-		s.endWith(sw, &t, emit, "server_shutdown", "The console is restarting. The agent may still be working. Send the message again in a moment.")
-		outcome = outcomeFailed
+		s.endWith(sw, &t, emit, "server_shutdown", shutdownMessage)
 	case sw.err() != nil || cause == errClientGone || errors.Is(r.Context().Err(), context.Canceled):
 		outcome = outcomeClientGone
-	case !sw.isBegun():
-		s.playgroundErr(w, r, c, err) // before the first byte: the JSON route's own answer, with its status
-		outcome = ""
 	default:
-		outcome = outcomeFailed // an error event was sent
+		// an error before the first event (the gate's status, no route to the gate, a timeout): the stream is open, so it is an event
+		code, msg := errorEventOf(err)
+		if !t.errSet {
+			s.endWith(sw, &t, emit, code, msg)
+		}
 	}
-	if outcome == outcomeCompleted && !t.finalSet {
+	switch {
+	case outcome == outcomeClientGone || sw.err() != nil:
+		outcome = outcomeClientGone
+	case t.errSet || !t.finalSet:
 		outcome = outcomeFailed
 	}
 	c.outcome, c.duration = outcome, time.Since(start)
@@ -265,48 +309,53 @@ func (s *Server) streamTurn(w http.ResponseWriter, r *http.Request, c *call, st 
 		slog.Int64("duration_ms", c.duration.Milliseconds()), slog.Int("events", t.events), slog.Int("open_streams", s.OpenStreams()-1))
 }
 
-// streamFallback sends the turn without streaming (decision 6) and answers in the stream format: one started event, then final. It reports whether it
-// answered as a stream (false: a JSON error was sent instead, before any byte).
-func (s *Server) streamFallback(ctx context.Context, w http.ResponseWriter, r *http.Request, c *call, sw *sseWriter, t *turn, emit func(playground.Event) error, req playground.Request, reason string) bool {
-	s.o.Log.Info("playground stream fell back", "request_id", c.RID, "reason", reason)
+// errorEventOf is the code and the sentence of an error that stopped a turn: the sentence of the *Error, or a fixed one. Never text of the gate.
+func errorEventOf(err error) (code, msg string) {
+	var pe *playground.Error
+	switch {
+	case errors.As(err, &pe):
+		return pe.Code, pe.Message
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout", "The agent did not answer in time. Try again, or ask for something smaller."
+	}
+	return "internal", "The console failed to send the message."
+}
+
+// streamFallback sends the turn without streaming (decision 6) and answers in the stream format: one started event, then final. The call runs inside the
+// time left of the turn (ctx carries the turn's deadline, so it never starts a fresh full timeout) and the heartbeat goes on while it runs. A failure is an
+// error event, and the audit line of that turn says failed.
+func (s *Server) streamFallback(ctx context.Context, sw *sseWriter, t *turn, emit func(playground.Event) error, req playground.Request, reason, rid string) {
+	s.o.Log.Info("playground stream fell back", "request_id", rid, "reason", reason)
 	rep, err := s.o.Playground.Send(ctx, req)
 	if err != nil {
-		if !sw.isBegun() && context.Cause(ctx) != errDraining {
-			s.playgroundErr(w, r, c, err) // nothing was sent: the JSON route's answer, with its status
-			return false
-		}
 		switch context.Cause(ctx) {
 		case errClientGone:
-			return true
+			return
 		case errDraining:
-			s.endWith(sw, t, emit, "server_shutdown", "The console is restarting. The agent may still be working. Send the message again in a moment.")
-			return true
+			s.endWith(sw, t, emit, "server_shutdown", shutdownMessage)
+			return
 		}
 		var pe *playground.Error
-		code, msg := "internal", "The console failed to send the message."
-		if errors.As(err, &pe) {
-			code, msg = pe.Code, pe.Message
-		} else if errors.Is(err, context.DeadlineExceeded) {
-			code, msg = "timeout", "The agent did not answer in time. Try again, or ask for something smaller."
+		if errors.As(err, &pe) && pe.Detail != "" {
+			s.o.Log.Warn("playground", "request_id", rid, "code", pe.Code, "detail", pe.Detail)
 		}
+		code, msg := errorEventOf(err)
 		s.endWith(sw, t, emit, code, msg)
-		return true
+		return
 	}
-	user := req.UserID
 	if rep.Tools == nil {
 		rep.Tools = []playground.ToolCall{}
 	}
-	_ = sw.begin()
 	if !t.started {
-		_ = emit(playground.Event{Kind: playground.KindStarted, TraceID: rep.TraceID, ContextID: rep.ContextID})
+		if emit(playground.Event{Kind: playground.KindStarted, TraceID: rep.TraceID, ContextID: rep.ContextID}) != nil {
+			return
+		}
 	}
-	_ = emit(playground.Event{Kind: playground.KindFinal, Final: messageOut{Reply: rep, Agent: req.Agent, Caller: PlaygroundCaller, UserID: user, Demo: s.o.Demo}})
-	return true
+	_ = emit(playground.Event{Kind: playground.KindFinal, Final: messageOut{Reply: rep, Agent: req.Agent, Caller: PlaygroundCaller, UserID: req.UserID, Demo: s.o.Demo}})
 }
 
 // endWith sends the closing error event, after a started event when none was sent. A failed write is ignored: the browser is gone.
 func (s *Server) endWith(sw *sseWriter, t *turn, emit func(playground.Event) error, code, msg string) {
-	_ = sw.begin()
 	if !t.started {
 		if emit(playground.Event{Kind: playground.KindStarted}) != nil {
 			return

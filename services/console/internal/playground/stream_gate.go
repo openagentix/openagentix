@@ -4,9 +4,12 @@ package playground
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -87,7 +90,8 @@ func (g *Gate) SendStream(ctx context.Context, r Request, h StreamHooks) error {
 		return e
 	}
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != "text/event-stream" {
-		return fallback{"not_event_stream"}
+		// a 200 that is not a stream may be the whole answer of a turn that ran, so it is read as the answer and never sent again
+		return g.jsonAnswer(ctx, resp.Body, traceID, start, h)
 	}
 	if h.Opened != nil {
 		h.Opened()
@@ -100,4 +104,73 @@ func (g *Gate) SendStream(ctx context.Context, r Request, h StreamHooks) error {
 		return fallback{"no_byte"}
 	}
 	return err
+}
+
+// notSupported reports whether a JSON-RPC error says the method is not supported: the codes of "unsupported operation" and "method not found", or
+// the words. Only this error, on a plain JSON answer, lets the caller send the turn again.
+func notSupported(raw json.RawMessage) bool {
+	var e struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return false
+	}
+	m := strings.ToLower(e.Message)
+	return e.Code == -32004 || e.Code == -32601 || strings.Contains(m, "not supported") || strings.Contains(m, "unsupported")
+}
+
+// jsonAnswer handles a 200 answer that is not an event stream. It is decoded as the answer of the turn (a task or a message) and sent as started and
+// final. Only a JSON-RPC error that says the method is not supported is a fallback. Anything else that cannot be used is started and error: the agent
+// may have run, so the turn is not sent again. Text of the body is never copied into an event.
+func (g *Gate) jsonAnswer(ctx context.Context, body io.Reader, traceID string, start time.Time, h StreamHooks) error {
+	failWith := func(e *Error) error {
+		if err := h.Emit(Event{Kind: KindStarted, TraceID: traceID}); err != nil {
+			return err
+		}
+		if err := h.Emit(Event{Kind: KindError, Code: e.Code, Message: e.Message}); err != nil {
+			return err
+		}
+		return e
+	}
+	limit := g.MaxResponse
+	if limit <= 0 {
+		limit = DefaultMaxResponse
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			return failWith(timeoutErr())
+		case ctx.Err() != nil:
+			return ctx.Err()
+		}
+		return failWith(fail(http.StatusBadGateway, "gate_unreachable", "The connection to the A2A gate broke while the answer was coming.", "read"))
+	}
+	if int64(len(raw)) > limit {
+		return failWith(fail(http.StatusBadGateway, "response_too_large", "The agent's answer is larger than the console reads.", "too large"))
+	}
+	var out rpcResponse
+	if json.Unmarshal(raw, &out) != nil {
+		return failWith(fail(http.StatusBadGateway, "agent_error", "The agent's answer was not in the expected form.", "malformed"))
+	}
+	if len(out.Error) > 0 && string(out.Error) != "null" && notSupported(out.Error) {
+		return fallback{"runtime_refused"}
+	}
+	rep, err := buildReply(out, Reply{TraceID: traceID, DurationMs: time.Since(start).Milliseconds()})
+	if err != nil {
+		var pe *Error
+		if errors.As(err, &pe) {
+			return failWith(pe)
+		}
+		return failWith(fail(http.StatusBadGateway, "agent_error", "The agent's answer was not in the expected form.", "build"))
+	}
+	if err := h.Emit(Event{Kind: KindStarted, TraceID: traceID, ContextID: rep.ContextID}); err != nil {
+		return err
+	}
+	var v any = rep
+	if h.WrapFinal != nil {
+		v = h.WrapFinal(rep)
+	}
+	return h.Emit(Event{Kind: KindFinal, Final: v})
 }

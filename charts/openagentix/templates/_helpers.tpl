@@ -1066,3 +1066,12 @@ roleRef:
   kind: Role
   name: {{ $n }}
 {{- end -}}
+
+{{- /* The size in Mi of a whole-number quantity written in Mi or Gi; 0 for anything else. */ -}}
+{{- define "oa.miOf" -}}
+{{- $q := toString . -}}
+{{- if regexMatch "^[1-9][0-9]*Mi$" $q -}}{{ trimSuffix "Mi" $q }}
+{{- else if regexMatch "^[1-9][0-9]*Gi$" $q -}}{{ mul (int (trimSuffix "Gi" $q)) 1024 }}
+{{- else -}}0
+{{- end -}}
+{{- end -}}

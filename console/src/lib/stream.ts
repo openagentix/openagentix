@@ -54,29 +54,53 @@ export function toEvent(name: string, v: unknown): StreamEvent | null {
 
 /** An incremental reader of server-sent-event frames. Feed it text as it arrives; it returns the events that are complete. */
 export class SseParser {
-    private pending = '';
+    private parts: string[] = [];
+    private partChars = 0;
+    private skipLF = false;
     private event = '';
     private data: string[] = [];
     private dataChars = 0;
     private any = false;
 
+    /**
+     * Takes the next piece of text. The work is linear in the text: a piece is searched for line ends once, and a line that is not finished is kept as a
+     * list of pieces (never joined, never searched again) until its end comes.
+     */
     push(chunk: string): StreamEvent[] {
         const out: StreamEvent[] = [];
-        let s = this.pending + chunk;
         let from = 0;
+        if (this.skipLF) {
+            this.skipLF = false;
+            if (chunk.startsWith('\n')) from = 1; // the second half of a \r\n that the last piece ended in the middle of
+        }
+        const end = /[\r\n]/g;
         for (;;) {
-            // a line ends at \n, \r\n or \r; a \r at the very end may be the first half of \r\n, so it waits for the next chunk
-            let i = from;
-            while (i < s.length && s[i] !== '\n' && s[i] !== '\r') i++;
-            if (i >= s.length || (s[i] === '\r' && i + 1 >= s.length)) break;
-            const line = s.slice(from, i);
-            from = s[i] === '\r' && s[i + 1] === '\n' ? i + 2 : i + 1;
+            end.lastIndex = from;
+            const m = end.exec(chunk);
+            if (!m) {
+                const rest = chunk.slice(from);
+                if (rest !== '') {
+                    this.parts.push(rest);
+                    this.partChars += rest.length;
+                }
+                break;
+            }
+            const i = m.index;
+            const line = this.parts.length > 0 ? this.parts.join('') + chunk.slice(from, i) : chunk.slice(from, i);
+            this.parts = [];
+            this.partChars = 0;
+            if (chunk[i] === '\r') {
+                if (chunk[i + 1] === '\n') from = i + 2;
+                else {
+                    from = i + 1;
+                    if (from >= chunk.length) this.skipLF = true;
+                }
+            } else from = i + 1;
             const e = this.line(line);
             if (e) out.push(e);
         }
-        s = s.slice(from);
-        if (s.length + this.dataChars > MAX_FRAME_CHARS) throw new Error('The stream has a frame that is too large.');
-        this.pending = s;
+        if (this.partChars + this.dataChars > MAX_FRAME_CHARS)
+            throw new Error('The stream has a frame that is too large.');
         return out;
     }
 

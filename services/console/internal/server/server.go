@@ -103,6 +103,8 @@ type Options struct {
 	PlaygroundStream bool
 	// PlaygroundMaxTurns is the most open turns of this process, streamed or not. 0: 4.
 	PlaygroundMaxTurns int
+	// PlaygroundSessionCap is the most open streamed turns of one session (until console login a session is the token). 0: a quarter of the open turns, at least 1.
+	PlaygroundSessionCap int
 	// StreamHeartbeat is how often a streamed turn sends a comment line. 0: 15 s. StreamWriteTimeout is the deadline of each write of a stream; a
 	// browser that does not read for that long loses the stream. 0: 10 s. Both are for tests to shorten.
 	StreamHeartbeat    time.Duration
@@ -141,6 +143,8 @@ type Server struct {
 	open      atomic.Int64  // open streamed turns
 	drain     chan struct{} // closed by BeginDrain
 	drainOnce sync.Once
+	sessMu    sync.Mutex
+	sess      map[string]int // open streamed turns per session
 }
 
 // New builds the handler.
@@ -165,6 +169,7 @@ func New(o Options) *Server {
 	}
 	s.turns = make(chan struct{}, turns)
 	s.drain = make(chan struct{})
+	s.sess = map[string]int{}
 	s.sidKey = make([]byte, 32)
 	if _, err := rand.Read(s.sidKey); err != nil {
 		panic("no randomness for the playground key: " + err.Error())

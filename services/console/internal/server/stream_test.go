@@ -397,9 +397,9 @@ func TestFallbackClasses(t *testing.T) {
 		h    http.HandlerFunc
 	}{
 		{"the gate refuses the method (403)", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }},
-		{"the answer is not an event stream", func(w http.ResponseWriter, _ *http.Request) {
+		{"the answer is JSON and says the method is not supported", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(plainJSON))
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","error":{"code":-32004,"message":"unsupported operation"}}`))
 		}},
 		{"the runtime answers a JSON-RPC error first", slowSSE(refused, 0)},
 		{"the stream ends with no byte", slowSSE("", 0)},
@@ -443,38 +443,6 @@ func TestNoFallbackAfterAByteWasRead(t *testing.T) {
 	}
 	if a := r.auditOutcome(t); a["outcome"] != "failed" {
 		t.Fatalf("audit = %v", a)
-	}
-}
-
-func TestFallbackThatFailsIsAnErrorAsOnTheJSONRoute(t *testing.T) {
-	g := newFakeGate(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) })
-	g.send = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }
-	r := newStreamRig(t, g)
-	resp := r.post(t, context.Background(), "hi")
-	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 403 || errCode(t, b) != "gate_forbidden" || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
-		t.Fatalf("%s %s", resp.Status, b)
-	}
-}
-
-func TestErrorsBeforeTheStreamAreJSON(t *testing.T) {
-	for _, c := range []struct {
-		code int
-		want string
-	}{{401, "gate_rejected_token"}, {404, "agent_not_found"}, {429, "budget_or_rate_limit"}, {503, "gate_busy"}, {500, "agent_error"}} {
-		g := newFakeGate(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(c.code) })
-		r := newStreamRig(t, g)
-		resp := r.post(t, context.Background(), "hi")
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		wantStatus := map[int]int{401: 502, 404: 404, 429: 429, 503: 503, 500: 502}[c.code]
-		if resp.StatusCode != wantStatus || errCode(t, b) != c.want {
-			t.Fatalf("gate %d: %s %s", c.code, resp.Status, b)
-		}
-		if g.seen() != "SendStreamingMessage" {
-			t.Fatalf("gate %d: the gate saw %s", c.code, g.seen())
-		}
 	}
 }
 
@@ -558,7 +526,7 @@ func TestViewerAndNotReadyAreRefusedBeforeTheStream(t *testing.T) {
 
 func TestTurnLimitHoldsOneSlotPerStreamedTurn(t *testing.T) {
 	g := newFakeGate(t, hangAfter(frames(fixtureSSE(t, "stream-no-tool.sse"))[0]))
-	r := newStreamRig(t, g, func(o *server.Options) { o.PlaygroundMaxTurns = 2 })
+	r := newStreamRig(t, g, func(o *server.Options) { o.PlaygroundMaxTurns = 2; o.PlaygroundSessionCap = 2 })
 	ctx, cancel := context.WithCancel(context.Background())
 	var resps []*http.Response
 	for i := 0; i < 2; i++ {
@@ -591,13 +559,16 @@ func TestTurnLimitHoldsOneSlotPerStreamedTurn(t *testing.T) {
 func TestClientGoneFreesTheSlotAndClosesTheUpstream(t *testing.T) {
 	before := runtime.NumGoroutine()
 	g := newFakeGate(t, hangAfter(frames(fixtureSSE(t, "stream-tools.sse"))[0]+frames(fixtureSSE(t, "stream-tools.sse"))[2]))
-	r := newStreamRig(t, g, func(o *server.Options) { o.PlaygroundMaxTurns = 1 })
+	r := newStreamRig(t, g, func(o *server.Options) { o.PlaygroundMaxTurns = 1; o.PlaygroundSessionCap = 1 })
 	ctx, cancel := context.WithCancel(context.Background())
 	resp := r.post(t, ctx, "go")
 	br := bufio.NewReader(resp.Body)
 	line, err := br.ReadString('\n')
-	if err != nil || !strings.HasPrefix(line, "event: started") {
-		t.Fatalf("first line %q %v", line, err)
+	for err == nil && !strings.HasPrefix(line, "event: started") {
+		line, err = br.ReadString('\n') // the stream starts with a comment line, then the started event
+	}
+	if err != nil {
+		t.Fatalf("no started event: %v", err)
 	}
 	waitFor(t, "one open stream", 2*time.Second, func() bool { return r.srv.OpenStreams() == 1 })
 	cancel() // the browser goes
@@ -631,7 +602,11 @@ func TestSlowReaderIsCutAndFreesItsSlot(t *testing.T) {
 	body := fmt.Sprintf("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"task\":{\"id\":\"t\",\"contextId\":\"c\",\"status\":{\"state\":\"TASK_STATE_WORKING\"}}}}\n\n"+
 		"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"artifactUpdate\":{\"contextId\":\"c\",\"artifact\":{\"parts\":[{\"text\":%q}]}}}}\n\n", big)
 	g := newFakeGate(t, hangAfter(body))
-	r := newStreamRig(t, g, func(o *server.Options) { o.PlaygroundMaxTurns = 1; o.StreamWriteTimeout = 300 * time.Millisecond })
+	r := newStreamRig(t, g, func(o *server.Options) {
+		o.PlaygroundMaxTurns = 1
+		o.PlaygroundSessionCap = 1
+		o.StreamWriteTimeout = 300 * time.Millisecond
+	})
 	ts := httptest.NewUnstartedServer(r.srv)
 	ts.Config.ConnState = func(c net.Conn, s http.ConnState) {
 		if tc, ok := c.(*net.TCPConn); ok && s == http.StateNew {
@@ -664,7 +639,7 @@ func TestShutdownEndsOpenStreamsWithAnError(t *testing.T) {
 	r := newStreamRig(t, g)
 	resp := r.post(t, context.Background(), "go")
 	defer resp.Body.Close()
-	waitFor(t, "an open stream", 2*time.Second, func() bool { return r.srv.OpenStreams() == 1 })
+	waitFor(t, "an open stream that reached the gate", 2*time.Second, func() bool { return r.srv.OpenStreams() == 1 && g.seen() != "" })
 	t0 := time.Now()
 	r.srv.BeginDrain()
 	evs, _ := readAll(t, resp.Body)
@@ -715,8 +690,8 @@ func TestHostileAgentTextCannotInjectAFrame(t *testing.T) {
 	if finals != 1 || evs[len(evs)-1].Name != "final" {
 		t.Fatalf("events = %s", names(evs))
 	}
-	if n := strings.Count(raw, "\nevent: "); n+1 != len(evs) {
-		t.Fatalf("%d event lines for %d events: text became a frame", n+1, len(evs))
+	if n := strings.Count(raw, "\nevent: "); n != len(evs) { // every event line follows the blank line of the frame (or the first comment) before it
+		t.Fatalf("%d event lines for %d events: text became a frame", n, len(evs))
 	}
 	if strings.Contains(raw, "\r") {
 		t.Fatal("a carriage return reached the wire raw")

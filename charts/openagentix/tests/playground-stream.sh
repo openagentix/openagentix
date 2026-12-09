@@ -8,6 +8,7 @@ PS_ON=$(docs "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true)
 envof() { q "$1" "$PS_CON|.env[]|select(.name==\"$2\")|.value"; }
 H_OFF=$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI 2>&1 | shasum -a 256)
 eq "stream=false with maxTurns unset and the memory value set renders byte-identical to the default" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI --set console.playground.stream=false --set console.playground.streamMemoryLimit=512Mi 2>&1 | shasum -a 256)" "$H_OFF"
+eq "off equals the shape before the feature: with the stream, maxTurns and streamMemoryLimit keys absent the render is byte-identical to the default" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI --set console.playground.stream=null --set console.playground.maxTurns=null --set console.playground.streamMemoryLimit=null 2>&1 | shasum -a 256)" "$H_OFF"
 eq "stream=null renders byte-identical to the default" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI --set console.playground.stream=null 2>&1 | shasum -a 256)" "$H_OFF"
 eq "off: the console caller has SendMessage only" "$(q "$PS_OFF" "$PS_RULES|.methods|join(\",\")")" SendMessage
 eq "off: no stream env, no max turns env" "$(q "$PS_OFF" "$PS_CON|[.env[]|select(.name|test(\"PLAYGROUND_(STREAM|MAX_TURNS)\"))]|length")" 0
@@ -15,12 +16,14 @@ eq "off: the console memory limit is the chart's" "$(q "$PS_OFF" "$PS_CON|.resou
 eq "on: the console caller has SendMessage and SendStreamingMessage and not CancelTask" "$(q "$PS_ON" "$PS_RULES|.methods|join(\",\")")" "SendMessage,SendStreamingMessage"
 eq "on: the console gets CONSOLE_PLAYGROUND_STREAM=1" "$(envof "$PS_ON" CONSOLE_PLAYGROUND_STREAM)" 1
 eq "on: maxTurns defaults to 32" "$(envof "$PS_ON" CONSOLE_PLAYGROUND_MAX_TURNS)" 32
-eq "on: the memory limit rises to 384Mi and the request stays" "$(q "$PS_ON" "$PS_CON|[.resources.limits.memory,.resources.requests.memory]|join(\",\")")" "384Mi,32Mi"
+eq "on: the memory limit follows maxTurns (32 turns: 128Mi + 32 x 3Mi = 224Mi, rounded up to 256Mi) and the request stays" "$(q "$PS_ON" "$PS_CON|[.resources.limits.memory,.resources.requests.memory]|join(\",\")")" "256Mi,32Mi"
 eq "on: the cpu limit is not touched" "$(q "$PS_ON" "$PS_CON|.resources.limits.cpu")" 250m
 PS_MT=$(docs "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true --set console.playground.maxTurns=64 --set console.playground.streamMemoryLimit=1Gi)
 eq "maxTurns=64 and streamMemoryLimit=1Gi are used" "$(envof "$PS_MT" CONSOLE_PLAYGROUND_MAX_TURNS)+$(q "$PS_MT" "$PS_CON|.resources.limits.memory")" "64+1Gi"
-PS_EMPTY=$(docs "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true --set-string console.playground.streamMemoryLimit=)
-eq "an empty streamMemoryLimit keeps console.resources" "$(q "$PS_EMPTY" "$PS_CON|.resources.limits.memory")" 128Mi
+eq "maxTurns=64 computes 128Mi + 64 x 3Mi = 320Mi" "$(q "$(docs "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true --set console.playground.maxTurns=64)" "$PS_CON|.resources.limits.memory")" 320Mi
+eq "maxTurns=1 computes 131Mi, rounded up to 192Mi" "$(q "$(docs "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true --set console.playground.maxTurns=1)" "$PS_CON|.resources.limits.memory")" 192Mi
+eq "a console limit above the computed one is kept" "$(q "$(docs "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true --set console.resources.limits.memory=1Gi)" "$PS_CON|.resources.limits.memory")" 1Gi
+eq "a console limit below the need is raised to the computed one" "$(q "$(docs "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true --set console.resources.limits.memory=64Mi)" "$PS_CON|.resources.limits.memory")" 256Mi
 PS_MTOFF=$(docs "${RCDEMO[@]}" $GKAPI --set console.playground.maxTurns=8)
 eq "maxTurns set with stream off: used, and the caller stays SendMessage only" "$(envof "$PS_MTOFF" CONSOLE_PLAYGROUND_MAX_TURNS)+$(q "$PS_MTOFF" "$PS_RULES|.methods|join(\",\")")" "8+SendMessage"
 psfail() { # psfail <description> <expected text in the error> <helm args>
@@ -28,9 +31,15 @@ psfail() { # psfail <description> <expected text in the error> <helm args>
   eq "$d" "$(render_err "${RCDEMO[@]}" $GKAPI "$@" | /usr/bin/grep -c "$want")" 1
 }
 psfail "stream must be a boolean" "console.playground.stream must be true or false" --set-string console.playground.stream=yes
-psfail "maxTurns=0 is refused with a clear message" "console.playground.maxTurns must be a whole number from 1 to 1000" --set console.playground.stream=true --set console.playground.maxTurns=0
-psfail "maxTurns=1001 is refused" "console.playground.maxTurns must be a whole number from 1 to 1000" --set console.playground.stream=true --set console.playground.maxTurns=1001
+psfail "maxTurns=0 is refused with a clear message" "console.playground.maxTurns must be a whole number from 1 to 128" --set console.playground.stream=true --set console.playground.maxTurns=0
+psfail "maxTurns=129 is refused" "console.playground.maxTurns must be a whole number from 1 to 128" --set console.playground.stream=true --set console.playground.maxTurns=129
 psfail "maxTurns=1.5 is refused" "console.playground.maxTurns must be a whole number" --set console.playground.stream=true --set console.playground.maxTurns=1.5
 psfail "maxTurns=many is refused" "console.playground.maxTurns must be a whole number" --set console.playground.stream=true --set-string console.playground.maxTurns=many
 psfail "a bad streamMemoryLimit is refused" "console.playground.streamMemoryLimit must be" --set console.playground.stream=true --set-string console.playground.streamMemoryLimit=lots
 psfail "stream without the playground is refused" "console.playground.stream needs console.playground.enabled=true" --set console.playground.enabled=false --set console.playground.stream=true
+psfail "maxTurns=129 is above the bound and the message says so" "console.playground.maxTurns must be a whole number from 1 to 128" --set console.playground.stream=true --set console.playground.maxTurns=129
+psfail "console replicas x maxTurns above the gate's in-flight limit is refused, with the numbers" "2 console replicas x 100 turns = 200 is more than 128 in flight x 1 gate replicas = 128" --set console.playground.stream=true --set console.playground.maxTurns=100 --set governance.a2a.replicas=1
+psfail "more console replicas raise the need: 3 x 100 = 300 against 2 x 128 = 256" "3 console replicas x 100 turns = 300 is more than 128 in flight x 2 gate replicas = 256" --set console.playground.stream=true --set console.playground.maxTurns=100 --set console.replicas=3
+eq "the gate's own limit counts: governance.a2a.maxInFlight=256 lets 2 x 100 through with one gate replica" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true --set console.playground.maxTurns=100 --set governance.a2a.replicas=1 --set governance.a2a.maxInFlight=256)" ] && echo rendered || echo failed)" rendered
+eq "the default (2 console replicas x 32 turns against 2 gate replicas x 128) renders" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true)" ] && echo rendered || echo failed)" rendered
+psfail "a streamMemoryLimit below the need is refused and names the number" "needs 224Mi" --set console.playground.stream=true --set console.playground.streamMemoryLimit=200Mi

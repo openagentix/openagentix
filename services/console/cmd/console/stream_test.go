@@ -31,13 +31,13 @@ func TestStopEndsAnOpenStreamWithAShutdownEvent(t *testing.T) {
 		}
 		close(lines)
 	}()
-	select {
-	case l := <-lines:
-		if !strings.HasPrefix(l, "event: started") {
-			t.Fatalf("first line %q", l)
+	for started := false; !started; {
+		select {
+		case l := <-lines:
+			started = strings.HasPrefix(l, "event: started") // the stream starts with a comment line
+		case <-time.After(3 * time.Second):
+			t.Fatal("no first event")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("no first event")
 	}
 	t0 := time.Now()
 	go stop()

@@ -131,7 +131,7 @@ func scale(t *testing.T, n, maxTurns int, finalAnswer string) {
 	release := make(chan struct{})
 	var reached, first, finals, errs atomic.Int32
 	g := newFakeGate(t, holdThenFinish(t, release, &reached, finalAnswer))
-	r := newStreamRig(t, g, func(o *server.Options) { o.PlaygroundMaxTurns = maxTurns })
+	r := newStreamRig(t, g, func(o *server.Options) { o.PlaygroundMaxTurns = maxTurns; o.PlaygroundSessionCap = maxTurns })
 	http.DefaultClient.CloseIdleConnections()
 	base := heapNow()
 	peak := startPeak()
@@ -195,7 +195,7 @@ func TestScaleTurnLimitAboveTheCapIsRefused(t *testing.T) {
 	release := make(chan struct{})
 	var reached, first, finals, errs atomic.Int32
 	g := newFakeGate(t, holdThenFinish(t, release, &reached, ""))
-	r := newStreamRig(t, g, func(o *server.Options) { o.PlaygroundMaxTurns = 5 })
+	r := newStreamRig(t, g, func(o *server.Options) { o.PlaygroundMaxTurns = 5; o.PlaygroundSessionCap = 5 })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var wg sync.WaitGroup

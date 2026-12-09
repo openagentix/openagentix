@@ -88,9 +88,9 @@ func TestSendStreamFallbackClasses(t *testing.T) {
 		wantMsg string
 	}{
 		{"403 for the method", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }, 0, ""},
-		{"a JSON answer", func(w http.ResponseWriter, _ *http.Request) {
+		{"a JSON answer that says the method is not supported", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","error":{"code":-32601,"message":"method not found"}}`))
 		}, 0, ""},
 		{"a JSON-RPC error as the first frame", sseHandler(refused), 1, ""},
 		{"a stream with no byte", sseHandler(""), 1, ""},
@@ -178,5 +178,36 @@ func TestSendStreamHostileStatusBodyIsNotCopied(t *testing.T) {
 	var pe *Error
 	if !errors.As(r.err, &pe) || strings.Contains(pe.Message+pe.Detail, "SECRET") {
 		t.Fatalf("err = %v", r.err)
+	}
+}
+
+func TestSendStreamReadsAJSONTaskAsTheAnswer(t *testing.T) {
+	sg := &streamGate{handler: func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(completed))
+	}}
+	r := runStream(t, sg.server(t).URL, context.Background())
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if len(r.events) != 2 || r.events[0].Kind != KindStarted || r.events[1].Kind != KindFinal || r.events[0].ContextID != "ctx-1" {
+		t.Fatalf("events = %+v", r.events)
+	}
+	if r.opened != 0 {
+		t.Fatalf("Opened = %d", r.opened)
+	}
+}
+
+func TestSendStreamAnUndecodableOKAnswerIsAnErrorAndNotAFallback(t *testing.T) {
+	for _, body := range []string{"<html>", `{"jsonrpc":"2.0","id":"1","error":{"code":-32000,"message":"boom"}}`, `{"result":{}}`} {
+		sg := &streamGate{handler: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}}
+		r := runStream(t, sg.server(t).URL, context.Background())
+		var pe *Error
+		if errors.Is(r.err, ErrFallback) || !errors.As(r.err, &pe) || len(r.events) != 2 || r.events[1].Kind != KindError {
+			t.Fatalf("%q: err = %v events = %+v", body, r.err, r.events)
+		}
 	}
 }
