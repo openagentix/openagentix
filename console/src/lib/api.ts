@@ -3,6 +3,7 @@
 
 import { auth } from './auth.svelte';
 import type { MetricsSummary } from './metrics';
+import { SseParser, type StreamEvent } from './stream';
 import type { TraceDetail, Turn } from './traces';
 import type {
     AccessList,
@@ -48,8 +49,15 @@ export function setTransport(t: Transport): void {
     transport = t;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json' };
+/** Sends one request and returns the response when it is a success. Failures become the ApiError of the UI contract; 401 signs out. */
+async function send(
+    method: string,
+    path: string,
+    body: unknown,
+    signal: AbortSignal | undefined,
+    accept: string,
+): Promise<Response> {
+    const headers: Record<string, string> = { Accept: accept };
     if (auth.token) headers['Authorization'] = `Bearer ${auth.token}`;
     let payload: string | undefined;
     if (body !== undefined) {
@@ -96,7 +104,74 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
             e.error?.message ?? `The console API returned ${res.status}.`,
         );
     }
+    return res;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    const res = await send(method, path, body, signal, 'application/json');
     return (await res.json()) as T;
+}
+
+const BROKEN =
+    'The connection to the console broke while the agent was working. The agent may still be working or may already have acted. Check the trace before you send the message again.';
+
+/**
+ * The Playground, streamed (ADR 0007 Amendment 3): one turn, answered as the console's events. onEvent gets each event as it comes and the last one is
+ * a `final` or an `error`. When the console answers plain JSON (the feature is off there), that answer is handed over as one `final` event, so the caller
+ * has one code path. A refusal before the stream is an ApiError, as for message(). A stream that ends with neither final nor error is an ApiError
+ * 'stream_broken'. An abort rejects with the AbortError.
+ */
+async function messageStream(
+    name: string,
+    message: string,
+    contextId: string | undefined,
+    onEvent: (e: StreamEvent) => void,
+    signal?: AbortSignal,
+): Promise<void> {
+    const res = await send(
+        'POST',
+        `/api/v1/agents/${encodeURIComponent(name)}/messages`,
+        contextId ? { message, contextId } : { message },
+        signal,
+        'text/event-stream',
+    );
+    if (!(res.headers.get('Content-Type') ?? '').toLowerCase().startsWith('text/event-stream') || !res.body) {
+        onEvent({ kind: 'final', reply: (await res.json()) as MessageReply });
+        return;
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    const parser = new SseParser();
+    // an abort ends the read at once, whatever the transport does with the signal
+    const onAbort = () => void reader.cancel().catch(() => {});
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+        for (;;) {
+            let chunk: ReadableStreamReadResult<Uint8Array>;
+            try {
+                chunk = await reader.read();
+            } catch (e) {
+                if (e instanceof DOMException && e.name === 'AbortError') throw e;
+                if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+                throw new ApiError(0, 'stream_broken', BROKEN);
+            }
+            if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+            let events: StreamEvent[];
+            try {
+                events = parser.push(dec.decode(chunk.value, { stream: !chunk.done }));
+            } catch {
+                throw new ApiError(0, 'stream_broken', BROKEN);
+            }
+            for (const e of events) {
+                onEvent(e);
+                if (e.kind === 'final' || e.kind === 'error') return;
+            }
+            if (chunk.done) throw new ApiError(0, 'stream_broken', BROKEN);
+        }
+    } finally {
+        signal?.removeEventListener('abort', onAbort);
+        void reader.cancel().catch(() => {});
+    }
 }
 
 export const api = {
@@ -126,6 +201,7 @@ export const api = {
             contextId ? { message, contextId } : { message },
             signal,
         ),
+    messageStream,
     validate: (name: string, spec: Spec, signal?: AbortSignal) =>
         request<ValidateResult>(
             'POST',

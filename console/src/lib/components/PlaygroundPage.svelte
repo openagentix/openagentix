@@ -3,6 +3,7 @@
     // The message and the answer live in this page's memory only: nothing is stored in the browser, and the console API keeps
     // neither. A turn shows what the console measured (its duration) and the names and outcomes of the tools the agent used;
     // tool arguments and results are never passed on. Token counts are shown when the agent runtime reports them; a cost is not (the console has no price).
+    import { untrack } from 'svelte';
     import { page } from '$app/state';
     import { api, ApiError } from '$lib/api';
     import { ctx } from '$lib/context.svelte';
@@ -16,6 +17,7 @@
         toolSummary,
         turnFooter,
     } from '$lib/playground';
+    import { applyEvent, emptyLive, liveRows, liveSummary, type Live } from '$lib/stream';
     import { useAgents } from '$lib/useagents.svelte';
     import type { MessageReply } from '$lib/types';
     import Button from './Button.svelte';
@@ -32,6 +34,10 @@
         id: number;
         user: string;
         reply: MessageReply | null;
+        /** The steps of a streamed turn, while it runs and after it broke. null: not a streamed turn. */
+        live: Live | null;
+        /** A streamed turn that stopped before its answer: the steps stay, and nothing is working any more. */
+        ended?: boolean;
     }
 
     const agents = useAgents();
@@ -50,13 +56,17 @@
     let draft = $state('');
     let busy = $state(false);
     let error = $state('');
+    let errorTitle = $state('The message was not sent');
     let stopped = $state(false);
     let waited = $state(0);
+    // what a screen reader is told about a streamed turn: one short summary, at most every 5 s, never one line per step
+    let announced = $state('');
     let seq = 0;
     let ac: AbortController | null = null;
     let box: HTMLTextAreaElement | undefined = $state();
     let end: HTMLElement | undefined = $state();
 
+    const streaming = $derived(pg?.stream === true);
     const picked = $derived(agents.items.find((a) => a.name === agent));
     const bytes = $derived(messageBytes(draft));
     const over = $derived(bytes > MAX_MESSAGE_BYTES);
@@ -101,6 +111,16 @@
     });
 
     $effect(() => {
+        if (!busy) {
+            announced = '';
+            return;
+        }
+        if (waited % 5 !== 0) return;
+        const l = untrack(() => turns.at(-1)?.live);
+        if (l) announced = liveSummary(l);
+    });
+
+    $effect(() => {
         void turns.length;
         void busy;
         end?.scrollIntoView?.({ block: 'end' });
@@ -133,27 +153,93 @@
         box?.focus();
     }
 
+    // An error that says the agent may not have got the message (a refusal) gives the text back. One that says the connection broke does not.
+    const MAYBE_ACTED = new Set(['gate_unreachable', 'timeout', 'server_shutdown', 'stream_broken']);
+
+    function liveOf(id: number): Live | null {
+        return turns.find((t) => t.id === id)?.live ?? null;
+    }
+
+    /** The turn broke: with steps seen (or an error that says the agent may be working) it stays, with its steps, and the text is not given back. */
+    function endTurn(id: number, text: string, code: string, message: string) {
+        const l = liveOf(id);
+        const acted = l?.acted === true || MAYBE_ACTED.has(code);
+        if (acted && l) {
+            turns = turns.map((t) => (t.id === id ? { ...t, ended: true } : t));
+            if (l.contextId && !contextId) contextId = l.contextId;
+            errorTitle = 'The turn did not finish';
+            error = `${message} The agent may have acted, so your message was not put back in the box. Check the trace before you send it again.`;
+        } else {
+            turns = turns.filter((t) => t.id !== id);
+            if (draft === '') draft = text;
+            errorTitle = 'The message was not sent';
+            error = message;
+        }
+    }
+
     async function send() {
         if (blocked) return;
         const text = draft.trim();
         const id = ++seq;
         error = '';
+        errorTitle = 'The message was not sent';
         stopped = false;
         busy = true;
         draft = '';
-        turns = [...turns, { id, user: text, reply: null }];
+        turns = [...turns, { id, user: text, reply: null, live: streaming ? emptyLive() : null }];
         ac = new AbortController();
         try {
-            const r = await api.message(agent, text, contextId || undefined, ac.signal);
-            turns = turns.map((t) => (t.id === id ? { ...t, reply: r } : t));
-            if (r.contextId) contextId = r.contextId;
+            if (streaming) {
+                let final: MessageReply | undefined;
+                let failure: { code: string; message: string } | undefined;
+                await api.messageStream(
+                    agent,
+                    text,
+                    contextId || undefined,
+                    (e) => {
+                        if (e.kind === 'final') final = e.reply;
+                        else if (e.kind === 'error') failure = e;
+                        else
+                            turns = turns.map((t) =>
+                                t.id === id && t.live ? { ...t, live: applyEvent(t.live, e) } : t,
+                            );
+                    },
+                    ac.signal,
+                );
+                if (failure) endTurn(id, text, failure.code, failure.message);
+                else if (final) {
+                    const r = final;
+                    turns = turns.map((t) => (t.id === id ? { ...t, reply: r, live: null } : t));
+                    if (r.contextId) contextId = r.contextId;
+                }
+            } else {
+                const r = await api.message(agent, text, contextId || undefined, ac.signal);
+                turns = turns.map((t) => (t.id === id ? { ...t, reply: r } : t));
+                if (r.contextId) contextId = r.contextId;
+            }
         } catch (e) {
-            // the turn did not happen: take it back and give the text back, so it can be sent again
-            turns = turns.filter((t) => t.id !== id);
-            if (draft === '') draft = text;
-            if (e instanceof DOMException && e.name === 'AbortError') stopped = true;
-            else if (e instanceof ApiError && e.status === 401) error = '';
-            else error = describeSendError(e);
+            const l = liveOf(id);
+            if (e instanceof DOMException && e.name === 'AbortError') {
+                stopped = true;
+                if (l?.acted) turns = turns.map((t) => (t.id === id ? { ...t, ended: true } : t));
+                else {
+                    // nothing of the agent was seen: the turn did not happen as far as the page knows; give the text back, so it can be sent again
+                    turns = turns.filter((t) => t.id !== id);
+                    if (draft === '') draft = text;
+                }
+            } else if (e instanceof ApiError && e.status === 401) {
+                turns = turns.filter((t) => t.id !== id);
+                if (draft === '') draft = text;
+                error = '';
+            } else if (e instanceof ApiError && e.code === 'stream_broken') {
+                endTurn(id, text, e.code, e.message);
+            } else {
+                // the turn did not happen: take it back and give the text back, so it can be sent again
+                turns = turns.filter((t) => t.id !== id);
+                if (draft === '') draft = text;
+                errorTitle = 'The message was not sent';
+                error = describeSendError(e);
+            }
         } finally {
             busy = false;
             ac = null;
@@ -399,6 +485,42 @@
                                         {/if}
                                     </div>
                                 </div>
+                            {:else if t.live}
+                                {@const lv = t.live}
+                                <div class="msg agent waiting streaming" data-ended={t.ended ? 'true' : undefined}>
+                                    <div class="who"><span class="mono">{agent}</span></div>
+                                    <div class="txt t3" data-testid="pg-waiting">
+                                        {#if t.ended}
+                                            The turn stopped here. These are the steps the console saw.
+                                        {:else}
+                                            <span class="pg-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                                            {agent} is working: {waited} s
+                                        {/if}
+                                    </div>
+                                    <ol
+                                        class="pg-steps"
+                                        data-testid="pg-live"
+                                        aria-live="off"
+                                        aria-label="Steps so far"
+                                    >
+                                        {#each liveRows(lv) as row (row.key)}
+                                            <li class="step" data-status={row.status}>
+                                                <span class="mark" aria-hidden="true"></span>
+                                                <span class={row.status === 'model' ? 'mono model' : 'mono'}
+                                                    >{row.text}</span
+                                                >
+                                            </li>
+                                        {/each}
+                                    </ol>
+                                    {#if lv.note && !t.ended}
+                                        <p class="sm t3 pg-note" data-testid="pg-note">{lv.note}</p>
+                                    {/if}
+                                    {#if !t.ended}
+                                        <span class="sr" role="status" aria-live="polite" data-testid="pg-live-summary"
+                                            >{announced}</span
+                                        >
+                                    {/if}
+                                </div>
                             {:else}
                                 <div class="msg agent waiting" aria-live="polite">
                                     <div class="who"><span class="mono">{agent}</span></div>
@@ -419,13 +541,14 @@
                 </section>
 
                 {#if error}
-                    <Notice kind="error" title="The message was not sent"><p class="sm">{error}</p></Notice>
+                    <Notice kind="error" title={errorTitle}><p class="sm">{error}</p></Notice>
                 {/if}
                 {#if stopped}
                     <Notice kind="info" title="Stopped">
                         <p class="sm">
-                            The turn was stopped. Your message is back in the box. The agent may still finish; nothing
-                            of it is shown.
+                            The turn was stopped. The agent may still finish; nothing of it is shown. {draft
+                                ? 'Your message is back in the box.'
+                                : 'The agent had begun, so your message was not put back in the box.'}
                         </p>
                     </Notice>
                 {/if}

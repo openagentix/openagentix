@@ -66,6 +66,11 @@ func (p *Playground) SendStream(ctx context.Context, r playground.Request, h pla
 	if strings.Contains(r.Text, "demo:nostream") {
 		return playground.NewFallback("demo")
 	}
+	if strings.Contains(r.Text, "demo:budget") {
+		// the gate refuses before it streams anything: a plain error with its status, as for the JSON route
+		_, err := p.reply(r, time.Now())
+		return err
+	}
 	total := p.Delay
 	if total == 0 {
 		total = 2400 * time.Millisecond
@@ -118,13 +123,6 @@ func (p *Playground) SendStream(ctx context.Context, r playground.Request, h pla
 	switch {
 	case broken:
 		e := &playground.Error{Status: http.StatusBadGateway, Code: "gate_unreachable", Message: "The connection to the A2A gate broke while the answer was coming."}
-		if err := h.Emit(playground.Event{Kind: playground.KindError, Code: e.Code, Message: e.Message}); err != nil {
-			return err
-		}
-		return e
-	case strings.Contains(r.Text, "demo:budget"):
-		e := &playground.Error{Status: http.StatusTooManyRequests, Code: "budget_or_rate_limit",
-			Message: "The agent is over its budget or its rate limit. Wait a while, or ask an operator to raise the budget."}
 		if err := h.Emit(playground.Event{Kind: playground.KindError, Code: e.Code, Message: e.Message}); err != nil {
 			return err
 		}

@@ -64,8 +64,8 @@ func TestDemoStreamErrorsAndFallback(t *testing.T) {
 	p := &Playground{Delay: 10 * time.Millisecond}
 	evs, err := collect(t, p, playground.Request{Agent: "researcher", Text: "demo:budget"})
 	var pe *playground.Error
-	if !errors.As(err, &pe) || pe.Status != 429 || kinds(evs)[len(kinds(evs))-5:] != "error" || evs[0].Kind != playground.KindStarted {
-		t.Fatalf("budget: err=%v events=%s", err, kinds(evs))
+	if !errors.As(err, &pe) || pe.Status != 429 || len(evs) != 0 {
+		t.Fatalf("budget is a refusal before the stream: err=%v events=%s", err, kinds(evs))
 	}
 	evs, err = collect(t, p, playground.Request{Agent: "researcher", Text: "demo:broken"})
 	if err == nil || evs[len(evs)-1].Kind != playground.KindError || !strings.Contains(kinds(evs), "tool") {

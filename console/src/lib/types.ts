@@ -191,6 +191,8 @@ export interface Session {
         userId?: string;
         /** The agents (namespace/name) the gate lets the console call. Absent: the console does not know, so every Ready agent is offered. */
         agents?: string[];
+        /** Set only when the console streams a turn (ADR 0007 Amendment 3): the page then shows the steps while the agent works. */
+        stream?: boolean;
     };
 }
 
