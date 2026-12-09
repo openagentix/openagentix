@@ -58,6 +58,23 @@
     const picked = $derived(agents.items.find((a) => a.name === agent));
     const bytes = $derived(messageBytes(draft));
     const over = $derived(bytes > MAX_MESSAGE_BYTES);
+    // What the chosen agent can use: the tools the controller gave it, or (a chart agent) the tools of its profile.
+    const aboutTools = $derived.by(() => {
+        if (!picked) return [];
+        if (picked.effectiveTools.length > 0) return picked.effectiveTools;
+        const all = [...(ctx.platform?.profiles ?? []), ...(ctx.platform?.chartProfiles ?? [])];
+        return all.find((p) => p.name === picked.toolProfile)?.tools ?? [];
+    });
+    const aboutExtras = $derived(
+        picked
+            ? [
+                  picked.knowledge ? 'knowledge base' : '',
+                  picked.notify ? 'notify' : '',
+                  picked.memory?.enabled ? 'memory' : '',
+                  ...picked.skills.map((s) => `skill ${s}`),
+              ].filter(Boolean)
+            : [],
+    );
     const memory = $derived(picked?.memory?.enabled === true ? picked.memory : null);
 
     $effect(() => {
@@ -263,6 +280,38 @@
                             Facts saved here are stored for user <code>{userId}</code> for up to {memory.ttlDays ?? 30} days.
                         </p>
                     </Notice>
+                {/if}
+
+                {#if picked}
+                    <section class="panel pg-about" aria-labelledby="pg-about-h" data-testid="pg-about">
+                        <div class="hd">
+                            <h2 id="pg-about-h">About {picked.name}</h2>
+                            <span class="sm t3"
+                                >{picked.model}{picked.toolProfile ? ` · tool profile ${picked.toolProfile}` : ''}</span
+                            >
+                        </div>
+                        <div class="pg-about-bd">
+                            <p class="pg-desc">{picked.description || 'This agent has no description.'}</p>
+                            {#if aboutTools.length > 0}
+                                <div class="pg-chips" aria-label="Tools this agent can use">
+                                    <span class="sm t3">Tools</span>
+                                    {#each aboutTools as t (t)}<Tag mono>{t}</Tag>{/each}
+                                </div>
+                            {/if}
+                            {#if aboutExtras.length > 0}
+                                <div class="pg-chips" aria-label="What else this agent has">
+                                    <span class="sm t3">Also</span>
+                                    {#each aboutExtras as x (x)}<Tag>{x}</Tag>{/each}
+                                </div>
+                            {/if}
+                            <p class="sm t3">
+                                {aboutTools.length > 0
+                                    ? 'Ask for something these tools can answer. The agent says so when a question is outside them.'
+                                    : 'This agent has no tools: it answers from the model alone.'}
+                                <a href="/agents/{encodeURIComponent(picked.name)}">Open the agent</a>
+                            </p>
+                        </div>
+                    </section>
                 {/if}
 
                 <section class="panel" aria-labelledby="pg-conv">
