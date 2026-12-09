@@ -4,6 +4,10 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- The Playground reply now carries token counts for the built-in runtime. They were missing because the runtime nests them in an object, and the console read only flat keys.
+
 ## [0.3.0-rc.2] - 2026-12-09
 
 This is the second release candidate for 0.3, not the final release. The tag `v0.3.0-rc.1` built, pushed and signed its images and chart, but the last step failed, so it has no release page. This candidate replaces it.
