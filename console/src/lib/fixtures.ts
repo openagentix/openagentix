@@ -22,6 +22,7 @@ export function platform(): Platform {
                 containerAccess: true,
             },
         ],
+        chartProfiles: [],
         knowledge: { available: true, tools: ['knowledge_kb_search', 'knowledge_kb_get_document'], prompt: 'K prompt' },
         notify: { available: true, tools: ['delivery_notify_send'], prompt: 'N prompt' },
         memory: { available: true, expiryEnabled: true, defaultTtlDays: 15, prompt: 'M prompt' },

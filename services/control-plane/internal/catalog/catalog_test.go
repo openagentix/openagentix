@@ -503,3 +503,34 @@ func TestForbiddenEgressHostRefusesTheServersNamespace(t *testing.T) {
 		t.Errorf("with no servers namespace the name is not forbidden by this rule")
 	}
 }
+
+// chartProfiles are tool profiles only chart agents use (a profile with an endpoint tool, a diagnostics profile). They are
+// listed for display and never resolved: a definition naming one is refused as an unknown profile.
+func TestChartProfilesAreListedButNeverResolved(t *testing.T) {
+	base, _ := os.ReadFile("../../testdata/catalog.json")
+	s := strings.Replace(string(base), `"profiles": [`,
+		`"chartProfiles": [{"name": "disputes", "toolServer": "toolhive-vmcp-disputes", "codeMode": false, "tools": ["records_get_case"]}], "profiles": [`, 1)
+	if s == string(base) {
+		t.Fatal("test input not changed")
+	}
+	c, err := LoadCatalog(write(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Tools.Toolhive.ChartProfiles) != 1 || c.Tools.Toolhive.ChartProfiles[0].Name != "disputes" {
+		t.Fatalf("chartProfiles: %+v", c.Tools.Toolhive.ChartProfiles)
+	}
+	if _, ok := c.Tools.Toolhive.Profile("disputes"); ok {
+		t.Fatal("a chart-only profile must not resolve: that would let a definition use it")
+	}
+	bad := map[string]string{
+		"same name as a profile": strings.Replace(s, `"name": "disputes"`, `"name": "lookup"`, 1),
+		"no tool server":         strings.Replace(s, `"toolServer": "toolhive-vmcp-disputes"`, `"toolServer": ""`, 1),
+		"no tools":               strings.Replace(s, `"tools": ["records_get_case"]`, `"tools": []`, 1),
+	}
+	for name, in := range bad {
+		if _, err := LoadCatalog(write(t, in)); err == nil || !strings.Contains(err.Error(), "chartProfiles") {
+			t.Fatalf("%s: want a chartProfiles error, got %v", name, err)
+		}
+	}
+}

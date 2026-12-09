@@ -93,6 +93,9 @@ type Options struct {
 	Playground playground.Sender
 	// PlaygroundTimeout is how long one turn may take. It replaces RequestTimeout for that route only. 0: 2 minutes.
 	PlaygroundTimeout time.Duration
+	// PlaygroundAgents are the namespace/name entries of the agents the A2A gate lets the console call (the chart's list for the console's gate rule).
+	// The session carries them so the page offers only those. nil: not known, the page offers every Ready agent and the gate decides.
+	PlaygroundAgents []string
 
 	// AllowedHosts are host names (optionally with a port) accepted in the Host header besides localhost, 127.0.0.1 and
 	// [::1]; a future Ingress name goes here. Any other Host is answered 421 before routing.

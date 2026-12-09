@@ -47,6 +47,29 @@ describe('agentOptions', () => {
         expect(o.find((x) => x.value === 'release-notes')?.reason).toBe('AgentPending: no Ready condition yet');
     });
     it('is empty for no agents', () => expect(agentOptions([])).toEqual([]));
+
+    const two = [
+        agent({ name: 'researcher' }),
+        agent({ name: 'dispute-agent' }),
+        agent({ name: 'built', namespace: 'team' }),
+    ];
+    it('with the list of the gate rule, lets only Ready agents of that list be chosen and says why for the others', () => {
+        const o = agentOptions(two, ['kagent/researcher', 'team/built']);
+        expect(o.map((x) => [x.value, !!x.disabled])).toEqual([
+            ['built', false],
+            ['researcher', false],
+            ['dispute-agent', true],
+        ]);
+        expect(o.find((x) => x.value === 'dispute-agent')?.reason).toBe('not in console.playground.agents');
+    });
+    it('an agent that is not Ready keeps its own reason even when it is not in the list', () => {
+        const o = agentOptions([agent({ name: 'p', state: 'pending', stateReason: 'AgentPending' })], ['kagent/other']);
+        expect(o[0]?.reason).toBe('AgentPending');
+    });
+    it('with no list (the console does not know it) offers every Ready agent, and the gate decides', () => {
+        expect(agentOptions(two, undefined).every((x) => !x.disabled)).toBe(true);
+    });
+    it('an empty list allows none', () => expect(agentOptions(two, []).every((x) => x.disabled)).toBe(true));
 });
 
 describe('toolSummary', () => {

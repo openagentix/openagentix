@@ -238,6 +238,8 @@ bash "$ROOT/hack/compose-values.sh" -o "$T/beside.yaml" "$T/demo-merged.yaml" "$
 check "hack/compose-values.sh composes values-full-demo.yaml after the full demo values with no refusal" "[ $BE_RC = 0 ]" "$(head -5 "$T/beside.err")"
 helm template t "$CHART" "${API_V[@]}" -f "$T/beside.yaml" "${APIS[@]}" > "$T/beside-r.yaml" 2> "$T/beside-r.err"; BR_RC=$?
 check "the composed values render" "[ $BR_RC = 0 ]" "$(head -3 "$T/beside-r.err")"
+CATJQ='select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.tools.toolhive'
+check "beside the full demo the catalog lists the profile disputes under chartProfiles with its tools (the console shows it for the agent) and not under profiles (a definition cannot select it)" "yq -c \"\$CATJQ\" '$T/beside-r.yaml' | jq -e '(.chartProfiles|map(.name)|index(\"disputes\")!=null) and (.profiles|map(.name)|index(\"disputes\")==null) and (.chartProfiles[]|select(.name==\"disputes\")|.tools|index(\"records_get_case\")!=null)' >/dev/null"
 ids "$T/demo.yaml" > "$T/demo.ids"; ids "$T/beside-r.yaml" > "$T/beside.ids"
 check "the composed values remove no object of the full demo" "[ -z \"\$(comm -23 '$T/demo.ids' '$T/beside.ids')\" ]" "$(comm -23 "$T/demo.ids" "$T/beside.ids" | head -5 | tr '\n' ';')"
 for want in "Agent kagent dispute-agent" "MCPGroup mcp-tools disputes" "MCPServerEntry mcp-tools records" "VirtualMCPServer mcp-tools tools-disputes" "NetworkPolicy fernvale-records openagentix-endpoint-records" "CronJob openagentix-schedules deadline-sweep"; do

@@ -23,12 +23,15 @@
 
 <PlatformGate title={c.title} strip={c.strip} noticeTitle={c.noticeTitle} notice={c.notice}>
     {#snippet children(p)}
-        {@const sel = p.profiles.find((x) => x.name === picked) ?? p.profiles[0]}
+        {@const chartOnly = p.chartProfiles ?? []}
+        {@const all = [...p.profiles, ...chartOnly]}
+        {@const sel = all.find((x) => x.name === picked) ?? all[0]}
+        {@const selChart = !!sel && chartOnly.some((x) => x.name === sel.name)}
         {#if src.error}<Notice kind="error" title="Could not read the agents"><p class="sm">{src.error}</p></Notice
             >{/if}
         <div class="ld">
             <div class="stack">
-                {#if p.profiles.length === 0}
+                {#if all.length === 0}
                     <div class="panel">
                         <div class="bd"><p class="t2">The platform catalog lists no tool profile.</p></div>
                     </div>
@@ -59,7 +62,35 @@
                                 </div>
                             </button>
                         {/each}
+                        {#each chartOnly as pr (pr.name)}
+                            {@const users = usedBy(src.items, (a) => a.toolProfile === pr.name)}
+                            <button
+                                class="card"
+                                type="button"
+                                data-chart-only
+                                aria-pressed={sel?.name === pr.name}
+                                onclick={() => (picked = pr.name)}
+                            >
+                                <div class="row1">
+                                    <span class="ico"><Icon name="i-tool" /></span><b class="mono">{pr.name}</b>
+                                    <StatusBadge state="paused" word="Chart agents only" />
+                                </div>
+                                <p class="sm t2"><code>{pr.toolServer}</code></p>
+                                <div class="meta">
+                                    <span>{plural(pr.tools.length, 'tool')}</span>
+                                    {#if pr.codeMode}<span>code mode</span>{/if}
+                                    <span>{plural(users.length, 'agent')}</span>
+                                </div>
+                            </button>
+                        {/each}
                     </div>
+                    {#if chartOnly.length > 0}
+                        <p class="sm t3">
+                            A profile marked "Chart agents only" has a tool group of its own (or is a diagnostics
+                            profile). Only agents of the chart values (<code>agents[]</code>) use it. A built agent
+                            cannot choose it, and it cannot be edited here.
+                        </p>
+                    {/if}
                 {/if}
                 <div class="panel">
                     <div class="hd"><h2>Tool adapter</h2></div>
@@ -108,7 +139,11 @@
                     {@const ok = allows(p.policy.allowedProfiles, sel.name)}
                     <div class="hd">
                         <h2 id="td-title" class="mono-title">{sel.name}</h2>
-                        <StatusBadge state={ok ? 'ready' : 'paused'} word={ok ? 'Allowed' : 'Not allowed'} />
+                        {#if selChart}
+                            <StatusBadge state="paused" word="Chart agents only" />
+                        {:else}
+                            <StatusBadge state={ok ? 'ready' : 'paused'} word={ok ? 'Allowed' : 'Not allowed'} />
+                        {/if}
                     </div>
                     <div class="bd">
                         <dl class="kv sm">
@@ -118,7 +153,10 @@
                             <dd>{sel.codeMode ? 'on: the agent runs tools from a script' : 'off'}</dd>
                             <dt>Policy</dt>
                             <dd>
-                                {#if ok}listed in <code>allowedProfiles</code>{:else}not in the policy
+                                {#if selChart}not selectable by a built agent: only agents of the chart values (<code
+                                        >agents[]</code
+                                    >) use this profile (read-only){:else if ok}listed in
+                                    <code>allowedProfiles</code>{:else}not in the policy
                                     <code>allowedProfiles</code>: a definition that names it is refused{/if}
                             </dd>
                             <dt>Used by</dt>

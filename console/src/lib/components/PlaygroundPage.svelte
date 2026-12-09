@@ -10,6 +10,7 @@
         MAX_MESSAGE_BYTES,
         agentOptions,
         describeSendError,
+        NOT_ALLOWED_REASON,
         enterSends,
         messageBytes,
         toolSummary,
@@ -37,7 +38,8 @@
     const viewer = $derived(ctx.session?.role === 'viewer');
     const gateOff = $derived(ctx.platform !== null && ctx.platform.gateEnabled === false);
     const tracesOn = $derived(ctx.platform?.traces?.available === true);
-    const options = $derived(agentOptions(agents.items));
+    const options = $derived(agentOptions(agents.items, pg?.agents));
+    const notAllowed = $derived(options.filter((o) => o.reason === NOT_ALLOWED_REASON).map((o) => o.value));
     const hasReady = $derived(options.some((o) => !o.disabled));
     const userId = $derived(pg?.userId ?? '');
 
@@ -178,6 +180,14 @@
             </p>
         </Notice>
     {:else}
+        {#snippet howTo()}
+            <p class="sm">
+                The gate has no rule that lets the console call {notAllowed.join(', ')}
+                ({NOT_ALLOWED_REASON}). To allow one, add its name (a chart agent) or <code>namespace/name</code> (an
+                agent built in the console) to <code>console.playground.agents</code> in chart values, or set
+                <code>console.playground.allChartAgents=true</code> for every chart agent, then upgrade the chart.
+            </p>
+        {/snippet}
         <div class="pg">
             <div class="pg-bar">
                 {#if agents.loading && !agents.list}
@@ -189,7 +199,7 @@
                         bind:value={agent}
                         {options}
                         onchange={changeAgent}
-                        hint="Only Ready agents can be chosen."
+                        hint="Only Ready agents the gate lets the console call can be chosen."
                     />
                 {/if}
                 <dl class="pg-who" aria-label="Who the agent sees">
@@ -221,13 +231,27 @@
                     {#snippet action()}<Button small onclick={() => agents.load()}>Retry</Button>{/snippet}
                 </Notice>
             {:else if !agents.loading && !hasReady}
-                <EmptyState icon="i-agent" title="No Ready agent yet">
-                    <p>
-                        An agent can be called once it is Ready. Create one in <a href="/agents/new">New agent</a>, or
-                        wait for a pending one to settle.
-                    </p>
+                <EmptyState
+                    icon="i-agent"
+                    title={notAllowed.length > 0 ? 'No agent the console may call' : 'No Ready agent yet'}
+                >
+                    {#if notAllowed.length > 0}
+                        <div data-testid="pg-not-allowed">{@render howTo()}</div>
+                    {:else}
+                        <p>
+                            An agent can be called once it is Ready. Create one in <a href="/agents/new">New agent</a>,
+                            or wait for a pending one to settle.
+                        </p>
+                    {/if}
                 </EmptyState>
             {:else if agents.list}
+                {#if notAllowed.length > 0}
+                    <div data-testid="pg-not-allowed">
+                        <Notice kind="info" title="Some Ready agents cannot be chosen">
+                            {@render howTo()}
+                        </Notice>
+                    </div>
+                {/if}
                 {#if picked && picked.state !== 'ready'}
                     <Notice kind="warn" title="{picked.name} is not Ready ({picked.stateReason || picked.state})">
                         <p class="sm">Messages are sent once it is.</p>

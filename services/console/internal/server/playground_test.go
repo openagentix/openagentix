@@ -415,3 +415,30 @@ func TestPlaygroundUserIDIsKeyedAndStableForOneToken(t *testing.T) {
 		}
 	}
 }
+
+// The session tells the page which agents the Playground may call (the chart passes the list of the gate rule), so the picker
+// does not offer an agent the gate would refuse.
+func TestSessionNamesTheAgentsThePlaygroundMayCall(t *testing.T) {
+	r := playRig(t, &recSender{}, func(o *rigOpt) {
+		prev := o.mod
+		o.mod = func(so *server.Options) {
+			prev(so)
+			so.PlaygroundAgents = []string{"kagent/assistant", "kagent/researcher"}
+		}
+	})
+	_, b := r.do(t, "GET", "/api/v1/session", nil)
+	pg := decodeInto[map[string]any](t, b)["playground"].(map[string]any)
+	got, _ := pg["agents"].([]any)
+	if len(got) != 2 || got[0] != "kagent/assistant" || got[1] != "kagent/researcher" {
+		t.Fatalf("playground = %v", pg)
+	}
+}
+
+func TestSessionHasNoAgentListWhenNoneIsConfigured(t *testing.T) {
+	r := playRig(t, &recSender{})
+	_, b := r.do(t, "GET", "/api/v1/session", nil)
+	pg := decodeInto[map[string]any](t, b)["playground"].(map[string]any)
+	if _, has := pg["agents"]; has {
+		t.Fatalf("an unset list must be absent (unknown), not empty: %v", pg)
+	}
+}

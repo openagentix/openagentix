@@ -21,14 +21,28 @@ export interface AgentOption {
     reason?: string;
 }
 
-/** Ready agents first (they can be chosen); every other agent follows, disabled, with the reason it is not Ready. */
-export function agentOptions(agents: Agent[]): AgentOption[] {
+/** The reason a Ready agent that the gate does not let the console call cannot be chosen. */
+export const NOT_ALLOWED_REASON = 'not in console.playground.agents';
+
+/**
+ * Ready agents the console may call first (they can be chosen); every other agent follows, disabled, with the reason: its state when it
+ * is not Ready, or "not in console.playground.agents" when it is Ready and the gate has no rule for it. `allowed` is the list of
+ * namespace/name the session carries (the same list as the gate rule). undefined: not known, so every Ready agent is offered and the gate
+ * decides (the 403 is still handled).
+ */
+export function agentOptions(agents: Agent[], allowed?: string[]): AgentOption[] {
     const by = (a: Agent, b: Agent) => a.name.localeCompare(b.name);
-    const ready = agents.filter((a) => a.state === 'ready').sort(by);
-    const rest = agents.filter((a) => a.state !== 'ready').sort(by);
+    const mayCall = (a: Agent) => allowed === undefined || allowed.includes(`${a.namespace}/${a.name}`);
+    const ok = agents.filter((a) => a.state === 'ready' && mayCall(a)).sort(by);
+    const rest = agents.filter((a) => !(a.state === 'ready' && mayCall(a))).sort(by);
     return [
-        ...ready.map((a) => ({ value: a.name, label: a.name })),
-        ...rest.map((a) => ({ value: a.name, label: a.name, disabled: true, reason: a.stateReason || a.state })),
+        ...ok.map((a) => ({ value: a.name, label: a.name })),
+        ...rest.map((a) => ({
+            value: a.name,
+            label: a.name,
+            disabled: true,
+            reason: a.state === 'ready' ? NOT_ALLOWED_REASON : a.stateReason || a.state,
+        })),
     ];
 }
 

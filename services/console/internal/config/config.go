@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,12 +57,17 @@ type Config struct {
 	A2AURL            string
 	A2ATokenFile      string
 	PlaygroundTimeout time.Duration // how long one turn may take (default 2 minutes)
+	// PlaygroundAgents (CONSOLE_PLAYGROUND_AGENTS, namespace/name entries) are the agents the gate lets the console call. The chart writes
+	// the same list into the gate rule, from one template helper. nil: not configured, so the page cannot tell and offers every Ready agent.
+	PlaygroundAgents []string
 
 	// The Knowledge page (ADR 0007, Amendment 2): both empty means off. KBURL is the knowledge base's base URL; KBTokenFile is the console's
 	// own reader value for GET /v1/stats, read again on every call. It reads counts and times only.
 	KBURL       string
 	KBTokenFile string
 }
+
+var playAgentRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
 
 const (
 	// MinTokenLen is the shortest console token the real mode starts with.
@@ -161,6 +167,16 @@ func Load(getenv func(string) string) (Config, error) {
 		return c, errors.New("CONSOLE_KB_TOKEN_FILE is set without CONSOLE_KB_URL")
 	case c.KBTokenFile != "" && !strings.HasPrefix(c.KBTokenFile, "/"):
 		return c, errors.New("CONSOLE_KB_TOKEN_FILE must be an absolute path")
+	}
+	for _, e := range strings.Split(getenv("CONSOLE_PLAYGROUND_AGENTS"), ",") {
+		e = strings.TrimSpace(e)
+		if e == "" || slices.Contains(c.PlaygroundAgents, e) {
+			continue
+		}
+		if !playAgentRE.MatchString(e) {
+			return c, fmt.Errorf("CONSOLE_PLAYGROUND_AGENTS entry %q must be namespace/name", e)
+		}
+		c.PlaygroundAgents = append(c.PlaygroundAgents, e)
 	}
 	c.PlaygroundTimeout = 2 * time.Minute
 	if v := getenv("CONSOLE_PLAYGROUND_TIMEOUT"); v != "" {
