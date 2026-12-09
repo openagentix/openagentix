@@ -280,5 +280,6 @@ func (d *Domain) Handler() http.Handler {
 		}
 		core.WriteJSON(w, 200, map[string]any{"audit": v})
 	})
+	core.MountDesk(mux, core.DeskConfig{Title: "Fernvale Bank: approvals desk", Ledger: true})
 	return d.guard.Wrap(mux)
 }

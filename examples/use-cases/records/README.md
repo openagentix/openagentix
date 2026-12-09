@@ -71,6 +71,21 @@ the proxy, which `mcp.servers` cannot do today). The REST reads and the agent's 
 `POST /approvals`) have no login, so anyone who sets `RECORDS_REST_ADDR=:8081` and can reach the pod acts as the
 agent. Only the decision routes and `/audit` need an approver token.
 
+## The desk page
+
+The records service also serves a small web page on the same REST port: the approvals desk of the organisation's own back office. It is the browser version of `ctl.sh approvals`, `show`, `approve`, `reject`, `outbox` and `ledger`. The approval stays in the system of record: the page only calls the REST routes above, and the agent platform never approves.
+
+```sh
+kubectl -n <records namespace> port-forward deploy/records 8081:8081   # fernvale-records (bank) or kestrel-records (equipment) unless you set RECORDS_NAMESPACE
+open http://127.0.0.1:8081/desk
+```
+
+The page lists what waits for a decision, shows the exact payload and its hash, asks for a confirmation that repeats the id, kind and amount, and then sends the decision. It shows the outbox and, for the bank, the ledger, so the audience sees that money moves only after the approval. It refreshes every 5 seconds, and pauses while the confirmation is open.
+
+How it is built: files embedded in the binary (`internal/core/desk/`), plain HTML, JavaScript and CSS, no framework and no outside request. Values from the API are shown with `textContent` only. The response headers set a Content-Security-Policy that allows only the page's own script and style, plus `nosniff`, `no-referrer` and `no-store`. The approver token is typed into a password field, kept in the page's memory and sent only as the `Authorization: Bearer` header of the decision. Like `ctl.sh`, the page reads the request again before deciding and refuses if it is not pending, has changed, or its hash does not match the SHA-256 of its payload.
+
+Limits, plainly: this is a sample page, not a product feature. There is one shared approver token for the use case, so the page does not show which person decided. It is on the pod's loopback only, so you need `kubectl port-forward`. It adds no route to the API and changes no auth rule. A browser extension or a person with the token can do whatever `ctl.sh` can.
+
 ## Run it
 
 ```sh

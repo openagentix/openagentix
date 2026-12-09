@@ -331,5 +331,6 @@ func (d *Domain) Handler() http.Handler {
 		}
 		core.WriteJSON(w, 200, map[string]any{"audit": v})
 	})
+	core.MountDesk(mux, core.DeskConfig{Title: "Kestrel Valley Machinery: approvals desk"})
 	return d.guard.Wrap(mux)
 }

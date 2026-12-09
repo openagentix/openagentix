@@ -4,6 +4,9 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+- A web desk page for the sample system of record (issue #36): `GET /desk` on the records service's own REST port, for the bank and the equipment use case. The page lists the approvals that wait, shows the exact payload and its hash, asks for a confirmation and sends the decision with the approver token, and shows the outbox and the ledger. It is the browser version of `ctl.sh approve`; the approval stays in the system of record. Plain HTML, JavaScript and CSS embedded in the binary, no outside request, values shown with `textContent` only, a strict Content-Security-Policy. No new route in the API, no change to auth, the chart or the manifests. A sample page, not a product feature: one shared approver token, loopback only (use `kubectl port-forward`). Tests: `internal/core/desk_test.go` and the domain tests.
+
 ## [0.3.0-rc.2] - 2026-12-09
 
 This is the second release candidate for 0.3, not the final release. The tag `v0.3.0-rc.1` built, pushed and signed its images and chart, but the last step failed, so it has no release page. This candidate replaces it.
