@@ -22,6 +22,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Limits.
@@ -204,6 +205,12 @@ func (g *Gate) Send(ctx context.Context, r Request) (Reply, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return rep, fail(http.StatusBadGateway, "agent_error", "The agent's answer was not in the expected form.", "malformed")
 	}
+	return buildReply(out, rep)
+}
+
+// buildReply turns one decoded JSON-RPC answer (the answer of SendMessage, or the final task of a stream) into the Reply. The streamed path
+// uses it too, so a streamed final event and a non-streamed answer cannot drift. rep carries what the caller measured (trace id, duration).
+func buildReply(out rpcResponse, rep Reply) (Reply, error) {
 	if len(out.Error) > 0 && string(out.Error) != "null" {
 		return rep, fail(http.StatusBadGateway, "agent_error", "The agent returned an error and no answer.", "rpc error")
 	}
@@ -331,10 +338,7 @@ func toolCalls(ps []part) []ToolCall {
 		if !hasArgs && !hasResp {
 			continue
 		}
-		name := d.Name
-		if len(name) > 100 {
-			name = name[:100]
-		}
+		name := cutName(d.Name)
 		i, seen := idx[d.ID]
 		if !seen || d.ID == "" {
 			if len(out) >= maxTools {
@@ -355,14 +359,20 @@ func toolCalls(ps []part) []ToolCall {
 
 const usagePrefix = "https://kagent.dev/extensions/usage/v1."
 
+// usageKey is the task metadata key of the token counts. The runtime writes an object under it ({"inputTokens": ...}); older text of this code
+// and its tests used one flat key per count (usagePrefix + name). Both forms are read.
+const usageKey = "https://kagent.dev/extensions/usage/v1"
+
 // usage reads the token counts the runtime writes into the task metadata. nil when there are none or all are zero.
 func usage(m map[string]any) *Tokens {
+	nested, _ := m[usageKey].(map[string]any)
 	n := func(k string) int64 {
-		switch v := m[usagePrefix+k].(type) {
-		case float64:
-			if v > 0 && v < 1e12 {
-				return int64(v)
-			}
+		v, ok := m[usagePrefix+k]
+		if !ok && nested != nil {
+			v = nested[k]
+		}
+		if f, ok := v.(float64); ok && f > 0 && f < 1e12 {
+			return int64(f)
 		}
 		return 0
 	}
@@ -393,6 +403,18 @@ func outcome(resp json.RawMessage) string {
 		}
 	}
 	return "ok"
+}
+
+// cutName shortens a tool name to 100 bytes without splitting a character.
+func cutName(s string) string {
+	if len(s) <= 100 {
+		return s
+	}
+	n := 100
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func clip(s string) string {
