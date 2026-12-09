@@ -238,8 +238,6 @@ spec:
             {{- if $playOn }}
             - {name: CONSOLE_A2A_URL, value: {{ include "oa.a2aGateUrl" . | quote }}}
             - {name: CONSOLE_A2A_TOKEN_FILE, value: /var/run/secrets/openagentix/a2a/token}
-            # the shared key of the playground user ids (ADR 0024): with it every replica gives one operator one id. Optional: without the file each replica uses its own
-            - {name: CONSOLE_SESSION_KEY_FILE, value: /etc/console/session/key}
             {{- /* the same list as the gate rule of the caller console (oa.playgroundAgents): the page offers only agents the gate lets the console call */}}
             - {name: CONSOLE_PLAYGROUND_AGENTS, value: {{ include "oa.playgroundAgents" . | fromJsonArray | join "," | quote }}}
             {{- end }}
@@ -261,7 +259,6 @@ spec:
             - {name: catalog, mountPath: /etc/console/catalog, readOnly: true}
             - {name: policy, mountPath: /etc/console/policy, readOnly: true}
             {{- if $playOn }}
-            - {name: playground-key, mountPath: /etc/console/session, readOnly: true}
             - {name: a2a-token, mountPath: /var/run/secrets/openagentix/a2a, readOnly: true}
             {{- end }}
             {{- if $kbOn }}
@@ -297,17 +294,6 @@ spec:
         - name: policy
           configMap: {name: openagentix-control-plane-policy}
         {{- if $playOn }}
-        # The key of the playground user ids (ADR 0024): 64 random hex characters in the Secret console-playground-key, made by install.sh only when absent and never printed. The
-        # console HMACs the login token with it, so the user id console:<hash> is the same on every replica (and after a restart), and cannot be used to guess the token.
-        # Read once at start. Optional: a missing Secret never stops the console; it then uses a random key of its own process and logs one line that ids differ per replica.
-        # To rotate it, delete the Secret, run install.sh, and restart the console: every operator then gets a new user id.
-        - name: playground-key
-          secret:
-            secretName: console-playground-key
-            optional: true
-            defaultMode: 0440
-            items:
-              - {key: key, path: key}
         # The console's own credential for the A2A gate: a projected ServiceAccount token with the gate's audience. The kubelet renews it
         # before it expires (10 minutes is the shortest it allows) and the console reads the file on every call. It is no Secret.
         - name: a2a-token

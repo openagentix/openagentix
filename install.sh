@@ -871,12 +871,6 @@ if [ -n "$CN_DEP" ]; then
   CN_TOKEN_S=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.secretName' <<<"$CN_DEP")
   CN_TOKEN_K=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.items[0].key' <<<"$CN_DEP")
   mk_random_secret "$CN_NS" "$CN_TOKEN_S" "$CN_TOKEN_K" 24
-  # The key of the Playground user ids (ADR 0024): one random value that every console replica mounts, so one operator has one user id on every replica. 64 hex characters,
-  # created only when absent (a re-run keeps every id), never printed. Only when the chart renders the volume (console.playground.enabled). The volume is optional: the
-  # console starts without the Secret and then gives each replica its own ids.
-  if [ -n "$(jq -r '.spec.template.spec.volumes[]|select(.name=="playground-key")|.name' <<<"$CN_DEP")" ]; then
-    mk_random_secret "$CN_NS" "$(jq -r '.spec.template.spec.volumes[]|select(.name=="playground-key")|.secret.secretName' <<<"$CN_DEP")" "$(jq -r '.spec.template.spec.volumes[]|select(.name=="playground-key")|.secret.items[0].key' <<<"$CN_DEP")" 32
-  fi
   # The Knowledge page (console.knowledge.enabled, ADR 0007 Amendment 2): the console's own value for the knowledge base's stats route, in two Secrets
   # (kb-stats-reader in the knowledge namespace, console-kb-reader in the console namespace). Only when the chart renders the volume. hack/console-kb-reader.sh,
   # tested without a cluster. The value is created only when absent, never printed, and is not the admin token or a caller's value.

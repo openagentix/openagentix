@@ -41,18 +41,22 @@ type playgroundInfo struct {
 	Agents []string `json:"agents,omitempty"`
 }
 
-// userSuffix is the <session> of the user id console:<session>. It is an HMAC-SHA-256 of the trimmed console token under a key. The key is the
-// shared session key from a mounted Secret (Options.SessionKey, ADR 0024), so every replica gives the same token the same id and a conversation
-// and the agent's memory stay with one identity; or, without it, 32 random bytes made when the server starts. The key is never logged and never
-// sent. Spaces around the token in the header make no difference, and the id cannot be used to check a guess of the token. One console token is
-// one user id: everyone who signs in with it is the same user to the agent. Without the shared key the id also changes when the console restarts,
-// and differs between replicas.
+// userSuffix is the <session> of the user id console:<session>. It is an HMAC-SHA-256 of the trimmed console token, cut to 8 bytes. The key is derived from the
+// console token file (Options.SessionKey, ADR 0024), so every replica that mounts the same token gives it the same id, an id survives a restart, and a rotated token
+// gives a new id; without a token file (the demo mode) it is 32 random bytes made when the server starts. The key is never logged or sent. Spaces around the token in
+// the header make no difference. The id does not show the token. One console token is one user id: everyone who signs in with it is the same user to the agent.
 func (s *Server) userSuffix(r *http.Request, c *call) string {
 	key := "subject:" + c.ID.Subject
 	if h := r.Header.Get("Authorization"); len(h) > len("Bearer ") && strings.EqualFold(h[:len("Bearer ")], "Bearer ") {
 		key = "token:" + strings.TrimSpace(h[len("Bearer "):])
 	}
-	m := hmac.New(sha256.New, s.sidKey)
+	k := s.sidKey
+	if s.o.SessionKey != nil {
+		if d := s.o.SessionKey(); len(d) > 0 {
+			k = d
+		}
+	}
+	m := hmac.New(sha256.New, k)
 	m.Write([]byte(key))
 	return hex.EncodeToString(m.Sum(nil)[:8])
 }

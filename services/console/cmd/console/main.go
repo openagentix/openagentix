@@ -66,13 +66,16 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		plat platform.Source
 		auth ext.Authenticator
 		ns   = cfg.Namespace
+		// the key of the Playground user ids comes from the token file (builtin.TokenAuth.PlaygroundKey): the same token gives the same ids on every replica
+		sessionKey func() []byte
 	)
 	if cfg.DevFake {
 		plat = platform.Static{Value: fake.Platform()}
 		be = fake.New(nil, cfg.DevFakeSettle)
 		sch, acc = fake.Schedules{}, fake.Access{}
 		if cfg.TokenFile != "" {
-			auth = &builtin.TokenAuth{Path: cfg.TokenFile}
+			ta := &builtin.TokenAuth{Path: cfg.TokenFile}
+			auth, sessionKey = ta, ta.PlaygroundKey
 		} else {
 			auth = builtin.StaticAuth{Token: config.DemoToken}
 			d.Log.Warn("DEMO MODE: fake in-memory data, no cluster is read or written. Sign in with the token below.", "token", config.DemoToken)
@@ -100,7 +103,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		} else if why := builtin.WeakToken(string(tok), config.MinTokenLen, ta.Reject); why != "" {
 			return fmt.Errorf("the console token in %s is too weak (%s). Anyone who can reach the port can try tokens, so the console will not start with it; generate a long random one, for example: openssl rand -hex 32", cfg.TokenFile, why)
 		}
-		auth = ta
+		auth, sessionKey = ta, ta.PlaygroundKey
 		kc, err := kube.New(cfg.KubeAPI, cfg.KubeTokenFile, cfg.KubeCAFile)
 		if err != nil {
 			return err
@@ -150,7 +153,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},
 		Audit:  builtin.LogAudit{Log: slog.New(slog.NewJSONHandler(d.Stdout, nil))},
 		Static: web.FS(), Log: d.Log, Demo: cfg.DevFake, Namespace: ns, Context: cfg.Context, Version: version, RequestTimeout: cfg.RequestTimeout,
-		SessionKey:   server.LoadSessionKey(cfg.SessionKeyFile, d.Log),
+		SessionKey:   sessionKey,
 		AllowedHosts: cfg.AllowedHosts, AuthFailLimit: cfg.AuthFailLimit, AuthFailLimitGlobal: cfg.AuthFailLimitGlobal, ValidatePerMinute: cfg.ValidatePerMinute, HSTS: cfg.HSTS,
 	})
 	ln, err := net.Listen("tcp", cfg.Addr)

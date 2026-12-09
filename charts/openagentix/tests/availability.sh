@@ -39,10 +39,6 @@ AV_KB=$(docs "${RCDEMO[@]}" $GKAPI --set knowledge.kb.replicas=2)
 eq "knowledge.kb.replicas=2 renders 2 replicas and the two spread constraints on the kb" "$(q "$AV_KB" '.[]|select(.kind=="Deployment" and .metadata.name=="kb")|[.spec.replicas,(.spec.template.spec.topologySpreadConstraints|length)]|map(tostring)|join(",")')" "2,2"
 eq "knowledge.kb.replicas=1 (the default) renders no spread constraint on the kb" "$(q "$AV_FULL" '.[]|select(.kind=="Deployment" and .metadata.name=="kb")|.spec.template.spec|has("topologySpreadConstraints")')" false
 
-echo "# availability: the console's shared session key (ADR 0024, two replicas)"
-AV_PG=$AV_FULL   # the full demo values turn the Playground on
+echo "# availability: the Playground user id needs no extra Secret (ADR 0024, two replicas)"
 AV_CP="$AV_CON|.spec.template.spec"
-eq "playground on: the console reads the session key from /etc/console/session/key" "$(q "$AV_PG" "$AV_CP|.containers[0].env[]|select(.name==\"CONSOLE_SESSION_KEY_FILE\")|.value")" /etc/console/session/key
-eq "playground on: the key is one optional Secret key, console-playground-key, mounted read-only, mode 0440" "$(q "$AV_PG" "$AV_CP|[(.volumes[]|select(.name==\"playground-key\")|[.secret.secretName,.secret.optional,.secret.defaultMode,(.secret.items|map(.key+\">\"+.path)|join(\",\"))]),(.containers[0].volumeMounts[]|select(.name==\"playground-key\")|[.mountPath,.readOnly])]|tostring")" '[["console-playground-key",true,288,"key>key"],["/etc/console/session",true]]'
-eq "playground on: the Secret is not rendered by the chart (the installer makes it)" "$(count "$AV_PG" '.kind=="Secret"')" 0
-eq "playground off: no session key env, volume or mount" "$(q "$(docs "${RCDEMO[@]}" $GKAPI --set console.playground.enabled=false)" "$AV_CP|[(.containers[0].env[]|select(.name==\"CONSOLE_SESSION_KEY_FILE\")),(.volumes[]|select(.name==\"playground-key\")),(.containers[0].volumeMounts[]|select(.name==\"playground-key\"))]|length")" 0
+eq "playground on: no session key env, no key volume or mount and no Secret object (the key is derived from the console token)" "$(q "$AV_FULL" "$AV_CP|[(.containers[0].env[]|select(.name|test(\"SESSION|PLAYGROUND_KEY\"))),(.volumes[]|select(.name|test(\"key\"))),(.containers[0].volumeMounts[]|select(.name|test(\"key\")))]|length")+$(count "$AV_FULL" '.kind=="Secret"')" "0+0"

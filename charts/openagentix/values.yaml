@@ -779,8 +779,8 @@ controlPlane:
 console:
   enabled: false
   replicas: 2                         # ADR 0024. The console keeps no session: each request carries the token, checked against a mounted file. The failed-login limits, the validate
-                                      # rate limit and the cap of 4 open Playground turns apply PER replica (so twice as much with two). The Playground user id needs the shared key
-                                      # Secret console-session-key (install.sh makes it); without it each replica gives its own ids. The quick start sets 1. On a ONE-NODE cluster
+                                      # rate limit and the cap of 4 open Playground turns apply PER replica (so twice as much with two). The Playground user id is derived from the console
+                                      # token, which every replica mounts, so it is the same on each replica and changes when the token is rotated. The quick start sets 1. On a ONE-NODE cluster
                                       # set 1: with two replicas a drain of that node does not finish. A whole number of at least 1.
   image: {repository: openagentix/console, tag: dev, digest: "", pullPolicy: IfNotPresent}   # built from services/console (context: the repository root) by install.sh
   sourceHash: ""                      # install.sh sets it to a hash of services/console and console (the tag stays "dev")

@@ -23,8 +23,7 @@
 # later install finds its definitions); PURGE_DATA=1 deletes it (and with it every definition left). PURGE_SECRETS=1 also deletes the controller's key
 # ConfigMap (llm-api-keys-control-plane); the key Secrets of built agents are deleted with their definitions (owner reference).
 # Console (ADR 0007, slice 3): the Deployment, Service, NetworkPolicy, ServiceAccount, Role and RoleBinding go with the release. The login token Secret
-# (console-token) and the key of the Playground user ids (console-playground-key, ADR 0024) are kept, so a later ./install.sh keeps the same token and the same
-# user ids; PURGE_SECRETS=1 deletes them.
+# (console-token) is kept, so a later ./install.sh keeps the same token; PURGE_SECRETS=1 deletes it.
 # NODE_SETTINGS=daemonset: the namespace openagentix-node-settings (its privileged DaemonSet) is always deleted.
 # Context (issue #169): CLUSTER_TYPE=kind (default) or k3d use <type>-$CLUSTER unless KUBE_CONTEXT is set; CLUSTER_TYPE=remote needs KUBE_CONTEXT
 # (a local context name is refused unless ALLOW_LOCAL_CONTEXT=1, see hack/cluster.sh). Every kubectl and helm call names that context, and nothing
@@ -61,7 +60,7 @@ WHSECRETS=$(helm get manifest openagentix -n "$RELEASE_NS" 2>/dev/null | yq -r '
 # A2A gate (governance.a2a): the key Secret of every Kourier binding and the gate's hash Secret, read before the release goes
 GATESECRETS=$(helm get manifest openagentix -n "$RELEASE_NS" 2>/dev/null | yq -r '(select(.kind=="Binding" and .spec.identity.tokenSecretRef!=null)|.metadata.namespace+"/"+.spec.identity.tokenSecretRef.name),(select(.kind=="Deployment" and .metadata.name=="a2a-gate")|.metadata.namespace as $ns|.spec.template.spec.volumes[]|select(.name=="keys")|$ns+"/"+.secret.secretName)' 2>/dev/null || true)
 # console (console.enabled): the login token Secret, read before the release goes
-CONSOLESECRETS=$(helm get manifest openagentix -n "$RELEASE_NS" 2>/dev/null | yq -r 'select(.kind=="Deployment" and .metadata.name=="openagentix-console")|.metadata.namespace as $ns|.spec.template.spec.volumes[]|select(.name=="token" or .name=="playground-key")|$ns+"/"+.secret.secretName' 2>/dev/null || true)
+CONSOLESECRETS=$(helm get manifest openagentix -n "$RELEASE_NS" 2>/dev/null | yq -r 'select(.kind=="Deployment" and .metadata.name=="openagentix-console")|.metadata.namespace as $ns|.spec.template.spec.volumes[]|select(.name=="token")|$ns+"/"+.secret.secretName' 2>/dev/null || true)
 # diagnostics (cluster-read, ADR 0025): the two bearer Secrets (the entry's header Secret in the tools namespace, the server's own), read before the release goes
 DIAGSECRETS=$(helm get manifest openagentix -n "$RELEASE_NS" 2>/dev/null | yq -r '(select(.kind=="MCPServerEntry" and .metadata.name=="cluster-read")|.metadata.namespace+"/"+.spec.headerForward.addHeadersFromSecret[0].valueSecretRef.name),(select(.kind=="Deployment" and .metadata.name=="cluster-read")|.metadata.namespace as $ns|.spec.template.spec.volumes[]|select(.name=="bearer")|$ns+"/"+.secret.secretName)' 2>/dev/null || true)
 if helm status openagentix -n "$RELEASE_NS" >/dev/null 2>&1; then

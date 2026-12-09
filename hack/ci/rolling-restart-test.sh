@@ -5,12 +5,20 @@
 # It changes the cluster: it makes the namespace rolling-ci (a client pod, two Secrets with a request header, two NetworkPolicies that let that pod reach the gate and
 # the console), restarts the two Deployments, and removes what it made. So never point it at a cluster you use (the guard below refuses one).
 #   1. both Deployments have the expected number of ready replicas (ROLLING_REPLICAS, default 2) before anything starts: a test on one replica proves nothing;
-#   2. a client pod INSIDE the cluster (a port-forward would be tied to one pod) sends one request per second, each in the background, so a slow one does not
-#      delay the next. Gate: an A2A SendMessage to the quick start agent (stub model) with the token of the caller quickstart-ask. Console: an authenticated
-#      GET /api/v1/agents with the console token. The request headers sit in a Secret that the pod mounts; no token is in an argument, an environment or the output;
-#   3. after ROLLING_BEFORE seconds `kubectl rollout restart` of the Deployment, `rollout status` until it is done, then ROLLING_AFTER more seconds of requests;
+#   2. a client pod INSIDE the cluster (a port-forward would be tied to one pod) runs two clients at the same time for each Deployment. Client one starts a new curl
+#      for every request, in the background, so a slow one does not delay the next: at the gate an A2A SendMessage to the quick start agent (stub model, the token of the
+#      caller quickstart-ask) once a second; at the console an authenticated GET /api/v1/agents with the console token, 5 a second. Client two is a POOLED client: one curl
+#      process that sends 5 requests a second over ONE kept-alive connection (curl --rate with a URL range) and reconnects only when the server closes it, as an SDK does:
+#      at the gate GET /healthz (not an A2A turn), at the console the same authenticated GET. It prints how many requests reused the connection. The request headers sit in
+#      a Secret that the pod mounts; no token is in an argument, an environment or the output;
+#   3. after ROLLING_BEFORE seconds `kubectl rollout restart` of the Deployment, `rollout status` until it is done, then ROLLING_AFTER more seconds of requests. The
+#      script prints how many requests of client one started inside the rollout window (from the restart to the end of the rollout);
 #   4. the test fails when any request does not answer 200 (the A2A body must also hold a result and no error), when fewer than ROLLING_MIN_PERCENT of the
-#      expected requests were sent, or when the Deployment did not roll (the pod names did not change).
+#      expected requests were sent, or when the Deployment did not roll (the pod names did not change);
+#   5. before and after the console rollout, each console pod is asked for the session (by its pod IP, no agent turn) and the Playground user id must be the same on
+#      every pod and the same after the restart (ADR 0024: the id is derived from the console token that every replica mounts).
+# NOT covered: a request that is still in flight when its pod is stopped (the stub model answers at once and has no delay setting, so the 25 s drain of the gate and the 10 s
+# drain of the console are tested only by Go tests, not live), a long A2A stream, a drain or the loss of a node.
 # The pod placement is printed before and after. Exit 1 when a check fails. Exit 2: refused by the guard, or the test could not start.
 # Env: RELEASE_NS (openagentix-system), GATE_NS (openagentix-gateway), ROLLING_REPLICAS (2), ROLLING_BEFORE (10), ROLLING_AFTER (15), ROLLING_MIN_PERCENT (90),
 # ROLLING_AGENT (kagent/quickstart), ROLLING_CLIENT_IMAGE (a pinned curl image), ROLLING_CI_CONTEXT (the context name, outside GitHub Actions).
@@ -85,12 +93,26 @@ spec:
     - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: $CI_NS}}, podSelector: {matchLabels: {app: rolling-client}}}]
       ports: [{protocol: TCP, port: 8080}]
 EOF
-# The client script: one request per second until /tmp/stop exists (or <max> seconds), each request in the background so a slow one does not delay the next.
-# One result file per request: "<n> <http code> <body check>". The header file holds the whole Authorization header.
+# The client script. Client one: a request every <pause> seconds until /tmp/stop exists (or <max> requests), each request in the background so a slow one does not
+# delay the next; one result file per request: "<n> <http code> <body check> <epoch second it started>". Client two (ka): one curl process, <rate> requests a second
+# over one kept-alive connection until /tmp/stop exists; one line per request: "<http code> <new connections this request made>" (0 means the connection was reused).
+# The header file holds the whole Authorization header.
 cat <<'EOF' | $K create configmap rolling-client-script -n "$CI_NS" --from-file=client.sh=/dev/stdin >/dev/null || die "cannot make the client script"
 #!/bin/sh
-# usage: client.sh <gate|console> <url> <header file> <max seconds>
-kind=$1; url=$2; hdr=$3; max=$4
+# usage: client.sh <gate|console> <url> <header file> <max requests> <pause seconds>
+#        client.sh ka <url> <header file> <requests per second> <max seconds>
+if [ "$1" = ka ]; then
+  url=$2; hdr=$3; rate=$4; max=$5
+  rm -rf /tmp/ka; mkdir -p /tmp/ka
+  n=$((rate * max))
+  curl -s -o /dev/null --rate "$rate/s" -w '%{stderr}%{http_code} %{num_connects}\n' -H @"$hdr" -H 'Host: localhost' "$url?ka=[1-$n]" 2> /tmp/ka/out >/dev/null &
+  p=$!
+  while [ ! -e /tmp/stop ] && kill -0 "$p" 2>/dev/null; do sleep 0.5; done
+  kill "$p" 2>/dev/null
+  wait
+  exit 0
+fi
+kind=$1; url=$2; hdr=$3; max=$4; pause=$5
 rm -rf /tmp/r /tmp/stop; mkdir -p /tmp/r; i=0
 while [ ! -e /tmp/stop ] && [ "$i" -lt "$max" ]; do
   i=$((i+1))
@@ -103,9 +125,9 @@ while [ ! -e /tmp/stop ] && [ "$i" -lt "$max" ]; do
       out=$(curl -s --max-time 30 -o /tmp/r/$i.body -w '%{http_code}' -H @"$hdr" -H 'Host: localhost' "$url" 2>/dev/null)
       chk=ok
     fi
-    echo "$i ${out:-000} $chk" > /tmp/r/$i.res
+    echo "$i ${out:-000} $chk $(date +%s)" > /tmp/r/$i.res
   ) &
-  sleep 1
+  sleep "$pause"
 done
 wait
 touch /tmp/done
@@ -134,38 +156,79 @@ EOF
 $K wait --for=condition=Ready pod/rolling-client -n "$CI_NS" --timeout=180s >/dev/null || { $K describe pod rolling-client -n "$CI_NS" | tail -20 >&2; die "the client pod did not become Ready"; }
 ok "the client pod is Ready"
 
-# phase <label> <kind> <url> <namespace> <deployment> <app> <header dir>: the request loop and the restart
+# session_ids <label>: the Playground user id that EVERY console pod gives for the same token (the session route, asked by pod IP from the client pod, no agent
+# turn). Sets SESSION_ID to the one id; fails when a pod gives another id or none, or when there are not REPLICAS pods.
+SESSION_ID=""
+session_ids(){
+  local label=$1 ips ip n=0 id ids=""
+  ips=$($K get pods -n "$RELEASE_NS" -l app=console -o json | jq -r '.items[]|select(.metadata.deletionTimestamp==null)|select(any(.status.conditions[]?; .type=="Ready" and .status=="True"))|.status.podIP')
+  for ip in $ips; do
+    n=$((n+1))
+    id=$($K exec -n "$CI_NS" rolling-client -- curl -s --max-time 10 -H @/hdr-console/header -H 'Host: localhost' "http://$ip:8080/api/v1/session" | /usr/bin/grep -o '"userId":"console:[0-9a-f]*"' | head -1)
+    ids="$ids$id
+"
+  done
+  local distinct; distinct=$(printf '%s' "$ids" | /usr/bin/grep -c . )
+  local uniq; uniq=$(printf '%s' "$ids" | /usr/bin/grep . | sort -u | wc -l | tr -d ' ')
+  SESSION_ID=$(printf '%s' "$ids" | /usr/bin/grep . | sort -u | head -1)
+  if [ "$n" = "$REPLICAS" ] && [ "$distinct" = "$n" ] && [ "$uniq" = 1 ]; then ok "$label: the same token gives the same Playground user id on each of the $n console pods ($SESSION_ID)"
+  else bad "$label: the same token gives the same Playground user id on each console pod" "pods: $n, ids found: $distinct, different ids: $uniq"; fi
+}
+
+# phase <label> <kind> <url> <namespace> <deployment> <app> <header dir> <requests per second of client one> <pooled url>: the request loops and the restart
 phase(){
-  local label=$1 kind=$2 url=$3 ns=$4 dep=$5 app=$6 hdr=$7
-  local max=$((BEFORE + AFTER + 300))   # the most the loop may run; it ends earlier, when the stop file is made
-  echo "# $label: one request per second, rollout restart of $dep after ${BEFORE}s"
+  local label=$1 kind=$2 url=$3 ns=$4 dep=$5 app=$6 hdr=$7 rate=$8 kaurl=$9
+  local pause=1; [ "$rate" -gt 1 ] && pause=0.2
+  local kamax=$((BEFORE + AFTER + 300)) max=$(( (BEFORE + AFTER + 300) * rate ))   # the most the loops may run; they end earlier, when the stop file is made
+  echo "# $label: $rate request(s) a second by new curl processes and 5 a second over one kept-alive connection; rollout restart of $dep after ${BEFORE}s"
   placement "before" "$ns" "$app"
   local names_before; names_before=$(pod_names "$ns" "$app")
-  $K exec -n "$CI_NS" rolling-client -- /script/client.sh "$kind" "$url" "$hdr/header" "$max" >/dev/null 2>&1 &
+  $K exec -n "$CI_NS" rolling-client -- /script/client.sh "$kind" "$url" "$hdr/header" "$max" "$pause" >/dev/null 2>&1 &
   local loop=$!
+  /bin/sleep 2
+  $K exec -n "$CI_NS" rolling-client -- /script/client.sh ka "$kaurl" "$hdr/header" 5 "$kamax" >/dev/null 2>&1 &
+  local kaloop=$!
   /bin/sleep "$BEFORE"
-  local t0; t0=$(date +%s)
-  if ! $K rollout restart "deployment/$dep" -n "$ns" >/dev/null; then bad "$label: rollout restart"; $K exec -n "$CI_NS" rolling-client -- touch /tmp/stop; wait "$loop"; return; fi
-  if $K rollout status "deployment/$dep" -n "$ns" --timeout=300s >/dev/null; then ok "$label: rollout finished in $(( $(date +%s) - t0 )) s"; else bad "$label: rollout finished"; fi
+  local t0 t1; t0=$(date +%s)
+  if ! $K rollout restart "deployment/$dep" -n "$ns" >/dev/null; then bad "$label: rollout restart"; $K exec -n "$CI_NS" rolling-client -- touch /tmp/stop; wait "$loop" "$kaloop"; return; fi
+  if $K rollout status "deployment/$dep" -n "$ns" --timeout=300s >/dev/null; then t1=$(date +%s); ok "$label: rollout finished in $(( t1 - t0 )) s"; else t1=$(date +%s); bad "$label: rollout finished"; fi
   /bin/sleep "$AFTER"
   $K exec -n "$CI_NS" rolling-client -- touch /tmp/stop
-  wait "$loop"
-  local res sent okn
+  wait "$loop" "$kaloop"
+  # client one: one line per request
+  local res sent okn inwin
   res=$($K exec -n "$CI_NS" rolling-client -- sh -c 'cat /tmp/r/*.res 2>/dev/null' | sort -n)
   sent=$(printf '%s\n' "$res" | /usr/bin/grep -c .)
-  okn=$(printf '%s\n' "$res" | /usr/bin/grep -c ' 200 ok$')
-  echo "      requests sent: $sent, answered 200 with a good body: $okn"
-  printf '%s\n' "$res" | /usr/bin/grep -v ' 200 ok$' | sed 's/^/      not ok (request, HTTP code, body check): /' | head -20
-  if [ "$okn" = "$sent" ] && [ "$sent" -gt 0 ]; then ok "$label: every one of the $sent requests was answered 200"; else bad "$label: every request was answered 200" "$((sent - okn)) of $sent failed (HTTP code 000 means no answer)"; fi
-  local want=$(( (BEFORE + AFTER) * MIN_PERCENT / 100 ))
+  okn=$(printf '%s\n' "$res" | /usr/bin/grep -c '^[0-9]* 200 ok ')
+  inwin=$(printf '%s\n' "$res" | awk -v a="$t0" -v b="$t1" 'NF==4 && $4>=a && $4<=b' | wc -l | tr -d ' ')
+  echo "      new curl per request: sent $sent, answered 200 with a good body $okn; $inwin of them started inside the rollout window (${t0} to ${t1}, $(( t1 - t0 )) s)"
+  printf '%s\n' "$res" | /usr/bin/grep -v '^[0-9]* 200 ok ' | sed 's/^/      not ok (request, HTTP code, body check, second): /' | head -20
+  if [ "$okn" = "$sent" ] && [ "$sent" -gt 0 ]; then ok "$label: every one of the $sent requests of new curl processes was answered 200"; else bad "$label: every request of new curl processes was answered 200" "$((sent - okn)) of $sent failed (HTTP code 000 means no answer)"; fi
+  local want=$(( (BEFORE + AFTER) * rate * MIN_PERCENT / 100 ))
   if [ "$sent" -ge "$want" ]; then ok "$label: at least $want requests were sent (the test was not empty)"; else bad "$label: at least $want requests were sent" "sent $sent"; fi
+  # client two: one connection pool
+  local ka kasent kaok kareuse kanew
+  ka=$($K exec -n "$CI_NS" rolling-client -- sh -c 'cat /tmp/ka/out 2>/dev/null')
+  kasent=$(printf '%s\n' "$ka" | /usr/bin/grep -c '^[0-9]* [0-9]*$')
+  kaok=$(printf '%s\n' "$ka" | /usr/bin/grep -c '^200 ')
+  kareuse=$(printf '%s\n' "$ka" | /usr/bin/grep -c '^[0-9]* 0$')
+  kanew=$((kasent - kareuse))
+  echo "      one kept-alive connection pool: sent $kasent, answered 200 $kaok, on a reused connection $kareuse, new connections made $kanew"
+  printf '%s\n' "$ka" | /usr/bin/grep -v '^200 ' | /usr/bin/grep . | sed 's/^/      not ok (HTTP code, new connections): /' | head -10
+  if [ "$kaok" = "$kasent" ] && [ "$kasent" -gt 0 ]; then ok "$label: every one of the $kasent requests of the pooled client was answered 200"; else bad "$label: every request of the pooled client was answered 200" "$((kasent - kaok)) of $kasent failed"; fi
+  local kawant=$(( (BEFORE + AFTER) * 5 * MIN_PERCENT / 100 ))
+  if [ "$kasent" -ge "$kawant" ] && [ "$kareuse" -gt 0 ]; then ok "$label: the pooled client sent at least $kawant requests and reused its connection"; else bad "$label: the pooled client sent at least $kawant requests and reused its connection" "sent $kasent, reused $kareuse"; fi
   local names_after; names_after=$(pod_names "$ns" "$app")
   placement "after" "$ns" "$app"
   if [ "$names_before" != "$names_after" ] && [ -n "$names_after" ]; then ok "$label: the pods were replaced"; else bad "$label: the pods were replaced" "before: $names_before / after: $names_after"; fi
 }
 
-phase "A2A gate" gate "$GATE_URL" "$GATE_NS" a2a-gate a2a-gate /hdr-gate
-phase "console API" console "$CONSOLE_URL" "$RELEASE_NS" openagentix-console console /hdr-console
+phase "A2A gate" gate "$GATE_URL" "$GATE_NS" a2a-gate a2a-gate /hdr-gate 1 "http://a2a-gate.$GATE_NS.svc.cluster.local:8080/healthz"
+session_ids "console before its restart"
+BEFORE_ID=$SESSION_ID
+phase "console API" console "$CONSOLE_URL" "$RELEASE_NS" openagentix-console console /hdr-console 5 "$CONSOLE_URL"
+session_ids "console after its restart"
+if [ -n "$BEFORE_ID" ] && [ "$SESSION_ID" = "$BEFORE_ID" ]; then ok "console: the Playground user id is the same after the restart of every pod"; else bad "console: the Playground user id is the same after the restart" "before: $BEFORE_ID after: $SESSION_ID"; fi
 
 echo
 if [ "$fail" = 0 ]; then echo "rolling-restart-test: all checks passed"; exit 0; fi
