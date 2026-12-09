@@ -289,7 +289,7 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- $cpg := $cnr.playground | default dict -}}
 {{- if and $cnr.enabled $cpg.enabled -}}
 {{- $pl := include "oa.playgroundAgents" . | fromJsonArray -}}
-{{- $callers = append $callers (dict "name" "console" "serviceAccount" (dict "namespace" (default $.Release.Namespace $cnr.namespace) "name" "openagentix-console") "agents" $pl "userId" (dict "prefix" "console:") "methods" (list "SendMessage")) -}}
+{{- $callers = append $callers (dict "name" "console" "serviceAccount" (dict "namespace" (default $.Release.Namespace $cnr.namespace) "name" "openagentix-console") "agents" $pl "userId" (dict "prefix" "console:") "methods" (ternary (list "SendMessage" "SendStreamingMessage") (list "SendMessage") (eq (toString $cpg.stream) "true"))) -}}
 {{- end -}}
 {{- $seen := list -}}
 {{- $evCount := 0 -}}
@@ -1065,4 +1065,13 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ $n }}
+{{- end -}}
+
+{{- /* The size in Mi of a whole-number quantity written in Mi or Gi; 0 for anything else. */ -}}
+{{- define "oa.miOf" -}}
+{{- $q := toString . -}}
+{{- if regexMatch "^[1-9][0-9]*Mi$" $q -}}{{ trimSuffix "Mi" $q }}
+{{- else if regexMatch "^[1-9][0-9]*Gi$" $q -}}{{ mul (int (trimSuffix "Gi" $q)) 1024 }}
+{{- else -}}0
+{{- end -}}
 {{- end -}}

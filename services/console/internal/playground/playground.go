@@ -157,37 +157,13 @@ type rpcResult struct {
 // Send sends one message and returns the answer. An *Error is returned for everything that stops the turn before there is a task.
 func (g *Gate) Send(ctx context.Context, r Request) (Reply, error) {
 	var rep Reply
-	token, err := g.token()
+	ctx, cancel := context.WithTimeout(ctx, g.Timeout)
+	defer cancel()
+	hreq, hc, traceID, err := g.newCall(ctx, r, "SendMessage")
+	rep.TraceID = traceID
 	if err != nil {
 		return rep, err
 	}
-	m := map[string]any{"messageId": newID(), "role": "ROLE_USER", "parts": []map[string]string{{"text": r.Text}}}
-	if r.ContextID != "" {
-		m["contextId"] = r.ContextID
-	}
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "SendMessage", "params": map[string]any{"message": m}})
-	if err != nil {
-		return rep, fail(http.StatusInternalServerError, "internal", "The console could not build the message.", err.Error())
-	}
-	ctx, cancel := context.WithTimeout(ctx, g.Timeout)
-	defer cancel()
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(g.URL, "/")+"/agents/"+r.Namespace+"/"+r.Agent, bytes.NewReader(body))
-	if err != nil {
-		return rep, fail(http.StatusInternalServerError, "internal", "The console could not build the request to the gate.", "bad url")
-	}
-	hreq.Header.Set("Content-Type", "application/json")
-	hreq.Header.Set("A2A-Version", "1.0")
-	hreq.Header.Set("X-User-Id", r.UserID)
-	hreq.Header.Set("Authorization", "Bearer "+token)
-	tp, traceID := newTraceparent()
-	hreq.Header.Set("traceparent", tp) // traceparent only: no baggage, so no id rides on to a model provider
-	rep.TraceID = traceID
-
-	hc := http.Client{}
-	if g.HTTP != nil {
-		hc = *g.HTTP
-	}
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	start := time.Now()
 	resp, err := hc.Do(hreq)
 	if err != nil {
@@ -224,6 +200,39 @@ func (g *Gate) Send(ctx context.Context, r Request) (Reply, error) {
 		return rep, fail(http.StatusBadGateway, "agent_error", "The agent's answer was not in the expected form.", "malformed")
 	}
 	return buildReply(out, rep)
+}
+
+// newCall builds the request to the gate for one method of one turn (SendMessage, or SendStreamingMessage) and the client to send it with. The
+// header set is the same for both, so a streamed turn and a plain one reach the gate as the same caller. The trace id is returned even on an error.
+func (g *Gate) newCall(ctx context.Context, r Request, method string) (*http.Request, http.Client, string, error) {
+	var hc http.Client
+	token, err := g.token()
+	if err != nil {
+		return nil, hc, "", err
+	}
+	m := map[string]any{"messageId": newID(), "role": "ROLE_USER", "parts": []map[string]string{{"text": r.Text}}}
+	if r.ContextID != "" {
+		m["contextId"] = r.ContextID
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": method, "params": map[string]any{"message": m}})
+	if err != nil {
+		return nil, hc, "", fail(http.StatusInternalServerError, "internal", "The console could not build the message.", err.Error())
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(g.URL, "/")+"/agents/"+r.Namespace+"/"+r.Agent, bytes.NewReader(body))
+	if err != nil {
+		return nil, hc, "", fail(http.StatusInternalServerError, "internal", "The console could not build the request to the gate.", "bad url")
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	hreq.Header.Set("A2A-Version", "1.0")
+	hreq.Header.Set("X-User-Id", r.UserID)
+	hreq.Header.Set("Authorization", "Bearer "+token)
+	tp, traceID := newTraceparent()
+	hreq.Header.Set("traceparent", tp) // traceparent only: no baggage, so no id rides on to a model provider
+	if g.HTTP != nil {
+		hc = *g.HTTP
+	}
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return hreq, hc, traceID, nil
 }
 
 // buildReply turns one decoded JSON-RPC answer (the answer of SendMessage, or the final task of a stream) into the Reply. The streamed path

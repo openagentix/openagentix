@@ -31,6 +31,11 @@ func (p *Playground) Send(ctx context.Context, r playground.Request) (playground
 	case <-ctx.Done():
 		return playground.Reply{}, ctx.Err()
 	}
+	return p.reply(r, start)
+}
+
+// reply is the answer of a turn, without the wait.
+func (p *Playground) reply(r playground.Request, start time.Time) (playground.Reply, error) {
 	ctxID := r.ContextID
 	if ctxID == "" {
 		b := make([]byte, 6)
@@ -52,4 +57,85 @@ func (p *Playground) Send(ctx context.Context, r playground.Request) (playground
 		rep.Tools = []playground.ToolCall{{Name: "osv_query_vulnerability", Outcome: "ok"}, {Name: "knowledge_kb_search", Outcome: "ok"}}
 	}
 	return rep, nil
+}
+
+// SendStream implements playground.Streamer: the same turn as Send, as the events of a stream, with a pause between the steps so the page can be seen
+// to progress. The steps are invented (demo data): two model calls and the tools of the agent. "demo:nostream" falls back to Send, "demo:broken" ends
+// after some steps with an error and "demo:budget" with the budget refusal; "demo:failed" ends with a failed task as Send does.
+func (p *Playground) SendStream(ctx context.Context, r playground.Request, h playground.StreamHooks) error {
+	if strings.Contains(r.Text, "demo:nostream") {
+		return playground.NewFallback("demo")
+	}
+	if strings.Contains(r.Text, "demo:budget") {
+		// the gate refuses before it streams anything: a plain error with its status, as for the JSON route
+		_, err := p.reply(r, time.Now())
+		return err
+	}
+	total := p.Delay
+	if total == 0 {
+		total = 2400 * time.Millisecond
+	}
+	pause := func() error {
+		select {
+		case <-time.After(total / 8):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	start := time.Now()
+	if h.Opened != nil {
+		h.Opened()
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	ctxID := r.ContextID
+	if ctxID == "" {
+		ctxID = "demo-" + hex.EncodeToString(b[:6])
+	}
+	emit := func(e playground.Event) error {
+		if err := h.Emit(e); err != nil {
+			return err
+		}
+		return pause()
+	}
+	tools := []string{"osv_query_vulnerability", "knowledge_kb_search"}
+	if r.Agent != "researcher" && r.Agent != "profile-demo" {
+		tools = nil
+	}
+	steps := []playground.Event{{Kind: playground.KindStarted, TraceID: hex.EncodeToString(b), ContextID: ctxID}, {Kind: playground.KindModel, N: 1}}
+	for i, name := range tools {
+		steps = append(steps, playground.Event{Kind: playground.KindTool, N: i + 1, Name: name, Phase: "called"})
+	}
+	for i, name := range tools {
+		steps = append(steps, playground.Event{Kind: playground.KindTool, N: i + 1, Name: name, Phase: "done", Outcome: "ok"})
+	}
+	steps = append(steps, playground.Event{Kind: playground.KindModel, N: 2}, playground.Event{Kind: playground.KindText, Delta: "Demo data: putting the findings together."})
+	broken := strings.Contains(r.Text, "demo:broken")
+	if broken {
+		steps = steps[:min(len(steps), 4)]
+	}
+	for _, e := range steps {
+		if err := emit(e); err != nil {
+			return err
+		}
+	}
+	switch {
+	case broken:
+		e := &playground.Error{Status: http.StatusBadGateway, Code: "gate_unreachable", Message: "The connection to the A2A gate broke while the answer was coming."}
+		if err := h.Emit(playground.Event{Kind: playground.KindError, Code: e.Code, Message: e.Message}); err != nil {
+			return err
+		}
+		return e
+	}
+	rep, err := p.reply(r, start)
+	if err != nil {
+		return err
+	}
+	rep.ContextID = ctxID
+	var v any = rep
+	if h.WrapFinal != nil {
+		v = h.WrapFinal(rep)
+	}
+	return h.Emit(playground.Event{Kind: playground.KindFinal, Final: v})
 }
