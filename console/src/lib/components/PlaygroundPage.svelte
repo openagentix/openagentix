@@ -20,6 +20,7 @@
     import type { MessageReply } from '$lib/types';
     import Button from './Button.svelte';
     import EmptyState from './EmptyState.svelte';
+    import Markdown from './Markdown.svelte';
     import Notice from './Notice.svelte';
     import PageHeader from './PageHeader.svelte';
     import SelectField from './SelectField.svelte';
@@ -50,6 +51,7 @@
     let busy = $state(false);
     let error = $state('');
     let stopped = $state(false);
+    let waited = $state(0);
     let seq = 0;
     let ac: AbortController | null = null;
     let box: HTMLTextAreaElement | undefined = $state();
@@ -87,6 +89,15 @@
         const want = page.url.searchParams.get('agent');
         const ok = options.find((o) => o.value === want && !o.disabled) ?? options.find((o) => !o.disabled);
         if (ok) agent = ok.value;
+    });
+
+    // seconds since the turn started, so a long turn does not look stuck
+    $effect(() => {
+        if (!busy) return;
+        waited = 0;
+        const t0 = Date.now();
+        const h = setInterval(() => (waited = Math.round((Date.now() - t0) / 1000)), 1000);
+        return () => clearInterval(h);
     });
 
     $effect(() => {
@@ -367,7 +378,9 @@
                                         </details>
                                     {/if}
                                     {#if r.answer}
-                                        <div class="txt">{r.answer}</div>
+                                        <div class="txt md-wrap" data-testid="pg-answer">
+                                            <Markdown text={r.answer} />
+                                        </div>
                                     {/if}
                                     {#if r.error}
                                         <Notice
@@ -389,7 +402,15 @@
                             {:else}
                                 <div class="msg agent waiting" aria-live="polite">
                                     <div class="who"><span class="mono">{agent}</span></div>
-                                    <div class="txt t3">Waiting for the agent</div>
+                                    <div class="txt t3" data-testid="pg-waiting">
+                                        <span class="pg-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                                        {agent} is working: {waited} s
+                                    </div>
+                                    <div class="sm t3">
+                                        The agent reads, calls its tools and writes the answer in one turn. A turn with
+                                        many tool calls takes 30 to 60 seconds. The tool calls and the trace appear with
+                                        the answer.
+                                    </div>
                                 </div>
                             {/if}
                         {/each}
