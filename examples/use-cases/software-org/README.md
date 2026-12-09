@@ -189,6 +189,8 @@ First live run of `hack/use-case-eval.sh` on this use case: 2026-11-28, claude-h
 
 Not done yet: more runs for a steadier rate, and tokens per case (`--tokens per-case`).
 
+**Measured again, 2026-12-09.** Same command, `hack/use-case-eval.sh software-org --runs 3`, on a kind cluster on one node (a VM with 6 CPU and 8 GiB), with the platform at main after `0.3.0-rc.2`. **24 of 24 case runs passed** (8 cases, 3 runs each). A run used about 210,000 input and 16,000 output tokens. This agrees with the first measurement above. It is a rate for this model, these prompts and this cluster, over 3 runs.
+
 ## The budget class
 
 `values.yaml` and `values-full-demo.yaml` define the class `rca-diagnostic-agent` under `gateway.policy.budgetClasses` (ADR 0029): 300,000 tokens an hour, one bucket for each key, and `pod-rca` names it with `budgetClass`. It is sized from the measured runs: an eight-case run on a real model used about 200,000 to 240,000 tokens (about 25,000 to 30,000 a case), so the class allows one full run an hour, about 10 to 12 cases an hour. The default budget of the gateway is 1,000,000 tokens an hour for a key with no class. It is a soft limit and not a spend cap: it is counted for each gateway replica, a restart empties the counters, the tokens of a call are counted when it ends (calls in flight pass), and it counts tokens, not money. The bank and the equipment use case bring their own class; the classes are joined by name when the values are composed, and the same name with other numbers is refused.
