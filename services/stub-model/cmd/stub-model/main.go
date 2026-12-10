@@ -24,7 +24,7 @@ func main() {
 		handler = stub.NewWithScenarios(set)
 		log.Printf("stub-model: scenarios loaded from %s", p)
 	}
-	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 150 * time.Second} // a scenario may wait up to stub.MaxDelayMS (120 s) before it answers
 	log.Printf("stub-model listening on %s (a scripted stand-in, not a language model)", addr)
 	log.Fatal(srv.ListenAndServe())
 }
