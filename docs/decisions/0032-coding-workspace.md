@@ -1,6 +1,7 @@
 # ADR 0032: a coding workspace that an agent reuses across turns
 
-Status: Proposed. Not scheduled and not on the roadmap. The owner asked for the design now; the build comes later, and only after an owner decision. Nothing here is built. Every behaviour below is *unverified* until a slice proves it on a cluster.
+Status: Accepted as a design. Owner decision, 2026-12-10. Not scheduled and not on the roadmap. The owner asked for the design now; the build comes later, and only after an owner decision. Nothing here is built.
+Note, 2026-12-10: written on 2026-12-09; the following has changed since: ADR 0020 (egress proxy) is accepted and its pull request #135 is merged, so the sentence below that calls it proposed and not merged is out of date (the proxy itself is still not built). Every behaviour below is *unverified* until a slice proves it on a cluster.
 Date: 2026-12-09
 Issue: none yet (a `kind/design` issue is opened when the owner decides to go on)
 Replaces: none
