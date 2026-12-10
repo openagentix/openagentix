@@ -435,7 +435,7 @@ func outcome(resp json.RawMessage) string {
 
 const (
 	maxNameChars    = 100
-	maxContextChars = 128
+	maxContextChars = 153 // a client id of 128 characters, a dot and the 24-character tag the gate adds (ADR 0006 Amendment 3)
 )
 
 func safeChar(r rune) bool {

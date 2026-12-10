@@ -45,6 +45,13 @@ type Caller struct {
 	// Memory lets the caller use two RPCs of kagent's MemoryService, List and Delete, for the user ids and agents its rule
 	// allows (ADR 0006, round 3). Default false: every gRPC and gRPC-Web call is refused.
 	Memory bool `json:"memory,omitempty"`
+	// TaskIDs lets a message of this caller carry taskId or referenceTaskIds (a message that continues a task). Default false: such a
+	// message is refused, because the gate does not bind task ids (ADR 0006 Amendment 3). Not for event callers.
+	TaskIDs bool `json:"taskIds,omitempty"`
+	// MaxInFlight caps the requests of this caller that one gate replica handles at once (1 to 1024); the next one gets 429. Without it
+	// the replica uses three quarters of its own limit, so one caller cannot take every shared slot. The cap is per replica. Not for
+	// event callers: they have event.maxInFlight.
+	MaxInFlight int `json:"maxInFlight,omitempty"`
 	// Event, when set, makes this an event caller (ADR 0027): the gate rebuilds its message and limits its rate. See event.go.
 	Event *Event `json:"event,omitempty"`
 }
@@ -52,6 +59,15 @@ type Caller struct {
 // DefaultMethods are what a caller without its own list may use: send a message, and stream one. Reading, cancelling
 // or listing tasks, and push notification settings, are not in it.
 var DefaultMethods = []string{"SendMessage", "SendStreamingMessage"}
+
+// SupportedMethods are the JSON-RPC method names a caller rule may list (A2A 1.0 names). The gate rewrites the conversation id of the two
+// that carry a message (ADR 0006 Amendment 3); the others pass as they are. A name outside the list, such as a name from an older protocol
+// version that also carries a message, is refused when the rules are parsed, so it can never skip the rewrite.
+var SupportedMethods = []string{
+	"SendMessage", "SendStreamingMessage", "GetTask", "ListTasks", "CancelTask", "SubscribeToTask",
+	"CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig", "ListTaskPushNotificationConfig",
+	"DeleteTaskPushNotificationConfig", "GetExtendedAgentCard",
+}
 
 var methodRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_./:-]{0,63}$`)
 
@@ -138,8 +154,14 @@ func Parse(b []byte) (*Rules, error) {
 				if !methodRe.MatchString(m) || seen[m] {
 					return nil, fmt.Errorf("caller %q: method %q is not a valid method name, or is listed twice", c.Name, m)
 				}
+				if !slices.Contains(SupportedMethods, m) {
+					return nil, fmt.Errorf("caller %q: method %q is not supported; the supported methods are %s", c.Name, m, strings.Join(SupportedMethods, ", "))
+				}
 				seen[m] = true
 			}
+		}
+		if c.MaxInFlight < 0 || c.MaxInFlight > 1024 || (c.MaxInFlight != 0 && c.Event != nil) || (c.TaskIDs && c.Event != nil) {
+			return nil, fmt.Errorf("caller %q: maxInFlight must be 1 to 1024, and an event caller sets event.maxInFlight instead and sends no task id", c.Name)
 		}
 		if err := c.checkEvent(); err != nil {
 			return nil, err

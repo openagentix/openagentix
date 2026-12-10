@@ -18,6 +18,9 @@ import (
 const (
 	userHashLabel = "openagentix.io/a2a-gate/audit-user-id/v1"
 	keyIDLabel    = "openagentix.io/a2a-gate/audit-key-id/v1"
+	// convLabel keys the derivation of conversation and task ids (conversation.go). It is a third label on the same file:
+	// the gate has one shared key and every use of it has its own derived key.
+	convLabel = "openagentix.io/a2a-gate/conversation-id/v1"
 	// MinUserKeyBytes is the shortest key file the gate accepts (after the trailing white space is cut).
 	MinUserKeyBytes = 32
 	// EphemeralKeyID is the key id written when the gate has no key file and made a random key for this process.
@@ -27,6 +30,7 @@ const (
 // UserKey hashes user ids for the audit line. It holds a derived key, never the file content.
 type UserKey struct {
 	sub       []byte
+	conv      []byte
 	id        string
 	ephemeral bool
 }
@@ -44,7 +48,7 @@ func NewUserKey(material []byte) (*UserKey, error) {
 	if len(m) < MinUserKeyBytes {
 		return nil, fmt.Errorf("audit key has %d bytes, need at least %d", len(m), MinUserKeyBytes)
 	}
-	return &UserKey{sub: derive(m, userHashLabel), id: hex.EncodeToString(derive(m, keyIDLabel))[:8]}, nil
+	return &UserKey{sub: derive(m, userHashLabel), conv: derive(m, convLabel), id: hex.EncodeToString(derive(m, keyIDLabel))[:8]}, nil
 }
 
 // LoadUserKey reads a key file. A missing file returns an error that satisfies errors.Is(err, fs.ErrNotExist).
@@ -62,7 +66,7 @@ func EphemeralUserKey() *UserKey {
 	if _, err := rand.Read(k); err != nil {
 		panic(errors.New("no random source: " + err.Error()))
 	}
-	return &UserKey{sub: derive(k, userHashLabel), id: EphemeralKeyID, ephemeral: true}
+	return &UserKey{sub: derive(k, userHashLabel), conv: derive(k, convLabel), id: EphemeralKeyID, ephemeral: true}
 }
 
 // ID is the short, non-secret name of the key (8 hex digits of an HMAC under a different label), or "ephemeral".

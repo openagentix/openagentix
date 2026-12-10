@@ -130,3 +130,17 @@ func TestErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestSniffWindowCeilingIs256KiB(t *testing.T) {
+	base := map[string]string{"A2A_GATE_UPSTREAM": "http://k:8083", "A2A_GATE_RULES": "/r"}
+	for v, ok := range map[string]bool{"262144": true, "262145": false, "1048576": false} {
+		m := map[string]string{"A2A_GATE_SNIFF_BYTES": v}
+		for k, x := range base {
+			m[k] = x
+		}
+		_, err := Load(env(m))
+		if (err == nil) != ok {
+			t.Errorf("A2A_GATE_SNIFF_BYTES=%s: err = %v, want accepted = %v", v, err, ok)
+		}
+	}
+}

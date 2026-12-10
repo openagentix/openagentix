@@ -211,7 +211,7 @@ func TestPlaygroundBodyChecks(t *testing.T) {
 		{"unknown field", map[string]any{"message": "hi", "userId": "console:other"}, 400},
 		{"user id cannot be chosen", map[string]any{"message": "hi", "user": "x"}, 400},
 		{"bad context id", map[string]any{"message": "hi", "contextId": "a b\n"}, 400},
-		{"long context id", map[string]any{"message": "hi", "contextId": strings.Repeat("a", 129)}, 400},
+		{"long context id", map[string]any{"message": "hi", "contextId": strings.Repeat("a", 154)}, 400},
 		{"message too long", map[string]any{"message": strings.Repeat("x", playground.MaxMessageBytes+1)}, 413},
 		{"body too large", map[string]any{"message": strings.Repeat("x", 80<<10)}, 413},
 		{"invalid utf-8", `{"message":"a\ud800b"}`, 400},
@@ -229,6 +229,11 @@ func TestPlaygroundBodyChecks(t *testing.T) {
 	}
 	if len(s.calls()) != 0 {
 		t.Fatalf("invalid requests reached the gate: %+v", s.calls())
+	}
+	// the id the gate hands back is the client's id (up to 128 characters), a dot and 24 more
+	bound := strings.Repeat("a", 153)
+	if resp, b := r.do(t, "POST", msgPath, map[string]any{"message": "hi", "contextId": bound}); resp.StatusCode != 200 {
+		t.Fatalf("an id the gate bound (153 characters): %d %s", resp.StatusCode, b)
 	}
 	ok := strings.Repeat("x", playground.MaxMessageBytes)
 	if resp, b := r.do(t, "POST", msgPath, map[string]any{"message": ok}); resp.StatusCode != 200 {

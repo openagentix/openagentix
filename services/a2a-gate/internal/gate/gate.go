@@ -102,6 +102,9 @@ type handler struct {
 	agentMu    sync.Mutex
 	agentSlots map[string]chan struct{} // per container agent, created on first use
 
+	callerMu    sync.Mutex
+	callerSlots map[string]chan struct{} // per plain caller, created on first use
+
 	evMu   sync.Mutex
 	events map[string]*eventState // per event caller (ADR 0027): rate bucket and open calls, in this process
 }
@@ -246,9 +249,9 @@ func deny(w http.ResponseWriter, code int, text string) {
 
 // fields of the audit line, filled in as the request goes
 type auditRec struct {
-	caller, agent, userID, contextID, traceID, reason, rpc string
-	event                                                  bool   // the caller has an event block: the line gets event_id
-	eventID                                                string // the caller's messageId once the shape check passed, else "invalid"
+	caller, agent, userID, contextID, sessionID, traceID, reason, rpc string
+	event                                                             bool   // the caller has an event block: the line gets event_id
+	eventID                                                           string // the caller's messageId once the shape check passed, else "invalid"
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -311,6 +314,19 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 		return
 	}
 	a.caller = caller.Name
+	if caller.Event == nil {
+		// A plain caller holds at most its own share of this replica's slots, so it cannot take every one. The slot is held from
+		// here on, a stalled body included (it ends at the sniff timeout).
+		slot := h.callerSlot(caller)
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			refuse(http.StatusTooManyRequests, "caller_busy", "too many requests")
+			return
+		}
+	}
 	var evState *eventState
 	var evRateOK bool
 	var evRetry int
@@ -416,6 +432,38 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 			refuse(http.StatusForbidden, "method", "forbidden")
 			return
 		}
+		// 4a. a message carries a conversation id that is bound to this caller and user (conversation.go, ADR 0006
+		// Amendment 3). The body is rewritten, so it must be read whole and in the clear. Other methods pass as they are.
+		if isMessageMethod(method) {
+			if len(r.Header.Values("Content-Encoding")) > 0 {
+				refuse(http.StatusForbidden, reasonContext, "forbidden")
+				return
+			}
+			if over {
+				w.Header().Set("Connection", "close") // the rest of the body is not read: do not wait for it
+				refuse(http.StatusRequestEntityTooLarge, "body_too_large", "request too large")
+				return
+			}
+			bnd := &binder{key: h.o.UserKey, caller: caller.Name, user: uv.id, allowTaskIDs: caller.TaskIDs}
+			out, clientCtx, err := bnd.rewriteRequest(head, route, method)
+			if err != nil {
+				reason := reasonContext
+				var be bindError
+				if errors.As(err, &be) {
+					reason = be.reason
+				}
+				refuse(http.StatusForbidden, reason, "forbidden")
+				return
+			}
+			a.contextID = clientCtx
+			a.sessionID = bnd.bind(kindContext, clientCtx) // the id the runtime holds, for joining with its traces
+			if _, ok := bnd.unbind(kindContext, clientCtx); ok {
+				a.sessionID = clientCtx
+			}
+			r.Body = io.NopCloser(bytes.NewReader(out))
+			r.ContentLength = int64(len(out))
+			r.TransferEncoding, r.Trailer = nil, nil
+		}
 	}
 	ctx := context.WithValue(r.Context(), keyUser, uv)
 	if t := h.workloadTarget(ns, name, route); t != nil {
@@ -445,6 +493,25 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 		}
 	}
 	h.proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// callerSlot is the pool of one plain caller in this replica: its own maxInFlight, else three quarters of the limit (rounded up).
+func (h *handler) callerSlot(c *rules.Caller) chan struct{} {
+	h.callerMu.Lock()
+	defer h.callerMu.Unlock()
+	if h.callerSlots == nil {
+		h.callerSlots = map[string]chan struct{}{}
+	}
+	ch, ok := h.callerSlots[c.Name]
+	if !ok {
+		n := c.MaxInFlight
+		if n <= 0 {
+			n = (3*h.o.MaxInFlight + 3) / 4
+		}
+		ch = make(chan struct{}, n)
+		h.callerSlots[c.Name] = ch
+	}
+	return ch
 }
 
 func (h *handler) agentSlot(ns, name string) chan struct{} {
@@ -558,7 +625,6 @@ func a2aPath(r *http.Request) (ns, name, route string, ok bool) {
 }
 
 var contextIDRe = regexp.MustCompile(`"contextId"\s*:\s*"([^"\\]{0,1000})"`)
-var contextIDOK = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 // sniffSize is how many bytes of a body the gate keeps for a request with this Content-Length (-1: unknown).
 func sniffSize(contentLength int64, window int) int {
@@ -738,6 +804,9 @@ func (h *handler) writeAudit(r *http.Request, a *auditRec, status int, d time.Du
 	}
 	if a.userID != "" && h.o.AuditUserID != "raw" {
 		attrs = append(attrs, "user_key", h.o.UserKey.ID()) // which key made user_id: lines with one user_key can be joined
+	}
+	if a.sessionID != "" {
+		attrs = append(attrs, "session_id", a.sessionID)
 	}
 	if a.reason != "" {
 		attrs = append(attrs, "reason", a.reason)

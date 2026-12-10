@@ -184,7 +184,7 @@ func TestFallbackClasses(t *testing.T) {
 func TestToolNamesAndContextIDAreSafe(t *testing.T) {
 	hostile := "get‮gnp.exe\x00\x1b[31m\nname <b>"
 	long := strings.Repeat("n", 300)
-	in := taskFrame("TASK_STATE_SUBMITTED", map[string]any{"contextId": strings.Repeat("c", 129)}) +
+	in := taskFrame("TASK_STATE_SUBMITTED", map[string]any{"contextId": strings.Repeat("c", 154)}) +
 		artifact(nil, callPart("k1", hostile, nil), callPart("k2", long, nil), callPart("k3", "ok_name-1.2:x/y", nil)) +
 		taskFrame("TASK_STATE_COMPLETED", map[string]any{"contextId": "ctx‮1",
 			"artifacts": []any{map[string]any{"parts": []any{callPart("k1", hostile, nil), callPart("k3", "ok_name-1.2:x/y", nil)}}}})
@@ -197,7 +197,7 @@ func TestToolNamesAndContextIDAreSafe(t *testing.T) {
 		switch e.Kind {
 		case KindStarted:
 			if e.ContextID != "" {
-				t.Errorf("a context id over 128 characters was passed on")
+				t.Errorf("a context id over 153 characters was passed on")
 			}
 		case KindTool:
 			names[e.N] = e.Name

@@ -249,6 +249,11 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update) {
 		reply = wakingMessage
 	} else if err != nil {
 		b.Log.Error("agent call failed", "chat_hash", ch, "trace_id", tc.TraceID, "err", err)
+		var he *a2a.HTTPError
+		if errors.As(err, &he) && he.Status == http.StatusForbidden {
+			// the gate refused the conversation id (or the caller): keeping the id would fail every turn of this chat. The next turn starts a new conversation.
+			b.Store.Delete(chat)
+		}
 		outcome = "agent_error"
 		reply = genericFailure
 	} else if newCtx != "" {

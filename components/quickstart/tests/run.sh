@@ -98,7 +98,7 @@ for c in helm jq yq openssl shasum; do ln -s "$(command -v "$c")" "$RT/bin/$c"; 
 cat > "$RT/bin/kubectl" <<EOS
 #!/usr/bin/env bash
 echo "kubectl \$*" >> "$RT/calls"
-case "\$*" in *"get --raw /version"*) [ "\${FAKE_API:-}" = up ] || exit 1; echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*) exit 1;;
+case "\$*" in *"get --raw /version"*) [ "\${FAKE_API:-}" = up ] || exit 1; echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*"-o json") echo '{"data":{"key":"ZmFrZQ=="}}';; *"get secret"*) exit 1;;
   *"get storageclass -o json"*) [ -n "\${FAKE_SC:-}" ] || exit 1; echo "\$FAKE_SC";;
   *"get nodes -o json"*) echo "\${FAKE_NODES:-{\"items\":[]}}";;
   *"get clustertrustbundle"*) echo FAKE-PUBLIC-CA;;

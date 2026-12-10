@@ -110,7 +110,7 @@ func (c *Client) Send(ctx context.Context, contextID, text string) (string, stri
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", "", fmt.Errorf("a2a: agent returned HTTP %d", resp.StatusCode)
+		return "", "", &HTTPError{Status: resp.StatusCode}
 	}
 	var out rpcResponse
 	raw, err := httpx.ReadBody(resp.Body)
@@ -159,6 +159,11 @@ func (c *Client) Send(ctx context.Context, contextID, text string) (string, stri
 	}
 	return strings.Join(texts, "\n"), ctxID, nil
 }
+
+// HTTPError is a non-2xx answer of the agent (the A2A gate answers 403 for a conversation id it cannot use).
+type HTTPError struct{ Status int }
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("a2a: agent returned HTTP %d", e.Status) }
 
 // CodeInputNotAccepted is the A2A error "input was not accepted; retry after the session becomes available". The
 // runtime answers it while a session is not ready (for example a sandbox restore after a cold start). The message was

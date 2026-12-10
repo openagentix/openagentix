@@ -186,7 +186,38 @@ func TestRequiredKeyStartsWithAGoodFileAndIgnoresRaw(t *testing.T) {
 	if audit, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_KEY_FILE": kf, "A2A_GATE_AUDIT_KEY_REQUIRED": "true"}); err != nil || strings.Contains(audit, "ephemeral") {
 		t.Errorf("%v\n%s", err, audit)
 	}
-	if _, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_USER_ID": "raw", "A2A_GATE_AUDIT_KEY_REQUIRED": "true"}); err != nil {
-		t.Errorf("raw mode needs no key: %v", err)
+	// the key also keys the conversation ids, so raw audit mode needs it too
+	if _, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_USER_ID": "raw", "A2A_GATE_AUDIT_KEY_REQUIRED": "true"}); err == nil {
+		t.Errorf("raw mode without a key file must refuse to start when the key is required")
+	}
+	if _, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_USER_ID": "raw", "A2A_GATE_AUDIT_KEY_FILE": kf, "A2A_GATE_AUDIT_KEY_REQUIRED": "true"}); err != nil {
+		t.Errorf("raw mode with a key file starts: %v", err)
+	}
+}
+
+func TestRefusalNamesTheSecretAndTheCommand(t *testing.T) {
+	_, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_KEY_REQUIRED": "true"})
+	if err == nil {
+		t.Fatal("must refuse")
+	}
+	for _, want := range []string{"a2a-gate-audit-key", "kubectl create secret generic", "--from-file=key=<(openssl rand -hex 32)", "requireKey"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the message lacks %q: %v", want, err)
+		}
+	}
+}
+
+func TestRefusalNamesTheSecretFromTheConfiguration(t *testing.T) {
+	_, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_KEY_REQUIRED": "true", "A2A_GATE_AUDIT_KEY_SECRET": "my-key-secret", "A2A_GATE_NAMESPACE": "my-gate-ns"})
+	if err == nil {
+		t.Fatal("must refuse")
+	}
+	for _, want := range []string{"kubectl create secret generic my-key-secret -n my-gate-ns --from-file=key=<(openssl rand -hex 32)"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the message lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "a2a-gate-audit-key") {
+		t.Errorf("the default name is hard-coded: %v", err)
 	}
 }
