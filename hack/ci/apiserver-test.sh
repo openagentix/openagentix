@@ -832,8 +832,9 @@ as_patch() { # as_patch <path> <json>: the HTTP status, the body in $TMP/aa-patc
 }
 CODE=$(as_patch /apis/openagentix.io/v1alpha1/namespaces/kagent/agentaccesses/smoke/status "$STATUS_PATCH")
 [ "$CODE" = 200 ] && ok "the controller may write the status of a rule" || bad "the controller may write the status of a rule" "HTTP $CODE: $(head -c 300 "$TMP/aa-patch.out")"
+# a status key outside the contract never reaches the guard: the schema drops it first (so the guard's key list is a second line, and the stored object cannot hold it)
 CODE=$(as_patch /apis/openagentix.io/v1alpha1/namespaces/kagent/agentaccesses/smoke/status '{"status":{"extra":"x"}}')
-if [ "$CODE" != 200 ] && grep -q "only status fields" "$TMP/aa-patch.out"; then ok "the controller may not write a status key outside the contract"; else bad "the controller may not write a status key outside the contract" "HTTP $CODE: $(head -c 300 "$TMP/aa-patch.out")"; fi
+if [ "$CODE" = 200 ] && jq -e '.status|has("extra")|not' "$TMP/aa-patch.out" >/dev/null; then ok "a status key outside the contract is dropped by the schema, never stored"; else bad "a status key outside the contract is dropped by the schema" "HTTP $CODE: $(head -c 300 "$TMP/aa-patch.out")"; fi
 kill "$PROXY_PID" >/dev/null 2>&1 || true
 refused "the controller may not change the spec of a rule" "forbidden" kubectl -n kagent patch agentaccess smoke --type=merge --dry-run=server "${AS[@]}" -p '{"spec":{"methods":["GetTask"]}}'
 refused "the controller may not create a rule" "forbidden" kubectl apply --dry-run=server "${AS[@]}" -f "$TMP/aa-good.json" --server-side --force-conflicts --field-manager=x
