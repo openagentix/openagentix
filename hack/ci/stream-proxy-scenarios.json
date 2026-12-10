@@ -1,0 +1,15 @@
+{
+  "scenarios": [
+    {
+      "name": "slow-turn",
+      "match": {"user": "(?i)slow turn"},
+      "steps": [
+        {"tool": "query_vulnerability", "delay_ms": 25000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}}
+      ],
+      "answer_delay_ms": 25000,
+      "answers": [
+        {"text": "The slow turn is done."}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Parsing of a recorded, timestamped server-sent-event stream, for hack/ci/stream-proxy-test.sh (ADR 0007 Amendment 3, issue #1).
+# Source this file. It has no cluster calls, so hack/ci/stream-proxy-test-test.sh tests it offline with recorded text.
+#
+# The recording is made by the client script inside the cluster (stream.sh of stream-proxy-test.sh). One line per line of the response, each with the
+# seconds since the boot of the client pod (/proc/uptime) in front, and four marker lines:
+#   <t> #start                      the request is about to be sent
+#   <t> #exit <curl exit code>      after curl ended (0: the response ended cleanly, 18 or 56: a transport error, 28: the time limit)
+#   <t> #end <http code> <content type>
+#   <t> <line of the response>      "event: <kind>", "data: <json>", ": hb" (a heartbeat comment) or an empty line
+#
+# sse_analyze <file> prints one line of key=value words (times in seconds after #start, "-" when it did not happen):
+#   started tool final   time of the first "event: started", the first "event: tool", the first "event: final"
+#   hb hb_late           heartbeat comments seen, and those that came 10 s or more after the start (not the first one, which is sent at once)
+#   last                 type of the last event ("-" when none)
+#   errcode              code of the last error event ("-" when none)
+#   events               number of events
+#   exit http ctype end  curl's exit code, the HTTP status, the content type, and the time of the end of the transfer
+sse_analyze() {
+  awk '
+    function rel(t) { return sprintf("%.1f", t - start) }
+    {
+      t = $1; $1 = ""; sub(/^ /, ""); line = $0
+      if (line == "#start") { start = t; next }
+      if (line ~ /^#exit /) { split(line, a, " "); ex = a[2]; next }
+      if (line ~ /^#end /) { split(line, a, " "); http = a[2]; ctype = a[3]; endt = t; next }
+      if (line ~ /^: hb/) { hb++; if (t - start >= 10) hb_late++; next }
+      if (line ~ /^event: /) {
+        ek = substr(line, 8); cur = ek; last = ek; events++
+        if (ek == "started" && st == "") st = t
+        if (ek == "tool" && tl == "") tl = t
+        if (ek == "final" && fi == "") fi = t
+        next
+      }
+      if (line ~ /^data: / && cur == "error") {
+        if (match(line, /"code":"[^"]*"/)) errcode = substr(line, RSTART + 8, RLENGTH - 9)
+      }
+    }
+    END {
+      printf "started=%s tool=%s final=%s hb=%d hb_late=%d last=%s errcode=%s events=%d exit=%s http=%s ctype=%s end=%s\n",
+        (st == "" ? "-" : rel(st)), (tl == "" ? "-" : rel(tl)), (fi == "" ? "-" : rel(fi)), hb, hb_late,
+        (last == "" ? "-" : last), (errcode == "" ? "-" : errcode), events, (ex == "" ? "-" : ex), (http == "" ? "-" : http),
+        (ctype == "" ? "-" : ctype), (endt == "" ? "-" : rel(endt))
+    }' "$1"
+}
+
+# sse_get "<analysis line>" <key> prints the value of a key.
+sse_get() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
+
+# num_lt <a> <b>: true when a < b, both numbers ("-" is never less than anything).
+num_lt() { case "$1$2" in *-*) return 1 ;; esac; awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0 < b+0)}'; }
+num_ge() { case "$1$2" in *-*) return 1 ;; esac; awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0 >= b+0)}'; }
+
+# sse_verdict_through_proxy "<analysis line>" prints one reason per failed check (nothing when all hold). The claim A of issue #1: the stream works through an
+# ingress. minturn is the shortest turn that proves the scripted delay was in effect (seconds).
+sse_verdict_through_proxy() {
+  local a=$1 minturn=${2:-35} v
+  [ "$(sse_get "$a" http)" = 200 ] || echo "HTTP status is $(sse_get "$a" http), not 200"
+  case "$(sse_get "$a" ctype)" in text/event-stream*) ;; *) echo "content type is $(sse_get "$a" ctype), not text/event-stream" ;; esac
+  v=$(sse_get "$a" started); num_lt "$v" 5 || echo "started arrived at $v s, not within 5 s"
+  v=$(sse_get "$a" hb_late); [ "${v:-0}" -ge 1 ] || echo "no heartbeat comment arrived 10 s or more after the start"
+  local tl fn; tl=$(sse_get "$a" tool); fn=$(sse_get "$a" final)
+  if [ "$tl" = - ] || [ "$fn" = - ]; then echo "tool at $tl, final at $fn: one of them did not arrive"
+  elif ! awk -v t="$tl" -v f="$fn" 'BEGIN{exit !(f - t >= 10)}'; then echo "the tool event came $(awk -v t="$tl" -v f="$fn" 'BEGIN{printf "%.1f", f - t}') s before final, less than 10 s: the events were held back"; fi
+  num_ge "$fn" "$minturn" || echo "final at $fn s: the turn was shorter than $minturn s, so the scripted delay was not in effect and the test proves nothing"
+  [ "$(sse_get "$a" last)" = final ] || echo "the stream does not end with final (last event: $(sse_get "$a" last))"
+  [ "$(sse_get "$a" exit)" = 0 ] || echo "curl exit code $(sse_get "$a" exit), not 0 (a transport error or a time limit)"
+}
+
+# sse_end_state "<analysis line>" prints "ok final", "ok server_shutdown" or "BAD <reason>". The claim B of issue #1: every open stream ends in a defined way.
+sse_end_state() {
+  local a=$1 last ec ex
+  last=$(sse_get "$a" last); ec=$(sse_get "$a" errcode); ex=$(sse_get "$a" exit)
+  if [ "$(sse_get "$a" http)" != 200 ]; then echo "BAD HTTP status $(sse_get "$a" http) (no stream)"; return; fi
+  if [ "$ex" != 0 ]; then echo "BAD curl exit code $ex ($( [ "$last" = - ] && echo 'no event' || echo "last event $last"))"; return; fi
+  case "$last:$ec" in
+    final:*) echo "ok final" ;;
+    error:server_shutdown) echo "ok server_shutdown" ;;
+    error:*) echo "BAD error event with code $ec, not server_shutdown" ;;
+    -:*) echo "BAD the stream ended with no event" ;;
+    *) echo "BAD the stream ended after the event $last, with no final and no error" ;;
+  esac
+}
