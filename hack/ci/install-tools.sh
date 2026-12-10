@@ -11,6 +11,7 @@ SHELLCHECK_SHA256=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e2271
 YQ_VERSION=3.4.3            # kislyuk/yq, the Python jq wrapper (NOT mikefarah/yq): `pip install yq`
 KIND_VERSION=0.33.0
 KIND_SHA256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d       # kind-linux-amd64
+KIND_SHA256_ARM64=20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2 # kind-linux-arm64 (the arm64 runner of e2e-release)
 K3D_VERSION=5.9.0
 K3D_SHA256=06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0         # k3d-linux-amd64
 SYFT_VERSION=1.57.0         # SBOMs in the release workflow
@@ -37,7 +38,11 @@ for t in "$@"; do
     yq)
       python3 -m pip install --user --quiet "yq==${YQ_VERSION}" ;;
     kind)
-      fetch "https://github.com/kubernetes-sigs/kind/releases/download/v${KIND_VERSION}/kind-linux-amd64" "$KIND_SHA256" "$TMP/kind"
+      # kind is the one tool that an arm64 runner needs (e2e-release with runner=ubuntu-24.04-arm); the others stay amd64 only
+      case "$(uname -m)" in
+        aarch64|arm64) fetch "https://github.com/kubernetes-sigs/kind/releases/download/v${KIND_VERSION}/kind-linux-arm64" "$KIND_SHA256_ARM64" "$TMP/kind" ;;
+        *) fetch "https://github.com/kubernetes-sigs/kind/releases/download/v${KIND_VERSION}/kind-linux-amd64" "$KIND_SHA256" "$TMP/kind" ;;
+      esac
       install "$TMP/kind" "$BIN/kind" ;;
     k3d)
       fetch "https://github.com/k3d-io/k3d/releases/download/v${K3D_VERSION}/k3d-linux-amd64" "$K3D_SHA256" "$TMP/k3d"

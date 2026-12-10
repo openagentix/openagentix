@@ -8,7 +8,6 @@ export function platform(): Platform {
         gatewayBaseUrl: 'http://gw/v1',
         gateEnabled: true,
         models: ['claude-haiku'],
-        toolServer: 'toolhive-vmcp',
         profiles: [
             {
                 name: 'lookup',
@@ -20,8 +19,10 @@ export function platform(): Platform {
                     'osv_get_vulnerability',
                     'execute_tool_script',
                 ],
+                containerAccess: true,
             },
         ],
+        chartProfiles: [],
         knowledge: { available: true, tools: ['knowledge_kb_search', 'knowledge_kb_get_document'], prompt: 'K prompt' },
         notify: { available: true, tools: ['delivery_notify_send'], prompt: 'N prompt' },
         memory: { available: true, expiryEnabled: true, defaultTtlDays: 15, prompt: 'M prompt' },
@@ -39,7 +40,9 @@ export function platform(): Platform {
             egress: { allowedOrigins: ['https://api.osv.dev'] },
             reservedNames: [],
             suspendAll: false,
+            allowedRuntimes: ['builtin', 'container'],
         },
+        container: { available: true, allowed: true, images: ['registry.example.com/agents/'], maxAgents: 3 },
     };
 }
 

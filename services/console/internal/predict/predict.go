@@ -20,7 +20,9 @@ type Input struct {
 	Name   string
 	Spec   model.Spec
 	Others int
-	P      platform.Both
+	// OthersContainer is how many of the other definitions use the container runtime.
+	OthersContainer int
+	P               platform.Both
 }
 
 // Check returns the predicted refusals in a fixed order. Empty means nothing obvious.
@@ -45,11 +47,16 @@ func Check(in Input) []model.Prediction {
 		add("model", "model %q is not allowed by the platform policy", s.Model)
 	}
 
+	if runtimeRules(in, add) {
+		containerRules(in, add)
+		return out
+	}
+
 	prof, haveProf := platform.Profile{}, false
 	if s.ToolProfile != "" {
 		prof, haveProf = c.Profile(s.ToolProfile)
-		names := make([]string, len(c.Profiles))
-		for i, x := range c.Profiles {
+		names := make([]string, len(c.ToolProfiles()))
+		for i, x := range c.ToolProfiles() {
 			names[i] = x.Name
 		}
 		switch {

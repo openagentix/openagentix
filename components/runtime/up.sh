@@ -15,9 +15,12 @@ VER=1.0.1                      # kagent + substrate charts (docs say 1.0.0; 1.0.
 KAGENT_OCI=oci://ghcr.io/kagent-dev/kagent/helm
 SUB_OCI=oci://ghcr.io/kagent-dev/substrate/helm
 # shellcheck source=../../hack/cluster.sh
-. ../../hack/cluster.sh   # CLUSTER_TYPE=kind (default) or k3d
+. ../../hack/cluster.sh   # CLUSTER_TYPE=kind (default), k3d or remote (an existing cluster, KUBE_CONTEXT)
 cluster_check_type || exit 1
-NODE=$(cluster_node)
+# shellcheck source=auth-config.sh
+. ./auth-config.sh        # ate_issuer, ate_auth_config (issue #164)
+# shellcheck source=kagent-db.sh
+. ./kagent-db.sh          # kagent_pg_admin_secret, kagent_db_secrets (no password in a process argument)
 # rtk (user's shell hook) rewrites some kubectl invocations; use the real binary when run interactively.
 K=${KUBECTL:-kubectl}
 t0=$(date +%s)
@@ -41,8 +44,8 @@ log "$CLUSTER_TYPE cluster"
 cluster_exists || cluster_create ../..
 $K config use-context "$(cluster_ctx)" >/dev/null
 # Upstream hack/create-kind-cluster.sh does this for gVisor loopback pod networking. Not in the docs.
-docker exec "$NODE" sysctl -w net.ipv4.conf.all.proxy_arp=1 >/dev/null
-docker exec "$NODE" sysctl -e -w net.ipv6.conf.all.proxy_ndp=1 >/dev/null
+# kind and k3d: docker exec on the node; remote: skipped, or the DaemonSet with NODE_SETTINGS=daemonset (hack/cluster.sh).
+cluster_node_settings ../..
 
 # --- 2. CRDs ----------------------------------------------------------------------------------
 log "CRDs"
@@ -67,16 +70,9 @@ log "API authentication"
 TMP=$(mktemp -d)
 $K get secret -n ate-system actor-id-ca-pool -o json | jq -r '.data["tls.crt"]' | base64 -d > "$TMP/ca.crt"
 $K -n ate-system create secret generic actor-id-ca-certs --from-file=ca.crt="$TMP/ca.crt" --dry-run=client -o yaml | $K apply -f -
-ISSUER=$($K get --raw /.well-known/openid-configuration | jq -r .issuer)
-cat > "$TMP/authentication.yaml" <<EOF
-jwtProviders:
-- name: kubernetes
-  issuer: $ISSUER
-  audiences: [api.ate-system.svc]
-  # in-cluster issuer (kind): these two lines are required; on GKE-style external issuers they must be omitted
-  certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-  discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
-EOF
+ISSUER=$(ate_issuer)   # reads ${KUBECTL:-kubectl}, like $K
+# in-cluster issuer (kind, k3s): with the CA and token file lines; an external issuer (GKE style): without them
+ate_auth_config "$ISSUER" > "$TMP/authentication.yaml"
 $K -n ate-system create configmap ate-api-authentication --from-file=authentication.yaml="$TMP/authentication.yaml" --dry-run=client -o yaml | $K apply -f -
 
 # --- 5. pod-certificate controller ------------------------------------------------------------
@@ -103,25 +99,17 @@ $K -n ate-system create secret generic kagent-rustfs-credentials \
   --from-literal=AWS_ACCESS_KEY_ID=rustfsadmin --from-literal=AWS_SECRET_ACCESS_KEY=rustfsadmin --dry-run=client -o yaml | $K apply -f -
 helm upgrade --install substrate-atelet $SUB_OCI/substrate-atelet --version $VER -n ate-system --wait --timeout 10m -f values/substrate-atelet.yaml
 $K -n ate-system rollout status daemonset/atelet --timeout=5m
-helm upgrade --install substrate $SUB_OCI/substrate --version $VER -n ate-system --wait --timeout 10m -f values/substrate.yaml
+# the post-renderer makes the API server wait for its PostgreSQL before it starts (issue #203, see substrate-postrender.sh)
+SUBSTRATE_VERSION=$VER bash substrate-helm.sh
 
 # --- 8. kagent's own PostgreSQL (pgvector image, password auth; spike-only) -------------------
 log "kagent postgres"
 $K create ns kagent --dry-run=client -o yaml | $K apply -f - >/dev/null
-if ! $K -n kagent get secret kagent-pg-admin >/dev/null 2>&1; then
-  $K -n kagent create secret generic kagent-pg-admin --from-literal=password="$(openssl rand -hex 12)"
-fi
+kagent_pg_admin_secret
 $K apply -f manifests/kagent-postgres.yaml
 $K -n kagent rollout status sts/kagent-pg --timeout=3m
 for _ in $(seq 30); do $K -n kagent exec kagent-pg-0 -- psql --no-psqlrc -U postgres -d kagent -tAc 'select 1' >/dev/null 2>&1 && break; sleep 2; done   # belt and braces after the TCP readiness probe
-if ! $K -n kagent get secret kagent-postgres-owner >/dev/null 2>&1; then
-  OW=$(openssl rand -hex 12); RW=$(openssl rand -hex 12)
-  $K -n kagent exec -i kagent-pg-0 -- psql --no-psqlrc -U postgres -d kagent --set=ON_ERROR_STOP=1 --single-transaction \
-    --set=kagent_schema=kagent --set=kagent_owner_role=kagent_owner --set=kagent_owner_user=kagent_owner_user --set=kagent_owner_password="$OW" \
-    --set=kagent_readwrite_role=kagent_readwrite --set=kagent_readwrite_user=kagent_readwrite_user --set=kagent_readwrite_password="$RW" < dl/kagent-setup.sql
-  $K -n kagent create secret generic kagent-postgres-owner --from-literal=ownerConnectionString="postgresql://kagent_owner_user:$OW@kagent-pg.kagent.svc:5432/kagent?sslmode=disable"
-  $K -n kagent create secret generic kagent-postgres-readwrite --from-literal=readWriteConnectionString="postgresql://kagent_readwrite_user:$RW@kagent-pg.kagent.svc:5432/kagent?sslmode=disable"
-fi
+kagent_db_secrets
 
 # --- 9. kagent --------------------------------------------------------------------------------
 log "kagent"

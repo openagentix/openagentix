@@ -17,6 +17,54 @@
 # Switches (all optional):
 #   CLUSTER=openagentix  CREATE_CLUSTER=1  KUBE_CONTEXT=<type>-$CLUSTER
 #   CLUSTER_TYPE=kind    kind (default) or k3d (k3s in Docker; docs/diary/guide/install-k3s.md). K3D_NODE_IMAGE=rancher/k3s:v1.37.2-k3s1 picks the k3s version.
+#   CLUSTER_TYPE=remote  an EXISTING cluster (for example GKE), run once on GKE with images built by hand (docs/diary/guide/install-gke.md).
+#                        KUBE_CONTEXT is required and its API server must answer; no cluster is created, kind and k3d are not needed, nothing runs
+#                        on a node (no docker exec, no ctr). The images are pushed to IMAGE_REGISTRY instead of loaded (ADR 0022). Refused, before
+#                        anything changes: images to build without IMAGE_REGISTRY, CREATE_CLUSTER=1, the example skill without SKIP_SKILL=1, and
+#                        MODEL_PROVIDER=ollama without MODEL_BASE_URL.
+#   IMAGE_REGISTRY=host[:port]/path  CLUSTER_TYPE=remote only (refused on kind and k3d; needed when the installer builds an image). Every image is
+#                        built with docker buildx for IMAGE_PLATFORM and pushed to IMAGE_REGISTRY/openagentix/<name>:dev-<hash of the source>-<arch>
+#                        (a tag already there for that platform is reused, IMAGE_REBUILD=1 pushes again); the digest is checked in the registry and
+#                        the chart gets <path>.image.repository, .tag and .digest, so the nodes pull by digest. Before helm upgrade every platform
+#                        image must be qualified (never Docker Hub by default) and under IMAGE_REGISTRY; your own images by tag get a warning. Example:
+#                        europe-west4-docker.pkg.dev/<project>/<repository>. Log in first yourself (Artifact Registry: gcloud auth configure-docker
+#                        <region>-docker.pkg.dev); the installer never logs in and never handles a credential. The nodes pull with their own
+#                        credentials (GKE, same project: roles/artifactregistry.reader on the node service account), no imagePullSecrets.
+#                        ghcr.io/openagentix (the signed release images, ADR 0018) is refused. With QUICKSTART_BYO=1 the sample agent goes to
+#                        IMAGE_REGISTRY/openagentix-examples/echo-a2a and only that prefix is allowed for container agents (an own prefix list in
+#                        your values must name it). hack/images.sh.
+#   RELEASE_VERSION=vX.Y.Z  install the release images (signed at release; not checked here), build nothing (ADR 0018 Amendment 1). Every platform image becomes
+#                        ghcr.io/openagentix/<name>:X.Y.Z (the tag is the version without the v) and the nodes pull it: no docker build, no buildx, no
+#                        kind or k3d image load, no Go or Node toolchain. Works on kind, k3d and remote. The chart is the one in this checkout. Example:
+#                        RELEASE_VERSION=v0.3.0-rc.2 PROFILE=quickstart ./install.sh . Refused, before anything changes: a version that is not vX.Y.Z or
+#                        vX.Y.Z-pre, IMAGE_REGISTRY, IMAGE_PLATFORM, IMAGE_REBUILD=1, and QUICKSTART_BYO=1 on remote. By tag, not by digest (the images are
+#                        linux/amd64 and linux/arm64 since v0.3.0-rc.2; v0.3.0-rc.1 is linux/amd64 only and the installer warns on arm64 for it;
+#                        the packages on ghcr.io are public). An image the chart does not set to openagentix/<name>:dev (your own
+#                        values) is left alone. QUICKSTART_BYO=1 and the use case samples still build their own images with docker on kind and k3d.
+#   IMAGE_PLATFORM=linux/amd64  CLUSTER_TYPE=remote only (the default there), or linux/arm64; one platform. On Apple silicon an amd64 build runs the
+#                        Go compiler under emulation and is slow; BUILDX_BUILDER (read by buildx) can name a remote amd64 builder.
+#   (PodDisruptionBudget check) Before helm upgrade, on every cluster type, hack/pdb-check.sh reads the budgets of the platform namespaces and stops with
+#                        exit 1 when a budget that this release does not own selects a pod of the chart (ADR 0024). The remote preflight switch does not skip it;;
+#                        availability.podDisruptionBudgets.enabled=false in your values does (no budgets of ours, nothing to clash with).
+#   SKIP_PREFLIGHT=1     with CLUSTER_TYPE=remote, do not run hack/preflight.sh first. It reads the cluster (Kubernetes 1.37 or newer, the certificates and
+#                        admission policy APIs, Gateway API CRD bundle, default StorageClass, nodes, Pod Security labels), prints PASS/WARN/FAIL with a fix
+#                        for each, changes nothing, and stops the install on a FAIL. You can run it alone: KUBE_CONTEXT=<context> hack/preflight.sh
+#                        It also prints INFO lines (not counted): Spot nodes, and on GKE that Autopilot is not supported (it cannot detect Autopilot).
+#   SET_DEFAULT_STORAGECLASS=<name>  mark that StorageClass as the cluster default (any CLUSTER_TYPE; never done without this). For a cluster that
+#                        has classes but no default, such as GKE 1.37 rapid (usual choice there: standard-rwo, pd-balanced). Checked (read only) before
+#                        anything changes, changed in step 1 with one kubectl patch on KUBE_CONTEXT. Refused, with nothing changed, when the class does not exist
+#                        or another class is the default; nothing to do when it already is. Prints what it changed and how to undo it.
+#   SERVICE_ACCOUNT_ISSUER=https://...  the service account issuer the workload tool server trusts (container agents with a tool profile). Default: read
+#                        from the cluster (/.well-known/openid-configuration, then the kube-apiserver flag) and passed only when the chart value is not
+#                        set in a values file and differs from the chart default (kind and k3s), so the default render does not change (hack/sa-issuer.sh)
+#   gateway.serviceType  (chart value, ADR 0023; set it in a values file) the type of the model gateway's Service: ClusterIP (default) or
+#                        LoadBalancer. The default has no public IP on any cluster type. After a CLUSTER_TYPE=remote install, and after a failure once the
+#                        chart was being applied, the installer reads the Services (read only) and warns about each LoadBalancer or NodePort one, or says it
+#                        could not check (hack/gateway-service-type.sh). Not run on a cluster yet.
+#   ALLOW_LOCAL_CONTEXT=1  with CLUSTER_TYPE=remote, accept a KUBE_CONTEXT that is the name of a local cluster (kind-*, k3d-*, docker-desktop, ...)
+#   NODE_SETTINGS=daemonset  set the two node sysctls for gVisor pod networking (components/runtime/NOTES.md) with the privileged DaemonSet
+#                        components/runtime/node-settings.yaml (its own namespace) instead of docker exec. Default: docker exec on kind and k3d,
+#                        nothing on remote. Not proven necessary, and not run on GKE.
 #   SKIP_PREREQS=1       never touch kagent/Substrate/agentgateway/ToolHive
 #   FORCE_PREREQS=1      re-run the upstream installers even if their Helm releases exist (this re-applies
 #                        components/runtime/values/substrate.yaml and DROPS any Substrate additions made by spikes/ax)
@@ -28,6 +76,9 @@
 #   SKIP_NOTIFY_IMAGE=1  do not build/load the notify image (services/notify); it is only built when notify.enabled is true
 #   SKIP_A2A_GATE_IMAGE=1  do not build/load the A2A gate image (services/a2a-gate); it is only built when governance.a2a.enabled is true
 #   SKIP_CONTROL_PLANE_IMAGE=1  do not build/load the control plane image (services/control-plane); it is only built when controlPlane.enabled is true
+#   SKIP_DIAGNOSTICS_IMAGE=1  do not build/load the diagnostics image (services/diagnostics); it is only built when diagnostics.enabled and diagnostics.cluster.enabled are true
+#   DIAGNOSTICS_APISERVER_CIDRS  the API server addresses cluster-read's NetworkPolicy lets it reach (a comma list, or found as for the control plane)
+#   DIAG_VMCP_SETTLE=30   seconds to wait for the DiscoveredAuthConfig conditions of the diagnostics group's vMCPs (the install fails when one is False)
 #   SKIP_CONSOLE_IMAGE=1  do not build/load the console image (services/console + console); it is only built when console.enabled is true
 #   CONSOLE_APISERVER_CIDRS="10.0.0.0/24 ..."  the API server addresses the console's NetworkPolicy allows (comma or space separated);
 #                        default: derived like the control plane's, unless console.apiServerCIDRs is set in a values file
@@ -37,6 +88,12 @@
 #                        such as agents[] or schedules[] are REPLACED by the later file) (e.g. more agents, schedules, networkPolicy.extraA2ACallers for a
 #                        chat gateway of your own). Helm replaces rather than merges the release values, so pass the
 #                        same files on every run, or the extras disappear.
+#   STUB_SCENARIOS=<file or directory>  scenario files for the stub model (ADR 0026, B; services/stub-model/README.md). Each *.json file is passed to
+#                        the chart with --set-file gateway.stubModel.scenarios.files.<name, dots escaped>=<path>, in name order; the chart makes the
+#                        ConfigMap and the mount, and a changed file restarts the stub. Names: lowercase letters, digits, dashes, then .json; at most
+#                        256 KiB in all. When the install uses a real model (the stub is off) it prints one line and passes nothing. Like VALUES_FILE
+#                        it must be given on EVERY run, because Helm replaces release values. The stub is a test component: a run with scenarios
+#                        is SCRIPTED, and a demo or a diary entry must say so and name the file.
 #   KOURIER_VALUES_FILE="k.yaml"  extra values for the Agent Kourier release (see components/channels/kourier-values.yaml)
 #   KOURIER_APISERVER_CIDRS="10.0.0.0/24 ..."  the API server addresses Kourier's NetworkPolicy allows (comma or space separated); default: on kind the
 #                        /24 of the API server's node address, elsewhere the exact endpoint addresses (components/channels/apiserver-cidrs.sh)
@@ -48,6 +105,38 @@
 # pinned Kourier release (components/channels/kourier.sh, cosign-verified when cosign exists) BEFORE the chart, generates the
 # Secret of each webhook connection when absent (random, never printed), and the chart admits Kourier's pod to the kagent controller.
 #   RELEASE_NS=openagentix-system  AGENT_WAIT=900s
+#   mcp.virtual.ownServiceAccounts (ADR 0031): with it true (components/tools/own-service-accounts-values.yaml) the chart gives every tool server an account with no
+#                        right on Secrets, and this script checks as each account that it cannot read a Secret or create a pod, StatefulSet or Deployment (a yes
+#                        fails the install, naming the account), that every backend of each tool server is ready, and then deletes the operator's <name>-vmcp
+#                        objects. Turning it from true to false on a live release is refused unless ALLOW_TOOL_SECRET_READ=1. With it false, and header
+#                        credentials in the install, a warning names their Secrets (not their values).
+#   mcp.serversNamespace (ADR 0031 Amendment 1): with a name set (components/tools/servers-namespace-values.yaml) the MCPServer objects of mcp.servers (fetch, osv) and their
+#                        proxy runners live in a namespace of their own, so a runner that can create pods does so where no credential is. This script makes that namespace and
+#                        labels it Pod Security restricted before the chart is applied, restarts every tool server whose group holds a moved server (every run with the value
+#                        set, after the chart and before the checks: a tool server that ran through the move keeps calling the old proxy address), and fails the install when an
+#                        MCPServer is left in the tools namespace, when a runner account can create pods there or read a Secret, or when the servers namespace holds a Secret.
+#                        Setting it back to "" on a live release (read from the release; a read that fails stops the run) is refused unless ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1.
+#                        The namespace must be one this installer made (a label openagentix.io/servers-namespace=<release>) and nothing else may live in it: an existing
+#                        namespace without the label is refused, and ALLOW_SERVERS_NAMESPACE_ADOPT=1 adopts only an EMPTY one (no pods, Secrets, RoleBindings, or
+#                        ServiceAccounts other than default). Nothing in it may be borrowed: before the apply and after it, no Secret, no ServiceAccount or RoleBinding that is
+#                        not a runner account of its servers. With networkPolicy.enabled=false a warning says that every pod can call the proxies.
+#                        While it is empty and credentials sit in the tools namespace, a warning names their Secrets (not their values). Calls to the servers fail from the
+#                        move until the restart: turn it on between runs.
+#   ALLOW_VALUE_REMOVAL=1 Helm replaces the user-supplied values of the release on every run, so a shorter VALUES_FILE list than the one you installed
+#                        with would drop whole features and agents without a word. Before anything is changed, hack/release-values-diff.sh compares the
+#                        key paths and named list entries of the existing release with the values of this run and, when the release has some that this
+#                        run lacks, lists them and stops (exit 1). ALLOW_VALUE_REMOVAL=1 prints the list and goes on. A first install and an unchanged
+#                        list pass silently. A release that cannot be read stops the installer in every case. The keys the installer sets itself are
+#                        not compared (hack/release-values-ignore.txt).
+#   ALLOW_KB_ACCESS_OFF=1  knowledge base isolation (ADR 0030, chart value knowledge.access.mode) is opt-in. With a mode set, this script creates one value per tool
+#                        group (Secrets kb-callers and kb-caller-<group>, only when absent, never printed) before the chart is applied, and after it checks that every
+#                        vMCP of those groups keeps the knowledge base as a ready backend. A run that would turn mode "enforce" of the live release off (a values file
+#                        left out of VALUES_FILE does that, because Helm replaces the release values) stops before anything is changed, unless ALLOW_KB_ACCESS_OFF=1.
+#                        With the mode empty and profiles on two or more groups that list the knowledge tools, it prints the warning of the chart's NOTES.txt.
+#   CHECK_NETPOL=1       after the install, run hack/netpol-check.sh: two throwaway pods in $RELEASE_NS, a deny-all ingress policy on one, and a PASS only
+#                        when the other is cut off. It prints PASS, FAIL (the network plugin does not enforce NetworkPolicy, so the isolation claims do
+#                        not hold on this cluster) or INCONCLUSIVE. Off by default. It says nothing about egress to the internet.
+#   REQUIRE_NETPOL=1     with CHECK_NETPOL=1: a FAIL or INCONCLUSIVE makes the installer exit non-zero (after the install is done).
 # Tool profiles and per-agent egress (ADR 0006, round 2) are opt-in too: mcp.profiles, agents[].toolProfile and agents[].egress.allow
 # (components/governance/profiles-demo-values.yaml, which must come LAST in VALUES_FILE because it restates the agents list). This script
 # only waits for the extra vMCP of each profile; there is nothing else to create, and no Secret.
@@ -65,7 +154,8 @@
 # Dockerfile builds the web app, so Docker and network access are needed), loads it into the cluster, passes the hash of both sources and the API server addresses to the
 # chart, creates the login token Secret console-token (48 random characters, only when absent, never printed, kept on re-runs), waits for the Deployment and tells
 # you how to open it (kubectl port-forward; the token is read with a command it prints, never echoed by the installer). Nobody can connect to the console
-# inside the cluster, and there is no Ingress.
+# inside the cluster, and there is no Ingress. With console.knowledge.enabled it also makes the console's own value for the knowledge base's stats route (Secrets
+# kb-stats-reader and console-kb-reader, one random value, only when absent, never printed; hack/console-kb-reader.sh).
 # Long-term memory (agents[].memory.enabled): needs pgvector in kagent's PostgreSQL; step 3b below enables it. The embedding
 # ModelConfig's gateway key (Secret memory-virtual-key in the kagent namespace) is created like the agents' keys.
 # The knowledge block creates (only when absent, never overwritten, so they stay stable across re-runs) the Secrets
@@ -79,10 +169,21 @@ CLUSTER=${CLUSTER:-openagentix}
 # shellcheck source=hack/cluster.sh
 . hack/cluster.sh   # CLUSTER_TYPE=kind (default) or k3d: what differs between the two (context, node, image load, creation)
 cluster_check_type || exit 1
+# shellcheck source=hack/images.sh
+. hack/images.sh   # IMAGE_REGISTRY and IMAGE_PLATFORM (ADR 0022): build and push on remote; kind and k3d build and load as before
+release_check || exit 1   # RELEASE_VERSION (ADR 0018 Amendment 1): before images_check, so its own message names what is wrong
+images_check || exit 1
+RELEASE_MODE=0; [ -z "${RELEASE_VERSION:-}" ] || RELEASE_MODE=1
+if [ "$RELEASE_MODE" = 1 ]; then
+  echo "RELEASE_VERSION=$RELEASE_VERSION: the platform images are ghcr.io/openagentix/<name>:$(release_tag), pulled by the nodes. Nothing is built."
+  # v0.3.0-rc.1 is the one release whose images are linux/amd64 only; from v0.3.0-rc.2 on they are multi-platform indexes (ADR 0018 Amendment 2)
+  case "$(uname -m)" in arm64|aarch64) { [ "$CLUSTER_TYPE" = remote ] || [ "$RELEASE_VERSION" != v0.3.0-rc.1 ]; } || echo "WARN: the release images of v0.3.0-rc.1 are linux/amd64 only and this machine is $(uname -m): a local cluster here has arm64 nodes that cannot pull them. Use v0.3.0-rc.2 or later, an amd64 host or a remote amd64 cluster." >&2;; esac
+fi
+if [ "$CLUSTER_TYPE" = remote ] && [ "${CREATE_CLUSTER:-}" = 1 ]; then echo "ERROR: CREATE_CLUSTER=1 with CLUSTER_TYPE=remote: the installer never creates a remote cluster. Create it with the cloud's own tool and unset CREATE_CLUSTER. Nothing was changed." >&2; exit 1; fi
 CTX=${KUBE_CONTEXT:-$(cluster_ctx)}
 export CLUSTER CLUSTER_TYPE KUBE_CONTEXT=$CTX   # the component scripts (runtime, gateway, tools) read all three
-NODE=$(cluster_node)
-CLUSTER_NET=$(cluster_network)
+REMOTE=0; NODE=""; CLUSTER_NET=""
+if [ "$CLUSTER_TYPE" = remote ]; then REMOTE=1; else NODE=$(cluster_node); CLUSTER_NET=$(cluster_network); fi   # remote: no node container, no Docker network
 K=${KUBECTL:-kubectl}
 RELEASE=openagentix
 RELEASE_NS=${RELEASE_NS:-openagentix-system}
@@ -96,15 +197,25 @@ KAGENT_NS=kagent
 
 t0=$(date +%s)
 log(){ printf '\n=== %s (+%ss)\n' "$*" "$(( $(date +%s) - t0 ))"; }
-die(){ printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=hack/gateway-service-type.sh
+. hack/gateway-service-type.sh
+GW_CHECK_ON_DIE=0   # set to 1 just before the chart is applied: from then on a failed remote install also reports LoadBalancer and NodePort Services
+die(){ printf '\nERROR: %s\n' "$*" >&2; [ "$GW_CHECK_ON_DIE" != 1 ] || { GW_CHECK_ON_DIE=0; gw_exposure_check "$K" "$CTX" || true; }; exit 1; }
 
 # --- 0. preflight: tools and env, before anything is changed ----------------------------------------------
 need=(docker "$CLUSTER_TYPE" kubectl helm jq yq openssl shasum)
+[ "$REMOTE" = 0 ] || need=(docker kubectl helm jq yq openssl shasum)   # remote: no kind, no k3d
 missing=(); for c in "${need[@]}"; do command -v "$c" >/dev/null || missing+=("$c"); done
 [ ${#missing[@]} -eq 0 ] || die "missing tools on PATH: ${missing[*]}"
 
 CLUSTER_UP=0; cluster_exists && CLUSTER_UP=1
-secret_exists(){ [ "$CLUSTER_UP" = 1 ] && $K get secret -n "$1" "$2" >/dev/null 2>&1; }
+# remote: an existing cluster only. Stop here when its API server does not answer (nothing is created, nothing was changed).
+[ "$REMOTE" = 0 ] || [ "$CLUSTER_UP" = 1 ] || die "cannot reach the API server of kube context '$CTX' (CLUSTER_TYPE=remote never creates a cluster; check: kubectl --context $CTX get --raw /version). Nothing was changed."
+# remote: read-only checks of the cluster (hack/preflight.sh, issue #168), before anything is created. A FAIL stops here; SKIP_PREFLIGHT=1 skips it.
+if [ "$REMOTE" = 1 ] && [ "${SKIP_PREFLIGHT:-0}" != 1 ]; then log "preflight: the remote cluster"; KUBE_CONTEXT=$CTX bash hack/preflight.sh || die "the preflight found a problem in cluster '$CTX' (see the FAIL lines and their fixes above). Nothing was changed. SKIP_PREFLIGHT=1 skips the checks."; fi
+# SET_DEFAULT_STORAGECLASS (opt-in): a read-only check now, when the cluster exists; the change is made in step 1.
+if [ -n "${SET_DEFAULT_STORAGECLASS:-}" ] && [ "$CLUSTER_UP" = 1 ]; then KUBECTL=$K KUBE_CONTEXT=$CTX bash hack/default-storageclass.sh --check "$SET_DEFAULT_STORAGECLASS" || die "SET_DEFAULT_STORAGECLASS=$SET_DEFAULT_STORAGECLASS was refused (see above). Nothing was changed."; fi
+secret_exists(){ [ "$CLUSTER_UP" = 1 ] && $K --context="$CTX" get secret -n "$1" "$2" >/dev/null 2>&1; }   # named context: this runs before the switch below
 
 # The quick start (ADR 0014): PROFILE=quickstart ./install.sh, or ./install.sh --quickstart. VALUES_FILE still works and comes after the profile.
 for arg in "$@"; do case "$arg" in --quickstart) PROFILE=quickstart;; --minimal) PROFILE=minimal;; *) die "unknown argument: $arg (use --quickstart, --minimal, or the environment variables in the README)";; esac; done
@@ -121,14 +232,45 @@ esac
 QS_BYO=0
 if [ "${QUICKSTART_BYO:-0}" = 1 ]; then
   [ "$QS" = 1 ] || die "QUICKSTART_BYO=1 needs PROFILE=quickstart or PROFILE=minimal"
-  QS_BYO=1; VALS+=(-f components/quickstart/byo-values.yaml)
+  QS_BYO=1
+  if [ "$REMOTE" = 0 ]; then VALS+=(-f components/quickstart/byo-values.yaml)
+  elif [ -n "${IMAGE_REGISTRY:-}" ]; then
+    # remote (ADR 0022): the sample is pushed to IMAGE_REGISTRY/openagentix-examples/, and only that prefix is allowed (not the platform images
+    # under IMAGE_REGISTRY/openagentix/). The pull policy stays the chart default (Always): IfNotPresent in byo-values.yaml is for kind only.
+    yq 'del(.controlPlane.containerAgents.imagePullPolicy)' components/quickstart/byo-values.yaml > "$QS_TMP/byo-values.json"
+    VALS+=(-f "$QS_TMP/byo-values.json")   # the prefix is set below, once every values file is known
+  fi   # remote without IMAGE_REGISTRY: refused below, with the list of images it would build
+fi
+# ADR 0024, decision 1: the quick start keeps one gate and one console (one small node). On an EXISTING remote cluster it runs two of each when at least two nodes
+# are Ready and schedulable, so a drain is never blocked by our default. The file comes before VALUES_FILE, so an operator's own count wins. Read-only.
+if [ "$REMOTE" = 1 ] && [ "$PROFILE" = quickstart ] && [ "$CLUSTER_UP" = 1 ]; then
+  QS_NODES=$($K --context="$CTX" get nodes -o json 2>/dev/null | jq -r '[.items[]?|select(.spec.unschedulable!=true)
+    | select(any(.status.conditions[]?; .type=="Ready" and .status=="True"))
+    | select(all(.spec.taints[]?; .effect!="NoSchedule" and .effect!="NoExecute"))]|length' 2>/dev/null || true)
+  QS_REPLICAS=1; [ "${QS_NODES:-0}" -ge 2 ] 2>/dev/null && QS_REPLICAS=2
+  printf 'governance:\n  a2a:\n    replicas: %s\nconsole:\n  replicas: %s\n' "$QS_REPLICAS" "$QS_REPLICAS" > "$QS_TMP/replicas-values.yaml"
+  VALS+=(-f "$QS_TMP/replicas-values.yaml")
+  echo "quick start on a remote cluster: ${QS_NODES:-0} Ready schedulable node(s), so $QS_REPLICAS replica(s) of the A2A gate and of the console (set governance.a2a.replicas and console.replicas in VALUES_FILE to change)"
 fi
 for f in ${VALUES_FILE:-}; do VALS+=(-f "$f"); done
+if [ "$QS_BYO" = 1 ] && [ "$REMOTE" = 1 ] && [ -n "${IMAGE_REGISTRY:-}" ]; then
+  # Helm replaces lists: the merged prefix list is the last one set (the chart default, then each values file in order). Only an empty list or
+  # the quick start's own registry.local/oa/ is replaced; an operator's list must name the prefix itself.
+  BYO_PREFIX=$(image_example_repo ""); BYO_LIST=$(yq -c '.controlPlane.policy.runtimes.container.images // empty' "$CHART/values.yaml")
+  prev=""; for a in ${VALS[@]+"${VALS[@]}"}; do
+    if [ "$prev" = -f ]; then l=$(yq -c '.controlPlane.policy.runtimes.container.images // empty' "$a" 2>/dev/null) || die "QUICKSTART_BYO=1: cannot read $a as YAML, so the install cannot tell which image prefixes it allows. Fix the file. Nothing was changed."; [ -z "$l" ] || BYO_LIST=$l; fi; prev=$a
+  done
+  case "${BYO_LIST:-[]}" in
+    '[]'|'["registry.local/oa/"]') jq -n --arg p "$BYO_PREFIX" '{controlPlane:{policy:{runtimes:{container:{images:[$p]}}}}}' > "$QS_TMP/byo-prefix.json"; VALS+=(-f "$QS_TMP/byo-prefix.json");;
+    *) jq -e --arg p "$BYO_PREFIX" 'index($p)!=null' <<<"$BYO_LIST" >/dev/null \
+         || die "QUICKSTART_BYO=1: your values set runtimes.container.images; add $BYO_PREFIX to it yourself (controlPlane.policy.runtimes.container.images). Nothing was changed.";;
+  esac
+fi
 if [ "$QS" = 1 ]; then
   . components/quickstart/model.sh
   QS_MODEL=$(qs_pick_model) || die "model configuration: see the line above"
   QS_OLLAMA_HOST=host.docker.internal
-  if [ "$QS_MODEL" = ollama ] && [ "$(uname -s)" = Linux ]; then   # no host.docker.internal on Linux: the cluster's Docker network gateway
+  if [ "$QS_MODEL" = ollama ] && [ "$REMOTE" = 0 ] && [ "$(uname -s)" = Linux ]; then   # no host.docker.internal on Linux: the cluster's Docker network gateway
     QS_OLLAMA_HOST=$(docker network inspect "$CLUSTER_NET" -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true); QS_OLLAMA_HOST=${QS_OLLAMA_HOST:-172.18.0.1}
   fi
   qs_model_values "$QS_MODEL" "$QS_OLLAMA_HOST" > "$QS_TMP/model-values.json"
@@ -137,7 +279,39 @@ fi
 
 # What is required is decided from what the chart renders, before anything is created.
 render(){ helm template $RELEASE $CHART -n "$RELEASE_NS" --api-versions agentkourier.dev/v1alpha1 ${VALS[@]+"${VALS[@]}"} "$@" | yq -c 'select(.!=null)'; }
-RENDERED=$(render) || die "chart does not render; run: helm template $RELEASE $CHART ${VALUES_FILE:+-f $VALUES_FILE}"
+# (the planning renders accept the open API server egress of cluster-read: the addresses are found below, and the render that is applied refuses an empty list, review F6)
+PLAN_EXTRA=(); EP_APISERVER_PLACEHOLDER=0
+plan_render(){ render --set diagnostics.allowAnyApiServerAddress=true ${PLAN_EXTRA[@]+"${PLAN_EXTRA[@]}"}; }
+RENDERED=$(plan_render 2>/dev/null) || {
+  # mcp.endpoints (ADR 0026) refuses an empty controlPlane.apiServerCIDRs: this installer finds the addresses below. Plan once more with a stand-in
+  # (an address of the documentation range) and render for real with the found addresses. Any other refusal of the chart fails this render too and is printed.
+  PLAN_EXTRA=(--set-json 'controlPlane.apiServerCIDRs=["192.0.2.0/24"]'); EP_APISERVER_PLACEHOLDER=1
+  RENDERED=$(plan_render) || die "chart does not render; run: helm template $RELEASE $CHART ${VALUES_FILE:+-f $VALUES_FILE}"
+}
+# STUB_SCENARIOS (ADR 0026, B): scenario files for the stub model. Each *.json file is passed with --set-file, in name order, with the dot of
+# the name escaped; the chart renders the ConfigMap, the mount and the checksum that rolls the pod. Checked before anything is created.
+if [ -n "${STUB_SCENARIOS:-}" ]; then
+  SCEN_LIST=()
+  if [ -d "$STUB_SCENARIOS" ]; then
+    while IFS= read -r f; do SCEN_LIST+=("$f"); done < <(find "$STUB_SCENARIOS" -maxdepth 1 \( -type f -o -type l \) -name '*.json' | LC_ALL=C sort)
+    [ ${#SCEN_LIST[@]} -gt 0 ] || die "STUB_SCENARIOS=$STUB_SCENARIOS has no *.json file. Nothing was changed."
+  elif [ -f "$STUB_SCENARIOS" ]; then SCEN_LIST=("$STUB_SCENARIOS")
+  else die "STUB_SCENARIOS=$STUB_SCENARIOS is not a file or a directory. Nothing was changed."
+  fi
+  for f in "${SCEN_LIST[@]}"; do
+    [[ "$(basename "$f")" =~ ^[a-z0-9][a-z0-9-]{0,62}\.json$ ]] || die "STUB_SCENARIOS: the file name \"$(basename "$f")\" is not allowed: use lowercase letters, digits and dashes, at most 63 characters, then .json. Nothing was changed."
+    case "$f" in *\\*) die "STUB_SCENARIOS: the path \"$f\" has a backslash, which Helm would read as an escape. Move the file. Nothing was changed.";; esac
+    case "$f" in *,*) die "STUB_SCENARIOS: the path \"$f\" has a comma, which Helm would read as a separator. Move the file. Nothing was changed.";; esac
+    [ -r "$f" ] || die "STUB_SCENARIOS: cannot read $f. Nothing was changed."
+  done
+  if jq -e 'select(.kind=="Deployment" and .metadata.name=="stub-model")' <<<"$RENDERED" >/dev/null; then
+    for f in "${SCEN_LIST[@]}"; do n=$(basename "$f"); VALS+=(--set-file "gateway.stubModel.scenarios.files.${n//./\\.}=$f"); done
+    RENDERED=$(plan_render) || die "chart does not render with STUB_SCENARIOS=$STUB_SCENARIOS (the chart's refusal is above). Nothing was changed."
+    echo "NOTE: the stub model plays ${#SCEN_LIST[@]} scenario file(s) from $STUB_SCENARIOS. Runs with them are scripted by the stub, not the behaviour of a model: say so in any demo, diary entry or report."
+  else
+    echo "STUB_SCENARIOS is set, but the stub model is off in this install: no scenario file is passed."
+  fi
+fi
 . components/quickstart/preflight.sh
 problems=()
 while IFS= read -r p; do [ -z "$p" ] || problems+=("$p"); done < <(preflight_secret_problems "$RENDERED" secret_exists; preflight_skill_problems "$RENDERED" "${SKIP_SKILL:-0}")
@@ -145,6 +319,67 @@ if [ ${#problems[@]} -gt 0 ]; then
   printf '\nERROR: cannot start, required configuration is missing:\n' >&2
   for p in "${problems[@]}"; do printf '  - %s\n' "$p" >&2; done
   printf 'Nothing was changed.\n' >&2; exit 1
+fi
+# PodDisruptionBudgets (ADR 0024): a budget that this release does not own and that selects one of our pods would make that pod impossible to
+# evict. Read-only, on every cluster type, not skipped by the remote preflight switch; it is not run when availability.podDisruptionBudgets.enabled is false.
+# The cluster may not exist yet (a fresh kind or k3d install): then there is nothing to find.
+if [ "$CLUSTER_UP" = 1 ]; then
+  printf '%s\n' "$RENDERED" | KUBECTL=$K KUBE_CONTEXT=$CTX RELEASE=$RELEASE bash hack/pdb-check.sh || exit 1
+fi
+# Helm replaces the user-supplied values of the release on every run (issue #212). When the release holds a key path or a named list entry that this run's
+# values (VALS: the -f files and the --set-file scenarios) lack, a run with a shorter VALUES_FILE list would remove whole features and agents without a word.
+# Read only; it stops here, before anything is changed, unless ALLOW_VALUE_REMOVAL=1. A first install (no release) and an unchanged list pass silently.
+# Tool server accounts (ADR 0031): with mcp.virtual.ownServiceAccounts off, say which header credentials every tool server can read; and refuse to turn it from
+# true to false on a live release (a values file left out of the list would give the reach back) unless ALLOW_TOOL_SECRET_READ=1. This comes before the check of
+# the release values below, so that the refusal names this switch; with ALLOW_TOOL_SECRET_READ=1 that check does not report this one key as lost (one override
+# for the one decision). hack/tool-accounts-check.sh, tested without a cluster. Read only; before anything is changed.
+# shellcheck source=hack/tool-accounts-check.sh
+. hack/tool-accounts-check.sh
+ta_warn_off <<<"$RENDERED"
+# shellcheck disable=SC2086   # $K is a command, as everywhere in this script
+if [ "$CLUSTER_UP" = 1 ]; then ta_refuse_off $K <<<"$RENDERED" || exit 1; fi
+# The MCP servers in a namespace of their own (ADR 0031 Amendment 1): a warning while it is off, and the refusal to turn it off on a live release. The live release is
+# read with helm, and a read that fails stops the run. hack/servers-namespace-check.sh, tested without a cluster.
+# shellcheck source=hack/servers-namespace-check.sh
+. hack/servers-namespace-check.sh
+SN_NS=$(sn_ns <<<"$RENDERED")
+sn_warn_off <<<"$RENDERED"
+sn_note_noservers <<<"$RENDERED"
+sn_warn_nonetpol <<<"$RENDERED"
+if [ "$CLUSTER_UP" = 1 ]; then sn_refuse_off helm "$RELEASE" "$RELEASE_NS" "$CTX" "$SN_NS" || exit 1; fi
+RVD_IGNORE=()
+if [ "${ALLOW_TOOL_SECRET_READ:-0}" = 1 ] || [ "${ALLOW_SERVERS_IN_TOOLS_NAMESPACE:-0}" = 1 ]; then
+  {
+    grep -vE '^[[:space:]]*(#|$)' hack/release-values-ignore.txt
+    [ "${ALLOW_TOOL_SECRET_READ:-0}" != 1 ] || echo mcp.virtual.ownServiceAccounts
+    [ "${ALLOW_SERVERS_IN_TOOLS_NAMESPACE:-0}" != 1 ] || echo mcp.serversNamespace
+  } > "$QS_TMP/release-values-ignore.txt"
+  RVD_IGNORE=(--ignore-file "$QS_TMP/release-values-ignore.txt")
+fi
+if [ "$CLUSTER_UP" = 1 ]; then
+  bash hack/release-values-diff.sh --enforce --release "$RELEASE" --namespace "$RELEASE_NS" --kube-context "$CTX" ${RVD_IGNORE[@]+"${RVD_IGNORE[@]}"} ${VALS[@]+"${VALS[@]}"} || exit 1
+fi
+# Knowledge base isolation (ADR 0030). The mode of this run is read from what the chart renders (the ConfigMap kb-access exists only with a mode). A live release
+# that enforces is not turned off by a run that lacks the values file (Helm replaces the release values on every run) unless ALLOW_KB_ACCESS_OFF=1.
+# shellcheck source=hack/kb-callers.sh
+. hack/kb-callers.sh
+KB_ACCESS_JSON=$(jq -rs '[.[]|select(.kind=="ConfigMap" and .metadata.name=="kb-access")|.data["access.json"]]|first // ""' <<<"$RENDERED")
+KB_ACCESS_MODE=""; [ -z "$KB_ACCESS_JSON" ] || KB_ACCESS_MODE=$(jq -r '.mode' <<<"$KB_ACCESS_JSON")
+KB_PLAN_NS=$(jq -rs '[.[]|select(.kind=="Deployment" and .metadata.name=="kb")|.metadata.namespace]|first // ""' <<<"$RENDERED")
+if [ "$KB_ACCESS_MODE" != enforce ] && [ "$CLUSTER_UP" = 1 ]; then
+  # The live mode is read where the live release keeps the knowledge base (helm get values), not where this run would put it. A run that turns the knowledge base off, or
+  # moves it, is compared too. Only "no release" and "no ConfigMap" mean no mode; any other failure stops the run (hack/kb-callers.sh kb_live_mode).
+  KB_LIVE_MODE=$(kb_live_mode helm "$RELEASE" "$RELEASE_NS" "$CTX" "$K") || die "cannot tell whether the live release enforces the isolation of the knowledge base (see above). Nothing was changed."
+  kb_access_guard "$KB_LIVE_MODE" "$KB_ACCESS_MODE" "${ALLOW_KB_ACCESS_OFF:-}" || exit 1
+fi
+# With the mode empty and profiles on two or more tool groups that list the knowledge tools, nothing isolates them from each other's collections: a warning, not a
+# refusal (ADR 0030 section 6). The groups are read from what the chart renders: a vMCP whose policy lists a tool of the knowledge entry (named knowledge, or
+# knowledge-<group> on a group of its own). The chart's NOTES.txt prints the same sentence for installs with Helm alone.
+if [ -z "$KB_ACCESS_MODE" ] && [ -n "$KB_PLAN_NS" ]; then
+  KB_LISTING=$(jq -rs '[.[]|select(.kind=="VirtualMCPServer")|select([.spec|..|strings|select(test("Tool::\"knowledge[-a-z0-9]*_kb_"))]|length>0)|.spec.groupRef.name]|unique|join(", ")' <<<"$RENDERED")
+  if [ "$(tr ',' '\n' <<<"$KB_LISTING" | grep -c '[a-z]')" -ge 2 ]; then
+    echo "WARNING: no isolation in the knowledge base. knowledge.access.mode is empty, so every tool group reads every collection, and profiles on the tool groups ($KB_LISTING) list the knowledge tools. Set knowledge.access.mode to \"report\" and then \"enforce\", and list the collections of each group (knowledge.access.sharedGroupCollections, mcp.profiles[].knowledgeCollections). See docs/decisions/0030-knowledge-base-isolation-and-graph-schema.md."
+  fi
 fi
 if jq -e 'select(.kind=="Deployment" and .metadata.name=="telegram-bridge")' <<<"$RENDERED" >/dev/null && [ -z "${TELEGRAM_ALLOWED_CHAT_IDS:-}" ]; then
   echo "WARN: TELEGRAM_ALLOWED_CHAT_IDS not set. The bridge refuses to start without an allowlist (unless the Secret already has one, or you set bridge.allowlist.enabled=false in your values, which opens the bot to anyone)."
@@ -158,29 +393,43 @@ NOTIFY_DEP=$(jq -c 'select(.kind=="Deployment" and .metadata.name=="notify")' <<
 A2A_GATE_DEP=$(jq -c 'select(.kind=="Deployment" and .metadata.name=="a2a-gate")' <<<"$RENDERED")   # empty when governance.a2a.enabled=false
 CP_DEP=$(jq -c 'select(.kind=="Deployment" and .metadata.name=="openagentix-control-plane")' <<<"$RENDERED")   # empty when controlPlane.enabled=false
 CN_DEP=$(jq -c 'select(.kind=="Deployment" and .metadata.name=="openagentix-console")' <<<"$RENDERED")   # empty when console.enabled=false
+DIAG_DEP=$(jq -c 'select(.kind=="Deployment" and .metadata.name=="cluster-read")' <<<"$RENDERED")   # empty unless diagnostics.enabled and diagnostics.cluster.enabled (ADR 0025)
 
 # --- 5. images ----------------------------------------------------------------------------------------------
 SET=()
 # Images are queued here and built in parallel by run_builds (BUILD_JOBS at a time, default 3; 1 = one after the other).
 BUILD_Q=()
-queue_build(){ BUILD_Q+=("$1|$2|${3:-}"); }   # image | context | optional Dockerfile
+queue_build(){ [ "$RELEASE_MODE" = 0 ] || [ -z "${4:-}" ] || return 0; BUILD_Q+=("$1|$2|${3:-}|${4:-}"); }   # image | context | optional Dockerfile | chart value path (remote: gets .image.digest)
 # tag_image <image var> <chart value path> <source dir>...: retag the image with dev-<hash of its source> and hand the tag to the chart.
 # kind load and k3d image import keep an existing tag on the node, so a fixed ":dev" would leave the OLD image running after a source change (hack/image-tag.sh).
 # shellcheck source=hack/image-tag.sh
 . hack/image-tag.sh
-tag_image(){ local v=$1 path=$2 t; shift 2; t=$(src_tag "$@"); printf -v "$v" '%s:%s' "${!v%:*}" "$t"; SET+=(--set-string "$path.image.tag=$t"); }
+# shellcheck source=hack/key-entry.sh
+. hack/key-entry.sh
+# remote (ADR 0022): the repository becomes IMAGE_REGISTRY/openagentix/<name>, <name> the last part of the first source dir (hack/ci/dockerfiles.sh),
+# and the tag dev-<hash>-<arch>, so two installs for different platforms never share a tag.
+tag_image(){
+  local v=$1 path=$2 t r; shift 2
+  if [ "$RELEASE_MODE" = 1 ]; then   # RELEASE_VERSION: the signed release image, pulled by the nodes (nothing is built: queue_build skips it)
+    r=$(release_repo "$(basename "$1")"); t=$(release_tag)
+    SET+=(--set-string "$path.image.repository=$r" --set-string "$path.image.tag=$t"); printf -v "$v" '%s:%s' "$r" "$t"; return 0
+  fi
+  t=$(src_tag "$@"); r=${!v%:*}
+  if [ "$REMOTE" = 1 ] && [ -n "${IMAGE_REGISTRY:-}" ]; then r=$(image_repo "$(basename "$1")"); t=$(image_remote_tag "$t"); SET+=(--set-string "$path.image.repository=$r"); fi
+  printf -v "$v" '%s:%s' "$r" "$t"; SET+=(--set-string "$path.image.tag=$t")
+}
 # The builds do not need the cluster, so start_builds runs them in the background right away (BUILD_JOBS at a time) while the cluster and the
 # prerequisites are installed (issue #29: the builds were about 100 s of a serial install). finish_builds waits for them and loads the images.
-BUILD_PID=""; BUILD_STATUS="$QS_TMP/build.status"
+BUILD_PID=""; BUILD_STATUS="$QS_TMP/build.status"; BUILT_PATHS=()
 start_builds(){
   [ ${#BUILD_Q[@]} -gt 0 ] || return 0
   local jobs=${BUILD_JOBS:-3}
   log "building ${#BUILD_Q[@]} image(s), $jobs at a time, in the background"
   (
-    local spec img ctx df running=0 pids=() p fail=0   # no `wait -n`: macOS ships bash 3.2
+    local spec img ctx df path running=0 pids=() p fail=0 i=0   # no `wait -n`: macOS ships bash 3.2
     for spec in "${BUILD_Q[@]}"; do
-      IFS='|' read -r img ctx df <<<"$spec"
-      ( docker build -q -t "$img" ${df:+-f "$df"} "$ctx" >/dev/null ) &
+      IFS='|' read -r img ctx df path <<<"$spec"; i=$((i+1))
+      ( image_build "$img" "$ctx" "$df" "$QS_TMP/build-$i.json" ) &   # hack/images.sh: docker build, or buildx --push on remote
       pids+=($!); running=$((running+1))
       if [ "$running" -ge "$jobs" ]; then for p in "${pids[@]}"; do wait "$p" || fail=1; done; pids=(); running=0; fi
     done
@@ -191,12 +440,23 @@ start_builds(){
 }
 finish_builds(){
   [ ${#BUILD_Q[@]} -gt 0 ] || return 0
-  local spec img imgs=() fail=0
+  local spec img ctx df path imgs=() fail=0 i=0 d
   log "images: waiting for the background builds"
   wait "$BUILD_PID" || fail=1
   BUILD_PID=""
   [ "$(cat "$BUILD_STATUS" 2>/dev/null || echo 1)" = 0 ] || fail=1
   for spec in "${BUILD_Q[@]}"; do imgs+=("${spec%%|*}"); done
+  if [ "$REMOTE" = 1 ]; then
+    [ "$fail" = 0 ] || die "an image build, push or check for $IMAGE_REGISTRY failed (see the ERROR lines above; BUILD_JOBS=1 builds one at a time; is docker logged in to the registry?). The chart was not applied."
+    # the pushed digest of each image goes to the chart, so the nodes pull exactly what was built (ADR 0022)
+    for spec in "${BUILD_Q[@]}"; do
+      IFS='|' read -r img ctx df path <<<"$spec"; i=$((i+1))
+      d=$(image_digest "$QS_TMP/build-$i.json") || die "no digest for $img after the push (see the line above). The chart was not applied."
+      echo "pushed ${img%:*}@$d ($img)"
+      if [ -n "$path" ]; then SET+=(--set-string "$path.image.digest=$d"); BUILT_PATHS+=("$path"); else BYO_REF="${img%:*}@$d"; fi
+    done
+    return 0
+  fi
   for img in "${imgs[@]}"; do docker image inspect "$img" >/dev/null 2>&1 || fail=1; done
   [ "$fail" = 0 ] || die "an image build failed: re-run with BUILD_JOBS=1 to see which one"
   cluster_load_images "${imgs[@]}"
@@ -204,7 +464,7 @@ finish_builds(){
 if [ "${SKIP_BRIDGE_IMAGE:-0}" != 1 ] && [[ "$BRIDGE_IMAGE" == openagentix/telegram-bridge:* ]]; then
   tag_image BRIDGE_IMAGE bridge bridges/telegram
   log "bridge image $BRIDGE_IMAGE"
-  queue_build "$BRIDGE_IMAGE" bridges/telegram
+  queue_build "$BRIDGE_IMAGE" bridges/telegram "" bridge
 fi
 # Schedules: the CronJobs run tools/a2a-call. The image is built only when the chart renders a CronJob for it (empty `schedules` = no
 # build, no namespace, no pods), then keyed on the source hash like the bridge and the kb.
@@ -212,51 +472,69 @@ A2A_CALL_IMAGE=$(jq -r 'select(.kind=="CronJob")|.spec.jobTemplate.spec.template
 if [ "${SKIP_A2A_CALL_IMAGE:-0}" != 1 ] && [[ "$A2A_CALL_IMAGE" == openagentix/a2a-call:* ]]; then
   tag_image A2A_CALL_IMAGE scheduling tools/a2a-call
   log "a2a-call image $A2A_CALL_IMAGE (schedules)"
-  queue_build "$A2A_CALL_IMAGE" tools/a2a-call
+  queue_build "$A2A_CALL_IMAGE" tools/a2a-call "" scheduling
 fi
 KB_IMAGE=$(jq -r '.spec.template.spec.containers[0].image' <<<"${KB_DEP:-null}" 2>/dev/null || true)
 if [ "${SKIP_KB_IMAGE:-0}" != 1 ] && [[ "$KB_IMAGE" == openagentix/kb:* ]]; then
   tag_image KB_IMAGE knowledge.kb services/kb
   log "kb image $KB_IMAGE"
-  queue_build "$KB_IMAGE" services/kb
+  queue_build "$KB_IMAGE" services/kb "" knowledge.kb
 fi
 NOTIFY_IMAGE=$(jq -r '.spec.template.spec.containers[0].image' <<<"${NOTIFY_DEP:-null}" 2>/dev/null || true)
 if [ "${SKIP_NOTIFY_IMAGE:-0}" != 1 ] && [[ "$NOTIFY_IMAGE" == openagentix/notify:* ]]; then
   tag_image NOTIFY_IMAGE notify services/notify
   log "notify image $NOTIFY_IMAGE"
-  queue_build "$NOTIFY_IMAGE" services/notify
+  queue_build "$NOTIFY_IMAGE" services/notify "" notify
 fi
 A2A_GATE_IMAGE=$(jq -r '.spec.template.spec.containers[0].image' <<<"${A2A_GATE_DEP:-null}" 2>/dev/null || true)
 if [ "${SKIP_A2A_GATE_IMAGE:-0}" != 1 ] && [[ "$A2A_GATE_IMAGE" == openagentix/a2a-gate:* ]]; then
   tag_image A2A_GATE_IMAGE governance.a2a services/a2a-gate
   log "a2a-gate image $A2A_GATE_IMAGE"
-  queue_build "$A2A_GATE_IMAGE" services/a2a-gate
+  queue_build "$A2A_GATE_IMAGE" services/a2a-gate "" governance.a2a
 fi
 STUB_IMAGE=$(jq -r 'select(.kind=="Deployment" and .metadata.name=="stub-model")|.spec.template.spec.containers[0].image' <<<"$RENDERED")   # empty when gateway.stubModel.enabled=false
 if [ "${SKIP_STUB_MODEL_IMAGE:-0}" != 1 ] && [[ "$STUB_IMAGE" == openagentix/stub-model:* ]]; then
   tag_image STUB_IMAGE gateway.stubModel services/stub-model
   log "stub-model image $STUB_IMAGE"
-  queue_build "$STUB_IMAGE" services/stub-model
+  queue_build "$STUB_IMAGE" services/stub-model "" gateway.stubModel
 fi
 CP_IMAGE=$(jq -r '.spec.template.spec.containers[0].image' <<<"${CP_DEP:-null}" 2>/dev/null || true)
 if [ "${SKIP_CONTROL_PLANE_IMAGE:-0}" != 1 ] && [[ "$CP_IMAGE" == openagentix/control-plane:* ]]; then
   tag_image CP_IMAGE controlPlane services/control-plane
   log "control-plane image $CP_IMAGE"
-  queue_build "$CP_IMAGE" services/control-plane
+  queue_build "$CP_IMAGE" services/control-plane "" controlPlane
 fi
 CN_IMAGE=$(jq -r '.spec.template.spec.containers[0].image' <<<"${CN_DEP:-null}" 2>/dev/null || true)
 if [ "${SKIP_CONSOLE_IMAGE:-0}" != 1 ] && [[ "$CN_IMAGE" == openagentix/console:* ]]; then
   tag_image CN_IMAGE console services/console console
   log "console image $CN_IMAGE (build context: the repository root; it builds the web app inside Docker)"
-  queue_build "$CN_IMAGE" . services/console/Dockerfile
+  queue_build "$CN_IMAGE" . services/console/Dockerfile console
+fi
+DIAG_IMAGE=$(jq -r '.spec.template.spec.containers[0].image' <<<"${DIAG_DEP:-null}" 2>/dev/null || true)
+if [ "${SKIP_DIAGNOSTICS_IMAGE:-0}" != 1 ] && [[ "$DIAG_IMAGE" == openagentix/diagnostics:* ]]; then
+  tag_image DIAG_IMAGE diagnostics services/diagnostics
+  log "diagnostics image $DIAG_IMAGE"
+  queue_build "$DIAG_IMAGE" services/diagnostics "" diagnostics
 fi
 if [ "$QS_BYO" = 1 ]; then
-  BYO_REPO=registry.local/oa/echo-a2a
+  BYO_REPO=registry.local/oa/echo-a2a; BYO_REF=""
+  [ "$REMOTE" = 0 ] || [ -z "${IMAGE_REGISTRY:-}" ] || BYO_REPO=$(image_example_repo echo-a2a)   # remote: BYO_REF comes from the push (finish_builds)
   BYO_IMAGE="$BYO_REPO:$(src_tag examples/agents/echo-a2a)"
+  [ "$REMOTE" = 0 ] || [ -z "${IMAGE_REGISTRY:-}" ] || BYO_IMAGE="$BYO_REPO:$(image_remote_tag "${BYO_IMAGE##*:}")"
   queue_build "$BYO_IMAGE" examples/agents/echo-a2a
   log "sample container agent image $BYO_IMAGE"
 fi
 # Fail before the builds start, not after: no cluster and no permission to make one.
+if [ "$REMOTE" = 1 ]; then   # remote: no step that needs the local Docker network or a node shell (issue #161)
+  if [ "${SKIP_SKILL:-0}" != 1 ] && jq -e 'select(.kind=="AgentTemplate")|.spec.skills[]?|select(.source.oci|test("/skills/openagentix-canary@"))' <<<"$RENDERED" >/dev/null; then
+    die "CLUSTER_TYPE=remote: the example skill is pushed to a registry container on the local Docker network, which a remote cluster cannot reach. Push it to a registry yourself, set skills.openagentix-canary.oci in a values file and SKIP_SKILL=1, or leave the skill out. Nothing was changed."
+  fi
+  if [ ${#BUILD_Q[@]} -gt 0 ] && [ -z "${IMAGE_REGISTRY:-}" ]; then
+    rimgs=(); for spec in "${BUILD_Q[@]}"; do rimgs+=("${spec%%|*}"); done
+    die "CLUSTER_TYPE=remote needs IMAGE_REGISTRY (host[:port]/path, for example europe-west4-docker.pkg.dev/<project>/<repository>) to push the images it builds: a remote cluster cannot get locally built images (ADR 0022). These would be built: ${rimgs[*]}. Or set the matching SKIP_*_IMAGE=1 and point the chart's image values at a registry the nodes can pull from. Nothing was changed."
+  fi
+fi
+if [ "$REMOTE" = 1 ] && [ ${#BUILD_Q[@]} -gt 0 ]; then docker buildx version >/dev/null 2>&1 || die "CLUSTER_TYPE=remote needs docker buildx to build and push the images (docker buildx version fails). Nothing was changed."; fi
 [ "$CLUSTER_UP" = 1 ] || [ "${CREATE_CLUSTER:-1}" = 1 ] || die "$CLUSTER_TYPE cluster '$CLUSTER' does not exist and CREATE_CLUSTER=0"
 start_builds
 
@@ -267,8 +545,10 @@ if [ "$CLUSTER_UP" = 0 ]; then
   cluster_create "$ROOT"
 fi
 $K config use-context "$CTX" >/dev/null || die "kube context $CTX not found"
-docker exec "$NODE" sysctl -w net.ipv4.conf.all.proxy_arp=1 >/dev/null   # gVisor pod networking (see components/runtime/NOTES.md)
-docker exec "$NODE" sysctl -e -w net.ipv6.conf.all.proxy_ndp=1 >/dev/null
+if [ -n "${SET_DEFAULT_STORAGECLASS:-}" ]; then KUBECTL=$K KUBE_CONTEXT=$CTX bash hack/default-storageclass.sh "$SET_DEFAULT_STORAGECLASS" || die "could not mark StorageClass $SET_DEFAULT_STORAGECLASS as the default (see above)"; fi
+# gVisor pod networking (components/runtime/NOTES.md): kind and k3d set two node sysctls with docker exec; remote skips them, or uses the
+# DaemonSet components/runtime/node-settings.yaml with NODE_SETTINGS=daemonset (hack/cluster.sh)
+cluster_node_settings "$ROOT"
 
 # --- 2. prerequisites: reuse the component scripts, pinned versions live in those scripts ---------------------
 helm_has(){ helm status "$1" -n "$2" >/dev/null 2>&1; }
@@ -399,8 +679,18 @@ if [ -n "$OBS_CM" ]; then   # Agent Kourier: OTLP env and who may scrape / be re
 fi
 
 for ns in $RELEASE_NS $NAMESPACES; do
+  [ "$ns" != "${SN_NS:-}" ] || continue   # the servers namespace is made below, with a marker, by sn_prepare_ns
   $K get namespace "$ns" >/dev/null 2>&1 || $K create namespace "$ns" >/dev/null
 done
+if [ -n "$SN_NS" ]; then   # the namespace of the MCP servers (ADR 0031 Amendment 1): one this installer made (marker label), Pod Security `restricted`, nothing else in it
+  sn_prepare_ns "$K" "$SN_NS" "$RELEASE" || die "the namespace $SN_NS for the MCP servers is not usable (see above). Nothing was applied."
+  # shellcheck disable=SC2046   # one word per server
+  sn_check_borrow "$K" "$SN_NS" $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED") || die "the namespace $SN_NS holds something that the servers must not share it with (see above). Nothing was applied."
+fi
+if [ -n "$DIAG_DEP" ]; then   # the namespace of the diagnostics servers: Pod Security `restricted` (ADR 0025 section 1). The bearer Secret must exist before the pod, so the installer makes the namespace.
+  DIAG_NS=$(jq -r '.metadata.namespace' <<<"$DIAG_DEP")
+  $K label namespace "$DIAG_NS" pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest pod-security.kubernetes.io/audit=restricted pod-security.kubernetes.io/warn=restricted --overwrite >/dev/null
+fi
 
 # --- 4. secrets (values from env only) ------------------------------------------------------------------------
 # put_secret ns name key ENVVAR: server-side apply with one field manager per key, so keys do not clobber each
@@ -502,8 +792,11 @@ while IFS=$'\t' read -r agent secret ns vkey; do
   $K get secret -n "$ns" "$secret" >/dev/null 2>&1 || \
     $K create secret generic "$secret" -n "$ns" --from-file="$vkey"=<(printf 'vk-%s' "$(openssl rand -hex 16)") >/dev/null
   h=$($K get secret -n "$ns" "$secret" -o jsonpath="{.data.${vkey//./\\.}}" | base64 -d | shasum -a 256 | awk '{print "sha256:"$1}')
-  CM_ARGS+=(--from-literal="$agent={\"keyHash\":\"$h\",\"metadata\":{\"user_id\":\"$agent\"}}")
-  echo "virtual key for agent '$agent': Secret $ns/$secret"
+  # ADR 0029: the budget class of a chart agent is the annotation openagentix.io/budget-class of its ModelConfig (the chart checked it); none: no member.
+  bclass=$(jq -r --arg a "$agent" 'select(.kind=="ModelConfig" and .metadata.annotations["openagentix.io/agent"]==$a)|.metadata.annotations["openagentix.io/budget-class"]//empty' <<<"$RENDERED")
+  entry=$(key_entry "$agent" "$h" "$bclass") || die "no key entry for agent '$agent'"
+  CM_ARGS+=(--from-literal="$agent=$entry")
+  echo "virtual key for agent '$agent': Secret $ns/$secret${bclass:+ (budget class $bclass)}"
 done <<<"$AGENT_KEYS"
 if [ ${#CM_ARGS[@]} -gt 0 ]; then
   $K create configmap llm-api-keys -n $GW_NS "${CM_ARGS[@]}" --dry-run=client -o yaml \
@@ -580,6 +873,54 @@ if [ -n "$CN_DEP" ]; then
   CN_TOKEN_S=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.secretName' <<<"$CN_DEP")
   CN_TOKEN_K=$(jq -r '.spec.template.spec.volumes[]|select(.name=="token")|.secret.items[0].key' <<<"$CN_DEP")
   mk_random_secret "$CN_NS" "$CN_TOKEN_S" "$CN_TOKEN_K" 24
+  # The Knowledge page (console.knowledge.enabled, ADR 0007 Amendment 2): the console's own value for the knowledge base's stats route, in two Secrets
+  # (kb-stats-reader in the knowledge namespace, console-kb-reader in the console namespace). Only when the chart renders the volume. hack/console-kb-reader.sh,
+  # tested without a cluster. The value is created only when absent, never printed, and is not the admin token or a caller's value.
+  if [ -n "$(jq -r '.spec.template.spec.volumes[]|select(.name=="kb-stats")|.name' <<<"$CN_DEP")" ]; then
+    log "console reader value for the knowledge base"
+    # shellcheck source=hack/console-kb-reader.sh
+    . hack/console-kb-reader.sh
+    CKR_KB_NS=$(jq -rs '[.[]|select(.kind=="Deployment" and .metadata.name=="kb")|.metadata.namespace]|first' <<<"$RENDERED")
+    ckr_ensure "$K" "$CKR_KB_NS" "$CN_NS" || die "could not create the console's value for the knowledge base (see above). The chart was not applied."
+  fi
+fi
+
+# --- 4f. diagnostics: the bearer value between the tool gateway and cluster-read (ADR 0025 section 5) ---------------------------------------------
+# Two Secrets with the same random value, created only when absent, never printed: cluster-read-bearer in the server's namespace (the server mounts it
+# as a file) and diagnostics-bearer-cluster-read in the tools namespace (the MCPServerEntry sends it). hack/diagnostics-bearer.sh, tested without a cluster.
+if [ -n "$DIAG_DEP" ]; then
+  log "diagnostics bearer value"
+  # shellcheck source=hack/diagnostics-bearer.sh
+  . hack/diagnostics-bearer.sh
+  DIAG_MCP_NS=$(jq -r 'select(.kind=="MCPServerEntry" and .metadata.name=="cluster-read")|.metadata.namespace' <<<"$RENDERED")
+  diag_bearer_ensure "$K" "$DIAG_MCP_NS" "$DIAG_NS" cluster-read || die "could not create the bearer Secrets of cluster-read (see above). The chart was not applied."
+fi
+
+# --- 4g. mcp.endpoints (ADR 0026): the header Secret of each endpoint must exist before the chart is applied ---------------------------------------
+# The chart renders only the reference. A vMCP pod that names a missing Secret as an environment value does not start, and Helm would wait for it. The Secret is the
+# operator's or the use case installer's to make; nothing is created or printed here. hack/endpoints-check.sh, tested without a cluster.
+EP_ENTRIES=$(jq -c 'select(.kind=="MCPServerEntry" and ((.metadata.annotations["openagentix.io/endpoint"]//"")!=""))' <<<"$RENDERED")
+if [ -n "$EP_ENTRIES" ]; then
+  log "mcp.endpoints: the header Secrets"
+  # shellcheck source=hack/endpoints-check.sh
+  . hack/endpoints-check.sh
+  jq -r '.metadata.namespace as $ns | .spec.headerForward.addHeadersFromSecret[]? | [$ns, .valueSecretRef.name, .valueSecretRef.key] | @tsv' <<<"$EP_ENTRIES" | ep_check_secrets "$K" || die "a header Secret of mcp.endpoints is missing (see above). The chart was not applied."
+fi
+
+# --- 4h. knowledge base isolation (ADR 0030): the value of each tool group, in two Secrets, before the chart is applied ---------------------------------
+# kb-callers (key <group>) in the knowledge namespace is mounted as files in the knowledge base; kb-caller-<group> (key value) in the tools namespace is what the
+# MCPServerEntry sends. One random value per group, whole header value, created only when absent, never printed, never in an argument. hack/kb-callers.sh,
+# tested without a cluster. The chart renders only the references: a vMCP pod or the knowledge base pod that names a missing Secret does not start.
+KB_CALLER_GROUPS=""
+if [ -n "$KB_ACCESS_JSON" ]; then
+  log "knowledge base isolation: mode $KB_ACCESS_MODE"
+  KB_CALLER_GROUPS=$(jq -r '.callers[].name' <<<"$KB_ACCESS_JSON")
+  KB_NS=$(jq -rs '[.[]|select(.kind=="ConfigMap" and .metadata.name=="kb-access")|.metadata.namespace]|first' <<<"$RENDERED")
+  KB_TOOLS_NS=$(jq -rs '[.[]|select(.kind=="MCPServerEntry" and ((.spec.headerForward.addHeadersFromSecret[0].valueSecretRef.name//"")|startswith("kb-caller-")))|.metadata.namespace]|first' <<<"$RENDERED")
+  # shellcheck disable=SC2086   # one word per group
+  kb_callers_ensure "$K" "$KB_NS" "$KB_TOOLS_NS" $KB_CALLER_GROUPS || die "could not create the values of the knowledge base callers (see above). The chart was not applied."
+  # the vMCPs that run now: after a rotation or a repair of a value they hold the old one as an environment value and are restarted once the chart is applied
+  KB_VMCPS_BEFORE=$(kb_callers_running "$K" "$RENDERED")
 fi
 
 finish_builds   # wait for the background builds, then load the images into the cluster in one call
@@ -633,6 +974,61 @@ if [ -n "$CP_DEP" ]; then
     SET+=(--set-json "controlPlane.apiServerCIDRs=$CP_CIDRS")
   fi
 fi
+if [ -n "$DIAG_DEP" ]; then
+  # Same for cluster-read: a hash of services/diagnostics rolls the pod on a code change although the tag stays "dev".
+  DIAG_HASH=$(cd services/diagnostics && find . -type f ! -path './bin/*' ! -name '*.md' ! -name '*.test' ! -name '*_test.go' ! -name 'coverage*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-16)
+  SET+=(--set-string "diagnostics.sourceHash=$DIAG_HASH")
+  # The API server addresses its NetworkPolicy lets it reach: found the way the control plane's are. A values file that sets them wins.
+  if jq -e -s 'any(.[]; .kind=="NetworkPolicy" and .metadata.name=="cluster-read-egress" and ([.spec.egress[]?.to[]?|select(has("ipBlock"))]|length)==0)' <<<"$RENDERED" >/dev/null; then
+    # shellcheck source=components/channels/apiserver-cidrs.sh
+    . components/channels/apiserver-cidrs.sh
+    DG_EPS=""; DG_NODES=""
+    if [ -z "$(printf '%s' "${DIAGNOSTICS_APISERVER_CIDRS:-}" | tr -d '[:space:],')" ]; then
+      DG_EPS=$($K get endpointslices.discovery.k8s.io -n default -l kubernetes.io/service-name=kubernetes -o json)
+      DG_NODES=$($K get nodes -o json 2>/dev/null || echo '{"items":[]}')   # only used to recognise kind
+    fi
+    DG_CIDRS=$(kourier_apiserver_cidrs "${DIAGNOSTICS_APISERVER_CIDRS:-}" "$DG_EPS" "$DG_NODES") || die "could not find the API server address for cluster-read's NetworkPolicy; set DIAGNOSTICS_APISERVER_CIDRS"
+    echo "diagnostics: cluster-read's NetworkPolicy lets it reach the API server at $DG_CIDRS"
+    SET+=(--set-json "diagnostics.apiServerCIDRs=$DG_CIDRS")
+  fi
+fi
+if [ "$EP_APISERVER_PLACEHOLDER" = 1 ]; then
+  # mcp.endpoints (ADR 0026): the egress policy of the vMCPs of each endpoint group lets them reach the API server at controlPlane.apiServerCIDRs. Found the way the
+  # control plane's are. A values file that sets them wins (then the planning render did not need the stand-in). The control plane block above may have set them already.
+  EP_HAVE=0; for a in ${SET[@]+"${SET[@]}"}; do case "$a" in controlPlane.apiServerCIDRs=*) EP_HAVE=1;; esac; done
+  if [ "$EP_HAVE" = 0 ]; then
+    # shellcheck source=components/channels/apiserver-cidrs.sh
+    . components/channels/apiserver-cidrs.sh
+    EP_EPS=""; EP_NODES=""
+    if [ -z "$(printf '%s' "${ENDPOINTS_APISERVER_CIDRS:-}" | tr -d '[:space:],')" ]; then
+      EP_EPS=$($K get endpointslices.discovery.k8s.io -n default -l kubernetes.io/service-name=kubernetes -o json)
+      EP_NODES=$($K get nodes -o json 2>/dev/null || echo '{"items":[]}')   # only used to recognise kind
+    fi
+    EP_CIDRS=$(kourier_apiserver_cidrs "${ENDPOINTS_APISERVER_CIDRS:-}" "$EP_EPS" "$EP_NODES") || die "could not find the API server address for the NetworkPolicy of the endpoint groups' vMCPs; set ENDPOINTS_APISERVER_CIDRS"
+    echo "mcp.endpoints: the vMCPs of the endpoint groups may reach the API server at $EP_CIDRS"
+    SET+=(--set-json "controlPlane.apiServerCIDRs=$EP_CIDRS")
+  fi
+fi
+if jq -e -s 'any(.[]; .kind=="MCPOIDCConfig" and .metadata.name=="openagentix-workload-sa")' <<<"$RENDERED" >/dev/null; then
+  # The workload tool server (ADR 0019, container agents with a tool profile) trusts one service account issuer. The chart default is kind's
+  # and k3s's; another cluster (GKE: a container.googleapis.com URL) has its own. Read it from the cluster and pass it, but only when the chart
+  # default is what renders (a values file that sets the issuer wins) and the cluster's differs (so the default render stays byte-identical).
+  # shellcheck source=hack/sa-issuer.sh
+  . hack/sa-issuer.sh
+  SA_DISC=$($K --context="$CTX" get --raw /.well-known/openid-configuration 2>/dev/null || true)
+  SA_PODS=""; [ -n "$SA_DISC" ] || SA_PODS=$($K --context="$CTX" get pods -n kube-system -l component=kube-apiserver -o json 2>/dev/null || true)
+  SA_DEFAULT=$(yq -r .controlPlane.containerAgents.serviceAccountTokens.issuer "$CHART/values.yaml")
+  SA_RENDERED=$(jq -r -s '.[]|select(.kind=="MCPOIDCConfig" and .metadata.name=="openagentix-workload-sa")|.spec.kubernetesServiceAccount.issuer' <<<"$RENDERED")
+  if SA_CLUSTER=$(sa_issuer "${SERVICE_ACCOUNT_ISSUER:-}" "$SA_DISC" "$SA_PODS"); then
+    SA_SET=$(sa_issuer_set_value "$SA_CLUSTER" "$SA_RENDERED" "$SA_DEFAULT")
+    if [ -n "$SA_SET" ]; then
+      echo "workload tool server: the cluster's service account issuer is $SA_SET"
+      SET+=(--set-string "controlPlane.containerAgents.serviceAccountTokens.issuer=$SA_SET")
+    fi
+  else
+    echo "WARNING: could not read the cluster's service account issuer; the workload tool server keeps '$SA_RENDERED'. Set SERVICE_ACCOUNT_ISSUER or controlPlane.containerAgents.serviceAccountTokens.issuer if it is wrong." >&2
+  fi
+fi
 if [ -n "$CN_DEP" ]; then
   # Same for the console: a hash of services/console AND console (the web app) rolls the pod on a code change although the tag stays "dev".
   # Build outputs (node_modules, console/build, .svelte-kit, web/dist) are left out: they follow from the sources.
@@ -684,6 +1080,8 @@ if [ "${SKIP_SKILL:-0}" != 1 ] && jq -e 'select(.kind=="AgentTemplate")|.spec.sk
 fi
 
 # --- 6a. adopt hand-applied objects the chart now owns (label + annotations; nothing is deleted or recreated) ----
+# PodDisruptionBudgets are never adopted (ADR 0024): no earlier chart had them, so one that exists is someone else's, and Helm stops on a same-name budget
+# instead of overwriting it. hack/pdb-check.sh (above) already stopped the install for one that selects our pods.
 adopted=0
 while IFS=$'\t' read -r res name ns; do
   [ -n "$res" ] || continue
@@ -692,7 +1090,7 @@ while IFS=$'\t' read -r res name ns; do
   $K label "$res" "$name" -n "$ns" app.kubernetes.io/managed-by=Helm --overwrite >/dev/null
   $K annotate "$res" "$name" -n "$ns" meta.helm.sh/release-name=$RELEASE meta.helm.sh/release-namespace="$RELEASE_NS" --overwrite >/dev/null
   echo "adopted $res/$name ($ns)"; adopted=$((adopted+1))
-done < <(jq -r 'select(.metadata.namespace!=null)|[((.kind|ascii_downcase)+(if (.apiVersion|contains("/")) then "."+(.apiVersion|split("/")[0]) else "" end)),.metadata.name,.metadata.namespace]|@tsv' <<<"$RENDERED")
+done < <(jq -r 'select(.metadata.namespace!=null and .kind!="PodDisruptionBudget")|[((.kind|ascii_downcase)+(if (.apiVersion|contains("/")) then "."+(.apiVersion|split("/")[0]) else "" end)),.metadata.name,.metadata.namespace]|@tsv' <<<"$RENDERED")
 # The one cluster-scoped object the chart keeps on uninstall: the CRD of the control plane (helm.sh/resource-policy: keep). A later install finds it
 # without Helm's ownership marks and would refuse it as foreign, so it is adopted like the namespaced objects above.
 if [ -n "$CP_DEP" ] && $K get crd agentdefinitions.openagentix.io >/dev/null 2>&1 \
@@ -702,9 +1100,31 @@ if [ -n "$CP_DEP" ] && $K get crd agentdefinitions.openagentix.io >/dev/null 2>&
   echo "adopted crd/agentdefinitions.openagentix.io"; adopted=$((adopted+1))
 fi
 
+# RELEASE_VERSION: the hashes of the local source say nothing about the release images, so they are not passed (the tag rolls the pods)
+if [ "$RELEASE_MODE" = 1 ]; then
+  RSET=(); i=0
+  while [ "$i" -lt ${#SET[@]} ]; do   # SET is a list of flag and value pairs
+    case "${SET[$((i+1))]:-}" in *.sourceHash=*) ;; *) RSET+=("${SET[$i]}" "${SET[$((i+1))]}");; esac
+    i=$((i+2))
+  done
+  SET=(${RSET[@]+"${RSET[@]}"})
+fi
+
 # --- 6. the chart ---------------------------------------------------------------------------------------------
+if [ "$REMOTE" = 1 ]; then   # ADR 0022: no unqualified image, all under IMAGE_REGISTRY when set, built ones by digest; the operator's by tag with a warning
+  FINAL=$(render ${SET[@]+"${SET[@]}"}) || die "the chart does not render with the image values (see above). The chart was not applied."
+  images_render_check "$FINAL" ${BUILT_PATHS[@]+"${BUILT_PATHS[@]}"} || die "an image of the platform cannot be used on a remote cluster (see the ERROR lines above). The chart was not applied."
+fi
+# Guard policies first (issue #317). On an upgrade that widens an object and the admission policy that guards it, Helm applies both in one pass, and the API server
+# still enforces the OLD policy for a moment after the new one is stored: the first helm upgrade then fails with "denied request". So the policies that are
+# already stored are applied first and the script waits until the rendered objects pass them. The guard is never weakened and never off. A first install has no old policy.
+if helm_has "$RELEASE" "$RELEASE_NS"; then
+  GUARD_RENDER=$(render ${SET[@]+"${SET[@]}"}) || die "the chart does not render with the final values (see above). The chart was not applied."
+  printf '%s\n' "$GUARD_RENDER" | KUBECTL=$K KUBE_CONTEXT=$CTX RELEASE=$RELEASE RELEASE_NS=$RELEASE_NS bash hack/guard-first.sh || die "the guard policies are not enforced yet by the API server (see above). Only the guard policies were changed: run the installer again."
+fi
 log "helm upgrade --install $RELEASE"  # (adoption happens just above)
-helm upgrade --install $RELEASE $CHART -n "$RELEASE_NS" --create-namespace ${VALS[@]+"${VALS[@]}"} ${SET[@]+"${SET[@]}"} --wait --timeout 5m
+[ "$REMOTE" = 0 ] || GW_CHECK_ON_DIE=1
+helm upgrade --install $RELEASE $CHART -n "$RELEASE_NS" --create-namespace ${VALS[@]+"${VALS[@]}"} ${SET[@]+"${SET[@]}"} --wait --timeout 5m || die "helm upgrade --install $RELEASE failed or timed out (see above). The chart may be partly applied: run the installer again, or check helm status $RELEASE -n $RELEASE_NS"
 
 if [ -n "$CH_CM" ]; then   # the broker's CRDs must have been there: the chart skips Kourier objects silently without them
   helm get manifest $RELEASE -n "$RELEASE_NS" | yq -e 'select(.kind=="AgentBackend")' >/dev/null || die "Agent Kourier CRDs were not found by Helm: the AgentBackend was not installed (kubectl get crd agentbackends.agentkourier.dev)"
@@ -714,6 +1134,20 @@ fi
 # server-side apply (no-op for objects Helm just created).
 helm get manifest $RELEASE -n "$RELEASE_NS" | $K apply --server-side --force-conflicts --field-manager=openagentix-install -f - >/dev/null
 [ "$adopted" -eq 0 ] || echo "reconciled $adopted adopted object(s) to the chart's desired state"
+
+# --- 6a2. the MCP servers in a namespace of their own (ADR 0031 Amendment 1) ---------------------------------------------------------------------
+# A tool server that ran through the move keeps calling the old proxy address until it restarts, and the status of the operator does not show it (the spike saw the
+# backends `ready` while calls failed). So every tool server whose group holds a moved server is restarted, on every run with the value set, after the servers are Ready
+# and before any check below. hack/servers-namespace-check.sh.
+if [ -n "$SN_NS" ]; then
+  log "MCP servers in the namespace $SN_NS: wait for the servers, restart the tool servers that call them"
+  # shellcheck disable=SC2046   # one word per server
+  sn_wait_servers "$K" "$SN_NS" "${SN_SETTLE:-300}" $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED") || die "an MCP server in $SN_NS is not Ready (see above)."
+  SN_ROWS=$(sn_restart_rows <<<"$RENDERED")
+  # shellcheck disable=SC2086   # one word per tool server
+  sn_restart "$K" $SN_ROWS || die "a tool server did not restart after the move of the MCP servers (see above)."
+  echo "restarted the tool server(s) of the groups that hold an MCP server: $(tr '\n' ' ' <<<"$SN_ROWS")"
+fi
 
 # --- 6b. knowledge base: wait, then ingest the sample corpus (idempotent PUTs, token read from the Secret) -------
 if [ -n "$KB_DEP" ]; then
@@ -762,6 +1196,112 @@ for row in $(jq -r 'select(.kind=="VirtualMCPServer" and (.metadata.annotations[
   $K wait "virtualmcpserver/${row##*/}" -n "${row%%/*}" --for=condition=Ready --timeout=300s || echo "WARN: ${row##*/} not Ready yet: $K get virtualmcpserver ${row##*/} -n ${row%%/*} -o yaml"
 done
 
+# shellcheck source=hack/diagnostics-check.sh
+. hack/diagnostics-check.sh   # diag_check_vmcps: the condition check on DiscoveredAuthConfig-*, used for the diagnostics group and for the groups of mcp.endpoints
+# Diagnostics (ADR 0025): the server is Ready only while its rights check passes (the Helm wait above already needed that). Then every vMCP of the
+# diagnostics group is read: ToolHive keeps a vMCP Ready when it drops a backend whose auth it cannot use, so the install fails on a DiscoveredAuthConfig-*
+# condition that is False. hack/diagnostics-check.sh, tested without a cluster.
+if [ -n "$DIAG_DEP" ]; then
+  log "diagnostics: cluster-read"
+  $K rollout status deployment/cluster-read -n "$DIAG_NS" --timeout=180s \
+    || die "cluster-read is not Ready: its rights check does not pass, or the Secret is missing. Its log says why (no secret in it): $K logs -n $DIAG_NS deploy/cluster-read --tail=30"
+  DIAG_ENTRIES=$(jq -rs '[.[]|select(.kind=="MCPServerEntry" and .spec.groupRef.name=="diagnostics")]|length' <<<"$RENDERED")
+  DIAG_VMCPS=$(jq -r 'select(.kind=="VirtualMCPServer" and .spec.groupRef.name=="diagnostics")|.metadata.namespace+"/"+.metadata.name' <<<"$RENDERED")
+  # A repaired or rotated bearer value: the vMCP pods of the group hold the old one as an environment value until they restart (review F4)
+  if [ "${DIAG_BEARER_CHANGED:-0}" = 1 ]; then
+    diag_bearer_wait_server "$K" "$DIAG_NS" cluster-read 150 || true
+    # shellcheck disable=SC2086   # one word per vMCP
+    diag_bearer_restart "$K" $DIAG_VMCPS || die "could not restart the vMCPs of the diagnostics group after the bearer value changed (see above)."
+  fi
+  # shellcheck disable=SC2086   # one word per vMCP
+  diag_check_vmcps "$K" "${DIAG_VMCP_SETTLE:-30}" "$DIAG_ENTRIES" $DIAG_VMCPS || die "a vMCP of the diagnostics group dropped a backend (see above)."
+fi
+
+# mcp.endpoints (ADR 0026): ToolHive keeps a vMCP Ready when it drops a backend, so every vMCP of a group that holds an endpoint is read: no condition
+# DiscoveredAuthConfig-<entry> is False, and every endpoint and mirror entry of the group is in status.discoveredBackends with status ready.
+# hack/endpoints-check.sh and hack/diagnostics-check.sh, tested without a cluster.
+if [ -n "$EP_ENTRIES" ]; then
+  log "mcp.endpoints: the vMCPs of the endpoint groups"
+  for g in $(jq -r '.spec.groupRef.name' <<<"$EP_ENTRIES" | sort -u); do
+    EP_BACKENDS=$(jq -rs --arg g "$g" '[.[]|select(.kind=="MCPServerEntry" and .spec.groupRef.name==$g)|.metadata.name]|sort|join(" ")' <<<"$RENDERED")
+    EP_VMCPS=$(jq -r --arg g "$g" 'select(.kind=="VirtualMCPServer" and .spec.groupRef.name==$g)|.metadata.namespace+"/"+.metadata.name' <<<"$RENDERED")
+    for row in $EP_VMCPS; do
+      $K wait "virtualmcpserver/${row##*/}" -n "${row%%/*}" --for=condition=Ready --timeout=300s || die "the vMCP ${row##*/} of the group $g is not Ready: $K get virtualmcpserver ${row##*/} -n ${row%%/*} -o yaml"
+      DIAG_CHECK_WHAT="the group $g of mcp.endpoints" diag_check_vmcps "$K" "${EP_VMCP_SETTLE:-30}" "$(wc -w <<<"$EP_BACKENDS" | tr -d ' ')" "$row" || die "a vMCP of the group $g dropped a backend (see above)."
+      # shellcheck disable=SC2086   # one word per backend
+      ep_check_backends "$K" "${EP_VMCP_SETTLE:-60}" "$row" $EP_BACKENDS || die "a vMCP of the group $g does not list every backend as ready (see above)."
+    done
+  done
+fi
+
+# Knowledge base isolation (ADR 0030): a vMCP of a group that holds a knowledge base entry drops the entry from its backends, with the condition
+# DiscoveredAuthConfig-<entry> False or the backend not ready, when the entry's header is refused. Both are read for every vMCP of every caller group, and the install
+# fails. A value that was repaired is held by the vMCP pods as an environment value: they are restarted first. hack/kb-callers.sh, with the checks of
+# hack/diagnostics-check.sh and hack/endpoints-check.sh.
+if [ -n "$KB_CALLER_GROUPS" ]; then
+  log "knowledge base isolation: the vMCPs of the groups that hold a knowledge base entry"
+  # shellcheck disable=SC2086   # one word per group
+  kb_callers_verify "$K" "$RENDERED" "$KB_NS" "${KB_CALLERS_TOUCHED:-}" "${KB_VMCPS_BEFORE:-}" $KB_CALLER_GROUPS || die "a vMCP of a knowledge base caller group dropped the knowledge base (see above)."
+fi
+
+# The MCP servers in a namespace of their own (ADR 0031 Amendment 1): no MCPServer is left in the tools namespace (a hand-made one gets a runner that can create pods there),
+# no runner account can create a pod, a StatefulSet or a Deployment, or read a Secret, in the tools namespace, the servers namespace holds no Secret, and every backend of
+# every tool server that holds a moved server is ready and shows no DiscoveredAuthConfig condition that is False (the check of ADR 0026 A4, over the entries that stand for
+# the servers). A status that says `ready` does not show a stale address: the live proof makes real calls.
+if [ -n "$SN_NS" ]; then
+  log "MCP servers in the namespace $SN_NS: the install check"
+  sn_check_left "$K" "$(jq -rs '[.[]|select(.kind=="MCPGroup")|.metadata.namespace]|first' <<<"$RENDERED")" "${SN_SETTLE_LEFT:-120}" || die "an MCPServer is left in the tools namespace (see above)."
+  for sn_n in $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED"); do
+    sn_check_runner "$K" "$SN_NS" "$(jq -rs '[.[]|select(.kind=="MCPGroup")|.metadata.namespace]|first' <<<"$RENDERED")" "$sn_n" || die "the runner account of the MCP server $sn_n has a right it must not have (see above)."
+  done
+  # shellcheck disable=SC2046   # one word per server
+  sn_check_borrow "$K" "$SN_NS" $(jq -rs '[.[]|select(.kind=="MCPServer" and ((.spec.groupRef // null) == null))|.metadata.name]|.[]' <<<"$RENDERED") || die "the servers namespace is not clean (see above)."
+  sn_check_tools_accounts "$K" "$(jq -rs '[.[]|select(.kind=="MCPGroup")|.metadata.namespace]|first' <<<"$RENDERED")" || die "an account in the tools namespace can create pods, StatefulSets or Deployments (see above)."
+  # shellcheck source=hack/endpoints-check.sh
+  source hack/endpoints-check.sh   # ep_check_backends
+  for sn_row in $SN_ROWS; do
+    sn_ns_=${sn_row%%/*}; sn_name=${sn_row##*/}
+    sn_grp=$(jq -r --arg n "$sn_name" 'select(.kind=="VirtualMCPServer" and .metadata.name==$n)|.spec.groupRef.name' <<<"$RENDERED")
+    sn_backends=$(jq -rs --arg g "$sn_grp" '[.[]|select((.kind=="MCPServer" or .kind=="MCPServerEntry") and .spec.groupRef.name==$g)|.metadata.name]|sort|join(" ")' <<<"$RENDERED")
+    $K wait "virtualmcpserver/$sn_name" -n "$sn_ns_" --for=condition=Ready --timeout=300s || die "the tool server $sn_name is not Ready after the move: $K get virtualmcpserver $sn_name -n $sn_ns_ -o yaml"
+    DIAG_CHECK_WHAT="the group $sn_grp, with the MCP servers in $SN_NS" diag_check_vmcps "$K" "${SN_SETTLE_CONDITIONS:-30}" 0 "$sn_row" || die "the tool server $sn_name dropped a backend after the move (see above)."
+    # shellcheck disable=SC2086   # one word per backend
+    ep_check_backends "$K" "${SN_SETTLE_BACKENDS:-90}" "$sn_row" $sn_backends || die "the tool server $sn_name does not list every backend as ready after the move (see above)."
+  done
+  echo "MCP servers in $SN_NS: no MCPServer is left in the tools namespace, no runner account can create a pod there or read a Secret, $SN_NS holds no Secret, every backend is ready"
+fi
+
+# Tool server accounts (ADR 0031, mcp.virtual.ownServiceAccounts): every tool server the chart renders now runs under an account of the chart. The tool server is
+# not asked for its word: as each account, can-i get and list secrets, create pods, statefulsets and deployments must all answer no, and the install fails on a yes,
+# naming the account. A right the Role lacks shows up as a dropped backend, not as a tool server that is not Ready, so every backend of each tool server's group
+# must be ready (the check of ADR 0026 A4). Only then are the operator's old <name>-vmcp objects deleted (nothing runs as them). hack/tool-accounts-check.sh.
+TA_ROWS=$(ta_vmcp_rows <<<"$RENDERED")
+if [ -n "$TA_ROWS" ]; then
+  log "tool server accounts: the tool servers cannot read Secrets"
+  # shellcheck source=hack/endpoints-check.sh
+  source hack/endpoints-check.sh   # ep_check_backends (also sourced above when mcp.endpoints is on)
+  while IFS=$'\t' read -r ta_ns ta_name ta_sa; do
+    ta_wait_running "$K" "$ta_ns" "$ta_name" "$ta_sa" "${TA_SETTLE:-240}" || die "the tool server $ta_name does not run under $ta_sa (see above)."
+    $K wait "virtualmcpserver/$ta_name" -n "$ta_ns" --for=condition=Ready --timeout=300s || die "the tool server $ta_name is not Ready under the account $ta_sa: $K get virtualmcpserver $ta_name -n $ta_ns -o yaml"
+    ta_check_account "$K" "$ta_ns" "$ta_sa" || die "the tool server account $ta_sa has a right it must not have (see above). The operator's old objects were not deleted."
+    ta_grp=$(jq -r --arg n "$ta_name" 'select(.kind=="VirtualMCPServer" and .metadata.name==$n)|.spec.groupRef.name' <<<"$RENDERED")
+    ta_backends=$(jq -rs --arg g "$ta_grp" '[.[]|select((.kind=="MCPServer" or .kind=="MCPServerEntry") and .spec.groupRef.name==$g)|.metadata.name]|sort|join(" ")' <<<"$RENDERED")
+    if [ -n "$ta_backends" ]; then
+      if ! DIAG_CHECK_WHAT="the group $ta_grp, under the account $ta_sa" diag_check_vmcps "$K" "${TA_SETTLE_CONDITIONS:-30}" 0 "$ta_ns/$ta_name"; then
+        die "the tool server $ta_name dropped a backend under the account $ta_sa (see above): a right is missing in its Role."
+      fi
+      # shellcheck disable=SC2086   # one word per backend
+      if ! ep_check_backends "$K" "${TA_SETTLE_BACKENDS:-90}" "$ta_ns/$ta_name" $ta_backends; then
+        die "the tool server $ta_name does not list every backend as ready under the account $ta_sa (see above): a right is missing in its Role."
+      fi
+    fi
+  done <<<"$TA_ROWS"
+  while IFS=$'\t' read -r ta_ns ta_name ta_sa; do
+    ta_cleanup "$K" "$ta_ns" "$ta_name" "$ta_sa" || die "could not remove the operator's objects of the tool server $ta_name (see above). They stay until deleted; nothing runs as them."
+  done <<<"$TA_ROWS"
+  echo "tool server accounts: $(wc -l <<<"$TA_ROWS" | tr -d ' ') tool server(s) run under accounts of the chart, none can read a Secret or create a pod, the operator's <name>-vmcp objects are removed"
+fi
+
 log "waiting for agents (first start builds a golden snapshot, ~1-2 min each)"
 for a in $(jq -r 'select(.kind=="Agent")|.metadata.name' <<<"$RENDERED"); do
   $K wait "agent/$a" -n $KAGENT_NS --for=condition=Ready --timeout="$AGENT_WAIT" || echo "WARN: agent $a not Ready yet: $K get agent $a -n $KAGENT_NS -o yaml"
@@ -804,7 +1344,8 @@ if [ "$QS" = 1 ]; then
   [ -n "${QS_NOT_READY:-}" ] || log "quick start agent Ready"   # a marker for hack/ci/phases.sh (time to first working agent)
   if [ "$QS_BYO" = 1 ]; then
     log "sample container agent (bring your own agent)"
-    BYO_REF=$(hack/kind-image-digest.sh "$CLUSTER" "$BYO_REPO" "${BYO_IMAGE##*:}") || die "no digest for the sample image: see the line above"
+    [ "$REMOTE" = 1 ] || BYO_REF=$(hack/kind-image-digest.sh "$CLUSTER" "$BYO_REPO" "${BYO_IMAGE##*:}") || die "no digest for the sample image: see the line above"
+    [ -n "$BYO_REF" ] || die "no digest for the sample image"   # remote: from the push (finish_builds)
     echo "image $BYO_REF"
     # the quick start opens the profile lookup to container agents (components/quickstart/byo-values.yaml, ADR 0019)
     yq --arg i "$BYO_REF" '.spec.runtime.container.image=$i | .spec.toolProfile="lookup"' examples/agents/echo-a2a/agent.yaml > "$QS_TMP/byo.json"
@@ -814,7 +1355,15 @@ if [ "$QS" = 1 ]; then
   fi
 fi
 
+if [ "${CHECK_NETPOL:-0}" = 1 ]; then   # issue #212: does the network plugin enforce NetworkPolicy? Off by default; REQUIRE_NETPOL=1 turns FAIL and INCONCLUSIVE into an exit status
+  echo
+  KUBECTL=$K KUBE_CONTEXT=$CTX NETPOL_NAMESPACE="$RELEASE_NS" bash hack/netpol-check.sh || exit 1
+fi
+
 log "DONE"
+if [ "$REMOTE" = 1 ]; then   # a LoadBalancer on a managed cloud is a public IP, a firewall rule and a charge: say so (read only)
+  gw_exposure_check "$K" "$CTX"
+fi
 if jq -e 'select(.kind=="Deployment" and .metadata.name=="telegram-bridge")' <<<"$RENDERED" >/dev/null; then $K get pods -n $BRIDGE_NS; fi
 $K get agent -n $KAGENT_NS
 if [ "$QS" = 1 ]; then

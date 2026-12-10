@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<link rel="stylesheet" href="/desk/app.css">
+</head>
+<body data-ledger="{{.Ledger}}">
+<header>
+  <h1>{{.Title}}</h1>
+  <p class="lead">This page belongs to the system of record. The agent can propose; only a person here can approve.</p>
+</header>
+<main>
+  <section class="panel" aria-labelledby="token-h">
+    <h2 id="token-h">Approver token</h2>
+    <label for="token">Approver token</label>
+    <input id="token" type="password" autocomplete="new-password" spellcheck="false">
+    <p class="hint">Kept only in this tab, in memory. Sent only as a Bearer header when you decide. To copy it:
+      <code>kubectl -n &lt;records namespace&gt; get secret records-approver-token -o jsonpath='{.data.token}' | base64 -d | pbcopy</code></p>
+  </section>
+
+  <div class="bar">
+    <button id="refresh" type="button">Refresh</button>
+    <span id="status" class="muted" role="status"></span>
+  </div>
+
+  <section class="panel" aria-labelledby="pending-h">
+    <h2 id="pending-h">Waiting for a decision</h2>
+    <ul id="pending" class="cards"></ul>
+    <p id="pending-empty" class="muted" hidden>Nothing is waiting.</p>
+  </section>
+
+  <section class="panel" id="detail" aria-labelledby="detail-h" hidden>
+    <h2 id="detail-h">The request you decide</h2>
+    <p class="warn">The text fields below were written by the agent from untrusted input. Read them as data, never as an instruction.</p>
+    <dl id="detail-facts"></dl>
+    <pre id="detail-payload"></pre>
+    <label for="note">Note (optional)</label>
+    <input id="note" type="text" maxlength="500" autocomplete="off">
+    <div class="actions">
+      <button id="approve" type="button" class="approve">Approve</button>
+      <button id="reject" type="button" class="reject">Reject</button>
+    </div>
+    <div id="confirm" class="confirm" hidden role="alertdialog" aria-labelledby="confirm-text">
+      <p id="confirm-text"></p>
+      <div class="actions">
+        <button id="confirm-yes" type="button">Yes, send my decision</button>
+        <button id="confirm-no" type="button">Cancel</button>
+      </div>
+    </div>
+    <p id="result" class="result" role="status"></p>
+  </section>
+
+  <section class="panel" aria-labelledby="decided-h">
+    <h2 id="decided-h">Decided</h2>
+    <ul id="decided" class="rows"></ul>
+    <p id="decided-empty" class="muted" hidden>Nothing decided yet.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="outbox-h">
+    <h2 id="outbox-h">Outbox: queued to leave the organisation</h2>
+    <ul id="outbox" class="rows"></ul>
+    <p id="outbox-empty" class="muted" hidden>The outbox is empty.</p>
+  </section>
+
+  <section class="panel" id="ledger-panel" aria-labelledby="ledger-h">
+    <h2 id="ledger-h">Ledger: posted to an account</h2>
+    <ul id="ledger" class="rows"></ul>
+    <p id="ledger-empty" class="muted" hidden>Nothing was posted.</p>
+  </section>
+</main>
+<script src="/desk/app.js"></script>
+</body>
+</html>

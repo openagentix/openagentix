@@ -1,14 +1,21 @@
 # OpenAgentix
 
-OpenAgentix is an open-source control plane for running AI agents on Kubernetes under the rules your platform team sets.
+OpenAgentix is an open-source (Apache-2.0), Kubernetes-native control plane for running AI agents under the rules your platform team sets.
+
+**Who it is for.** Platform teams whose developers have started to run AI agents, and who need agent governance before those agents touch real tools and data. **The problem.** Each team wires its own stack: provider keys in agent pods, no cost per agent, tools and network wide open, no audit trail of who called which agent. **What you get in about 5 minutes.** One command, no model key and no chat token: a governed agent on a local kind cluster, with its own gateway key and token budget, one approved MCP tool, callers checked at an A2A gate, and a web console. **What is proven.** Each claim on this page links to [what works today, and what does not yet](docs/diary/what-works.md).
 
 **What you get**
 
 - **No provider keys in agent pods, and cost per agent.** Each agent gets its own key for a model gateway, with a token budget. The gateway records tokens and cost per agent and refuses calls when the budget is used up.
-- **Tools and network closed by default.** An agent sees only the tools in the tool profile you approved. Its sandbox reaches only what its model and tools need, plus hosts you list.
-- **Known callers and a record.** A gate checks who calls an agent and which user they may speak for, and writes one audit line per request. Tool calls are audited too.
+- **Least privilege for tools and network.** An agent sees only the MCP (Model Context Protocol) tools in the tool profile you approved. Egress control: its sandbox reaches only what its model and tools need, plus hosts you list.
+- **Known callers and an audit trail.** A gate checks who calls an agent over the A2A protocol and which user they may speak for, and writes one audit line per request. Tool calls are audited too.
 - **Agents as Kubernetes resources.** A short `AgentDefinition` is checked against a platform policy. If it breaks a rule, it is refused with a reason and nothing is created. Keep it in Git and apply it like any manifest.
-- **One shared stack instead of one per team.** Runtime, gateways, telemetry and a web console come from one install. They are existing open-source projects behind adapters, on open standards (MCP, A2A, OpenTelemetry).
+- **Bring your own agent.** Besides agents described in an `AgentDefinition`, you can run your own container that speaks A2A 1.0, built with any framework, under the same key, budget, gate and tool profile (opt-in; proven in CI on kind, see the limits in [what works](docs/diary/what-works.md)).
+- **A system of record can start an agent run.** An event caller on the A2A gate sends one short text per record, with a rate limit and an audit line (opt-in; proven on kind in CI with the stub model). [How to](docs/diary/guide/start-an-agent-from-an-event.md).
+- **Token budgets by class.** Give some agents a smaller or larger budget, or one shared budget, in the one gateway policy (opt-in). [How to](docs/diary/guide/give-an-agent-a-token-budget.md).
+- **Your own tools, with limits.** Put an MCP service that already runs into a tool group of its own ([how to](docs/diary/guide/add-your-own-tool-endpoint.md)), fence knowledge base collections per tool group ([how to](docs/diary/guide/isolate-knowledge-and-set-a-graph-schema.md)), run tool servers that cannot read Secrets ([how to](docs/diary/guide/tool-servers-without-secret-reach.md)), and give a diagnostic agent read-only cluster tools ([how to](docs/diary/guide/read-only-cluster-diagnostics.md)). All opt-in, each with limits on its page.
+- **Approval stays in your system of record.** The platform holds no approval of its own. It gives a result convention and rules for an approval point ([page](docs/diary/guide/approval-at-the-system-of-record.md)).
+- **One shared stack instead of one per team.** Runtime, model gateway, MCP gateway, telemetry and a web console come from one install. They are existing open-source projects behind adapters, on open standards (MCP, A2A, OpenTelemetry).
 
 ```mermaid
 flowchart LR
@@ -35,17 +42,26 @@ PROFILE=quickstart ./install.sh                     # no key needed: a scripted 
 hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)"
 ```
 
-The installer ends with a summary: how long it took, which model is active, and the commands to ask the agent and open the console. `hack/ask.sh` prints the answer and `(answered in Ns through the A2A gate)`. With the stub, the answer says it comes from the stub and names the tool it used. For real answers, run the install again with your key (`ANTHROPIC_API_KEY=sk-ant-... PROFILE=quickstart ./install.sh`) or any OpenAI-compatible endpoint. Details: [Try it in 10 minutes](#try-it-in-10-minutes).
+The installer ends with a summary: how long it took, which model is active, and the commands to ask the agent and open the console. `hack/ask.sh` prints the answer and `(answered in Ns through the A2A gate)`. With the stub, the answer says it comes from the stub and names the tool it used. For real answers, run the install again with your key (`ANTHROPIC_API_KEY=sk-ant-... PROFILE=quickstart ./install.sh`) or any OpenAI-compatible endpoint. Details: [Try it in about 5 minutes](#try-it-in-about-5-minutes).
 
-**Status and limits**
+**Status and limits** (full table: [what works today, and what does not yet](docs/diary/what-works.md))
 
-- Early project with one maintainer. Last release `v0.2.0`; the control plane, console and quick start are on `main` and not yet in a release.
-- Proven on one single-node kind cluster, and the keyless quick start in CI on a hosted runner (6 min 34 s). The same quick start and smoke test also passed on k3s (k3d, v1.37.2) in a CI job that is not a required check ([Install on k3s](docs/diary/guide/install-k3s.md)). Not yet tried on a managed cloud, OpenShift, several nodes or under load. The chart has a `platform: openshift` setting whose manifests render and follow restricted-v2, but nothing was run on OpenShift ([OpenShift](docs/diary/guide/openshift.md)).
-- Agents run on kagent with Agent Substrate (gVisor sandboxes). Bringing your own A2A agent is planned for 0.3.
-- Not built yet: human approval, identity per agent, budgets in money (budgets are in tokens), a Slack channel proven on a real workspace.
-- Demo-grade parts: development databases, one replica of most services. Read [what works](docs/diary/what-works.md) before you rely on anything.
+- Early project with one maintainer. Not production ready. Last release `v0.2.0`; the control plane, console, quick start and bring your own agent are on `main` and not yet in a release.
+- Proven on one single-node kind cluster, and the keyless quick start in CI on hosted runners: first answer about 5 minutes after the start of `./install.sh` on kind (301 to 320 s, three runs, empty cache, stub model). The quick start and smoke test also passed on k3s (k3d) in CI, one node. A laptop was not timed.
+- GKE: the quick start ran once on a GKE Standard cluster (one node, stub model), with the images built by hand in Cloud Build and one manual StorageClass patch; smoke test passed ([Install on GKE](docs/diary/guide/install-gke.md)). The model gateway got a public IP there (issue #165).
+- Not run yet: EKS, AKS, OpenShift, several nodes, load. The `platform: openshift` manifests are built and tested offline only ([OpenShift](docs/diary/guide/openshift.md)).
+- Agents run on kagent with Agent Substrate (gVisor sandboxes). Bring your own A2A agent (a digest-pinned container) is proven in CI on kind only, off by default.
+- The first release candidate with signed images, SBOMs, provenance and linux/amd64 and linux/arm64 images is `v0.3.0-rc.2` (a pre-release). Its release workflow passed, and the quick start installed from it with no build on a GitHub amd64 runner and a GitHub arm64 runner, with the stub model. Not proven: the full demo from release images, and your own check of the signatures on your machine. No final 0.3.0 yet.
+- Not built yet: an approval held by the platform (approval is decided in the system of record, ADR 0028), one identity per agent for every call, budgets in money (budgets are in tokens), a Slack channel proven on a real workspace.
+- Demo-grade parts: development databases, one replica of most services.
 
-**Read next:** [Why OpenAgentix](docs/diary/guide/why.md) · [Concepts](docs/diary/guide/concepts.md) · [Quick start](docs/diary/guide/quick-start.md) · [Built with](docs/diary/guide/built-with.md) · [Use cases](docs/diary/guide/use-cases.md) · [FAQ](docs/diary/guide/faq.md) · [API reference](docs/diary/reference/index.md) · [What works](docs/diary/what-works.md) · [Docs site](https://openagentix.github.io/openagentix/) · [Roadmap](docs/roadmap.md)
+**Get involved:** [your first contribution in an hour](docs/diary/guide/first-contribution.md) · [good first issues](https://github.com/openagentix/openagentix/labels/good%20first%20issue) · [Discussions](https://github.com/openagentix/openagentix/discussions) · using or evaluating it? Add a row to [ADOPTERS.md](ADOPTERS.md) (evaluating counts), or tell us in [Show and tell](https://github.com/openagentix/openagentix/discussions/categories/show-and-tell).
+
+**Onboard:** [Onboard in an hour](docs/diary/guide/onboard.md), from the first answer to your own agent, tools, a budget and an upgrade.
+
+**Read next:** [Why OpenAgentix](docs/diary/guide/why.md) · [Concepts](docs/diary/guide/concepts.md) · [Quick start](docs/diary/guide/quick-start.md) · [Built with](docs/diary/guide/built-with.md) · [Use cases](docs/diary/guide/use-cases.md) · [Sample use cases](docs/diary/guide/sample-use-cases.md) · [FAQ](docs/diary/guide/faq.md) · [API reference](docs/diary/reference/index.md) · [What works](docs/diary/what-works.md) · [Docs site](https://openagentix.github.io/openagentix/) · [Roadmap](docs/roadmap.md)
+
+**Sample use cases.** Three worked examples with synthetic data are in [`examples/use-cases/`](examples/use-cases/): a bank dispute agent, an equipment service agent and a pod root-cause agent for a software organisation, on a small records service. They run with the stub model in CI and were run a few times on a real model by hand (small samples, see [what works](docs/diary/what-works.md)). Pages: [Sample use cases](docs/diary/guide/sample-use-cases.md), [bank disputes](docs/diary/guide/use-case-bank-disputes.md), [equipment service](docs/diary/guide/use-case-equipment-service.md), [pod root cause](docs/diary/guide/use-case-pod-root-cause.md). The evaluation tool is described in [Write an evaluation set](docs/diary/guide/write-an-evaluation-set.md).
 
 ---
 
@@ -53,7 +69,7 @@ The installer ends with a summary: how long it took, which model is active, and 
 
 Everything below is the detailed reference for each part: how it is packaged, every install option, and every feature with its commands, values and limits. Each feature also has a page in the [feature diary](docs/diary/index.md).
 
-- Getting started: [Architecture](#architecture), [How it is packaged](#how-it-is-packaged), [Try it in 10 minutes](#try-it-in-10-minutes), [Prerequisites](#prerequisites), [Full demo install](#full-demo-install)
+- Getting started: [Architecture](#architecture), [How it is packaged](#how-it-is-packaged), [Try it in about 5 minutes](#try-it-in-about-5-minutes), [Prerequisites](#prerequisites), [Full demo install](#full-demo-install)
 - Features: [Knowledge base](#knowledge-base), [Memory](#memory), [Prompt caching](#prompt-caching), [Channels and triggers](#channels-and-triggers), [Schedules](#schedules), [Notifications](#notifications), [Observability](#observability), [Add an agent](#add-an-agent)
 - Governance: [A2A gate](#a2a-gate-opt-in), [Tool profiles and egress per agent](#tool-profiles-and-egress-per-agent-opt-in), [Control plane and agent builder](#control-plane-and-agent-builder), [Console](#console), [Security](#security)
 - Operations: [Tests](#tests), [Adopting an existing hand-applied install](#adopting-an-existing-hand-applied-install), [Known limitations](#known-limitations), [Repository layout](#repository-layout), [Community](#community), [License](#license)
@@ -100,11 +116,11 @@ The chart owns: the Telegram bridge Deployment, the model gateway (Gateway, one 
 
 Pinned upstream versions: kagent and Agent Substrate 1.0.1, Gateway API CRDs 1.6.3, agentgateway v1.7.0, ToolHive 0.67.1.
 
-## Try it in 10 minutes
+## Try it in about 5 minutes
 
 Bring any model key, or a local model, and get a governed agent on a laptop-size kind cluster. No chat app is needed, and no account other than your model provider's. (Slack is the first channel for organisations, planned for release 0.4; the Telegram bridge is an optional demo.)
 
-You need `docker`, `kind`, `kubectl`, `helm`, `jq`, the Python `yq` (not mikefarah's) and `openssl`, and a Docker VM with 4 CPU and 8 GB or more (measured: 6 min 34 s on a hosted 4 vCPU / 16 GB runner, the node used 2.4 GiB; a laptop was not timed).
+You need `docker`, `kind`, `kubectl`, `helm`, `jq`, the Python `yq` (not mikefarah's) and `openssl`, and a Docker VM with 4 CPU and 8 GB or more (measured in CI: first answer 301 to 320 s on a hosted 4 vCPU / 16 GB runner with an empty cache, the node used about 2.4 GiB; a laptop was not timed).
 
 ```sh
 ANTHROPIC_API_KEY=sk-ant-... PROFILE=quickstart ./install.sh      # or ./install.sh --quickstart
@@ -114,7 +130,9 @@ ANTHROPIC_API_KEY=sk-ant-... PROFILE=quickstart ./install.sh      # or ./install
 
 Model, chosen for you in this order: a key in the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`), or any OpenAI-compatible endpoint (`MODEL_BASE_URL`, `MODEL_NAME`, and `MODEL_API_KEY` if it needs one); a local Ollama when you ask (`MODEL_PROVIDER=ollama MODEL_NAME=llama3.2`, optionally `OLLAMA_HOST`; Ollama must listen on all interfaces, and the cluster reaches the host at `host.docker.internal` on Docker Desktop or at the kind network gateway on Linux, which the installer looks up; this path is not tested yet); otherwise the stub. `MODEL_NAME` overrides the model name sent upstream. The installer's last lines say which model is active.
 
-No key yet? You can still try the platform's controls in 10 minutes: run `PROFILE=quickstart ./install.sh` with nothing set. A built-in **stub model** answers. It is a scripted stand-in, not a language model: it calls a tool for a vulnerability question and reports what the tool returned, and every answer says it is the stub. Use it to see the tool profile, the gate, the budget, the console and the refusals, not for answers. To switch later, run the same command with a key or endpoint above.
+No key yet? You can still try the platform's controls in minutes: run `PROFILE=quickstart ./install.sh` with nothing set. A built-in **stub model** answers. It is a scripted stand-in, not a language model: it calls a tool for a vulnerability question and reports what the tool returned, and every answer says it is the stub. Use it to see the tool profile, the gate, the budget, the console and the refusals, not for answers. To switch later, run the same command with a key or endpoint above.
+
+The stub can also play whole scripted runs (scenario files, ADR 0026): `STUB_SCENARIOS=<file or directory> PROFILE=quickstart ./install.sh`. It is a test component. A run played from a scenario is scripted, not the behaviour of a model, so say so wherever you show or report it.
 
 What you get: kagent and Agent Substrate (sandboxed agents), the model gateway (a virtual key and a token budget per agent), the tool gateway with one tool server (OSV) and one tool profile that offers one tool, the control plane and the console, the A2A gate, the bundled metrics store and Jaeger (content capture off), and one agent, `quickstart`, created from an `AgentDefinition` (`components/quickstart/agent.yaml`). Off: the Telegram bridge, channels, schedules, notify, the knowledge base and memory.
 
@@ -127,6 +145,29 @@ hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)"
 Open the console (`kubectl port-forward -n openagentix-system svc/openagentix-console 8080:8080`, then http://127.0.0.1:8080; the sign-in token is in Secret `openagentix-system/console-token`, the installer prints the command). Remove everything: `kind delete cluster --name openagentix`.
 
 Measured times and what they are made of: `docs/diary/features/quick-start.md`. The same install runs in CI without any key (`.github/workflows/e2e.yml`).
+
+### Install from a release (no build)
+
+Proven with limits, on the pre-release `v0.3.0-rc.2` ([release page](https://github.com/openagentix/openagentix/releases/tag/v0.3.0-rc.2)). The tag went through the release workflow green ([run 48271563595](https://github.com/openagentix/openagentix/actions/runs/48271563595)): one image per service as a multi-platform index (linux/amd64 and linux/arm64) at `ghcr.io/openagentix/<name>:0.3.0-rc.2`, the chart as an OCI artifact, keyless cosign signatures, SBOMs, build provenance, and `hack/verify-release.sh` as a gate before the release page was made. The release has 23 files (the chart package, `SHA256SUMS` and its signature bundle, `image-digests-0.3.0-rc.2.txt` and the SBOMs). The packages on ghcr.io are public: a pull of each image and of the chart without a login answers HTTP 200.
+
+Then the quick start was installed from the release with nothing built, as a user does it (workflow `e2e-release`), on a fresh kind cluster with the stub model, and the smoke test passed 27 of 27 on both architectures: on a linux/amd64 runner ([run 48275751603](https://github.com/openagentix/openagentix/actions/runs/48275751603)) and on a linux/arm64 runner, `ubuntu-24.04-arm` ([run 48276845527](https://github.com/openagentix/openagentix/actions/runs/48276845527)). Both pulled the images without a login.
+
+`install.sh` normally builds every platform image from source. With `RELEASE_VERSION` it builds nothing and the nodes pull the release images `ghcr.io/openagentix/<name>:X.Y.Z` (this installer does not check the signature, see [Verify a release](docs/diary/guide/verify-release.md)). You still need a checkout of the same tag (the chart and the installer come from it); you do not need a Go or Node toolchain, and you do not need `docker build`.
+
+```sh
+git clone --branch v0.3.0-rc.2 https://github.com/openagentix/openagentix && cd openagentix
+RELEASE_VERSION=v0.3.0-rc.2 PROFILE=quickstart ./install.sh
+```
+
+Use the installer of the same tag as the version. Images and chart must match: an install of `v0.3.0-rc.1` from a `main` checkout fails 5 Playground checks of the smoke test, because the rc.1 images are older than the Playground. `v0.3.0-rc.1` has no release page, and its images are linux/amd64 only (the tag built and signed them, then the release step failed on a too long release body, fixed in #311); use `v0.3.0-rc.2` or later. It works on kind, k3d and `CLUSTER_TYPE=remote` (the nodes pull from ghcr.io; no `IMAGE_REGISTRY`). It is refused, with nothing changed, for a version that is not `vX.Y.Z` or `vX.Y.Z-rc.1`, and together with `IMAGE_REGISTRY`, `IMAGE_PLATFORM` or `IMAGE_REBUILD=1`.
+
+Limits:
+
+- Proven on kind in GitHub runners, with the stub model and the quick start profile only. The full demo profile from release images is not proven. Release images on k3d and on a remote cluster were not run.
+- arm64 was proven on a GitHub arm64 runner, not on Apple silicon.
+- The images are pulled by tag, not by digest. The gate `hack/verify-release.sh` ran inside the release workflow, on the digests it had just pushed. Checking the signatures yourself, on your own machine, from the published files, was not done yet. Steps: [Verify a release](docs/diary/guide/verify-release.md).
+- `QUICKSTART_BYO=1` and the use case samples still build their own images locally.
+- There is no final 0.3.0 release yet; `v0.3.0-rc.2` is a release candidate.
 
 ## Prerequisites
 
@@ -144,9 +185,21 @@ export TELEGRAM_ALLOWED_CHAT_IDS=111111111       # required: the bridge refuses 
 ./install.sh
 ```
 
+The command above installs the base demo. The full demo with every optional part on passes the values files of the components (this is the list CLAUDE.md holds; pass the same list on every run):
+
+```sh
+VALUES_FILE="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml components/tools/servers-namespace-values.yaml" ./install.sh
+```
+
 A cold install from an empty cluster (images already in the local Docker cache) took about 10 minutes (604 s) on a 5 CPU / 7.7 GiB VM; allow longer when every image has to be pulled. With every demo values file (channels, schedules, notify, observability, knowledge graph, governance) a fresh install on 2026-11-25 took about 23 minutes on a 6 CPU / 8 GiB VM. If a required variable is missing the script says which one and changes nothing. Re-running is safe.
 
 Useful switches: `CREATE_CLUSTER=0`, `SKIP_PREREQS=1`, `FORCE_PREREQS=1`, `SKIP_SKILL=1`, `SKIP_BRIDGE_IMAGE=1`, `SKIP_KB_IMAGE=1`, `SKIP_KB_INGEST=1`, `SKIP_NOTIFY_IMAGE=1`, `VALUES_FILE="my-values.yaml"`. They are documented at the top of `install.sh`.
+
+**The installer does not drop values without a word.** Helm replaces the release values on every run, so a shorter `VALUES_FILE` list than the one you installed with would remove whole features and agents. Before it changes anything, `install.sh` reads the values of the existing release (read only) and compares its key paths and named list entries with the values of this run (`hack/release-values-diff.sh`). If the release has some that this run lacks, it lists them (at most 30) and stops with exit 1. Pass the same `VALUES_FILE` list and `STUB_SCENARIOS` as before, or set `ALLOW_VALUE_REMOVAL=1` to print the list and go on when the removal is on purpose (for example to take a use case out). A first install and an unchanged list pass without a word. A release that cannot be read stops the installer even with `ALLOW_VALUE_REMOVAL=1`. The keys the installer sets itself (image tags and digests, source hashes, API server addresses) are not compared (`hack/release-values-ignore.txt`). Limits: it compares paths and entry names, not values, and a change of model provider (`gateway.models`) lists the keys of the old entry that the new one lacks. The three use case scripts under `examples/use-cases/` still have their own check; they are not on the shared helper yet.
+
+**Does the cluster enforce NetworkPolicy?** The isolation of the tool servers, the records endpoints and the agent egress is written as NetworkPolicy objects, and it only holds when the network plugin of the cluster enforces them. `CHECK_NETPOL=1 ./install.sh` runs a short probe after the install (`hack/netpol-check.sh`): two throwaway pods in the release namespace (restricted security context, image pinned by digest, deleted on every exit path), then a deny-all ingress policy on one of them. It prints `NetworkPolicy check: PASS` when the other pod is cut off, `FAIL` when it still reaches it (then the isolation claims do not hold on this cluster), or `INCONCLUSIVE` (it could not tell, which is never a pass). With `REQUIRE_NETPOL=1` a FAIL or INCONCLUSIVE makes the installer exit non-zero, after the install is done. It is off by default. The probe tests pod to pod ingress inside the cluster and says nothing about egress to the internet; `hack/ci/netpol-test.sh` tests that on a cluster you may change.
+
+**Composing values files.** Helm replaces lists, so a values file that adds an agent must restate the agents of the file before it. `hack/compose-values.sh -o composed.yaml FILE [FILE...]` merges the lists `agents`, `schedules`, `governance.a2a.callers`, `gateway.models`, `mcp.servers`, `mcp.endpoints` and `mcp.profiles` by the `name` of their entries, and reports on standard error every entry it adds and every value a later file changes. It refuses the same name with different content, and any change to a security key (the allow lists of `controlPlane.policy`, `networkPolicy`, egress, code mode and the like), unless you give `--later-wins`. A security key that only a later file sets is compared with the chart default and refused when it differs. It calls out new caller rules and profiles with code mode as security relevant. With `-o` the file is written in one step and nothing is written on a refusal. It never joins allow lists. Pass the output as `VALUES_FILE`. A composed file can turn on what neither input shows alone, so read the report and the output before you install it. Example: `hack/compose-values.sh -o /tmp/bank-values.yaml components/quickstart/values.yaml examples/use-cases/bank/values.yaml`. It needs `jq` and the Python `yq` (`pip install yq==3.4.3`). Tested by `hack/ci/compose-values-test.sh`.
 
 Check it works from inside the cluster:
 
@@ -161,6 +214,14 @@ kubectl run a2a-test --rm -i --restart=Never -n openagentix-gateway --image=curl
 Expect `TASK_STATE_COMPLETED` and an answer that says 4. Then message your bot on Telegram.
 
 Note: the controller's NetworkPolicy (`openagentix-kagent-controller`, on by default) admits only named callers on port 8083 (the bridge pod by its label `app=telegram-bridge`, Kourier, schedule pods, the A2A gate when it is on, and `networkPolicy.extraA2ACallers`). The test pod above is none of these, so by reading the chart the call should time out; this was not re-run for this note. Send a test from an admitted caller, list the test namespace in `networkPolicy.extraA2ACallers`, or use the quick start, where `hack/ask.sh` goes through the gate.
+
+**Upgrade from 0.2.0.** Run `./install.sh` from the new checkout with the same values (`VALUES_FILE` and the same environment): Helm replaces the release values on every run, so a file you leave out is dropped. No other manual step was needed in the test (`hack/ci/upgrade-test.sh`, run on a kind cluster). It kept the agent, the schedule, the volumes, the gateway virtual key and its hash, the knowledge base documents and the memory rows. Things to know:
+
+- The CRD `agentdefinitions.openagentix.io` and the control plane are new since 0.2.0 and off by default. You get them with the first upgrade that sets `controlPlane.enabled`. Kubernetes' quota controller then refuses the first `AgentDefinition` with "status unknown for quota" (issue #210) for anything from under a minute to more than five minutes. Apply it again. To end it at once, change the limit of the ResourceQuota `openagentix-agentdefinitions` in the namespace `kagent` (`count/agentdefinitions.openagentix.io`) up by one and back: `install.sh` does this for its own quick start agent.
+- An `AgentDefinition` shows `Ready=False`, reason `NoEndpoint`, while the A2A gate is off, even though the agent it built is Ready. Turn the gate on (`governance.a2a.enabled`) to get an endpoint.
+- Helm adds one revision per run (`helm history openagentix -n openagentix-system`).
+- A release with `diagnostics.clusterRead` on, upgraded from a commit before the guard policy `openagentix-diagnostics-rbac` was widened (PR 297), used to fail the first `helm upgrade` with "denied request" (issue #317): Helm patches the ClusterRole before it updates the policy. `install.sh` now applies the stored guard policies first and waits until they are enforced (`hack/guard-first.sh`). With Helm only, run `RELEASE=<release> RELEASE_NS=<namespace> hack/guard-first.sh <(helm template <release> <chart> -n <namespace> -f <your values>)` before `helm upgrade`, or run `helm upgrade` a second time.
+- Not tested: an answer from the old agent (the test calls no paid model), audit lines, a full demo install (channels, notify, graph) and upgrades from a cluster that used `PURGE_*`.
 
 To remove OpenAgentix: `./uninstall.sh`. It removes only the `openagentix` Helm release. kind, kagent, Substrate, agentgateway, ToolHive, namespaces and all Secrets stay. `PURGE_SECRETS=1` also deletes the Secrets and the key ConfigMap that `install.sh` created (the knowledge base's database credentials stay); `PURGE_DATA=1` deletes the knowledge base volumes and database credentials.
 
@@ -270,6 +331,8 @@ The SQL is tested against a throw-away PostgreSQL that the test starts and stops
 ## Prompt caching
 
 The gateway adds Anthropic cache marks to every model call (`gateway.policy.promptCaching`, **on by default**, rendered as `spec.backend.ai.promptCaching` of the one AgentgatewayPolicy). Marks go on the tool list, the system prompt and the conversation; a client that sends its own marks wins. Measured on the demo `assistant` (about 8,000 prompt tokens per call): 6,635 tokens read from the cache on every call of a new conversation, 8,036 of 8,070 on the second call of a turn, and a cost per call 74% lower as the gateway's price catalog reports it. The call time did not change. Read cache numbers in the gateway's spans (`gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`) or metrics, not in kagent: its own usage shows 0 cached tokens. A cache entry lives 5 minutes, and the call that writes it costs 25% more than plain input tokens, so a rarely used agent can cost slightly more; set `gateway.policy.promptCaching.enabled=false` to turn it off. kagent places recalled memories in the system prompt after the static text, so when a memory is recalled only the tools and the static head are reused. The token budget per virtual key counts the full prompt, cached or not. Numbers and method: [ADR 0005](docs/decisions/0005-runtime-speed-kagent-vs-ax.md), "Tuning results".
+
+**Budget classes (optional, off by default).** Every key has the same token budget unless you name classes. `gateway.policy.budgetClasses` lists up to 15 classes (`name`, `tokens`, `unit`, `per`), a chart agent names one with `agents[].budgetClass`, and the chart renders one conditional entry for each class in the one gateway policy, with `tokenBudget` last for a key with no class. A class is either counted for each key (`per: agent`) or shared by every key of the class (`per: class`). It is a soft limit, not a spend cap: counted per gateway replica, emptied when the gateway restarts, and counted when a call ends, so calls already in flight all pass. Chart agents name a class themselves; every agent made from an `AgentDefinition` gets the one class that `controlPlane.policy.budgetClasses.definitions` names (a definition cannot choose it), and `status.budget.class` shows it ([ADR 0029](docs/decisions/0029-per-agent-token-budgets.md)). What was run: [what works](docs/diary/what-works.md), [model gateway](docs/diary/features/model-gateway.md).
 
 ## Channels and triggers
 
@@ -539,6 +602,8 @@ Skill references must be digest-pinned (`...@sha256:<64 hex>`); the render fails
 
 ## Tests
 
+The offline checks that CI runs are `make` targets (`make help` lists them): `make test` runs the Go tests, the chart tests and the shell suites with no Docker and no cluster. To run one piece by hand:
+
 ```sh
 charts/openagentix/tests/run.sh      # shell assertions over `helm template`, needs helm, yq, jq
 helm lint charts/openagentix
@@ -584,14 +649,67 @@ agents:
 VALUES_FILE="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml" ./install.sh
 ```
 
-The demo file ships exactly one profile (the 6 CPU / 8 GB node carries one) and must come last, because it restates the `agents` list. Each profile costs one more vMCP pod: about 30 MB and a few millicores idle, 100m CPU and 128 MiB of requests. Cedar `toolAccess` applies to the shared vMCP only. `bash` stays on. Evidence and findings: ADR 0006, "Round 2 results".
+A profile server allows only tool calls and tool listing: its policy lists `call_tool` on each of the profile's tools and `list_tools`, and nothing else, so resources and prompts of the other backends of the group are not reachable through it. The demo file ships exactly one profile (the 6 CPU / 8 GB node carries one) and must come last, because it restates the `agents` list. Each profile costs one more vMCP pod: about 30 MB and a few millicores idle, 100m CPU and 128 MiB of requests. Cedar `toolAccess` applies to the shared vMCP only. `bash` stays on. Evidence and findings: ADR 0006, "Round 2 results".
+
+## Read-only cluster tools for diagnostic agents (opt-in)
+
+Off by default, and the default render does not change. With `diagnostics.enabled` and `diagnostics.cluster.enabled`, the chart runs `cluster-read` (`services/diagnostics`), a small MCP server that gives an agent the facts for a root-cause analysis: pods (with their scheduling constraints), events, pod logs, workloads, Services with their endpoints, and nodes (with labels) of this cluster. It has ten typed tools and no tool that writes or runs a command. It reads only the namespaces you list (`diagnostics.cluster.logNamespaces` for pods, events, workloads and logs, `statusNamespaces` for everything but logs), through its own ServiceAccount with get and list on a fixed set of resources. It cannot read a Secret or a ConfigMap, run `exec`, or watch. The design and the limits are in [ADR 0025](docs/decisions/0025-read-only-diagnostic-tools.md).
+
+The server lives in the namespace `openagentix-diagnostics` and in a tool group of its own. A tool profile that lists a `cluster-read` tool is rendered on that group; the shared tool server never lists or calls these tools. The tool gateway sends one bearer value (a Secret that `install.sh` creates and never prints), and a NetworkPolicy admits only the profile's gateway pods. The render refuses what ADR 0025 refuses: NetworkPolicy off, content capture on, a platform namespace as a log namespace, code mode or an outbound tool such as `fetch` in the same profile, and a diagnostics profile for definitions or container agents unless `diagnostics.allowDefinitions` is true.
+
+```yaml
+diagnostics:
+  enabled: true
+  cluster: {enabled: true, logNamespaces: [rca-demo], statusNamespaces: [kagent]}
+mcp:
+  profiles:
+    - name: rca
+      codeMode: false
+      tools:
+        cluster-read: [pods_list_in_namespace, pods_get, pods_log, events_list, workloads_list, workloads_get, services_list, services_get, nodes_list, nodes_get]
+```
+
+A small edge: after a repair of the bearer Secrets, the server sees the new value only when the kubelet has refreshed the mounted Secret (about a minute). So `install.sh` first waits, bounded, until the server answers 200 to the new value, and only then restarts the vMCPs of the group, which hold the value as an environment value. If the server never takes it within the bound, the installer says so and restarts them anyway.
+
+What is proven: the chart, the admission policy and the installer steps are tested offline and the policy on a real API server in CI. A live check runs on request (`e2e` workflow, input `diagnostics`). It makes real calls through the gateways with tokens of the API server (tools/list, a call, a call refused on the shared tool server) and checks that a pod in another namespace times out. Its first run failed because the rights check refused a default read of `clustertrustbundles`; the fix is merged and that live check is not recorded again in the table of what works. A root-cause run by an agent is proven only in the software-org use case, with the stub model scripting the run. How to turn it on: [Read-only cluster diagnostics](docs/diary/guide/read-only-cluster-diagnostics.md). More in [the diagnostics page of the diary](docs/diary/features/diagnostics.md).
+
+## MCP endpoints that already run (opt-in)
+
+Off by default, and with `mcp.endpoints` empty the default render does not change. A tool server that runs as its own Deployment, in its own namespace, can join a tool profile with one entry in `mcp.endpoints` (ADR 0026). The endpoint gets a tool group of its own and a header credential that comes from a Secret you create. The shared tool server never lists or calls its tools, and it never holds the header value as an environment value.
+
+```yaml
+mcp:
+  endpoints:
+    - name: records                       # the tool prefix: records_get_case
+      url: http://records.fernvale-records.svc.cluster.local:8080/mcp
+      group: disputes                     # a tool group of its own (required)
+      auth:
+        header: {name: Authorization, secret: {name: records-mcp-auth, key: value}}   # a Secret in mcp-tools; the value is the whole header value
+      ingress:
+        podSelector: {app: records}       # the endpoint's pods; must not be empty
+        port: 8080                        # the pod port
+  profiles:
+    - name: disputes
+      codeMode: false
+      tools:
+        records: [get_case, list_open_cases]
+        knowledge: [kb_search]            # the model sees knowledge-disputes_kb_search
+```
+
+Install the endpoint and create its Secret first (the chart renders only the reference, and the namespace must exist). Then install the platform values; `install.sh` stops before the chart when a header Secret is missing, finds `controlPlane.apiServerCIDRs` itself, and after the chart fails when a vMCP of the group has a backend that is missing or not `ready` (ToolHive keeps such a vMCP Ready with fewer tools).
+
+What the chart renders for an endpoint: the group, the entry with `headerForward`, the vMCP of each profile that lists it (on the group, audit request and response data always off, and an allow list as its authorization policy, tool calls and tool listing only, because the profile filter covers tools only: a live check showed a profile vMCP listing and reading the resources and prompts of a backend its profile does not list), a Cedar `forbid` for each of its tools in front of the shared vMCP's policy, an ingress NetworkPolicy in the endpoint's namespace (only the group's vMCP pods, on the pod port) and an egress NetworkPolicy on the group's vMCPs (DNS, the endpoint's pods, the knowledge base and notify, the identity provider's pods, the API server and the telemetry endpoint, nothing else; a collector that is a DNS name outside the cluster gets no rule). A profile that lists an endpoint tool has no code mode, stays out of the control plane catalog (definitions and container agents cannot use it), and may list only endpoints of its group, `knowledge` and the notify entry.
+
+The render refuses an address literal, a user name, query or fragment in the URL, an internet URL (a later slice), a platform namespace (the list is computed from every namespace value of the chart, plus `default`, `kube-system`, `kube-public`, `kube-node-lease` and `openagentix-*`), the Kubernetes API service, an empty `podSelector`, a missing `port`, a header name such as `Host` or `Cookie`, a name that is taken, two groups or an `mcp.servers` entry in one profile, code mode, and an `agents[].egress.allow`, `controlPlane.policy.egress.allowedOrigins` or `inClusterDestinations` entry that names the endpoint host in any form.
+
+Limits, stated plainly. The endpoint does not learn which agent called: the vMCP does not forward the caller, so every call reaches it as the platform, and per-agent rights are only what the profile filter gives. By default every vMCP can read every Secret in the tools namespace through the API (the ToolHive operator gives each vMCP that Role), so the header Secret is as safe as that namespace. The chart value `mcp.virtual.ownServiceAccounts` (ADR 0031, off by default; `components/tools/own-service-accounts-values.yaml` turns it on, and the full demo list above includes it) gives every tool server an account of the chart with no right on Secrets, so the tool server accounts lose Secret reach. It does not close the namespace: operators, pods created there, the `mcp.servers[]` proxies and the ToolHive operator can still read or reach the credentials, and the header value stays an environment value of every pod of the tool group. `install.sh` refuses to turn it off on a live release unless `ALLOW_TOOL_SECRET_READ=1`, but a plain `helm upgrade` does not refuse. See [the diary page](docs/diary/features/tool-server-accounts.md). The egress policy is a second layer on kind, whose network plugin does not enforce egress to the internet. The shared group mode (a service with no credential) and internet endpoints are later slices. Evidence and open points: [the diary page](docs/diary/features/mcp-endpoints.md).
 
 ## Control plane and agent builder
 
 An agent can also be made from one small resource, `AgentDefinition` (`openagentix.io/v1alpha1`, short name `oad`). A controller (`services/control-plane`) turns it into the runtime agent, a gateway key and a status. A catalog says what exists and a policy says what is allowed. A definition that breaks the policy is refused with one sentence per rule, and nothing is created. An admission guard of 8 policies lets only the controller write the objects it owns. The controller never reads a Secret. It is off by default (`controlPlane.enabled`), and the default render does not change.
 
 ```sh
-VALUES_FILE="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml" ./install.sh
+VALUES_FILE="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml components/tools/servers-namespace-values.yaml" ./install.sh
 kubectl apply -f components/control-plane/researcher.yaml
 ```
 
@@ -618,13 +736,23 @@ How it differs from the built-in runtime, honestly: a container agent is less is
 
 ## Console
 
-The console is a web page for the agent builder: an agents registry, a builder whose options follow the policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory and Governance show read-only data from the cluster; with the bundled observability on, the Overview and Costs pages show spend and tokens per agent and the Traces page shows recent turns. Areas without a data source say "not available yet". It is a small Go API with a bearer token and a strict Content-Security-Policy, plus a Svelte app in one image. It needs the control plane and is off by default (`console.enabled`). It has no ingress. The installer creates the token Secret `console-token`; open the console with a port-forward:
+The console is a web page for the agent builder: an agents registry, a builder whose options follow the policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory and Governance show read-only data from the cluster; with the bundled observability on, the Overview and Costs pages show spend and tokens per agent and the Traces page shows recent turns. Areas without a data source say "not available yet". The Playground sends a message to a Ready agent through the A2A gate and shows the answer and the tools it used (`console.playground.enabled`, off by default, on in the quick start). With `console.playground.stream=true` (off by default) it also shows the steps of a turn while the agent works: the model calls and the tools, each with its outcome. That path is tested offline and in demo mode and is not proven on a cluster yet; an ingress in front of the console must not buffer the message route (see `services/console/README.md`). It is a small Go API with a bearer token and a strict Content-Security-Policy, plus a Svelte app in one image. It needs the control plane and is off by default (`console.enabled`). It has no ingress. The installer creates the token Secret `console-token`; open the console with a port-forward:
 
 ```sh
 kubectl port-forward -n openagentix-system svc/openagentix-console 8080:8080    # then http://127.0.0.1:8080
 ```
 
-Proven on the kind demo cluster: without a token the API answers 401; an agent created through the API became Ready in 25 s; the console's ServiceAccount cannot read Secrets. Not verified: the browser UI against the real cluster (only the API was used there; the UI was exercised in demo mode); the Playground does not exist yet. Details: [Console](docs/diary/features/console.md), `services/console/README.md`, `docs/console/UI-SPEC.md`.
+Proven on the kind demo cluster: without a token the API answers 401; an agent created through the API became Ready in 25 s; the console's ServiceAccount cannot read Secrets. Not verified: the browser UI against the real cluster (only the API was used there; the UI was exercised in demo mode); the Playground is proven only by the CI `e2e` run of the quick start and in demo mode. Details: [Console](docs/diary/features/console.md), `services/console/README.md`, `docs/console/UI-SPEC.md`.
+
+## Availability
+
+Every Deployment and StatefulSet of the chart has a PodDisruptionBudget with `maxUnavailable: 1` (value `availability.podDisruptionBudgets.enabled`, on by default; [ADR 0024](docs/decisions/0024-availability-defaults.md)). On a workload with one replica this blocks no drain: one eviction is allowed while the pod is healthy. It keeps all but one pod up as soon as a count goes up. An unhealthy pod can always be evicted (`unhealthyPodEvictionPolicy: AlwaysAllow`).
+
+- A pod that two budgets select cannot be evicted. If you wrote budgets for OpenAgentix pods, delete them or set `availability.podDisruptionBudgets.enabled=false`. `install.sh` checks this before it changes anything and stops with exit 1, naming the budget and the workload. With Helm only, check `kubectl get pdb -A` yourself.
+- The account that runs Helm needs `create`, `update` and `delete` on `poddisruptionbudgets` in each platform namespace. The chart needs Kubernetes 1.30 or newer for these objects.
+- `availability.priorityClassName` (empty by default) names an existing PriorityClass for the pods of every Deployment and StatefulSet of the chart. The chart does not create the class; if it does not exist, the API server refuses the pods.
+- **Two replicas of the A2A gate and the console** (issue #199, [ADR 0024](docs/decisions/0024-availability-defaults.md)): `governance.a2a.replicas` and `console.replicas` default to 2 in the chart, with a soft spread over nodes and zones (`availability.topologySpread.enabled`, a score, so both pods still start on one node and may stay together), rolling updates that never drop below the wanted count, and a short preStop sleep so a stopping pod drops out of the Service before it closes. The quick start and the minimal profile keep one of each (one small node). On a remote cluster, `PROFILE=quickstart` uses two when two or more nodes are Ready and schedulable. **On a one-node cluster set both to 1**: with two replicas a drain of that node does not finish. Limits kept in a process apply per replica, so they double with two: the gate's in-flight caps, TokenReview concurrency and cache, the limits of event callers; the console's failed-login limits, validate limit and four open Playground turns. The audit user id hash has a salt per gate replica. The console Playground user id (`console:<hash>`) is an HMAC of the login token under a key derived from that same token, which every replica mounts, so one operator has one id on every replica and after a restart; it changes when the console token is rotated (for up to about two minutes after a rotation the replicas may disagree, until each kubelet has synced the new file). **When a change reaches each replica:** a change of the gate rules rolls the pods (old and new rules are enforced side by side for the length of the rollout, seconds to a minute or two); a changed key hash or route list is re-read by each gate pod 10 s (`DirKeys` TTL, route poll) after its kubelet has synced the mounted file, which takes up to about two minutes (a 60 s sync and a 60 s cache), so two pods can differ for that time; to apply it at once run `kubectl rollout restart deploy/a2a-gate -n openagentix-gateway`.
+- Limits: the other workloads run one replica (each for a reason in the ADR). A single pod is down while it moves. A node failure is not a voluntary disruption, so budgets do not help there. A request still running when its pod stops is cut once the drain ends (25 s at the gate, 10 s at the console): the connection is reset, nothing retries it, and a caller that retries an A2A `SendMessage` runs the agent's turn again, so retry only what is safe to repeat. What was run is in [what-works.md](docs/diary/what-works.md).
 
 ## Security
 
@@ -664,7 +792,8 @@ These are the gaps found while building the components. Most are acceptable for 
 - **Sandbox DNS** does not apply search domains, so every in-cluster URL an agent uses must be a full `*.svc.cluster.local` name.
 - **Agent changes roll slowly.** Editing a ModelConfig re-snapshots the agent (15 to 20 seconds); calls in that window still use the old configuration. Agents share one Substrate worker pool, so a busy agent can starve another.
 - **Gemini** has not produced a real completion in this project (the test key had no credits). The Gemini and failover model entries are examples only.
-- **A kagent-controller start-up race** (two restarts while Substrate's API came up) was seen once and not root-caused.
+- **Substrate API server start-up** (issue #203): after a node restart the Substrate API server (`ate-system/ate-api-server`) started before its PostgreSQL could be reached, tried 30 times at 2 s (60 s, fixed in the binary), logged `lookup postgres.ate-system.svc ... no such host` and exited, so its restart count rose a second time (the first is the node restart itself). The name has no DNS record until `postgres-0` is Ready, and after a node restart both pods wait for a pod certificate, so the database was often Ready later than the 60 s. The installer now adds an init container that waits for the database first (`components/runtime/substrate-postrender.sh`). A cluster installed before this change gets it on the next `components/runtime/substrate-helm.sh` run (a rolling restart of `ate-api-server` only; no data is touched).
+- **kagent-controller start-up** (issue #178): kagent 1.0.1 gives the Substrate API 10 s at start and exits if it does not answer. The installer now adds an init container that waits for the API first, so the controller no longer crash-loops after a node restart (0 extra restarts in 6 of 6 recovery runs). A cluster installed before this change gets it on the next `components/runtime/kagent-helm.sh` run. Under heavy load the controller's start-up probe (about 60 s) can still stop a slow start.
 - **AX is not part of the install.** `spikes/ax` added Substrate values for Google AX. `install.sh` skips prerequisites that already exist, but `FORCE_PREREQS=1` (or a first install followed by an AX install) re-applies `components/runtime/values/substrate.yaml` and drops those additions. AX also does not provide a way to message a running task, so it is not used here.
 - The full demo cold install was run twice from a deleted kind cluster on one machine (Docker image cache warm). A cold install with nothing cached is proven only for the quick start profile, in CI on a hosted runner (`.github/workflows/e2e.yml`).
 
@@ -680,6 +809,12 @@ services/control-plane/         Go controller for AgentDefinition (core, kagent,
 services/console/               Go API of the web console, with the built app embedded
 services/a2a-gate/              Go A2A gate: caller authentication, caller rules, audit lines
 services/stub-model/            Go scripted stub model for the keyless quick start
+services/diagnostics/          Go read-only tool servers for diagnostic agents (today: cluster-read; ADR 0025)
+examples/use-cases/             three sample use cases (bank, equipment, software-org) and the records service they use; each has a README, values, an evaluation set and tests
+tools/oa-eval/                  Go evaluation and replay tool for an evaluation set (module tools/oa-eval)
+tools/a2a-conform/              Go conformance checker for a container agent
+hack/use-case-eval.sh           run a use case's real-model evaluation set several times, with pass rates and tokens (kind only)
+hack/compose-values.sh          merge Helm values files by entry name (ADR 0026)
 console/                        SvelteKit single-page app of the console
 components/control-plane/       demo values and an example AgentDefinition
 components/quickstart/          the quick start profile (values.yaml), its AgentDefinition, model choice (model.sh) and offline tests
@@ -712,7 +847,7 @@ The `NOTES.md` files record versions, deviations from upstream docs, failures an
 
 OpenAgentix is Apache-2.0 and open to contributions. It is a young project with one maintainer, and it wants more.
 
-- [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test and send a change (every commit is signed off, `git commit -s`).
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test and send a change (every commit is signed off, `git commit -s`). New here? [Your first contribution in an hour](docs/diary/guide/first-contribution.md) needs no Docker and no cluster.
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): the Contributor Covenant 2.1.
 - [SECURITY.md](SECURITY.md): report a vulnerability privately through the repository's Security tab ("Report a vulnerability"), not in a public issue.
 - [GOVERNANCE.md](GOVERNANCE.md) and [MAINTAINERS.md](MAINTAINERS.md): how decisions are made and how to become a maintainer.

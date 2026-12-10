@@ -90,7 +90,7 @@ Limits, stated plainly:
 - A caller may use only the JSON-RPC methods in its rule. On the JSON-RPC route the whole body must fit in `A2A_GATE_SNIFF_BYTES` (64 KiB by default) and carry one `method`; otherwise the gate answers 403 (`reason: method`). Larger messages use the REST routes.
 - The gate caps itself: headers 16 KiB, 10 s for the start of a body, 128 requests at once, TokenReview limits and a pre-check of the token payload.
 - The gate trusts the Kubernetes API for tokens. A key in a Secret is as safe as read access to that Secret.
-- One replica, no rate limit, no revocation before a token expires (at most one hour for projected tokens).
+- Two replicas by default (ADR 0024; the quick start keeps one). The caps and the TokenReview cache are per replica, so they double with two replicas, and each replica has its own salt for the audit user id hash. No rate limit apart from the event callers' own, no revocation before a token expires (at most one hour for projected tokens).
 - `extraA2ACallers` with the gate on needs a matching rule in `governance.a2a.callers`, or the render fails.
 
 ```yaml

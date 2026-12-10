@@ -17,7 +17,7 @@ The platform group is `openagentix.io`. Each kind will have its own version. The
 | Name | Kind of thing | Planned release | Status | Tracking issue |
 |---|---|---|---|---|
 | `AgentRun` | resource | 0.4 | reserved | [#11](https://github.com/openagentix/openagentix/issues/11) |
-| `ApprovalRequest` | resource | 0.4 | reserved | [#12](https://github.com/openagentix/openagentix/issues/12) |
+| `ApprovalRequest` | resource | not before `AgentRun` and identity (ADR 0028) | reserved; approval stays in the system of record for now | [#12](https://github.com/openagentix/openagentix/issues/12) |
 | `AgentAccess` | resource | 0.3 | reserved | [#3](https://github.com/openagentix/openagentix/issues/3) |
 | `Schedule` | resource | 0.3 | reserved (schedules exist today only as chart values) | [#4](https://github.com/openagentix/openagentix/issues/4) |
 | `Trigger` | resource | 0.4 | reserved (channels exist today only as chart values) | [#16](https://github.com/openagentix/openagentix/issues/16) |
@@ -79,11 +79,11 @@ No field list is decided yet.
 
 Reserved. The A2A gate's caller rules as a resource: callers, agents, the user id rule and the allowed methods. `Schedule` needs it, and a product's controller becomes a caller with the task methods (get, cancel, subscribe).
 
-Today the same rules are chart values, `governance.a2a.callers[]`. See the [A2A gate reference](./a2a-gate.md). No field list is decided yet beyond the four parts above.
+Today the same rules are chart values, `governance.a2a.callers[]`. See the [A2A gate reference](./a2a-gate.md). A field list is proposed in [ADR 0016](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0016-agent-access.md) (status: Proposed, nothing built yet).
 
 ## `Schedule`
 
-Reserved. A schedule says which agent gets which message at which time. The controller will turn it into the CronJob and the access rule it needs. A schedule needs an `AgentAccess` rule and will fail with a clear condition if it has none. The chart values `schedules[]` keep working for at least one release after the kind exists (issue #4). No field list is decided yet. How delivery works today is in ADR 0002.
+Reserved. A schedule says which agent gets which message at which time. The controller will turn it into a CronJob. A schedule needs an `AgentAccess` rule, which the user creates, and will fail with a clear condition if it has none. The chart values `schedules[]` keep working for at least one release after the kind exists (issue #4). A field list is proposed in [ADR 0017](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0017-schedule.md) (status: Proposed, nothing built yet). How delivery works today is in ADR 0002.
 
 ## `Trigger`
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"time"
@@ -49,6 +50,17 @@ type Config struct {
 	// on the graph size gauges. Off by default: names are unbounded.
 	MetricsCollectionLabels bool
 
+	// AccessFile is the path of access.json (ADR 0030); empty means no caller check. AccessCallersDir holds one value
+	// file per caller. Neither holds a value in the environment: the values are files.
+	AccessFile       string
+	AccessCallersDir string
+
+	// StatsReaderFile is the path of the file that holds the console's own bearer value (ADR 0007, Amendment 2). Empty means no stats route. The
+	// value is a file, never an environment value.
+	StatsReaderFile string
+	// StatsAddr is the address of the stats listener (default :8081), set only with StatsReaderFile. That listener serves GET /v1/stats and nothing else.
+	StatsAddr string
+
 	Graph GraphConfig
 }
 
@@ -72,6 +84,9 @@ type GraphConfig struct {
 	TokensPerHour         int // budget for extraction calls, from the usage in responses
 	MaxHops               int // longest traversal queries may ask for, 1..3
 	PromptVersion         string
+	// Schemas turns on graph schemas (ADR 0030, section 5): the admin routes, the checks on fact set load, no extraction in a collection with a schema, and
+	// the tool kb_graph_schema. Needs Enabled.
+	Schemas bool
 }
 
 // Graph defaults.
@@ -83,6 +98,9 @@ const (
 	DefaultGraphMaxHops               = 3
 	DefaultGraphPromptVersion         = "v2"
 )
+
+// DefaultAccessCallersDir is where the chart mounts the caller value files.
+const DefaultAccessCallersDir = "/var/run/secrets/openagentix/kb-callers"
 
 var promptVersionRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
 
@@ -188,7 +206,13 @@ func Load(getenv func(string) string) (Config, error) {
 	default:
 		return c, fmt.Errorf("KB_MCP_STATELESS: must be true or false, got %q", v)
 	}
+	if err := loadAccess(getenv, &c); err != nil {
+		return c, err
+	}
 	if err := loadMetrics(getenv, &c); err != nil {
+		return c, err
+	}
+	if err := loadStats(getenv, &c); err != nil {
 		return c, err
 	}
 	switch c.LogLevel {
@@ -231,6 +255,57 @@ func Load(getenv func(string) string) (Config, error) {
 	return c, nil
 }
 
+func loadAccess(getenv func(string) string, c *Config) error {
+	c.AccessFile = getenv("KB_ACCESS_FILE")
+	c.AccessCallersDir = orDefault(getenv("KB_ACCESS_CALLERS_DIR"), DefaultAccessCallersDir)
+	if c.AccessFile == "" {
+		if getenv("KB_ACCESS_CALLERS_DIR") != "" {
+			return fmt.Errorf("KB_ACCESS_FILE is required when KB_ACCESS_CALLERS_DIR is set")
+		}
+		return nil
+	}
+	if !filepath.IsAbs(c.AccessFile) || !filepath.IsAbs(c.AccessCallersDir) {
+		return fmt.Errorf("KB_ACCESS_FILE and KB_ACCESS_CALLERS_DIR must be absolute paths")
+	}
+	return nil
+}
+
+// DefaultStatsAddr is where the console's stats listener binds when KB_STATS_READER_FILE is set and KB_STATS_ADDR is not.
+const DefaultStatsAddr = ":8081"
+
+// loadStats reads the console's stats route (ADR 0007, Amendment 2). The route is served on its own listener, so that the one pod that may reach that
+// port reaches nothing else of the knowledge base. It must not share a port with the main listener or the metrics listener.
+func loadStats(getenv func(string) string, c *Config) error {
+	c.StatsReaderFile = getenv("KB_STATS_READER_FILE")
+	addr := getenv("KB_STATS_ADDR")
+	if c.StatsReaderFile == "" {
+		if addr != "" {
+			return fmt.Errorf("KB_STATS_ADDR is set without KB_STATS_READER_FILE")
+		}
+		return nil
+	}
+	if !filepath.IsAbs(c.StatsReaderFile) {
+		return fmt.Errorf("KB_STATS_READER_FILE must be an absolute path")
+	}
+	if addr == "" {
+		addr = DefaultStatsAddr
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return fmt.Errorf("KB_STATS_ADDR: %q must be host:port or :port", addr)
+	}
+	for name, other := range map[string]string{"KB_ADDR": c.Addr, "KB_METRICS_ADDR": c.MetricsAddr} {
+		if other == "" || port == "0" {
+			continue
+		}
+		if _, op, err := net.SplitHostPort(other); err == nil && op == port {
+			return fmt.Errorf("KB_STATS_ADDR: port %s is also in %s; the stats route needs a port of its own", port, name)
+		}
+	}
+	c.StatsAddr = addr
+	return nil
+}
+
 func loadMetrics(getenv func(string) string, c *Config) error {
 	c.MetricsAddr = getenv("KB_METRICS_ADDR")
 	if c.MetricsAddr != "" {
@@ -256,6 +331,13 @@ func loadMetrics(getenv func(string) string, c *Config) error {
 }
 
 func loadGraph(getenv func(string) string, g *GraphConfig) error {
+	switch v := getenv("KB_GRAPH_SCHEMAS_ENABLED"); v {
+	case "", "false":
+	case "true":
+		g.Schemas = true
+	default:
+		return fmt.Errorf("KB_GRAPH_SCHEMAS_ENABLED: must be true or false, got %q", v)
+	}
 	switch v := getenv("KB_GRAPH_ENABLED"); v {
 	case "", "false":
 	case "true":
@@ -264,6 +346,9 @@ func loadGraph(getenv func(string) string, g *GraphConfig) error {
 		return fmt.Errorf("KB_GRAPH_ENABLED: must be true or false, got %q", v)
 	}
 	if !g.Enabled {
+		if g.Schemas {
+			return fmt.Errorf("KB_GRAPH_ENABLED=true is required when KB_GRAPH_SCHEMAS_ENABLED=true")
+		}
 		if g.ExtractModel != "" || g.GatewayURL != "" || g.APIKey != "" {
 			return fmt.Errorf("KB_GRAPH_ENABLED=true is required when other KB_GRAPH_* settings are set")
 		}
@@ -311,7 +396,8 @@ func (c Config) LogAttrs() []any {
 		"query_embed_timeout", c.QueryEmbedTimeout.String(),
 		"embeddings", c.EmbeddingsEnabled(), "embeddings_model", c.EmbeddingsModel, "embeddings_dim", c.EmbeddingsDim,
 		"metrics_addr", c.MetricsAddr, "graph", c.Graph.Enabled, "graph_extract_model", c.Graph.ExtractModel, "graph_prompt_version", c.Graph.PromptVersion,
-		"graph_window_chars", c.Graph.WindowChars, "graph_tokens_per_hour", c.Graph.TokensPerHour,
+		"graph_schemas", c.Graph.Schemas, "graph_window_chars", c.Graph.WindowChars, "graph_tokens_per_hour", c.Graph.TokensPerHour,
+		"access_file", c.AccessFile, "stats_route", c.StatsReaderFile != "",
 	}
 }
 

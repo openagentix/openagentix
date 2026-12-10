@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,6 +20,10 @@ type Profile struct {
 	ToolServer string   `json:"toolServer"`
 	CodeMode   bool     `json:"codeMode"`
 	Tools      []string `json:"tools"`
+	// Workload is read from the catalog and never copied out: it holds a URL and a token audience. A profile has one when the
+	// operator opened it to container agents (ADR 0019); the summary says only that, in ContainerAccess.
+	Workload        json.RawMessage `json:"workload,omitempty"`
+	ContainerAccess bool            `json:"containerAccess"`
 }
 
 type Feature struct {
@@ -41,20 +46,33 @@ type Namespaces struct {
 }
 
 type Adapters struct {
-	Runtime      string `json:"runtime"`
-	ModelGateway string `json:"modelGateway"`
-	Tools        string `json:"tools"`
+	Runtime string `json:"runtime"`
+	// Runtimes names the adapter per runtime type; "container" is there only when the operator turned container agents on.
+	Runtimes     map[string]string `json:"runtimes,omitempty"`
+	ModelGateway string            `json:"modelGateway"`
+	Tools        string            `json:"tools"`
 }
 
-// Catalog is what exists on the platform.
+// ToolSections is the catalog's "tools" object: one section per tool adapter, as the control plane writes it
+// (services/control-plane/internal/catalog). Only the profiles are read.
+type ToolSections struct {
+	Toolhive *struct {
+		Profiles []Profile `json:"profiles"`
+		// ChartProfiles are profiles only chart agents use (a tool group of their own, or diagnostics). They are shown, never offered
+		// to a built agent: nothing here is looked up by Profile or listed in Summary.Profiles.
+		ChartProfiles []Profile `json:"chartProfiles"`
+	} `json:"toolhive"`
+}
+
+// Catalog is what exists on the platform. It has the shape the control plane writes; golden_test.go reads the file
+// that the control plane's tests and the chart tests share.
 type Catalog struct {
 	Demo           bool              `json:"demo"`
 	Adapters       Adapters          `json:"adapters"`
 	Namespaces     Namespaces        `json:"namespaces"`
 	GatewayBaseURL string            `json:"gatewayBaseUrl"`
 	Models         []string          `json:"models"`
-	ToolServer     string            `json:"toolServer"`
-	Profiles       []Profile         `json:"profiles"`
+	Tools          ToolSections      `json:"tools"`
 	Knowledge      Feature           `json:"knowledge"`
 	Notify         Feature           `json:"notify"`
 	Memory         Memory            `json:"memory"`
@@ -88,10 +106,82 @@ type Policy struct {
 	ReservedNames      []string     `json:"reservedNames"`
 	// SuspendAll is the operator's stop switch: every definition is treated as suspended.
 	SuspendAll bool `json:"suspendAll"`
+	// AllowedRuntimes lists the runtime types a definition may use. Absent or empty means only builtin.
+	AllowedRuntimes []string `json:"allowedRuntimes,omitempty"`
+	// Runtimes is read for the container runtime's image prefixes and agent limit; the summary carries it as Container.
+	Runtimes *PolicyRuntimes `json:"runtimes,omitempty"`
+}
+
+type PolicyRuntimes struct {
+	Container struct {
+		Images    []string `json:"images"`
+		MaxAgents int      `json:"maxAgents"`
+	} `json:"container"`
+}
+
+// RuntimeAllowed says whether the policy lets a definition use runtime type t (builtin when none is named).
+func (p Policy) RuntimeAllowed(t string) bool {
+	if t == "" {
+		t = "builtin"
+	}
+	if len(p.AllowedRuntimes) == 0 {
+		return t == "builtin"
+	}
+	return slices.Contains(p.AllowedRuntimes, t)
+}
+
+// ImageAllowed says whether image starts with one of the operator's registry prefixes.
+func (p Policy) ImageAllowed(image string) bool {
+	if p.Runtimes == nil {
+		return false
+	}
+	for _, pre := range p.Runtimes.Container.Images {
+		if pre != "" && strings.HasPrefix(image, pre) {
+			return true
+		}
+	}
+	return false
+}
+
+// RuntimeAvailable says whether the catalog has an adapter for runtime type t.
+func (c Catalog) RuntimeAvailable(t string) bool {
+	if a := c.Adapters.Runtimes[t]; a != "" {
+		return true
+	}
+	return t == "builtin" && c.Adapters.Runtime != ""
+}
+
+// ToolProfiles are the tool profiles the tool adapter offers.
+func (c Catalog) ToolProfiles() []Profile {
+	if c.Tools.Toolhive == nil {
+		return nil
+	}
+	return c.Tools.Toolhive.Profiles
+}
+
+// ChartProfiles are the tool profiles that only chart agents use. A built agent cannot select them.
+func (c Catalog) ChartProfiles() []Profile {
+	if c.Tools.Toolhive == nil {
+		return nil
+	}
+	return c.Tools.Toolhive.ChartProfiles
+}
+
+// ProfileByServer maps a tool server name to the profile it serves, for the selectable and the chart-only profiles alike.
+// A chart agent names a tool server, and the console shows the profile.
+func (c Catalog) ProfileByServer() map[string]string {
+	m := map[string]string{}
+	for _, p := range c.ToolProfiles() {
+		m[p.ToolServer] = p.Name
+	}
+	for _, p := range c.ChartProfiles() {
+		m[p.ToolServer] = p.Name
+	}
+	return m
 }
 
 func (c Catalog) Profile(name string) (Profile, bool) {
-	for _, p := range c.Profiles {
+	for _, p := range c.ToolProfiles() {
 		if p.Name == name {
 			return p, true
 		}
@@ -179,14 +269,25 @@ type Summary struct {
 	GatewayBaseURL string     `json:"gatewayBaseUrl"`
 	GateEnabled    bool       `json:"gateEnabled"`
 	Models         []string   `json:"models"`
-	ToolServer     string     `json:"toolServer"`
 	Profiles       []Profile  `json:"profiles"`
-	Knowledge      Feature    `json:"knowledge"`
-	Notify         Feature    `json:"notify"`
-	Memory         Memory     `json:"memory"`
-	Skills         []Skill    `json:"skills"`
-	ReservedNames  []string   `json:"reservedNames"`
-	Policy         Policy     `json:"policy"`
+	// ChartProfiles are tool profiles that only chart agents use. They are read-only in the console and are not choices of the builder.
+	ChartProfiles []Profile `json:"chartProfiles"`
+	Knowledge     Feature   `json:"knowledge"`
+	Notify        Feature   `json:"notify"`
+	Memory        Memory    `json:"memory"`
+	Skills        []Skill   `json:"skills"`
+	ReservedNames []string  `json:"reservedNames"`
+	Policy        Policy    `json:"policy"`
+	// Container is what the builder needs to offer "bring your own agent": whether it is installed, whether the policy
+	// allows it, the registry prefixes an image must start with, and the per-namespace limit (0: none).
+	Container ContainerInfo `json:"container"`
+}
+
+type ContainerInfo struct {
+	Available bool     `json:"available"`
+	Allowed   bool     `json:"allowed"`
+	Images    []string `json:"images"`
+	MaxAgents int      `json:"maxAgents"`
 }
 
 type Skill struct {
@@ -214,25 +315,42 @@ func Summarize(b Both, demo bool) Summary {
 		skills = append(skills, Skill{Name: n, Ref: c.Skills[n]})
 	}
 	c.Knowledge.Tools, c.Notify.Tools = nz(c.Knowledge.Tools), nz(c.Notify.Tools)
-	profiles := make([]Profile, 0, len(c.Profiles))
-	for _, pr := range c.Profiles {
+	profiles := make([]Profile, 0, len(c.ToolProfiles()))
+	for _, pr := range c.ToolProfiles() {
 		pr.Tools = nz(pr.Tools)
+		pr.ContainerAccess = len(pr.Workload) > 0 && string(pr.Workload) != "null"
+		pr.Workload = nil
 		profiles = append(profiles, pr)
 	}
+	chartOnly := make([]Profile, 0, len(c.ChartProfiles()))
+	for _, pr := range c.ChartProfiles() {
+		pr.Tools, pr.Workload = nz(pr.Tools), nil
+		chartOnly = append(chartOnly, pr)
+	}
+	ci := ContainerInfo{Available: c.RuntimeAvailable("container"), Allowed: slices.Contains(p.AllowedRuntimes, "container"), Images: []string{}}
+	if p.Runtimes != nil {
+		ci.Images, ci.MaxAgents = nz(p.Runtimes.Container.Images), p.Runtimes.Container.MaxAgents
+	}
+	p.Runtimes = nil // carried in Container, not twice
 	p.AllowedModels, p.AllowedProfiles, p.AllowedSkills = nz(p.AllowedModels), nz(p.AllowedProfiles), nz(p.AllowedSkills)
 	p.Egress.AllowedOrigins, p.ReservedNames = nz(p.Egress.AllowedOrigins), nz(p.ReservedNames)
 	p.Egress.InClusterDestinations = nz(p.Egress.InClusterDestinations)
 	return Summary{
 		Demo: demo || c.Demo, Adapters: c.Adapters, Namespaces: c.Namespaces, GatewayBaseURL: c.GatewayBaseURL,
-		GateEnabled: c.GateURL != "", Models: nz(c.Models), ToolServer: c.ToolServer, Profiles: profiles,
-		Knowledge: c.Knowledge, Notify: c.Notify, Memory: c.Memory, Skills: skills, ReservedNames: nz(c.ReservedNames), Policy: p,
+		GateEnabled: c.GateURL != "", Models: nz(c.Models), Profiles: profiles, ChartProfiles: chartOnly,
+		Knowledge: c.Knowledge, Notify: c.Notify, Memory: c.Memory, Skills: skills, ReservedNames: nz(c.ReservedNames), Policy: p, Container: ci,
 	}
 }
 
 // Allowed helpers used by the prediction rules.
-func (p Policy) ModelAllowed(m string) bool   { return slices.Contains(p.AllowedModels, m) }
-func (p Policy) ProfileAllowed(n string) bool { return slices.Contains(p.AllowedProfiles, n) }
-func (p Policy) SkillAllowed(n string) bool   { return slices.Contains(p.AllowedSkills, n) }
+// allowed is the controller's rule: the single entry "*" allows every name the catalog has, an empty list allows none.
+func allowed(list []string, v string) bool {
+	return slices.Contains(list, "*") || slices.Contains(list, v)
+}
+
+func (p Policy) ModelAllowed(m string) bool   { return allowed(p.AllowedModels, m) }
+func (p Policy) ProfileAllowed(n string) bool { return allowed(p.AllowedProfiles, n) }
+func (p Policy) SkillAllowed(n string) bool   { return allowed(p.AllowedSkills, n) }
 
 // OriginRE is the shape of an egress origin (the CRD allows up to 270 characters).
 var OriginRE = regexp.MustCompile(`^https?://(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(:[0-9]{1,5})?$`)

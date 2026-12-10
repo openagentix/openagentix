@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Smoke test of the quick start (ADR 0014), run after `PROFILE=quickstart ./install.sh`. Needs kubectl (pointing at the cluster), jq, curl.
-#   1. the agent `quickstart` is Ready
+#   1. the agent `quickstart` is Ready, and kagent's own RemoteMCPServer kagent-api is Accepted (the controller reaches itself)
+#   1b. Service model-gateway in agentgateway-system has spec.type ClusterIP (ADR 0023)
 #   2. a question is answered through the A2A gate, with a tool call through the tool profile (hack/ask.sh)
 #   3. a tool that the profile does not offer gets no data (the tool profile refuses it)
 #   4. a definition that the policy forbids is refused (Accepted=False) and no agent is built for it
-#   5. the console API answers 401 without the token and lists the agent with it
-# SMOKE_CONSOLE=0 skips check 5 (PROFILE=minimal has no console).
+#   5. the console API answers 401 without the token, lists the agent with it, and lists the tool profiles the policy allows
+#   5b. the Playground: the console sends a message through the gate as caller console and returns the answer; the gate and the console log it without the text
+# SMOKE_CONSOLE=0 skips check 5 (PROFILE=minimal has no console). SMOKE_PLAYGROUND=0 skips 5b (console.playground is off).
 # SMOKE_STUB=1 (default) expects the stub model's scripted answers; SMOKE_STUB=0 (a real model) only checks that an answer arrives.
 # Prints one line per check; exit 1 on the first failure. Never prints the console token.
 set -uo pipefail
@@ -19,6 +21,13 @@ check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected '$3', got '$2
 echo "# 1. agent"
 $K wait agentdefinition/quickstart -n "$NS" --for=condition=Ready --timeout=300s >/dev/null 2>&1 && ok "AgentDefinition quickstart is Ready" || bad "AgentDefinition quickstart is not Ready" "$($K get agentdefinition quickstart -n "$NS" -o jsonpath='{.status.conditions}' 2>&1)"
 $K wait agent/quickstart -n "$NS" --for=condition=Ready --timeout=300s >/dev/null 2>&1 && ok "agent quickstart is Ready" || bad "agent quickstart is not Ready"
+
+# kagent's built-in RemoteMCPServer kagent-api connects to the controller itself on 8083. The chart's NetworkPolicy must admit that
+# call, or the server stays Accepted=False (DiscoveryFailed). Backoff after the policy applies can take a while, so wait up to 90 s.
+$K wait remotemcpserver/kagent-api -n "$NS" --for=condition=Accepted --timeout=90s >/dev/null 2>&1 && ok "RemoteMCPServer kagent-api is Accepted (the controller reaches itself on 8083)" || bad "RemoteMCPServer kagent-api is not Accepted" "$($K get remotemcpserver kagent-api -n "$NS" -o jsonpath='{.status.conditions}' 2>&1 | cut -c1-600)"
+
+# ADR 0023: the model gateway Service is ClusterIP by default (no public IP). The chart sets it through AgentgatewayParameters; this reads the live Service.
+check "Service model-gateway in agentgateway-system is ClusterIP (ADR 0023)" "$($K get service model-gateway -n agentgateway-system -o jsonpath='{.spec.type}' 2>/dev/null)" ClusterIP
 
 echo "# 2. a question through the gate, answered with a tool call"
 ANS=$(hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)" 2>&1); RC=$?
@@ -70,8 +79,60 @@ if [ "${SMOKE_CONSOLE:-1}" = 1 ]; then
   for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null && break; sleep 0.2; done
   check "GET /api/v1/agents without a token is 401" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/v1/agents")" 401
   TOKEN=$($K get secret -n "${SMOKE_CONSOLE_NS:-openagentix-system}" console-token -o jsonpath='{.data.token}' | base64 -d)
-  LIST=$(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/v1/agents"); unset TOKEN
+  LIST=$(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/v1/agents")
+  PLAT=$(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/api/v1/platform"); unset TOKEN
   grep -q '"quickstart"' <<<"$LIST" && ok "GET /api/v1/agents with the token lists quickstart" || bad "the console does not list quickstart" "$(printf '%s' "$LIST" | cut -c1-200)"
+  # The builder offers what this answer lists. An empty profiles list with requireToolProfile left no way to create an
+  # agent (the console once read a catalog shape the control plane never wrote). The install defines mcp.profiles, so the
+  # list must not be empty and must hold every profile the policy names.
+  NPROF=$(python3 -I -c 'import json,sys;print(len(json.load(sys.stdin).get("profiles") or []))' <<<"$PLAT" 2>/dev/null || echo error)
+  if [ "$NPROF" != error ] && [ "$NPROF" -gt 0 ]; then ok "GET /api/v1/platform lists $NPROF tool profile(s)"; else bad "GET /api/v1/platform lists no tool profile" "$(printf '%s' "$PLAT" | cut -c1-200)"; fi
+  MISSING=$(python3 -I -c 'import json,sys;d=json.load(sys.stdin);have={p["name"] for p in d.get("profiles") or []};print(" ".join(n for n in d["policy"].get("allowedProfiles") or [] if n!="*" and n not in have))' <<<"$PLAT" 2>/dev/null || echo error)
+  check "every profile the policy allows is in the console's platform answer" "$MISSING" ""
+  # The Playground (issue #1): the console sends one message through the A2A gate as the caller "console", with its own projected
+  # token, and answers with the text, the task state and the tool calls. SMOKE_PLAYGROUND=0 skips it (console.playground is off).
+  if [ "${SMOKE_PLAYGROUND:-1}" = 1 ]; then
+    echo "# 5b. the Playground route (console -> gate -> agent)"
+    CNS=${SMOKE_CONSOLE_NS:-openagentix-system}; GNS=${SMOKE_GATE_NS:-openagentix-gateway}
+    MURL="http://127.0.0.1:$PORT/api/v1/agents/quickstart/messages"
+    MBODY='{"message":"Look up known vulnerabilities of lodash 4.17.20 (npm)"}'
+    check "POST /api/v1/agents/quickstart/messages without a token is 401" "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "$MBODY" "$MURL")" 401
+    TOKEN=$($K get secret -n "$CNS" console-token -o jsonpath='{.data.token}' | base64 -d)
+    mcurl(){ printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -s -K - -X POST -H 'Content-Type: application/json' "$@"; }
+    check "a cross-site request is refused before the gate is called (403)" "$(mcurl -o /dev/null -w '%{http_code}' -H 'Sec-Fetch-Site: cross-site' -d "$MBODY" "$MURL")" 403
+    check "a message to an agent that does not exist is 404" "$(mcurl -o /dev/null -w '%{http_code}' -d "$MBODY" "http://127.0.0.1:$PORT/api/v1/agents/no-such-agent/messages")" 404
+    MR=$(mcurl --max-time "${SMOKE_PLAYGROUND_WAIT:-300}" -w '\n%{http_code}' -d "$MBODY" "$MURL"); unset TOKEN
+    MCODE=${MR##*$'\n'}; MR=${MR%$'\n'*}
+    check "POST /api/v1/agents/quickstart/messages answers 200" "$MCODE" 200
+    if [ "$MCODE" = 200 ]; then
+      echo "      answer: $(jq -r '.answer' <<<"$MR" | tr '\n' ' ' | cut -c1-200)"
+      check "the task state is completed, the caller is console" "$(jq -r '[.state,.caller]|join(" ")' <<<"$MR")" "completed console"
+      check "the user id is console:<session>" "$(jq -r '.userId|test("^console:[0-9a-f]{16}$")' <<<"$MR")" true
+      if [ "$STUB" = 1 ]; then
+        grep -q 'stub model' <<<"$(jq -r '.answer' <<<"$MR")" && ok "the answer says it comes from the stub" || bad "the playground answer does not say it is the stub"
+      else
+        [ -n "$(jq -r '.answer' <<<"$MR")" ] && ok "a real model answered through the playground" || bad "empty playground answer"
+      fi
+      echo "      tool calls: $(jq -c '[.tools[]|.name+":"+.outcome]' <<<"$MR")   tokens: $(jq -c '.tokens // "none reported"' <<<"$MR")   duration: $(jq -r '.durationMs' <<<"$MR") ms"
+      if [ "$STUB" = 1 ]; then
+        check "the tool the agent used is listed with its outcome" "$(jq -r '[.tools[]|select(.name=="osv_query_vulnerability")|.outcome]|join(",")' <<<"$MR")" ok
+      fi
+      check "the response carries a duration and no tool arguments or results" "$(jq -r '[(.durationMs>0),(tostring|contains("lodash 4.17.20 (npm)")|not)]|map(tostring)|join(" ")' <<<"$MR")" "true true"
+    fi
+    # the gate wrote its audit line for the caller console (a line is written when the handler returns, so wait for it)
+    GL=""
+    for _ in $(seq 1 15); do
+      GL=$($K logs -n "$GNS" -l app=a2a-gate --tail=400 2>/dev/null | jq -cR 'fromjson? | select(type=="object") | select(.caller=="console" and .rpc=="SendMessage" and .status==200)' 2>/dev/null | tail -1)
+      [ -z "$GL" ] || break; sleep 2
+    done
+    [ -n "$GL" ] && ok "the gate logged an audit line for caller console (SendMessage, 200, agent $(jq -r .agent <<<"$GL"))" || bad "no gate audit line for caller console" "$($K logs -n "$GNS" -l app=a2a-gate --tail=5 2>&1 | cut -c1-300)"
+    check "the gate's audit line holds no message text" "$(grep -c 'lodash' <<<"$GL")" 0
+    CL=$($K logs -n "$CNS" deploy/openagentix-console --tail=400 2>/dev/null)
+    check "the console logged one audit line for the message (who, action, agent, outcome)" "$(jq -cR 'fromjson? | select(type=="object") | select(.action=="message" and .agent=="quickstart" and .outcome=="ok") | .who' <<<"$CL" 2>/dev/null | tail -1)" '"console"'
+    check "the console log holds no message text and no answer text" "$(grep -c -i 'lodash\|stub model' <<<"$CL")" 0
+  else
+    echo "# 5b. the Playground route (skipped: SMOKE_PLAYGROUND=0)"
+  fi
 else
   echo "# 5. console API (skipped: SMOKE_CONSOLE=0, the profile has no console)"
 fi
@@ -96,13 +157,21 @@ if [ "${SMOKE_BYO:-0}" = 1 ]; then
   check "the pod has a read-only root filesystem and no service account token" "$($K get pod -n "$WNS" "$POD" -o jsonpath='{.spec.containers[0].securityContext.readOnlyRootFilesystem}:{.spec.automountServiceAccountToken}' 2>/dev/null)" true:false
   # The gate learns a new agent from a route list file that the kubelet syncs into its pod from a ConfigMap (up to about two minutes after the
   # controller wrote it), so the agent can be Ready a little before the gate routes to it. Ask again until it answers; print how long it took.
-  T0=$(date +%s); TRIES=0
-  while :; do
-    TRIES=$((TRIES+1)); ANS=$(hack/ask.sh echo-go "Say hello" 2>&1); RC=$?
-    [ "$RC" = 0 ] && break
-    [ $(( $(date +%s) - T0 )) -ge "${SMOKE_ROUTE_WAIT:-120}" ] && break
-    sleep 5
+  # With two gate pods (ADR 0024) each pod syncs the file on its own, so the first answer may come from the pod that has the route already: ask EVERY gate pod
+  # (hack/ask.sh with ASK_TARGET=pod/<name>) and wait for each, within one budget.
+  T0=$(date +%s); TRIES=0; RC=1; ANS=""
+  GATE_PODS=$($K get pods -n openagentix-gateway -l app=a2a-gate --field-selector=status.phase=Running -o name 2>/dev/null)
+  [ -n "$GATE_PODS" ] || GATE_PODS=svc/a2a-gate
+  for GPOD in $GATE_PODS; do
+    while :; do
+      TRIES=$((TRIES+1)); ANS=$(ASK_TARGET=$GPOD hack/ask.sh echo-go "Say hello" 2>&1); RC=$?
+      [ "$RC" = 0 ] && break
+      [ $(( $(date +%s) - T0 )) -ge "${SMOKE_ROUTE_WAIT:-120}" ] && break
+      sleep 5
+    done
+    [ "$RC" = 0 ] || break
   done
+  echo "      gate pods asked one by one: $(printf '%s ' $GATE_PODS)"
   echo "      echo-go answered after $(( $(date +%s) - T0 )) s and $TRIES attempt(s) (exit $RC) after it was Ready"
   if [ "$RC" != 0 ]; then
     echo "      route list in the cluster:  $($K get configmap a2a-gate-routes -n openagentix-gateway -o jsonpath='{.data.routes\.json}' 2>&1 | cut -c1-300)"
@@ -149,6 +218,15 @@ if [ "${SMOKE_BYO:-0}" = 1 ]; then
     || { bad "echo-go could not list the profile's tools" "$(printf '%s' "$TOOLS" | cut -c1-300)"
          $K logs -n mcp-tools -l toolhive-name=tools-lookup-workload --tail=400 2>&1 | grep -v '"AUDIT"\|cache sync' | tail -20 | cut -c1-400 | sed 's/^/      workload vMCP log: /'
          $K logs -n "$WNS" -l openagentix.io/agent=echo-go --tail=10 2>&1 | cut -c1-300 | sed 's/^/      echo-go log: /'; }
+  # One tool CALL through the workload variant, with the agent's own pod-bound token. The policy of a profile server is an allow list (call_tool on the profile's
+  # tools, list_tools), and in the workload variant every permit carries the pod-bound condition. The agent sends empty arguments: a real answer of the tool (its own
+  # argument error) proves that the policy let the call through; a tool the profile does not list must be refused.
+  CALL=$(hack/ask.sh echo-go "/call osv_query_vulnerability" 2>&1); echo "      /call osv_query_vulnerability answered: $(printf '%s' "$CALL" | tr '\n' ' ' | cut -c1-300)"
+  if grep -q 'call osv_query_vulnerability: ' <<<"$CALL" && ! grep -q 'denied' <<<"$CALL"; then ok "echo-go called the profile's tool through the workload tool server (the allow list lets a listed call through for the pod-bound token)"
+  else bad "echo-go could not call the profile's tool through the workload tool server" "$(printf '%s' "$CALL" | cut -c1-300)"; fi
+  CALL=$(hack/ask.sh echo-go "/call osv_get_vulnerability" 2>&1); echo "      /call osv_get_vulnerability answered: $(printf '%s' "$CALL" | tr '\n' ' ' | cut -c1-300)"
+  if grep -q 'call osv_get_vulnerability: refused' <<<"$CALL"; then ok "echo-go's call of a tool that its profile does not list was refused"
+  else bad "echo-go's call of a tool that its profile does not list was not refused" "$(printf '%s' "$CALL" | cut -c1-300)"; fi
   # The identity, from outside: the port-forward goes around network policy on purpose, so only the token decides here.
   VPF=$((20000 + RANDOM % 20000)); $K port-forward -n mcp-tools svc/vmcp-tools-lookup-workload "$VPF:4483" >/dev/null 2>&1 & VPID=$!; sleep 3
   # The positive control of this flow is the /tools answer above: the agent ran the same initialize, initialized and tools/list with its

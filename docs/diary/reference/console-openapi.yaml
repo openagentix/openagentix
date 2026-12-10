@@ -147,6 +147,67 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/agents/{name}/messages:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: A DNS label, at most 40 characters. The agent must be Ready.
+        schema: {$ref: "#/components/schemas/AgentName"}
+    post:
+      tags: [agents]
+      summary: The Playground. Send one message to a Ready agent through the A2A gate.
+      description: |
+        The console calls the A2A gate as the caller console with its own projected ServiceAccount token (read on every call) and the
+        user id console:<session>. It needs console.playground.enabled in chart values; a console in viewer mode refuses it. The message
+        and the answer are not logged or stored. Tool calls are names and outcomes only.
+      operationId: sendMessage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MessageRequest"}
+      responses:
+        "200":
+          description: The turn. state is the task state; a task that did not complete has error and no answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MessageReply"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403":
+          description: forbidden (viewer mode), cross_origin, or gate_forbidden (the gate has no rule that lets the console call this agent).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: not_ready. The agent is not Ready.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMediaType"}
+        "429":
+          description: busy (several turns are open), or budget_or_rate_limit (the agent is over its budget or rate limit).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "502":
+          description: gate_unreachable, gate_rejected_token, agent_error or response_too_large.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: playground_unavailable (the playground is off), token_unavailable, or gate_busy.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "504":
+          description: timeout. The agent did not answer within CONSOLE_PLAYGROUND_TIMEOUT.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
   /api/v1/agents/{name}:
     parameters:
       - name: name
@@ -258,6 +319,29 @@ paths:
         "429": {$ref: "#/components/responses/TooManyAttempts"}
         "502":
           description: cluster_error. The Kubernetes text is only in the console log.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/knowledge:
+    get:
+      tags: [governance]
+      summary: The Knowledge page. Collection names, counts, times and type labels only. Off by default (needs console.knowledge.enabled).
+      operationId: getKnowledge
+      responses:
+        "200":
+          description: The overview. Empty with configured false when the console was not told where the knowledge base is. In demo mode demo is true.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/KnowledgeOverview"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "429": {$ref: "#/components/responses/TooManyAttempts"}
+        "502":
+          description: knowledge_refused (the knowledge base did not accept the console's value) or knowledge_no_route (no stats route). The upstream text is only in the console log.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: knowledge_not_ready (no value file yet) or knowledge_unavailable (unreachable, or an answer that is not the contract).
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -420,7 +504,7 @@ components:
       pattern: "^[a-z]([-a-z0-9]*[a-z0-9])?$"
     Session:
       type: object
-      required: [subject, role, canWrite, capabilities, demo, version, edition, namespace, context]
+      required: [subject, role, canWrite, capabilities, playground, demo, version, edition, namespace, context]
       properties:
         subject: {type: string, examples: [console]}
         role: {type: string, enum: [operator, viewer]}
@@ -432,11 +516,61 @@ components:
             update: {type: boolean}
             delete: {type: boolean}
             validate: {type: boolean}
+            message: {type: boolean}
+        playground:
+          type: object
+          description: Whether this session can send messages to agents, and as whom.
+          required: [enabled]
+          properties:
+            enabled: {type: boolean}
+            caller: {type: string, examples: [console]}
+            userId: {type: string, examples: ["console:0123456789abcdef"]}
+            agents:
+              type: array
+              items: {type: string}
+              description: The agents (namespace/name) the A2A gate lets the console call. Absent when the console does not know the list.
         demo: {type: boolean}
         version: {type: string}
         edition: {type: string, const: community}
         namespace: {type: string}
         context: {type: string}
+    MessageRequest:
+      type: object
+      required: [message]
+      additionalProperties: false
+      properties:
+        message: {type: string, minLength: 1, maxLength: 16384, description: "At most 16 KiB (bytes). Not blank."}
+        contextId: {type: string, pattern: "^[A-Za-z0-9._:-]{1,128}$", description: "The id an earlier answer returned, to continue that conversation."}
+    ToolCall:
+      type: object
+      required: [name, outcome]
+      properties:
+        name: {type: string}
+        outcome: {type: string, enum: [ok, error, unknown], description: "unknown when the answer has no result for the call."}
+    MessageReply:
+      type: object
+      required: [state, answer, tools, durationMs, agent, caller, userId]
+      properties:
+        state: {type: string, description: "The task state without its prefix: completed, failed, rejected, canceled, input_required or auth_required."}
+        answer: {type: string}
+        error: {type: string, description: "For a task that did not complete: the agent's own short reason."}
+        contextId: {type: string}
+        traceId: {type: string, description: "The W3C trace id the console started for this turn. It may not be in the trace store."}
+        tools: {type: array, items: {$ref: "#/components/schemas/ToolCall"}}
+        tokens:
+          type: object
+          description: "What the agent runtime reported for the turn. Absent when it reported none."
+          properties:
+            input: {type: integer}
+            output: {type: integer}
+            cachedInput: {type: integer}
+            reasoning: {type: integer}
+            total: {type: integer}
+        durationMs: {type: integer, description: "Measured by the console around the call to the gate."}
+        agent: {type: string}
+        caller: {type: string, const: console}
+        userId: {type: string}
+        demo: {type: boolean, description: "True in demo mode; the answer is fixed demo text."}
     Memory:
       type: object
       required: [enabled]
@@ -460,13 +594,34 @@ components:
       type: object
       properties:
         allow: {type: array, items: {type: string}}
+    ContainerEnvVar:
+      type: object
+      required: [name, value]
+      properties:
+        name: {type: string, description: "Upper case; never starts with OPENAGENTIX_, OPENAI_, OTEL_ or KUBERNETES_."}
+        value: {type: string, description: "A plain value, at most 4096 bytes. A value shaped like a secret is refused."}
+    ContainerRuntime:
+      type: object
+      required: [image, port]
+      properties:
+        image: {type: string, description: "registry/path@sha256:<64 hex>, no tag, under a registry prefix the policy allows."}
+        port: {type: integer, minimum: 1024, maximum: 65535}
+        env: {type: array, maxItems: 32, items: {$ref: "#/components/schemas/ContainerEnvVar"}}
+    Runtime:
+      type: object
+      description: How the agent is made. Absent means builtin. The console creates type container (bring your own agent); it keeps every other value as it is on a save.
+      properties:
+        type: {type: string, enum: [builtin, container]}
+        container: {$ref: "#/components/schemas/ContainerRuntime"}
     Spec:
       type: object
-      required: [model, instructions]
+      required: [model]
+      description: A builtin agent needs instructions. A container agent (runtime.type container) sets none, and the create route refuses a container definition that the validate rules refuse, before it writes anything.
       properties:
         description: {type: string}
         model: {type: string}
-        instructions: {type: string}
+        instructions: {type: string, description: "Required unless runtime.type is container."}
+        runtime: {$ref: "#/components/schemas/Runtime"}
         toolProfile: {type: string}
         tools: {type: array, items: {type: string}}
         knowledge: {$ref: "#/components/schemas/Feature"}
@@ -524,6 +679,7 @@ components:
         violations: {type: array, items: {type: string}}
         capabilities: {type: object, additionalProperties: true}
         agentRef: {$ref: "#/components/schemas/ObjectRef"}
+        budget: {type: object, required: [class], properties: {class: {type: string, description: "The budget class written to the key entry, default when it has none, unknown when the controller cannot say (ADR 0029)"}}}
         controller: {type: object, additionalProperties: true}
     Agent:
       type: object
@@ -612,6 +768,7 @@ components:
         toolServer: {type: string}
         codeMode: {type: boolean}
         tools: {type: array, items: {type: string}}
+        containerAccess: {type: boolean, description: "The operator opened this profile to container agents. The URL and audience behind it are never sent."}
     Platform:
       type: object
       properties:
@@ -631,8 +788,11 @@ components:
         gatewayBaseUrl: {type: string}
         gateEnabled: {type: boolean}
         models: {type: array, items: {type: string}}
-        toolServer: {type: string}
         profiles: {type: array, items: {$ref: "#/components/schemas/Profile"}}
+        chartProfiles:
+          type: array
+          items: {$ref: "#/components/schemas/Profile"}
+          description: Profiles only chart agents use. Read-only; not a choice of the builder.
         knowledge: {$ref: "#/components/schemas/PlatformFeature"}
         notify: {$ref: "#/components/schemas/PlatformFeature"}
         memory:
@@ -651,6 +811,14 @@ components:
               ref: {type: string}
         reservedNames: {type: array, items: {type: string}}
         policy: {$ref: "#/components/schemas/Policy"}
+        container:
+          type: object
+          description: What the builder needs for bring your own agent.
+          properties:
+            available: {type: boolean, description: "The platform has the container runtime installed."}
+            allowed: {type: boolean, description: "The policy lists the container runtime in allowedRuntimes."}
+            images: {type: array, items: {type: string}, description: "Registry prefixes an image must start with."}
+            maxAgents: {type: integer, description: "Most container agents in the namespace; 0 means no extra limit."}
         metrics: {$ref: "#/components/schemas/Availability"}
         traces: {$ref: "#/components/schemas/Availability"}
     PlatformFeature:
@@ -687,6 +855,7 @@ components:
             inClusterDestinations: {type: array, items: {type: string}}
         reservedNames: {type: array, items: {type: string}}
         suspendAll: {type: boolean}
+        allowedRuntimes: {type: array, items: {type: string}}
     MetricsSummary:
       type: object
       required: [window, spendUsd, spendTodayUsd, tokensIn, tokensOut, requests, byUser, series, generatedAt]
@@ -735,6 +904,55 @@ components:
               lastScheduled: {type: string, description: Time, or empty if it never ran.}
               lastSucceeded: {type: string, description: Time, or empty.}
               created: {type: string}
+    KnowledgeOverview:
+      type: object
+      required: [configured, demo, truncated, collections, graph]
+      description: Names, counts, times and type labels. Never a document, a chunk, a title, a source address, an entity name or a search result.
+      properties:
+        configured: {type: boolean}
+        demo: {type: boolean}
+        truncated: {type: boolean, description: More collections than the console lists (500).}
+        collections:
+          type: array
+          items:
+            type: object
+            required: [name, documents, chunks, lastIngest]
+            properties:
+              name: {type: string}
+              documents: {type: integer}
+              chunks: {type: integer}
+              lastIngest: {type: string, description: Time of the newest document write, or empty.}
+        graph:
+          type: object
+          required: [enabled, collections]
+          properties:
+            enabled: {type: boolean}
+            collections:
+              type: array
+              items:
+                type: object
+                required: [name, entities, relations, jobs, schema, entityTypes, relationTypes]
+                properties:
+                  name: {type: string}
+                  schema: {type: boolean, description: The collection has a declared graph schema. Labels are listed only then.}
+                  entities: {type: integer}
+                  relations: {type: integer}
+                  jobs:
+                    type: object
+                    required: [pending, done, failed]
+                    properties:
+                      pending: {type: integer}
+                      done: {type: integer}
+                      failed: {type: integer}
+                  entityTypes: {type: array, maxItems: 21, items: {$ref: "#/components/schemas/KnowledgeTypeCount"}}
+                  relationTypes: {type: array, maxItems: 21, items: {$ref: "#/components/schemas/KnowledgeTypeCount"}}
+    KnowledgeTypeCount:
+      type: object
+      required: [name, count]
+      description: A label of the collection's declared graph schema (anything else is added up under other) and how many.
+      properties:
+        name: {type: string}
+        count: {type: integer}
     AccessList:
       type: object
       required: [configured, namespace, items]

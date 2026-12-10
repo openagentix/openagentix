@@ -1,0 +1,23 @@
+# CI ONLY. Values of the spike for Amendment 1 of ADR 0031 (issue #229), on top of the quick start:
+#   PROFILE=quickstart VALUES_FILE=hack/spikes/adr0031-amendment-values.yaml ./install.sh      then      hack/spikes/adr0031-amendment-spike.sh
+# The tool gateways trust the API server's own tokens so that the spike can call them (as hack/ci/endpoints-ci-values.yaml does); a cluster installed with these values is
+# not fit for agents. The two servers are stated again because a list replaces the quick start's list: `fetch` and `osv`, as the chart's defaults have them.
+mcp:
+  servers:
+    - name: fetch
+      image: ghcr.io/stackloklabs/gofetch/server:2.0.1
+      port: 8080
+    - name: osv
+      image: ghcr.io/stackloklabs/osv-mcp/server:0.2.1
+      port: 8080
+  profiles:
+    - name: lookup
+      codeMode: false
+      tools:
+        osv: [query_vulnerability]
+  virtual:
+    incomingAuth:
+      oidc:
+        issuer: https://kubernetes.default.svc.cluster.local
+        jwksUrl: https://kubernetes.default.svc/openid/v1/jwks
+        caBundle: {configMap: ci-apiserver-ca, key: ca.crt}

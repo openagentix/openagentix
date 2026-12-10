@@ -1,0 +1,31 @@
+# ADR 0030, section 9: knowledge base isolation for a full demo that has use cases beside it (the bank and the equipment use case, installed with --beside-full-demo).
+# Each use case lists its own collection on its profile (values-full-demo.yaml of the use case). This file sets the mode and the collections of the SHARED tool group:
+# the tool group of every full demo agent that has `knowledge: true` and no group of its own. They read the two collections that the full demo loads today, and nothing
+# else of the full demo is a collection: `openagentix` (components/knowledge/sample, loaded by install.sh) and `graph-canary` (hack/kb-graph-canary.sh). With the mode
+# set, the shared group reads exactly these two, so no agent of the full demo loses a collection it reads. If you load more collections for the full demo, add them to the list.
+#
+# Put ONE of the two files in the VALUES_FILE list of the full demo, and keep the same one in the list of every run of every installer (the full demo's own, and each use case
+# installer with --beside-full-demo): Helm replaces the release values on every run, and install.sh refuses to turn enforce off on a live release (ALLOW_KB_ACCESS_OFF=1 overrides).
+# Also keep components/tools/own-service-accounts-values.yaml in the list (ADR 0031): without it a tool server can read the Secret of another group.
+#
+# Two steps for a cluster that has a full demo and the use cases already (mode empty today). Run only the use case installers, never ./install.sh alone:
+#   L="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml"
+#   B=examples/use-cases/bank/values-full-demo.yaml; E=examples/use-cases/equipment/values-full-demo.yaml; S=examples/use-cases/software-org/values-full-demo.yaml
+#   # With EVENTS=1 on a use case: pass EVENTS=1 to it, and add the values-events.yaml of the OTHER use cases to its ALSO_COMPOSE.
+#   
+#   # Step 1: report. Nothing is refused; the knowledge base logs what enforce would refuse.
+#   A=components/knowledge/access-demo-report-values.yaml
+#   VALUES_FILE="$L $A" CLUSTER=<cluster> ALSO_COMPOSE="$E $S" examples/use-cases/bank/install.sh --beside-full-demo
+#   VALUES_FILE="$L $A" CLUSTER=<cluster> ALSO_COMPOSE="$B $S" examples/use-cases/equipment/install.sh --beside-full-demo
+#   VALUES_FILE="$L $A" CLUSTER=<cluster> ALSO_COMPOSE="$B $E" examples/use-cases/software-org/install.sh --beside-full-demo
+#   # Run one evaluation of each use case and read the log of the knowledge base: a line with outside_list: true is a call that enforce would refuse.
+#   
+#   # Step 2: enforce. The same three commands with the other file.
+#   A=components/knowledge/access-demo-values.yaml
+#   # (the same three lines)
+# Never run `./install.sh` alone on such a cluster: its release-values guard refuses it (the release holds values the run lacks), and `ALLOW_VALUE_REMOVAL=1` would drop the use cases. The first command already sets the mode for the whole release; the other two run the platform again with the same values and each loads its own schema and data. From then on every run of the platform goes through one of the three use case installers with the access file in the list.
+#
+knowledge:
+  access:
+    mode: enforce
+    sharedGroupCollections: [openagentix, graph-canary]
