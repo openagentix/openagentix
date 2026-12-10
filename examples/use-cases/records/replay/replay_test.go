@@ -143,11 +143,7 @@ func newEnv(t *testing.T) *env { return newEnvWith(t, scenarioFile) }
 
 func newEnvWith(t *testing.T, scenarios string) *env {
 	t.Helper()
-	db, err := core.Open(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := seededBankDB(t)
 	p := filepath.Join(t.TempDir(), "approvers.json")
 	body := `[{"id":"desk:lead-1","role":"desk-lead","token_sha256":"` + hash(leadToken) + `"}]`
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
@@ -159,9 +155,6 @@ func newEnvWith(t *testing.T, scenarios string) *env {
 	}
 	d, err := bank.New(db, slog.New(slog.NewJSONHandler(io.Discard, nil)), func() time.Time { return fixedNow }, ap)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Seed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(d.MCPHandler("replay"))

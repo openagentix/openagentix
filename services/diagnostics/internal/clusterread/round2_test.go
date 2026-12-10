@@ -18,8 +18,8 @@ func TestNodesListTruncatesInsteadOfRefusing(t *testing.T) {
 	var objs []runtime.Object
 	for i := 0; i < 200; i++ {
 		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("node-%03d", i)}}
-		for j := 0; j < 40; j++ {
-			n.Spec.Taints = append(n.Spec.Taints, corev1.Taint{Key: fmt.Sprintf("taint-%02d-%s", j, strings.Repeat("k", 100)), Value: strings.Repeat("v", 100), Effect: corev1.TaintEffectNoSchedule})
+		for j := 0; j < 8; j++ { // 200 nodes of about 1.7 KB: over the limit, and cheap to scan
+			n.Spec.Taints = append(n.Spec.Taints, corev1.Taint{Key: fmt.Sprintf("taint-%02d-%s", j, strings.Repeat("k.", 50)), Value: strings.Repeat("v.", 50), Effect: corev1.TaintEffectNoSchedule})
 		}
 		objs = append(objs, n)
 	}
@@ -109,9 +109,9 @@ func TestEmptiedNamespaceRuleLeavesAPlaceholder(t *testing.T) {
 
 func TestTooLargeHasItsOwnAuditOutcomeAndIsNotRateLimited(t *testing.T) {
 	big := pod("rca-demo", "big", "Running")
-	for i := 0; i < 400; i++ {
-		big.Spec.Containers = append(big.Spec.Containers, corev1.Container{Name: fmt.Sprintf("c%03d", i), Image: "registry.example/" + strings.Repeat("a", 400),
-			Command: []string{strings.Repeat("x", 400)}})
+	for i := 0; i < 280; i++ {
+		big.Spec.Containers = append(big.Spec.Containers, corev1.Container{Name: fmt.Sprintf("c%03d", i), Image: "registry.example/" + strings.Repeat("a.", 200),
+			Command: []string{strings.Repeat("x ", 200)}})
 	}
 	rg := newRig(t, func(o *Options) { o.RefusedAuditPerMinute = 1 }, big)
 	for i := 0; i < 20; i++ { // use up the bound for refused lines

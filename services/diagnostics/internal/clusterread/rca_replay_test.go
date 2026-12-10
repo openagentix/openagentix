@@ -244,12 +244,12 @@ func rcaStartStub(t *testing.T, bin string) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 1000; i++ { // 10 s at most; a 100 ms step added a tenth of a second to every one of the replay environments
 		if resp, err := http.Get("http://" + addr + "/healthz"); err == nil {
 			resp.Body.Close()
 			return "http://" + addr
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("the stub model did not start (is the scenario file valid?): %s", logs.String())
 	return ""

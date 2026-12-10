@@ -2,7 +2,6 @@ package replay
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -221,11 +220,7 @@ func TestCtlRefusesAnApprovalWhoseHashDoesNotCoverThePayload(t *testing.T) {
 }
 
 func TestCtlDisputeFilesACaseAndSaysWhetherTheSenderStartsTheAgent(t *testing.T) {
-	db, err := core.Open(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := seededBankDB(t)
 	p := filepath.Join(t.TempDir(), "approvers.json")
 	if err := os.WriteFile(p, []byte(`[{"id":"desk:lead-1","role":"desk-lead","token_sha256":"`+hash(leadToken)+`"}]`), 0o600); err != nil {
 		t.Fatal(err)
@@ -236,9 +231,6 @@ func TestCtlDisputeFilesACaseAndSaysWhetherTheSenderStartsTheAgent(t *testing.T)
 	}
 	d, err := bank.New(db, slog.New(slog.NewJSONHandler(io.Discard, nil)), func() time.Time { return fixedNow }, ap)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Seed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	free := func() (string, string) {
