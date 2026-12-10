@@ -196,7 +196,11 @@ describe('Access rules', () => {
                 json({
                     configured: true,
                     namespace: 'openagentix-governance',
-                    items: [mk('smoke', 'ready', 'Ready'), mk('later', 'pending', ''), mk('bad', 'refused', 'PolicyViolation')],
+                    items: [
+                        mk('smoke', 'ready', 'Ready'),
+                        mk('later', 'pending', ''),
+                        mk('bad', 'refused', 'PolicyViolation'),
+                    ],
                 }),
         });
         render(AccessPage);

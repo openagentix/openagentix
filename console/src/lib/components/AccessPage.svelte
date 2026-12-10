@@ -169,8 +169,8 @@
                 Change this rule with <code>kubectl edit agentaccess {r.resource}</code> (the access-admin Role). In force
                 means the controller wrote it into the gate's list; the gate loads it within about a minute.
             {:else}
-                Change a caller under <code>governance.a2a.callers</code> in chart values. A caller the chart derives
-                follows its bridge, schedule or binding.
+                Change a caller under <code>governance.a2a.callers</code> in chart values. A caller the chart derives follows
+                its bridge, schedule or binding.
             {/if}
         </p>
     </SideSheet>
