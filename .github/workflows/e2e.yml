@@ -9,6 +9,8 @@ on:
       - install.sh
       - uninstall.sh
       - hack/netpol-check.sh
+      - hack/ci/upstream-probes-resources.sh
+      - hack/ci/upstream-probes-resources.allow
       - hack/release-values-diff.sh
       - hack/release-values-ignore.txt
       - charts/**
@@ -222,6 +224,10 @@ jobs:
           start=$(date +%s)
           hack/ci/smoke.sh 2>&1 | tee smoke.log
           echo "smoke_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
+      - name: probes and resources of the upstream workloads (issue #211)
+        run: |
+          set -o pipefail
+          hack/ci/upstream-probes-resources.sh 2>&1 | tee upstream-probes.log
       - name: message id scope of the runtime (ADR 0027, per user id; a repeat with returnImmediately)
         run: |
           set -o pipefail
@@ -278,6 +284,10 @@ jobs:
             echo "### Smoke test"
             echo '```'
             cat smoke.log 2>/dev/null || true
+            echo '```'
+            echo "### Probes and resources of the workloads (issue #211)"
+            echo '```'
+            cat upstream-probes.log 2>/dev/null || true
             echo '```'
             echo "### Message id scope (ADR 0027)"
             echo '```'

@@ -9,6 +9,12 @@ controller:
 substrateWorkerPool:
   create: true
   workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.1
+  # Issue #211: requests only. The worker runs the agent sandboxes (gVisor), so a memory or CPU limit would kill or throttle an agent turn.
+  template:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
 harnesses:
   enabled: true
 config:

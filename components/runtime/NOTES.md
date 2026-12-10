@@ -120,3 +120,29 @@ Because of the 402, `manifests/mock-llm.yaml` adds a ~40-line OpenAI-compatible 
 - kagent compiles one egress credential per destination origin; the agent's chat ModelConfig and the embedding ModelConfig pointing at the same gateway origin with different keys fail with "conflicting credentials". The embedding ModelConfig uses an `ExternalName` alias of the gateway Service (a different origin) with its own key. The harness env var is the same name (`OPENAI_API_KEY`) for both, but it only holds a placeholder: the real key is injected by origin at the egress proxy.
 - `ttlDays` sets `expires_at`, but the controller never calls `PruneExpiredMemories` and search ignores `expires_at` (source), so nothing expires.
 - Enabling it restarted the kagent controller and recompiled the agent revision (2 new `agent_revision` rows); sessions, tasks and tools were untouched.
+
+## Probes and resources of upstream workloads (issue #211)
+
+`hack/ci/upstream-probes-resources.sh` reads `kubectl get deploy,sts,ds -A -o json` and lists every container with no probe (no liveness, readiness or startup probe) or no CPU and memory request. It runs after the install in the `e2e` workflow and fails on an entry that is not in `hack/ci/upstream-probes-resources.allow` (each entry there has a reason; this section is the long form). `hack/ci/upstream-probes-resources-test.sh` tests the parsing against a recorded dump.
+
+Read on the long-running kind cluster (full demo, 2026-12-10): 15 containers with a gap. Two are fixed through the install values:
+
+| Container | Gap | Fix (install values) |
+|---|---|---|
+| `ate-system/ate-idp-server` | no requests (BestEffort, the first to be starved: ADR 0005, restart loops under load) | `ateIdpServer.resources` in `values/substrate.yaml`: requests 25m / 64Mi, limits 500m / 256Mi. The chart hard-codes its probes (`templates/ate-idp-server.yaml`), they are present. |
+| `kagent/kagent-default` (worker) | no requests | `substrateWorkerPool.template.resources` in `values/kagent.yaml`: requests 100m / 256Mi, no limits. The worker runs the agent sandboxes, so a limit would throttle or kill an agent turn. The worker has probes. |
+
+The new requests add 125m CPU and 320 MiB. The sum of all requests on that cluster was 2180m and 4296 MiB (containers of every Deployment, StatefulSet and DaemonSet, one replica each, kind's own included); it is 2305m and 4616 MiB after. The node has 6 CPUs and 8 GiB. Not measured on a cluster: the values are proven by the `e2e` run of the pull request that added them, not by an upgrade of the long-running cluster (the installer does not upgrade Substrate on an existing cluster without `FORCE_PREREQS=1`).
+
+What stays on the list, and why (the chart does not offer a value, and we do not invent a probe endpoint that no chart or pod spec shows):
+
+| Container | Gap | Reason |
+|---|---|---|
+| `ate-system/ate-controller` | no probe | Substrate chart 1.0.1 `templates/ate-controller.yaml` has no probe and no probe value. Requests and limits are set (`ateController.resources`). |
+| `ate-system/rustfs` | no probe | Substrate chart 1.0.1 `templates/rustfs.yaml` has no probe and no probe value. Requests and limits are the chart defaults. |
+| `podcertificate-controller-system/podcertificate-controller` | no probe | The `substrate-podcert` chart 1.0.1 has no probe and no probe value. Requests and limits are set. |
+| `mcp-tools/fetch`, `mcp-tools/osv` (container `mcp`, StatefulSets) | no probe, no requests | ToolHive builds the backend StatefulSet of an `MCPServer`. `spec.resources` (our `mcp.serverResources`) goes to the proxy runner only. The CRD offers `spec.podTemplateSpec` (container named `mcp`) for the backend, but our chart does not render it yet and the default render must stay byte-identical (ADR rule, issue #201 covers the chart). A follow-up, not done here. |
+| `rca-demo/*` (container `app`) | no probe | The planted broken workloads of the software organisation use case. They are ours, and a missing probe is part of what the agent diagnoses. Requests are set. |
+| `local-path-storage/local-path-provisioner`, `kube-system/kindnet`, `kube-system/kube-proxy` | no probe, some no requests | kind's own components, not installed by us. They do not exist on other clusters. |
+
+Everything else the installer brings (kagent controller, tools and UI, kagent PostgreSQL, agentgateway, the ToolHive operator and vMCPs, the Substrate API server, egress, router, atelet, PostgreSQL, k8s-credential-provider, and the observability stack) already had a probe and requests on that cluster.
