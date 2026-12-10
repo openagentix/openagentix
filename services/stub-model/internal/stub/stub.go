@@ -84,7 +84,8 @@ func chat(w http.ResponseWriter, r *http.Request, set *Set) {
 	if req.Model == "" {
 		req.Model = "quickstart-stub"
 	}
-	text, call, handled := set.decide(req)
+	text, call, delay, handled := set.decide(req)
+	set.wait(r.Context(), delay)
 	if !handled {
 		text, call = decide(req)
 	}

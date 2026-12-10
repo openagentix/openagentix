@@ -18,6 +18,11 @@
 {{- $routeOn = true }}
 {{- end }}
 {{- $drain := include "oa.drainSeconds" (dict "v" $c.drainSeconds "path" "console.drainSeconds" "def" 120) | int }}
+{{- $ingNS := $c.ingressNamespaces | default list }}
+{{- if not (kindIs "slice" $ingNS) }}{{ fail "console.ingressNamespaces must be a list of namespace names" }}{{ end }}
+{{- range $x := $ingNS }}
+{{- if not (and (kindIs "string" $x) (le (len $x) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $x)) }}{{ fail (printf "console.ingressNamespaces entry %v is not a namespace name (lower case letters, digits and dashes)" $x) }}{{ end }}
+{{- end }}
 {{- $hosts := $c.allowedHosts }}
 {{- if $routeOn }}{{ $hosts = append $hosts $rt.host }}{{ end }}
 {{- $replicas := include "oa.replicas" (dict "v" $c.replicas "path" "console.replicas") | int }}
@@ -411,11 +416,17 @@ spec:
   podSelector:
     matchLabels: {app: console}
   policyTypes: [Ingress, Egress]
-  {{- if $routeOn }}
-  # The OpenShift router pods run in namespaces that carry this label. Only port 8080 of the console is open to them.
+  {{- if or $routeOn $ingNS }}
+  # Only port 8080 of the console is open, and only to the OpenShift router namespaces (console.route) and to the namespaces named in console.ingressNamespaces
+  # (the namespace of your ingress controller). Every pod of such a namespace can reach the console, which still asks for the token.
   ingress:
     - from:
+        {{- if $routeOn }}
         - namespaceSelector: {matchLabels: {network.openshift.io/policy-group: ingress}}
+        {{- end }}
+        {{- range $ingNS }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ . }}}}
+        {{- end }}
       ports:
         - {protocol: TCP, port: 8080}
   {{- else }}
