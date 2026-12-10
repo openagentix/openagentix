@@ -4,7 +4,10 @@ set -uo pipefail
 #   A. the stream works through an ingress: events are not buffered, the heartbeat keeps an idle stream open, a proxy idle timeout does not cut a long turn;
 #   B. a rolling restart of the console while streams are open: every open stream ends in a defined way (a final event, or an error event with the code
 #      server_shutdown), none hangs and none ends with a transport error without an event; new turns started during the rollout succeed.
-# The model is the stub model with the scripted slow turn of hack/ci/stream-proxy-scenarios.json (a tool call after 25 s, the answer after 25 s more). Install first:
+# After ADR 0024 amendment 1 (issue #336) the console drains for 45 s and the gate for 60 s in this job (hack/ci/stream-proxy-values.yaml), and B checks the drain: turns of
+# about 32 s that are open when a pod stops end with final, turns of about 80 s are cut with server_shutdown at the end of the drain, and new turns started during the
+# rollout reach final at the first try. C is information only: it measures why a quick turn is slow while the agent has open turns.
+# The model is the stub model with the scripted turns of hack/ci/stream-proxy-scenarios.json (the slow turn: a tool call after 25 s, the answer 25 s later). Install first:
 #   PROFILE=quickstart STUB_SCENARIOS=hack/ci/stream-proxy-scenarios.json VALUES_FILE=hack/ci/stream-proxy-values.yaml ./install.sh
 # The offline test of the parsing is hack/ci/stream-proxy-test-test.sh.
 K=${KUBECTL:-kubectl}
@@ -12,7 +15,7 @@ K=${KUBECTL:-kubectl}
 KUBECTL=$K; export KUBECTL
 require_ci_context stream-proxy-test STREAM_CI_CONTEXT
 . "$(cd "$(dirname "$0")" && pwd)/lib/sse-analyze.sh"
-RELEASE_NS=${RELEASE_NS:-openagentix-system}
+RELEASE_NS=${RELEASE_NS:-openagentix-system}; GATE_NS=${GATE_NS:-openagentix-gateway}
 CI_NS=stream-ci
 ING_NS=ingress-nginx
 # ingress-nginx, pinned by the tag of its static manifest and by the sha256 of that file (the images in it are pinned by digest)
@@ -39,6 +42,7 @@ die(){ printf 'stream-proxy-test: %s\n' "$1" >&2; exit 2; }
 cleanup(){
   $K delete ingress stream-ci-plain stream-ci-held -n "$RELEASE_NS" --ignore-not-found >/dev/null 2>&1
   $K delete networkpolicy stream-ci-console -n "$RELEASE_NS" --ignore-not-found >/dev/null 2>&1
+  $K delete networkpolicy stream-ci-gate -n "$GATE_NS" --ignore-not-found >/dev/null 2>&1
   [ ! -f "$W/ingress.yaml" ] || $K delete -f "$W/ingress.yaml" --ignore-not-found --wait=false >/dev/null 2>&1
   $K delete namespace "$CI_NS" --ignore-not-found --wait=false >/dev/null 2>&1
   rm -rf "$W"
@@ -69,7 +73,20 @@ echo "# the client: a pod in the namespace $CI_NS, the console header in a Secre
 $K create namespace "$CI_NS" >/dev/null 2>&1 || die "cannot create the namespace $CI_NS (does it exist from an earlier run? delete it first)"
 $K create secret generic stream-console-header -n "$CI_NS" \
   --from-file=header=<(printf 'Authorization: Bearer %s' "$($K get secret console-token -n "$RELEASE_NS" -o jsonpath='{.data.token}' | base64 -d)") >/dev/null || die "cannot make the console header Secret"
+$K get serviceaccount quickstart-ask -n "$RELEASE_NS" >/dev/null 2>&1 || $K create serviceaccount quickstart-ask -n "$RELEASE_NS" >/dev/null || die "no ServiceAccount quickstart-ask"
+$K create secret generic stream-gate-header -n "$CI_NS" \
+  --from-file=header=<(printf 'Authorization: Bearer %s' "$($K create token quickstart-ask -n "$RELEASE_NS" --audience openagentix-a2a --duration 60m)") >/dev/null || die "cannot make the gate header Secret"
 cat <<EOF | $K apply -f - >/dev/null || die "cannot apply the temporary NetworkPolicy and Ingresses"
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: stream-ci-gate, namespace: $GATE_NS}
+spec:
+  podSelector: {matchLabels: {app: a2a-gate}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: $CI_NS}}, podSelector: {matchLabels: {app: stream-client}}}]
+      ports: [{protocol: TCP, port: 8080}]
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: stream-ci-console, namespace: $RELEASE_NS}
@@ -141,9 +158,11 @@ spec:
       volumeMounts:
         - {name: script, mountPath: /script}
         - {name: console-header, mountPath: /hdr, readOnly: true}
+        - {name: gate-header, mountPath: /hdr-gate, readOnly: true}
   volumes:
     - {name: script, configMap: {name: stream-client-script, defaultMode: 0555}}
     - {name: console-header, secret: {secretName: stream-console-header}}
+    - {name: gate-header, secret: {secretName: stream-gate-header}}
 EOF
 $K wait --for=condition=Ready pod/stream-client -n "$CI_NS" --timeout=180s >/dev/null || { $K describe pod stream-client -n "$CI_NS" | tail -20 >&2; die "the client pod did not become Ready"; }
 ok "the client pod is Ready"
@@ -152,6 +171,9 @@ ok "the client pod is Ready"
 stream(){ $K exec -n "$CI_NS" stream-client -- sh /script/stream.sh "$2" "$3" /hdr/header "$4" "$5" > "$1" 2> "$1.err"; }
 SLOW_MSG="slow turn: look up lodash 4.17.20 (npm)"
 QUICK_MSG="Look up known vulnerabilities of lodash 4.17.20 (npm)"
+MED_MSG="medium turn: look up lodash 4.17.20 (npm)"     # about 32 s: shorter than the drain, longer than the time from the start of the restart to the SIGTERM of a pod
+LONG_MSG="long turn: look up lodash 4.17.20 (npm)"      # about 80 s: longer than the drain
+LONG_MIN=${STREAM_LONG_MIN:-30}                         # a long turn must have run at least this long (it was not cut at the SIGTERM of its pod)
 
 echo "# the console answers through the ingress, and says the stream is on"
 sess=""
@@ -192,12 +214,38 @@ new_turn(){
     "ok server_shutdown" | "ok retry"*) stream "$W/b-new-$1-retry.txt" "$SVC_URL$MSG_PATH" localhost 100 "$QUICK_MSG" ;;
   esac
 }
-echo "# B. $OPEN slow turns open on the Service, the console restarted after ${BEFORE}s, quick turns started during the rollout"
+echo
+echo "# C. why a quick turn is slow while the agent has open turns (information, no check)"
+GATE_URL="http://a2a-gate.$GATE_NS.svc.cluster.local:8080/agents/kagent/$AGENT"
+# gate_turn <outfile> <user id>: a quick turn straight to the gate as another user (no console, so no console session); prints the seconds in <outfile>
+gate_turn(){
+  local body='{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"iso-'"$2"'","role":"ROLE_USER","parts":[{"text":"'"$QUICK_MSG"'"}]}}}'
+  $K exec -n "$CI_NS" stream-client -- curl -s --max-time 110 -o /dev/null -w '%{http_code} %{time_total}' -X POST -H @/hdr-gate/header -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H "X-User-Id: quickstart:$2" -d "$body" "$GATE_URL" > "$1" 2>/dev/null
+}
+secs(){ sse_get "$(sse_analyze "$1")" end; }
+stream "$W/c-alone.txt" "$SVC_URL$MSG_PATH" localhost 110 "$QUICK_MSG"
+gate_turn "$W/c-gate-alone.txt" alone
+echo "      alone: a quick turn through the console took $(secs "$W/c-alone.txt") s ($(sse_end_state "$(sse_analyze "$W/c-alone.txt")")); straight to the gate (code, seconds): $(cat "$W/c-gate-alone.txt")"
+for k in 1 2 3; do stream "$W/c-open-$k.txt" "$SVC_URL$MSG_PATH" localhost 110 "$SLOW_MSG" & CPIDS="${CPIDS:-} $!"; done
+sleep 6
+stream "$W/c-busy-console.txt" "$SVC_URL$MSG_PATH" localhost 110 "$QUICK_MSG" & c1=$!
+gate_turn "$W/c-busy-gate.txt" other & c2=$!
+wait "$c1" "$c2"
+echo "      with 3 slow turns open (the same console user): a quick turn through the console took $(secs "$W/c-busy-console.txt") s ($(sse_end_state "$(sse_analyze "$W/c-busy-console.txt")"))"
+echo "      with the same 3 slow turns open: a quick turn straight to the gate as another user (code, seconds): $(cat "$W/c-busy-gate.txt")"
+# shellcheck disable=SC2086
+wait $CPIDS
+echo "      reading: close to the alone figures means the open turns do not hold back a new one. A long figure through the console and a short one through the gate means a per-user or per-session limit"
+echo "      in the console or the gate path; long in both means the agent or the model path is busy (the gate and the console are not the cause)."
+
+echo
+echo "# B. $OPEN turns open on the Service ($((OPEN / 2)) medium of about 32 s and $((OPEN - OPEN / 2)) long of about 80 s), the console restarted after ${BEFORE}s, quick turns started during the rollout"
 $K get pods -n "$RELEASE_NS" -l app=console -o wide
 i=0
 while [ "$i" -lt "$OPEN" ]; do
   i=$((i+1))
-  stream "$W/b-slow-$i.txt" "$SVC_URL$MSG_PATH" localhost 110 "$SLOW_MSG" &
+  if [ "$i" -le $((OPEN / 2)) ]; then m=$MED_MSG; else m=$LONG_MSG; fi
+  stream "$W/b-slow-$i.txt" "$SVC_URL$MSG_PATH" localhost 115 "$m" &
   PIDS="${PIDS:-} $!"
 done
 sleep "$BEFORE"
@@ -232,7 +280,19 @@ row(){   # row <name> <kind> <file> <end state function>
   [ ! -s "$3.err" ] || sed 's/^/      client stderr: /' "$3.err" | head -3
   case "$st" in BAD*) badn=$((badn+1));; esac
 }
-i=0; while [ "$i" -lt "$OPEN" ]; do i=$((i+1)); row "open-$i" "slow" "$W/b-slow-$i.txt" sse_end_state; done
+med_bad=0; long_bad=0; long_cut=0
+i=0
+while [ "$i" -lt "$OPEN" ]; do
+  i=$((i+1))
+  if [ "$i" -le $((OPEN / 2)) ]; then
+    row "open-$i" "medium" "$W/b-slow-$i.txt" sse_end_state
+    [ "$last_state" = "ok final" ] || med_bad=$((med_bad+1))
+  else
+    row "open-$i" "long" "$W/b-slow-$i.txt" sse_end_state
+    an=$(sse_analyze "$W/b-slow-$i.txt")
+    if [ "$last_state" = "ok server_shutdown" ] && num_ge "$(sse_get "$an" end)" "$LONG_MIN"; then long_cut=$((long_cut+1)); else long_bad=$((long_bad+1)); fi
+  fi
+done
 open_bad=$badn
 badn=0; first_final=0; retried=0; retry_bad=0
 j=0
@@ -248,14 +308,13 @@ while [ "$j" -lt "$n" ]; do
 done
 new_bad=$badn
 if [ "$open_bad" = 0 ]; then ok "B. all $OPEN open streams ended in a defined way (final or server_shutdown), none hung, none ended with a transport error"; else bad "B. every open stream ends in a defined way" "$open_bad of $OPEN did not (see the table)"; fi
+if [ "$med_bad" = 0 ]; then ok "B. the medium turns that were open when their pods stopped ran on to final (shorter than the drain)"; else bad "B. a turn shorter than the drain is not cut by a rollout" "$med_bad of $((OPEN / 2)) medium turns did not end with final (see the table)"; fi
+if [ "$long_bad" = 0 ]; then ok "B. the long turns were not cut at the SIGTERM of their pods (they ran at least ${LONG_MIN} s) and ended with server_shutdown at the end of the drain"; else bad "B. a turn longer than the drain is cut with server_shutdown at the end of the drain, not before" "$long_bad of $((OPEN - OPEN / 2)) long turns did not (see the table; seconds must be at least $LONG_MIN)"; fi
 echo "      new turns: $n started during the rollout, $first_final reached final at the first try, $retried were cut by the restart and sent again"
 if [ "$new_bad" = 0 ] && [ "$retry_bad" = 0 ] && [ "$n" -ge "$NEW_MIN" ]; then ok "B. all $n new turns started during the rollout ended in a defined way and reached final (at once, or after one new send when the restart cut them)"; else bad "B. new turns started during the rollout complete" "$new_bad of $n ended in an undefined way, $retry_bad of $retried new sends did not reach final, or fewer than $NEW_MIN were started"; fi
 if [ "${STREAM_NEW_STRICT:-0}" = 1 ]; then
   if [ "$first_final" = "$n" ]; then ok "B. (strict) every new turn reached final at the first try"; else bad "B. (strict) every new turn reaches final at the first try" "$((n - first_final)) of $n were cut by the restart"; fi
 fi
-open_shut=0; i=0; while [ "$i" -lt "$OPEN" ]; do i=$((i+1)); [ "$(sse_end_state "$(sse_analyze "$W/b-slow-$i.txt")")" = "ok server_shutdown" ] && open_shut=$((open_shut+1)); done
-echo "      open streams: $open_shut ended with server_shutdown, $((OPEN - open_shut - open_bad)) with final, $open_bad other"
-if [ "$open_shut" -ge 1 ]; then ok "B. the restart reached open streams ($open_shut ended with server_shutdown), so the test was not empty"; else bad "B. the restart reached at least one open stream" "no open stream ended with server_shutdown: the rollout did not meet them"; fi
 
 echo
 if [ "$fail" = 0 ]; then echo "stream-proxy-test: all checks passed"; exit 0; fi

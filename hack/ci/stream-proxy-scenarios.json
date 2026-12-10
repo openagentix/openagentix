@@ -10,6 +10,30 @@
       "answers": [
         {"text": "The slow turn is done."}
       ]
+    },
+    {
+      "name": "medium-turn",
+      "match": {"user": "(?i)medium turn"},
+      "steps": [
+        {"tool": "query_vulnerability", "delay_ms": 15000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}}
+      ],
+      "answer_delay_ms": 15000,
+      "answers": [
+        {"text": "The medium turn is done."}
+      ]
+    },
+    {
+      "name": "long-turn",
+      "match": {"user": "(?i)long turn"},
+      "steps": [
+        {"tool": "query_vulnerability", "delay_ms": 25000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}},
+        {"tool": "query_vulnerability", "delay_ms": 25000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}},
+        {"tool": "query_vulnerability", "delay_ms": 25000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}}
+      ],
+      "answer_delay_ms": 5000,
+      "answers": [
+        {"text": "The long turn is done."}
+      ]
     }
   ]
 }
