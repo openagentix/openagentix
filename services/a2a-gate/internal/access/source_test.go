@@ -1,0 +1,184 @@
+package access
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func write(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func source(t *testing.T, dir string) (*Source, *bytes.Buffer) {
+	t.Helper()
+	var logs bytes.Buffer
+	return NewSource(dir, cfg(t), slog.New(slog.NewTextHandler(&logs, nil))), &logs
+}
+
+const smoke = "caller=ci/smoke user=exact:ci:smoke methods=SendMessage"
+
+func TestSourceMissingDirectoryMeansNoGrants(t *testing.T) {
+	s, _ := source(t, filepath.Join(t.TempDir(), "absent"))
+	s.Reload()
+	if s.Identity("ci", "smoke") != nil || s.Len() != 0 {
+		t.Fatal("a missing directory must give no grants")
+	}
+}
+
+func TestSourceLoadsAndRemovesAGrantAtTheNextReload(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "smoke.assistant", smoke)
+	s, _ := source(t, dir)
+	s.Reload()
+	if s.Identity("ci", "smoke") == nil {
+		t.Fatal("grant not loaded")
+	}
+	if err := os.Remove(filepath.Join(dir, "smoke.assistant")); err != nil {
+		t.Fatal(err)
+	}
+	s.Reload()
+	if s.Identity("ci", "smoke") != nil {
+		t.Fatal("a removed grant must be gone after the next reload")
+	}
+}
+
+func TestSourceRefusedListDropsAllResourceGrants(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "smoke.assistant", smoke)
+	s, logs := source(t, dir)
+	s.Reload()
+	if s.Identity("ci", "smoke") == nil {
+		t.Fatal("setup")
+	}
+	write(t, dir, "bad.assistant", "caller=ci/smoke user=exact:SECRET-ish methods=SendMessage extra")
+	s.Reload()
+	if s.Identity("ci", "smoke") != nil || s.Len() != 0 {
+		t.Fatal("a refused update must drop every resource grant, the old list must not stay")
+	}
+	if strings.Contains(logs.String(), "SECRET-ish") {
+		t.Fatalf("the log must never hold the content: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "refused") {
+		t.Fatalf("one line with the reason is expected: %s", logs.String())
+	}
+	// a later valid list restores them
+	if err := os.Remove(filepath.Join(dir, "bad.assistant")); err != nil {
+		t.Fatal(err)
+	}
+	s.Reload()
+	if s.Identity("ci", "smoke") == nil {
+		t.Fatal("a later valid list must restore the grants")
+	}
+}
+
+func TestSourceReadsThroughTheKubeletDataLink(t *testing.T) {
+	dir := t.TempDir()
+	v1 := filepath.Join(dir, "..2024_01")
+	if err := os.Mkdir(v1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, v1, "smoke.assistant", smoke)
+	if err := os.Symlink("..2024_01", filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..data", "smoke.assistant"), filepath.Join(dir, "smoke.assistant")); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := source(t, dir)
+	s.Reload()
+	if s.Identity("ci", "smoke") == nil {
+		t.Fatal("the grant behind ..data must load")
+	}
+	// the kubelet swaps ..data to a new directory: the old entry disappears, a new one appears
+	v2 := filepath.Join(dir, "..2024_02")
+	if err := os.Mkdir(v2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, v2, "other.assistant", "caller=ci/other user=exact:ci:other methods=SendMessage")
+	if err := os.Remove(filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..2024_02", filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
+	s.Reload()
+	if s.Identity("ci", "smoke") != nil {
+		t.Fatal("hidden ..-entries and links of the old version must not be read as files")
+	}
+	if s.Identity("ci", "other") != nil {
+		// other.assistant has no top-level link in this test, so it is not a key: the list is empty
+		t.Fatal("only entries that the directory lists as keys count")
+	}
+}
+
+func TestSourceTooManyFilesIsRefusedBeforeReadingThemAll(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < MaxEntries+1; i++ {
+		write(t, dir, fmt.Sprintf("r%d.a%d", i, i), fmt.Sprintf("caller=ci/c%d user=exact:u%d methods=SendMessage", i, i))
+	}
+	s, _ := source(t, dir)
+	s.Reload()
+	if s.Len() != 0 {
+		t.Fatal("501 files must be refused")
+	}
+}
+
+func TestSourceHugeFileIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "smoke.assistant", smoke+strings.Repeat("x", 1<<20))
+	s, _ := source(t, dir)
+	s.Reload()
+	if s.Len() != 0 {
+		t.Fatal("an oversized value must be refused")
+	}
+}
+
+func TestSourceReloadIsAtomicUnderRace(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "smoke.assistant", smoke)
+	s, _ := source(t, dir)
+	s.Reload()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.Run(ctx, time.Millisecond)
+	}()
+	for i := 0; i < 200; i++ {
+		if c := s.Identity("ci", "smoke"); c != nil {
+			if c.Grants["kagent/assistant"] == nil {
+				t.Fatal("a snapshot is whole or absent")
+			}
+		}
+		if i%50 == 25 {
+			_ = os.Remove(filepath.Join(dir, "smoke.assistant"))
+		}
+		if i%50 == 0 {
+			write(t, dir, "smoke.assistant", smoke)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	wg.Wait()
+}
+
+func TestSourceUnsetDirectoryIsNotConfigured(t *testing.T) {
+	s, _ := source(t, "")
+	s.Reload()
+	if s.Identity("ci", "smoke") != nil {
+		t.Fatal("no directory, no grants")
+	}
+}
