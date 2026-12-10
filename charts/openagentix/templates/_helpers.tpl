@@ -303,7 +303,7 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- /* only the keys this helper reads: a misspelt key (evnet, userid, agent) must fail here, not be dropped and leave a caller with the defaults (ADR 0027) */ -}}
 {{- if and (hasKey $c "event") (hasKey $c "key") }}{{ fail (printf "governance.a2a.callers[%s]: an event caller authenticates with a ServiceAccount: the key is not allowed" $c.name) }}{{ end -}}
 {{- range $k, $v := $c -}}
-{{- if not (has $k (list "name" "serviceAccount" "agents" "userId" "methods" "memory" "event")) }}{{ fail (printf "governance.a2a.callers[%s]: unknown key %q (allowed: name, serviceAccount, agents, userId, methods, memory, event)" $c.name $k) }}{{ end -}}
+{{- if not (has $k (list "name" "serviceAccount" "agents" "userId" "methods" "memory" "maxInFlight" "event")) }}{{ fail (printf "governance.a2a.callers[%s]: unknown key %q (allowed: name, serviceAccount, agents, userId, methods, memory, maxInFlight, event)" $c.name $k) }}{{ end -}}
 {{- end -}}
 {{- if not (and $c.serviceAccount $c.serviceAccount.namespace $c.serviceAccount.name) }}{{ fail (printf "governance.a2a.callers[%s]: serviceAccount needs namespace and name" $c.name) }}{{ end -}}
 {{- if not $c.agents }}{{ fail (printf "governance.a2a.callers[%s]: agents must list at least one agent" $c.name) }}{{ end -}}
@@ -326,6 +326,7 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- if not (has $k (list "text" "rate" "maxInFlight")) }}{{ fail (printf "%s: event has an unknown key %q (allowed: text, rate, maxInFlight)" $where $k) }}{{ end -}}
 {{- end -}}
 {{- if hasKey $c "methods" }}{{ fail (printf "%s: an event caller has no methods: it sends SendMessage only" $where) }}{{ end -}}
+{{- if hasKey $c "maxInFlight" }}{{ fail (printf "%s: an event caller sets event.maxInFlight, not maxInFlight" $where) }}{{ end -}}
 {{- if hasKey $c "memory" }}{{ fail (printf "%s: an event caller may not have memory (the memory service is not for event callers)" $where) }}{{ end -}}
 {{- if not $u -}}
 {{- $u = dict "fixed" (printf "event:%s" $c.name) -}}
@@ -408,6 +409,10 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- if hasKey $c "memory" -}}
 {{- if not (kindIs "bool" $c.memory) }}{{ fail (printf "governance.a2a.callers[%s]: memory must be true or false" $c.name) }}{{ end -}}
 {{- if $c.memory }}{{ $_ := set $entry "memory" true }}{{ end -}}
+{{- end -}}
+{{- if hasKey $c "maxInFlight" -}}
+{{- if or (not (or (kindIs "float64" $c.maxInFlight) (kindIs "int64" $c.maxInFlight))) (lt (int $c.maxInFlight) 1) (gt (int $c.maxInFlight) 1024) (ne (float64 $c.maxInFlight) (float64 (int $c.maxInFlight))) }}{{ fail (printf "governance.a2a.callers[%s]: maxInFlight must be a whole number from 1 to 1024" $c.name) }}{{ end -}}
+{{- $_ := set $entry "maxInFlight" (int $c.maxInFlight) -}}
 {{- end -}}
 {{- if $evEntry }}{{ $_ := set $entry "event" $evEntry }}{{ end -}}
 {{- $callers = append $callers $entry -}}

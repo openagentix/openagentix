@@ -151,14 +151,19 @@ func (r *rig) do(method, path, token string, hdr map[string]string, body string)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := testClient.Do(req)
 	if err != nil {
-		r.t.Fatal(err)
+		// a request that does not finish fails the test; it never hangs it (a held request is the usual cause)
+		r.t.Errorf("%s %s: %v", method, path, err)
+		return &http.Response{StatusCode: 0, Header: http.Header{}}, ""
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return resp, string(b)
 }
+
+// testClient has a timeout, so a test whose runtime never answers fails instead of hanging.
+var testClient = &http.Client{Timeout: 5 * time.Second}
 
 func (r *rig) upstreamCalls() []seen {
 	r.mu.Lock()
