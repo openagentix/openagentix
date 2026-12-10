@@ -187,7 +187,7 @@ Add `--sweep --tokens per-case` for a check of the fleet sweep and tokens for ea
 `--reset-records` is required. Before every run the script deletes the pod of the records service. Its store is an `emptyDir`, so every case, approval and outbox item you made by hand is gone. A restart of the records pod does the same.
 :::
 
-The script prints passes out of N for each case, the failed checks, durations, tool calls and tokens, and writes `summary.json`. The model's provider charges for it. A case that the gateway refuses with HTTP 429 counts as "not run", not as a failure. The class of this use case allows 800,000 tokens an hour for one key, and a full run is about 440,000 to 780,000 input tokens, so about one full run fits an hour.
+The script prints passes out of N for each case, the failed checks, durations, tool calls and tokens, and writes `summary.json`. The model's provider charges for it. A case that the gateway refuses with HTTP 429 counts as "not run", not as a failure. The class of this use case allows 800,000 tokens an hour for one key, and a full run was about 440,000 to 660,000 input tokens in the first set and 620,000 to 780,000 in the second, so about one full run fits an hour.
 
 **Measured so far.** `claude-haiku`, three runs per case, on one kind cluster, small samples:
 

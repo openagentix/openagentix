@@ -53,6 +53,56 @@ on:
       - hack/ask.sh
       - hack/kind-config.yaml
       - .github/workflows/e2e.yml
+  push:
+    branches: [main]      # issue #98: a merge to main is proven too, not only the pull request before it
+    paths:
+      - install.sh
+      - uninstall.sh
+      - hack/netpol-check.sh
+      - hack/release-values-diff.sh
+      - hack/release-values-ignore.txt
+      - charts/**
+      - components/**
+      - services/**
+      - console/**
+      - hack/ci/smoke.sh
+      - hack/ci/msgid-scope.sh
+      - hack/ci/events-live.sh
+      - hack/ci/use-case-class-live.sh
+      - hack/ci/event-live.sh
+      - hack/ci/event_live.py
+      - hack/ci/event-recorder.py
+      - hack/ci/event-ci-values.yaml
+      - hack/ci/diagnostics-live.sh
+      - hack/ci/kb-access-live.sh
+      - hack/ci/kb-access-ci-setup.sh
+      - hack/ci/use-case-isolation-live.sh
+      - hack/ci/kb-access-ci-values.yaml
+      - hack/ci/kb-access-report-values.yaml
+      - hack/ci/kb-access-enforce-values.yaml
+      - hack/ci/kb-schema-live.sh
+      - hack/ci/kb-schema-ci-values.yaml
+      - hack/kb-graph-schema.sh
+      - hack/ci/diagnostics-ci-values.yaml
+      - hack/ci/rca-live.sh
+      - hack/ci/rca-audit-tools.jq
+      - examples/use-cases/software-org/**
+      - hack/ci/endpoints-live.sh
+      - hack/ci/endpoints-ci-setup.sh
+      - hack/ci/endpoints-ci-values.yaml
+      - hack/ci/endpoints-ci/**
+      - hack/ci/bank-live.sh
+      - hack/ci/bank-audit-tools.jq
+      - examples/use-cases/bank/**
+      - examples/use-cases/records/**
+      - hack/ci/equipment-live.sh
+      - hack/ci/equipment-audit-tools.jq
+      - examples/use-cases/equipment/**
+      - hack/ci/phases.sh
+      - hack/demo.sh
+      - hack/ask.sh
+      - hack/kind-config.yaml
+      - .github/workflows/e2e.yml
   schedule:
     - cron: '17 3 * * *'   # nightly
   workflow_dispatch:
@@ -116,7 +166,9 @@ permissions:
 
 concurrency:
   group: e2e-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request branch cancels the older run. Runs on main (push, nightly, by hand) are never cancelled by
+  # a newer one: each merge keeps its own result. Others in the group wait; GitHub keeps only the newest waiting run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   e2e:
