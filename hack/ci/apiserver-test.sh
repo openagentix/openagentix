@@ -698,7 +698,7 @@ fi
 echo "# AgentAccess: the CRD, the schema, the status subresource, the access list guard and the namespace rule (a real API server)"
 AAGATE=openagentix-gateway
 for n in "$AAGATE" ci other-team; do kubectl get namespace "$n" >/dev/null 2>&1 || kubectl create namespace "$n" >/dev/null; done
-AAARGS=("${ARGS[@]}" --set controlPlane.agentAccess.enabled=true --set 'controlPlane.policy.access.callerNamespaces={ci,teams}')
+AAARGS=("${ARGS[@]}" --set controlPlane.agentAccess.enabled=true --set controlPlane.agentAccess.consolePlayground=true --set console.enabled=true --set console.playground.enabled=true --set console.playground.allChartAgents=true --set 'controlPlane.policy.access.callerNamespaces={ci,teams}')
 helm "${AAARGS[@]}" | yq -c 'select(.!=null)' > "$TMP/aa.jsonl"
 jq -c 'select(.kind=="CustomResourceDefinition" and .metadata.name=="agentaccesses.openagentix.io")' "$TMP/aa.jsonl" > "$TMP/aa-crd.json"
 [ -s "$TMP/aa-crd.json" ] && ok "the render has the CRD of AgentAccess" || bad "the render has the CRD of AgentAccess" "missing"
@@ -735,7 +735,21 @@ aa() { # aa <name> <jq edit of the good object>: an AgentAccess as JSON on stdou
   jq -nc --arg n "$1" "{apiVersion:\"openagentix.io/v1alpha1\",kind:\"AgentAccess\",metadata:{name:\$n,namespace:\"kagent\"},spec:{caller:{serviceAccount:{namespace:\"ci\",name:\"smoke\"}},agents:[{name:\"helper\"}],userId:{exact:\"ci:smoke\"},methods:[\"SendMessage\"]}} | $2"
 }
 aa smoke . > "$TMP/aa-good.json"
-allowed "a good AgentAccess is accepted (server-side dry run)" kubectl apply --dry-run=server -f "$TMP/aa-good.json"
+# The quota controller needs a while to learn the new resource: until then every create, a dry run included, is refused with "status unknown for quota".
+for _ in $(seq 1 120); do
+  kubectl -n kagent get resourcequota openagentix-agentaccesses -o jsonpath='{.status.used}' 2>/dev/null | grep -q 'count/agentaccesses' && break
+  sleep 2
+done
+dry_create() {
+  local out
+  for _ in $(seq 1 30); do
+    out=$(kubectl apply --dry-run=server -f "$TMP/aa-good.json" 2>&1) && return 0
+    printf '%s' "$out" | grep -q "status unknown for quota" || break
+    sleep 2
+  done
+  printf '%s\n' "$out" >&2; return 1
+}
+allowed "a good AgentAccess is accepted (server-side dry run)" dry_create
 bads=(
   "two members of userId|set exactly one of exact, prefix and fixed|.spec.userId={exact:\"ci:a\",prefix:\"ci:\"}"
   "no member of userId|set exactly one of exact, prefix and fixed|.spec.userId={}"
@@ -766,11 +780,7 @@ refused "a rule with a memory field is refused by strict validation" "memory" ku
 # the namespace rule, for every user (here the administrator of the test cluster)
 aa smoke '.metadata.namespace="other-team"' > "$TMP/aa-other-ns.json"
 refused "an AgentAccess outside the agents namespace is refused, even for the administrator" "only served in the namespace kagent" kubectl apply --dry-run=server -f "$TMP/aa-other-ns.json"
-# for real: the rule, and the status subresource. The quota controller needs a while to learn the new resource: until then every create is refused with "status unknown for quota".
-for _ in $(seq 1 120); do
-  kubectl -n kagent get resourcequota openagentix-agentaccesses -o jsonpath='{.status.used}' 2>/dev/null | grep -q 'count/agentaccesses' && break
-  sleep 2
-done
+# for real: the rule, and the status subresource
 create_rule() {
   local out
   for _ in $(seq 1 30); do
@@ -813,8 +823,18 @@ allowed "the controller may write the largest list (500 entries of ${#BIGV} byte
 jq '.data["one.more"]="caller=ci/x user=exact:x methods=SendMessage"' "$TMP/aa-big.json" > "$TMP/aa-big501.json"
 refused "the controller may not write 501 entries" "at most 500" kubectl patch configmap a2a-gate-access -n "$AAGATE" --type=merge --dry-run=server "${AS[@]}" --patch-file "$TMP/aa-big501.json"
 # the status and the rule itself
-allowed "the controller may write the status of a rule" kubectl -n kagent patch agentaccess smoke --subresource=status --type=merge --dry-run=server "${AS[@]}" -p "$STATUS_PATCH"
-refused "the controller may not write a status key outside the contract" "only status fields" kubectl -n kagent patch agentaccess smoke --subresource=status --type=merge --dry-run=server "${AS[@]}" -p '{"status":{"extra":"x"}}'
+# (a bare PATCH through kubectl proxy with the Impersonate-User header: the controller has no get on the subresource, and kubectl patch reads the object first)
+kubectl proxy --port=18099 --address=127.0.0.1 >/dev/null 2>&1 &
+PROXY_PID=$!
+for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:18099/healthz >/dev/null 2>&1 && break; sleep 1; done
+as_patch() { # as_patch <path> <json>: the HTTP status, the body in $TMP/aa-patch.out
+  curl -sS -o "$TMP/aa-patch.out" -w '%{http_code}' -X PATCH -H 'Content-Type: application/merge-patch+json' -H "Impersonate-User: $SA" "http://127.0.0.1:18099$1?dryRun=All" --data "$2"
+}
+CODE=$(as_patch /apis/openagentix.io/v1alpha1/namespaces/kagent/agentaccesses/smoke/status "$STATUS_PATCH")
+[ "$CODE" = 200 ] && ok "the controller may write the status of a rule" || bad "the controller may write the status of a rule" "HTTP $CODE: $(head -c 300 "$TMP/aa-patch.out")"
+CODE=$(as_patch /apis/openagentix.io/v1alpha1/namespaces/kagent/agentaccesses/smoke/status '{"status":{"extra":"x"}}')
+if [ "$CODE" != 200 ] && grep -q "only status fields" "$TMP/aa-patch.out"; then ok "the controller may not write a status key outside the contract"; else bad "the controller may not write a status key outside the contract" "HTTP $CODE: $(head -c 300 "$TMP/aa-patch.out")"; fi
+kill "$PROXY_PID" >/dev/null 2>&1 || true
 refused "the controller may not change the spec of a rule" "forbidden" kubectl -n kagent patch agentaccess smoke --type=merge --dry-run=server "${AS[@]}" -p '{"spec":{"methods":["GetTask"]}}'
 refused "the controller may not create a rule" "forbidden" kubectl apply --dry-run=server "${AS[@]}" -f "$TMP/aa-good.json" --server-side --force-conflicts --field-manager=x
 refused "the controller may not delete a rule" "forbidden" kubectl -n kagent delete agentaccess smoke --dry-run=server "${AS[@]}"
