@@ -21,6 +21,8 @@ cluster_check_type || exit 1
 . ./auth-config.sh        # ate_issuer, ate_auth_config (issue #164)
 # shellcheck source=kagent-db.sh
 . ./kagent-db.sh          # kagent_pg_admin_secret, kagent_db_secrets (no password in a process argument)
+# shellcheck source=retry.sh
+. ./retry.sh              # oa_retry: a bounded retry for the steps that use a database right after it is Ready (issue #100)
 # rtk (user's shell hook) rewrites some kubectl invocations; use the real binary when run interactively.
 K=${KUBECTL:-kubectl}
 t0=$(date +%s)
@@ -83,9 +85,12 @@ helm upgrade --install substrate-podcert $SUB_OCI/substrate-podcert --version $V
 log "substrate postgres"
 $K apply -k manifests/substrate-postgres
 $K -n ate-system rollout status statefulset/postgres --timeout=5m
-$K -n ate-system exec -i postgres-0 -c postgres -- psql --no-psqlrc --set=ON_ERROR_STOP=1 --single-transaction -U postgres -d atepg \
-  --set=substrate_schema=substrate --set=substrate_owner_role=substrate_owner --set=substrate_owner_user=substrate_owner_user --set=substrate_owner_password= \
-  --set=substrate_readwrite_role=substrate_readwrite --set=substrate_readwrite_user=substrate_readwrite_user --set=substrate_readwrite_password= < dl/substrate-setup.sql
+substrate_db_setup(){
+  $K -n ate-system exec -i postgres-0 -c postgres -- psql --no-psqlrc --set=ON_ERROR_STOP=1 --single-transaction -U postgres -d atepg \
+    --set=substrate_schema=substrate --set=substrate_owner_role=substrate_owner --set=substrate_owner_user=substrate_owner_user --set=substrate_owner_password= \
+    --set=substrate_readwrite_role=substrate_readwrite --set=substrate_readwrite_user=substrate_readwrite_user --set=substrate_readwrite_password= < dl/substrate-setup.sql
+}
+oa_retry 10 3 "the Substrate database setup (postgres-0, database atepg)" substrate_db_setup || exit 1   # Ready can come before the first-boot restart ends
 TLS='sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem'
 for pair in "readwrite:readWrite" "owner:owner"; do r=${pair%%:*}; key=${pair##*:}
   $K -n ate-system create secret generic "substrate-postgres-$r" \
@@ -108,7 +113,8 @@ $K create ns kagent --dry-run=client -o yaml | $K apply -f - >/dev/null
 kagent_pg_admin_secret
 $K apply -f manifests/kagent-postgres.yaml
 $K -n kagent rollout status sts/kagent-pg --timeout=3m
-for _ in $(seq 30); do $K -n kagent exec kagent-pg-0 -- psql --no-psqlrc -U postgres -d kagent -tAc 'select 1' >/dev/null 2>&1 && break; sleep 2; done   # belt and braces after the TCP readiness probe
+# shellcheck disable=SC2086  # $K is one word, as everywhere in this file
+oa_retry 30 2 "kagent-pg-0 answering a query" $K -n kagent exec kagent-pg-0 -- psql --no-psqlrc -U postgres -d kagent -tAc 'select 1' >/dev/null || exit 1   # after the TCP readiness probe
 kagent_db_secrets
 
 # --- 9. kagent --------------------------------------------------------------------------------
