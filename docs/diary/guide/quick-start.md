@@ -49,6 +49,20 @@ kubectl port-forward -n openagentix-system svc/openagentix-console 8080:8080
 
 Then open `http://127.0.0.1:8080`. The sign-in token is in the Secret `openagentix-system/console-token`; the installer prints the command to read it.
 
+## If a new agent is refused right after the install
+
+`kubectl apply` of an `AgentDefinition` can fail with `status unknown for quota: openagentix-agentdefinitions`. The console says "The platform is still starting. Try again in a minute."
+
+What it means: a quota in the agents namespace counts the definitions. Kubernetes learns a new resource kind only at its next discovery pass, and until then the quota has no count and the API server refuses every definition. It passes on its own, usually in a minute and sometimes after a few minutes. `install.sh` waits for it before it prints DONE and stops with an error if the quota still has no count after five minutes (`QUOTA_WAIT` changes the time). A cluster that was not installed with `install.sh` can still show it.
+
+Check it:
+
+```sh
+kubectl describe resourcequota openagentix-agentdefinitions -n kagent
+```
+
+When the `Used` column shows `count/agentdefinitions.openagentix.io`, apply again. If it stays empty for more than ten minutes, change the limit in the spec by one and back (`kubectl edit resourcequota openagentix-agentdefinitions -n kagent`): the quota controller reads the object again at once.
+
 ## Walk through what it does
 
 `hack/demo.sh` creates an agent, asks it, shows its gateway key and budget, reads the audit line, makes a call that is denied and checks the console. See the [demo walkthrough](./demo.md).

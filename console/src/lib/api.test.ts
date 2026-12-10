@@ -34,6 +34,12 @@ describe('api client', () => {
         expect(n.network).toBe(true);
         expect(describeError('read', 'the agents', n)).toMatch(/port-forward/);
     });
+    it('says the platform is still starting, without a status number (issue #210)', () => {
+        const e = new ApiError(503, 'platform_starting', 'The platform is still starting. Try again in a minute.');
+        expect(describeError('create', 'a', e)).toBe(
+            'Could not create a: The platform is still starting. Try again in a minute.',
+        );
+    });
     it('explains 403', () => {
         expect(describeError('save', 'a', new ApiError(403, 'forbidden', 'This console is read-only.'))).toContain(
             'returned 403. This console is read-only.',

@@ -4,6 +4,9 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+- **The first AgentDefinition after an install is no longer refused with `status unknown for quota`** (issue #210). `install.sh` now waits (`hack/quota-ready.sh`, up to `QUOTA_WAIT` seconds, default 300) until the quota `openagentix-agentdefinitions` reports its count before it prints DONE, and stops with a clear error if it does not. It nudges the quota every 10 polls, as the old retry did; the retry around the quick start agent stays as a safety net. The console answers a create refused for this reason with 503, code `platform_starting` and `Retry-After: 60` (it used to say the console's ServiceAccount might lack a permission), and the builder shows "The platform is still starting. Try again in a minute." The quick start guide explains the message and how to check with `kubectl describe resourcequota`. Not proven on a cluster yet: offline tests only.
+
 ### Changed
 - Docs: the live proof of the streamed Playground turn is recorded (issue #1, ADR 0007 Amendment 3): on kind with two console and two gate replicas and a real model, a streamed turn answered on both console pods, the step list grew in the browser while the agent worked, and a console pod deleted during a turn ended its stream with a `server_shutdown` event. The limits are named: a port-forward only, no ingress or load balancer, one stream at a time, no `CancelTask`.
 - Docs: the real-model measurement of 2026-12-09 is recorded for the software organisation use case (24 of 24 case runs) and the bank use case (16 of 18, and why the two runs failed) next to the first numbers (issue #207). The records README says the sample store is lost when the pod is replaced, and ADR 0007 Amendment 3 now says the console and the gate run two replicas by default.
