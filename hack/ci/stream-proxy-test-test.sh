@@ -38,7 +38,7 @@ cat > "$D/good.txt" <<'EOS'
 151.22 #end 200 text/event-stream
 EOS
 A=$(sse_analyze "$D/good.txt")
-t "analysis of a good turn" "$A" "started=0.3 tool=25.4 final=51.2 hb=4 hb_late=3 last=final errcode=- events=5 exit=0 http=200 ctype=text/event-stream end=51.2"
+t "analysis of a good turn" "$A" "started=0.3 tool=25.4 final=51.2 hb=4 hb_late=3 last=final errcode=- events=5 exit=0 http=200 ctype=text/event-stream end=51.2 jsoncode=-"
 t "a good turn has no failed check" "$(sse_verdict_through_proxy "$A" 35)" ""
 t "a good turn ends in a defined way: final" "$(sse_end_state "$A")" "ok final"
 
@@ -118,7 +118,19 @@ cat > "$D/503.txt" <<'EOS'
 100.06 #exit 0
 100.07 #end 503 application/json
 EOS
-t "a 503 for a new turn is a bad end" "$(sse_end_state "$(sse_analyze "$D/503.txt")")" "BAD HTTP status 503 (no stream)"
+t "a 503 for an open stream is a bad end" "$(sse_end_state "$(sse_analyze "$D/503.txt")")" "BAD HTTP status 503 (no stream)"
+t "the JSON code of a 503 is read" "$(sse_get "$(sse_analyze "$D/503.txt")" jsoncode)" "shutting_down"
+t "a 503 shutting_down for a new turn is a defined end that asks for a retry" "$(sse_end_state_new "$(sse_analyze "$D/503.txt")")" "ok retry (503 shutting_down)"
+cat > "$D/503other.txt" <<'EOS'
+100.00 #start
+100.05 {"error":{"code":"busy","message":"x"}}
+100.06 #exit 0
+100.07 #end 429 application/json
+EOS
+t "a 429 for a new turn is a bad end" "$(sse_end_state_new "$(sse_analyze "$D/503other.txt")")" "BAD HTTP status 429 (no stream)"
+t "a new turn cut with server_shutdown is a defined end" "$(sse_end_state_new "$(sse_analyze "$D/shutdown.txt")")" "ok server_shutdown"
+t "a new turn that ends with final is a defined end" "$(sse_end_state_new "$A")" "ok final"
+t "a new turn with a transport error is a bad end" "$(sse_end_state_new "$(sse_analyze "$D/noevent.txt")")" "BAD curl exit code 56 (no event)"
 t "a JSON answer is not a stream through the proxy" "$(sse_verdict_through_proxy "$(sse_analyze "$D/503.txt")" 35 | /usr/bin/grep -c 'content type is application/json')" 1
 
 # A turn that is too short proves nothing.

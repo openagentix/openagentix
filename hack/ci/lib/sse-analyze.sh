@@ -16,6 +16,7 @@
 #   errcode              code of the last error event ("-" when none)
 #   events               number of events
 #   exit http ctype end  curl's exit code, the HTTP status, the content type, and the time of the end of the transfer
+#   jsoncode             code of a JSON error answer (the console answers 503 shutting_down to a new turn on a pod that is draining), "-" when none
 sse_analyze() {
   awk '
     function rel(t) { return sprintf("%.1f", t - start) }
@@ -32,15 +33,16 @@ sse_analyze() {
         if (ek == "final" && fi == "") fi = t
         next
       }
+      if (line !~ /^(data|event): / && jc == "" && match(line, /"code":"[^"]*"/)) jc = substr(line, RSTART + 8, RLENGTH - 9)   # the code of a JSON error answer (no stream)
       if (line ~ /^data: / && cur == "error") {
         if (match(line, /"code":"[^"]*"/)) errcode = substr(line, RSTART + 8, RLENGTH - 9)
       }
     }
     END {
-      printf "started=%s tool=%s final=%s hb=%d hb_late=%d last=%s errcode=%s events=%d exit=%s http=%s ctype=%s end=%s\n",
+      printf "started=%s tool=%s final=%s hb=%d hb_late=%d last=%s errcode=%s events=%d exit=%s http=%s ctype=%s end=%s jsoncode=%s\n",
         (st == "" ? "-" : rel(st)), (tl == "" ? "-" : rel(tl)), (fi == "" ? "-" : rel(fi)), hb, hb_late,
         (last == "" ? "-" : last), (errcode == "" ? "-" : errcode), events, (ex == "" ? "-" : ex), (http == "" ? "-" : http),
-        (ctype == "" ? "-" : ctype), (endt == "" ? "-" : rel(endt))
+        (ctype == "" ? "-" : ctype), (endt == "" ? "-" : rel(endt)), (jc == "" ? "-" : jc)
     }' "$1"
 }
 
@@ -80,4 +82,12 @@ sse_end_state() {
     -:*) echo "BAD the stream ended with no event" ;;
     *) echo "BAD the stream ended after the event $last, with no final and no error" ;;
   esac
+}
+
+# sse_end_state_new "<analysis line>": the end state of a NEW turn started during a rollout. As sse_end_state, and a 503 with the code shutting_down (the pod was already
+# draining, nothing was started) is also a defined end: "ok retry (503 shutting_down)". Both "ok server_shutdown" and that one ask the client to send the turn again.
+sse_end_state_new() {
+  local a=$1
+  if [ "$(sse_get "$a" http)" = 503 ] && [ "$(sse_get "$a" jsoncode)" = shutting_down ] && [ "$(sse_get "$a" exit)" = 0 ]; then echo "ok retry (503 shutting_down)"; return; fi
+  sse_end_state "$a"
 }

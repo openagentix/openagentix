@@ -183,6 +183,15 @@ report_a "through $HOST_HELD (proxy-buffering on, proxy-read-timeout 20 s)" "$W/
 /usr/bin/grep -h '^[0-9.]* \(event: \|: hb\|#\)' "$W/a-plain.txt" | sed 's/^/      plain  /' | head -30
 
 echo
+# new_turn <n>: a quick turn started during the rollout. A turn that is cut because its console pod is replaced (an error event server_shutdown, or a 503 shutting_down
+# from a pod that already drains) is sent again once, as the message of the console tells a person to do. The agent may still be busy with the cut slow turns (the
+# console does not cancel an agent's task), so the time limit is generous.
+new_turn(){
+  stream "$W/b-new-$1.txt" "$SVC_URL$MSG_PATH" localhost 100 "$QUICK_MSG"
+  case "$(sse_end_state_new "$(sse_analyze "$W/b-new-$1.txt")")" in
+    "ok server_shutdown" | "ok retry"*) stream "$W/b-new-$1-retry.txt" "$SVC_URL$MSG_PATH" localhost 100 "$QUICK_MSG" ;;
+  esac
+}
 echo "# B. $OPEN slow turns open on the Service, the console restarted after ${BEFORE}s, quick turns started during the rollout"
 $K get pods -n "$RELEASE_NS" -l app=console -o wide
 i=0
@@ -200,7 +209,7 @@ n=0
 while kill -0 "$rs" 2>/dev/null || [ "$n" -lt "$NEW_MIN" ]; do
   [ "$n" -lt 60 ] || break
   n=$((n+1))
-  stream "$W/b-new-$n.txt" "$SVC_URL$MSG_PATH" localhost 60 "$QUICK_MSG" &
+  new_turn "$n" &
   PIDS="${PIDS:-} $!"
   sleep 1
 done
@@ -214,20 +223,36 @@ $K get pods -n "$RELEASE_NS" -l app=console -o wide
 echo
 echo "# B. end state of every stream (stream, last event, seconds after its start)"
 printf '      %-12s %-10s %-5s %-16s %-14s %-8s %s\n' stream kind http "last event" "error code" seconds "end state"
-shut=0; fin=0; badn=0
-row(){   # row <name> <kind> <file>
+badn=0
+last_state=
+row(){   # row <name> <kind> <file> <end state function>
   local an st
-  an=$(sse_analyze "$3"); st=$(sse_end_state "$an")
+  an=$(sse_analyze "$3"); st=$($4 "$an"); last_state=$st
   printf '      %-12s %-10s %-5s %-16s %-14s %-8s %s\n' "$1" "$2" "$(sse_get "$an" http)" "$(sse_get "$an" last)" "$(sse_get "$an" errcode)" "$(sse_get "$an" end)" "$st"
   [ ! -s "$3.err" ] || sed 's/^/      client stderr: /' "$3.err" | head -3
-  case "$st" in "ok final") fin=$((fin+1));; "ok server_shutdown") shut=$((shut+1));; *) badn=$((badn+1));; esac
+  case "$st" in BAD*) badn=$((badn+1));; esac
 }
-i=0; while [ "$i" -lt "$OPEN" ]; do i=$((i+1)); row "open-$i" "slow" "$W/b-slow-$i.txt"; done
+i=0; while [ "$i" -lt "$OPEN" ]; do i=$((i+1)); row "open-$i" "slow" "$W/b-slow-$i.txt" sse_end_state; done
 open_bad=$badn
-j=0; while [ "$j" -lt "$n" ]; do j=$((j+1)); row "new-$j" "quick" "$W/b-new-$j.txt"; done
-new_bad=$((badn - open_bad))
+badn=0; first_final=0; retried=0; retry_bad=0
+j=0
+while [ "$j" -lt "$n" ]; do
+  j=$((j+1))
+  row "new-$j" "quick" "$W/b-new-$j.txt" sse_end_state_new
+  [ "$last_state" != "ok final" ] || first_final=$((first_final+1))
+  if [ -f "$W/b-new-$j-retry.txt" ]; then
+    retried=$((retried+1))
+    row "new-$j retry" "quick" "$W/b-new-$j-retry.txt" sse_end_state
+    [ "$last_state" = "ok final" ] || retry_bad=$((retry_bad+1))
+  fi
+done
+new_bad=$badn
 if [ "$open_bad" = 0 ]; then ok "B. all $OPEN open streams ended in a defined way (final or server_shutdown), none hung, none ended with a transport error"; else bad "B. every open stream ends in a defined way" "$open_bad of $OPEN did not (see the table)"; fi
-if [ "$new_bad" = 0 ] && [ "$n" -ge "$NEW_MIN" ]; then ok "B. all $n new turns started during the rollout completed with final"; else bad "B. new turns started during the rollout complete" "$new_bad of $n failed, or fewer than $NEW_MIN were started"; fi
+echo "      new turns: $n started during the rollout, $first_final reached final at the first try, $retried were cut by the restart and sent again"
+if [ "$new_bad" = 0 ] && [ "$retry_bad" = 0 ] && [ "$n" -ge "$NEW_MIN" ]; then ok "B. all $n new turns started during the rollout ended in a defined way and reached final (at once, or after one new send when the restart cut them)"; else bad "B. new turns started during the rollout complete" "$new_bad of $n ended in an undefined way, $retry_bad of $retried new sends did not reach final, or fewer than $NEW_MIN were started"; fi
+if [ "${STREAM_NEW_STRICT:-0}" = 1 ]; then
+  if [ "$first_final" = "$n" ]; then ok "B. (strict) every new turn reached final at the first try"; else bad "B. (strict) every new turn reaches final at the first try" "$((n - first_final)) of $n were cut by the restart"; fi
+fi
 open_shut=0; i=0; while [ "$i" -lt "$OPEN" ]; do i=$((i+1)); [ "$(sse_end_state "$(sse_analyze "$W/b-slow-$i.txt")")" = "ok server_shutdown" ] && open_shut=$((open_shut+1)); done
 echo "      open streams: $open_shut ended with server_shutdown, $((OPEN - open_shut - open_bad)) with final, $open_bad other"
 if [ "$open_shut" -ge 1 ]; then ok "B. the restart reached open streams ($open_shut ended with server_shutdown), so the test was not empty"; else bad "B. the restart reached at least one open stream" "no open stream ended with server_shutdown: the rollout did not meet them"; fi
