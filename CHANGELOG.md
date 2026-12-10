@@ -5,6 +5,7 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 ## [Unreleased]
 
 ### Changed
+- Docs: `docs/security/review-coverage.md` lists every security-relevant path of the platform with its last independent review (date, kind, pull requests) and its state, including the paths not reviewed yet (issue #208). It holds no findings; those stay in private vulnerability reporting. `SECURITY.md` links to it.
 - Docs: ADR 0021 (tools that act on infrastructure, behind MCP, with a scoped identity per target) is accepted (owner decision 2026-12-10). The target gate is not built yet.
 - Docs: ADR 0020 (outbound access for container agents through a platform egress proxy) is accepted (owner decision 2026-12-10). The proxy is not built yet.
 - Docs: ADR 0017 (Schedule, scheduled agent runs as a resource) is accepted (owner decision 2026-12-10). The kind is not built yet.
