@@ -42,8 +42,7 @@ ever sent.
 ## Output and exit codes
 
 stdout: one line, e.g. `{"state":"TASK_STATE_COMPLETED","taskId":"...","contextId":"...","traceId":"...","userId":"schedule:daily","durationMs":9120,"answerChars":212}`.
-On failure the line also has `error`, and stderr has `a2a-call: FAILED: <reason>` (a failed task's status text is
-included, cut to 300 characters).
+On failure the line also has `error`, and stderr has `a2a-call: FAILED: <reason>`. A failed task's state is always shown. Its status text (model or runtime words, cut to 300 characters at a character boundary) is shown only with `PRINT_ANSWER=true`, like the answer.
 
 | Exit | Meaning |
 |---|---|

@@ -710,9 +710,11 @@ put_secret $GW_NS quickstart-model-key Authorization MODEL_API_KEY
 put_secret $BRIDGE_NS $BRIDGE_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_BOT_TOKEN
 put_secret $BRIDGE_NS $BRIDGE_SECRET TELEGRAM_ALLOWED_CHAT_IDS TELEGRAM_ALLOWED_CHAT_IDS
 
-mk_random_secret(){  # ns name key [bytes]: created only if absent, value from openssl, never printed
+mk_random_secret(){  # ns name key [bytes]: created only if absent, value from openssl, never printed. An empty value is refused, because a Secret that exists is kept
   $K get secret -n "$1" "$2" >/dev/null 2>&1 && { echo "secret $1/$2: kept"; return 0; }
-  $K create secret generic "$2" -n "$1" --from-file="$3"=<(printf '%s' "$(openssl rand -hex "${4:-24}")") >/dev/null && echo "secret $1/$2 key $3: generated"
+  local val
+  val=$(openssl rand -hex "${4:-24}") && [ -n "$val" ] || { echo "ERROR: could not make a value for the secret $1/$2 (openssl gave an empty value or failed)" >&2; return 1; }
+  $K create secret generic "$2" -n "$1" --from-file="$3"=<(printf '%s' "$val") >/dev/null && echo "secret $1/$2 key $3: generated"
 }
 
 # Knowledge base Secrets: each is created only if absent (so re-runs never rotate a password or token), values come
