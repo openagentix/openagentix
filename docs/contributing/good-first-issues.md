@@ -92,7 +92,7 @@ Some starter issues are already open and labelled `good first issue`: the shellc
 - **Acceptance:**
   - One assertion for the default value and one for an override, for each of the five values.
   - The new assertions fail if the template line is removed (delete the line, run the test, see it fail, restore it).
-  - The default render is unchanged.
+  - The default render is unchanged. One recorded exception ([ADR 0024](../decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 - **Test:** `make test-chart`.
 
 ### 8. Render tests for the Telegram bridge values

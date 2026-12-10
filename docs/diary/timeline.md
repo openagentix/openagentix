@@ -115,7 +115,7 @@ Built and tested offline only: Go tests, chart render tests, a fake Prometheus A
 
 ## 2026-11-23: observability round 2 goes live, and the runtime speed test is repeated
 
-The dashboard queries were checked against the live cluster: 14 of 14 valid, 12 scrape targets up.
+The 2026-11-23 note said the dashboard queries were checked against the live cluster (14 of 14 valid, 12 scrape targets up). Checked on 2026-12-10: no command output, run record, changelog line or feature page backs that figure, and the dashboard feature page and the record say the queries were not run against VictoriaMetrics. So the claim is not counted as proven.
 
 The kagent versus AX speed test was repeated with traces and three kagent variants (as deployed, memory off, lean). AX was installed again for the test and removed afterwards.
 

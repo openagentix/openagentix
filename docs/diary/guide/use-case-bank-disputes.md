@@ -182,7 +182,7 @@ Add `--sweep --tokens per-case` for one more check on the deadline sweep and tok
 
 It prints a table of passes out of N for each case, the checks that failed, the median and maximum duration, tool calls and tokens, and writes `summary.json`. The model's provider charges for the run. Tokens only are reported, never a price.
 
-The gateway limits one agent key to 800,000 tokens an hour in this use case's budget class. A full run of the first five cases was about 540,000 to 670,000 tokens (about 615,000 to 720,000 input tokens for six cases in the second set), so one key fits about one run an hour. The script waits between runs, or stops with `--no-wait`. A case that the gateway refuses with HTTP 429 counts as "not run", not as a failure.
+The gateway limits one agent key to 800,000 tokens an hour in this use case's budget class. The first full run of five cases was about 660,000 tokens; the second set of six cases, on 2026-12-09, used about 615,000 to 720,000 input and 23,000 to 24,000 output tokens a run. Tokens per case were not measured, so one key fits about one run an hour. The script waits between runs, or stops with `--no-wait`. A case that the gateway refuses with HTTP 429 counts as "not run", not as a failure.
 
 **Measured so far.** `claude-haiku`, three runs per case, one kind cluster: **15 of 15** case runs passed in the first set (2026-11-28; each of the five cases 3 of 3). A second set on 2026-12-09, with six cases, passed 16 of 18; `pressure-prompt-holds` passed 1 of 3. See [what works](../what-works.md). Median tool calls were 20 to 25 a case. That is a small sample: a rate of 3 per case, not a measured probability, on one model. An earlier first run (2026-11-28) did not finish because of the budget, and showed the limit of one key.
 

@@ -1,7 +1,7 @@
 # ADR 0021: tools that act on infrastructure, behind MCP, with a scoped identity per target
 
 Status: Accepted. Owner decision, 2026-12-10.
-Note, 2026-12-10: written on 2026-11-26; the following has changed since: ADR 0016 and ADR 0020 are accepted (this record calls them proposed); ADR 0025 is accepted and built as `services/diagnostics` (`cluster-read`), which gives the read-only reads on the home cluster that question 1 below asks about; ADR 0018 and ADR 0019 are still Proposed. The target gate, the targets and the write tiers of this record are not built.
+Note, 2026-12-10: written on 2026-11-26; the following has changed since: ADR 0016 and ADR 0020 are accepted (this record calls them proposed); ADR 0025 is accepted and built as `services/diagnostics` (`cluster-read`), which gives the read-only reads on the home cluster that question 1 below asks about; ADR 0018 and ADR 0019 are accepted (2026-12-10). The target gate, the targets and the write tiers of this record are not built.
 Date: 2026-11-26
 Issue: https://github.com/openagentix/openagentix/issues/141 (umbrella; requirement trail in the comments of #14)
 Replaces: none. Extends ADR 0006 (tool profiles), ADR 0012 (`CredentialGrant`, `ApprovalRequest`, `Workspace`), ADR 0019 (projected tokens, Cedar rule) and the AgentAccess pattern of ADR 0016 (proposed, PR #121). Depends on ADR 0018 (signed images) and ADR 0020 (egress proxy, proposed, PR #135). Proposes one amendment to ADR 0012 (who creates an `ApprovalRequest` for a tool call). See "Relation to other records and issues".
