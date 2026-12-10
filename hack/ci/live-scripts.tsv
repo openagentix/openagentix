@@ -54,6 +54,7 @@ hack/ci/compose-values-test.sh	offline	-	-		tests with fakes, fixtures or no clu
 hack/ci/default-storageclass-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/console-kb-reader-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/diagnostics-bearer-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/mk-random-secret-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/diagnostics-check-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/diagnostics-live.sh	guard	DIAGNOSTICS=1	DIAGNOSTICS_CI_CONTEXT		
 hack/ci/drain-test.sh	guard	-	DRAIN_CI_CONTEXT		
