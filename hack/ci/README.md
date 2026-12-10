@@ -24,7 +24,7 @@ Workflows are in `.github/workflows/`. Every check also runs locally through the
 
 The branch protection rule for `main` requires **`ci-ok`** and **`DCO`** (the DCO check is its own workflow, not part of `ci-ok`). Docs-only changes (`docs/`, `website/`, `*.md`,
 `LICENSE`) skip everything except `secrets` and `docs`; `ci-ok` still passes. Superseded runs of the same ref are cancelled.
-`docs.yml` is separate and untouched. `e2e.yml` is the keyless end-to-end install (see "e2e" below); it is NOT in `ci-ok` yet.
+`docs.yml` is separate and untouched. `e2e.yml` is the keyless end-to-end install (see "e2e" below); it is in `ci-ok` since issue #94 (ci.yml has an `e2e` job that calls it).
 
 ## release (tag to images, chart and release)
 
@@ -32,7 +32,7 @@ The branch protection rule for `main` requires **`ci-ok`** and **`DCO`** (the DC
 
 ## e2e (keyless quick start)
 
-`.github/workflows/e2e.yml` installs the quick start on a hosted `ubuntu-24.04` runner with no key and no token (`PROFILE=quickstart ./install.sh`, the stub model; a matrix also runs `PROFILE=minimal`, issue #29), then runs `hack/ci/smoke.sh`: the agent is Ready, a question is answered through the A2A gate with a tool call, a tool outside the profile returns nothing, a forbidden definition is refused, the console API answers 401 without the token and lists the agent with it. It runs on pull requests that touch install-relevant paths, on pushes to `main` with the same path filter (issue #98), nightly, and by hand. A newer push to a pull request branch cancels the older run; runs on `main` are not cancelled by newer ones, so each merge keeps its result. The job summary has the time to the first working agent and the install steps with their times. After the smoke test it runs `hack/demo.sh` (the demo walkthrough, `docs/diary/guide/demo.md`) and prints the phases of the time to the first working agent (`hack/ci/phases.sh`; the offline tests are `hack/ci/phases-test.sh` and `hack/demo-test.sh`, both in `make test-shell`). Local equivalent: `PROFILE=quickstart ./install.sh && hack/ci/smoke.sh && hack/demo.sh`. The record of the runs, including gVisor on the runner, is below.
+`.github/workflows/e2e.yml` installs the quick start on a hosted `ubuntu-24.04` runner with no key and no token (`PROFILE=quickstart ./install.sh`, the stub model; a matrix also runs `PROFILE=minimal`, issue #29), then runs `hack/ci/smoke.sh`: the agent is Ready, a question is answered through the A2A gate with a tool call, a tool outside the profile returns nothing, a forbidden definition is refused, the console API answers 401 without the token and lists the agent with it. Since issue #94 it is a required part of `ci-ok`: the `e2e` job of `ci.yml` calls `e2e.yml` as a reusable workflow on every pull request and every push to `main`, unless the change is docs-only (the `changes` job skips it, and a skipped job passes in `ci-ok`, the same as for the other heavy jobs). `e2e.yml` itself has no `pull_request` or `push` trigger any more, so a run is never doubled; it keeps the nightly and manual triggers. The release workflow calls `ci.yml`, so a release also needs it. A newer push to a pull request branch cancels the older run; runs on `main` are not cancelled by newer ones. Cost: the two matrix jobs (quickstart, minimal) run in parallel with the other jobs; the runs of 2026-12-08 and 2026-12-09 took 6 to 10 minutes (median about 7.5) against about 2.5 minutes for `ci`, so a non-docs pull request waits about 5 minutes longer. Record: 28 of 29 finished runs in the last 30 were green (10 of 10 nightly runs; the one red was a Dockerfile fault on a branch, `corepack enable`, exit 127). The job summary has the time to the first working agent and the install steps with their times. After the smoke test it runs `hack/demo.sh` (the demo walkthrough, `docs/diary/guide/demo.md`) and prints the phases of the time to the first working agent (`hack/ci/phases.sh`; the offline tests are `hack/ci/phases-test.sh` and `hack/demo-test.sh`, both in `make test-shell`). Local equivalent: `PROFILE=quickstart ./install.sh && hack/ci/smoke.sh && hack/demo.sh`. The record of the runs, including gVisor on the runner, is below.
 
 ## e2e diagnostics (cluster-read on a real API server, opt-in)
 
@@ -172,7 +172,6 @@ does), then add a Docker-based target to the `integration` job.
 
 ## Not built yet
 
-- **e2e as a required check.** It runs but is not in `ci-ok` until it has passed reliably (see "e2e").
 - **arm64 beyond one image.** The Go images are cross-built for linux/arm64 (the `images` job) and `stub-model` is built and started on a
   native arm64 runner (the `arm64` job). The other images are not started on arm64, the Python sample is amd64 only, and the e2e jobs run
   on amd64 nodes.

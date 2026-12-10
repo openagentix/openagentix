@@ -2,107 +2,12 @@ name: e2e
 
 # Keyless end-to-end install (ADR 0014, issue #34): a kind cluster on a hosted runner, `PROFILE=quickstart ./install.sh` with NO key and NO
 # chat token (the built-in stub model), then hack/ci/smoke.sh. It writes the time to the first working agent to the job summary.
-# NOT part of the required `ci-ok` gate until it has passed reliably; see hack/ci/README.md for its record and for what it proves.
+# Part of the required `ci-ok` gate since issue #94 (ci.yml calls this file); see hack/ci/README.md for its record and for what it proves.
 on:
-  pull_request:
-    paths:
-      - install.sh
-      - uninstall.sh
-      - hack/netpol-check.sh
-      - hack/release-values-diff.sh
-      - hack/release-values-ignore.txt
-      - charts/**
-      - components/**
-      - services/**
-      - console/**
-      - hack/ci/smoke.sh
-      - hack/ci/msgid-scope.sh
-      - hack/ci/events-live.sh
-      - hack/ci/use-case-class-live.sh
-      - hack/ci/event-live.sh
-      - hack/ci/event_live.py
-      - hack/ci/event-recorder.py
-      - hack/ci/event-ci-values.yaml
-      - hack/ci/diagnostics-live.sh
-      - hack/ci/kb-access-live.sh
-      - hack/ci/kb-access-ci-setup.sh
-      - hack/ci/use-case-isolation-live.sh
-      - hack/ci/kb-access-ci-values.yaml
-      - hack/ci/kb-access-report-values.yaml
-      - hack/ci/kb-access-enforce-values.yaml
-      - hack/ci/kb-schema-live.sh
-      - hack/ci/kb-schema-ci-values.yaml
-      - hack/kb-graph-schema.sh
-      - hack/ci/diagnostics-ci-values.yaml
-      - hack/ci/rca-live.sh
-      - hack/ci/rca-audit-tools.jq
-      - examples/use-cases/software-org/**
-      - hack/ci/endpoints-live.sh
-      - hack/ci/endpoints-ci-setup.sh
-      - hack/ci/endpoints-ci-values.yaml
-      - hack/ci/endpoints-ci/**
-      - hack/ci/bank-live.sh
-      - hack/ci/bank-audit-tools.jq
-      - examples/use-cases/bank/**
-      - examples/use-cases/records/**
-      - hack/ci/equipment-live.sh
-      - hack/ci/equipment-audit-tools.jq
-      - examples/use-cases/equipment/**
-      - hack/ci/phases.sh
-      - hack/demo.sh
-      - hack/ask.sh
-      - hack/kind-config.yaml
-      - .github/workflows/e2e.yml
-  push:
-    branches: [main]      # issue #98: a merge to main is proven too, not only the pull request before it
-    paths:
-      - install.sh
-      - uninstall.sh
-      - hack/netpol-check.sh
-      - hack/release-values-diff.sh
-      - hack/release-values-ignore.txt
-      - charts/**
-      - components/**
-      - services/**
-      - console/**
-      - hack/ci/smoke.sh
-      - hack/ci/msgid-scope.sh
-      - hack/ci/events-live.sh
-      - hack/ci/use-case-class-live.sh
-      - hack/ci/event-live.sh
-      - hack/ci/event_live.py
-      - hack/ci/event-recorder.py
-      - hack/ci/event-ci-values.yaml
-      - hack/ci/diagnostics-live.sh
-      - hack/ci/kb-access-live.sh
-      - hack/ci/kb-access-ci-setup.sh
-      - hack/ci/use-case-isolation-live.sh
-      - hack/ci/kb-access-ci-values.yaml
-      - hack/ci/kb-access-report-values.yaml
-      - hack/ci/kb-access-enforce-values.yaml
-      - hack/ci/kb-schema-live.sh
-      - hack/ci/kb-schema-ci-values.yaml
-      - hack/kb-graph-schema.sh
-      - hack/ci/diagnostics-ci-values.yaml
-      - hack/ci/rca-live.sh
-      - hack/ci/rca-audit-tools.jq
-      - examples/use-cases/software-org/**
-      - hack/ci/endpoints-live.sh
-      - hack/ci/endpoints-ci-setup.sh
-      - hack/ci/endpoints-ci-values.yaml
-      - hack/ci/endpoints-ci/**
-      - hack/ci/bank-live.sh
-      - hack/ci/bank-audit-tools.jq
-      - examples/use-cases/bank/**
-      - examples/use-cases/records/**
-      - hack/ci/equipment-live.sh
-      - hack/ci/equipment-audit-tools.jq
-      - examples/use-cases/equipment/**
-      - hack/ci/phases.sh
-      - hack/demo.sh
-      - hack/ask.sh
-      - hack/kind-config.yaml
-      - .github/workflows/e2e.yml
+  # Pull requests and pushes to main run this file through the `e2e` job of ci.yml (issue #94), so that it is part of the
+  # required `ci-ok`. The path filter lives there now: docs-only changes skip it (the `changes` job). Do not add pull_request or
+  # push here: the run would be doubled.
+  workflow_call:
   schedule:
     - cron: '17 3 * * *'   # nightly
   workflow_dispatch:
