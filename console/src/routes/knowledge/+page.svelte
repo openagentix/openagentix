@@ -1,6 +1,5 @@
 <script lang="ts">
-    import PlannedPage from '$lib/components/PlannedPage.svelte';
-    import { PLANNED } from '$lib/planned';
+    import KnowledgePage from '$lib/components/KnowledgePage.svelte';
 </script>
 
-<PlannedPage content={PLANNED['knowledge']!} />
+<KnowledgePage />

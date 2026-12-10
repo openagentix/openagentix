@@ -9,6 +9,7 @@
 {{- $_ = required (printf "notify.tokens: %s needs a secret name" $t.env) $t.secret }}
 {{- $_ = required (printf "notify.tokens: %s needs a secret key" $t.env) $t.key }}
 {{- end }}
+{{- include "oa.pdb" (dict "root" $ "name" "notify" "app" "notify" "ns" $ns) }}
 # One replica (Recreate): rate limits, the in-flight cap and idempotency keys live in the process.
 # The destinations file (chat ids) and the tokens come from existing Secrets; the chart never contains their values.
 apiVersion: apps/v1
@@ -36,6 +37,9 @@ spec:
         openagentix.io/source-hash: {{ $n.sourceHash | quote }}
       {{- end }}
     spec:
+      {{- with include "oa.priorityClass" $ }}
+      priorityClassName: {{ . }}
+      {{- end }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 35
       securityContext:
@@ -48,7 +52,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: notify
-          image: {{ printf "%s:%s" $n.image.repository (toString $n.image.tag) | quote }}
+          image: {{ include "oa.image" (list $n.image "notify") | quote }}
           imagePullPolicy: {{ $n.image.pullPolicy }}
           ports:
             - {name: http, containerPort: 8080}
@@ -162,6 +166,12 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $.Values.mcp.namespace }}}}
           podSelector:
             matchLabels: {app: virtualmcpserver, toolhive-name: {{ printf "%s-%s" $.Values.mcp.virtual.name $p.name | quote }}}
+        {{- end }}
+        {{- range $w := (include "oa.caToolProfiles" . | fromJsonArray) }}
+        # the -workload variant of tool profile {{ $w.name }} (ADR 0019) connects to every backend of its group too
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $.Values.mcp.namespace }}}}
+          podSelector:
+            matchLabels: {app: virtualmcpserver, toolhive-name: {{ printf "%s-%s-workload" $.Values.mcp.virtual.name $w.name | quote }}}
         {{- end }}
 {{- if and (include "oa.obsOn" .) .Values.observability.bundled.enabled }}
 ---

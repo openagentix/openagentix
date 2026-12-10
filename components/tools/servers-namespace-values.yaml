@@ -1,0 +1,11 @@
+# ADR 0031 Amendment 1: the MCP servers of mcp.servers (fetch, osv) in a namespace of their own.
+# Their proxy runners need the right to create StatefulSets and Services (upstream gives it, and it cannot be taken away), so they must not sit in the tools namespace, where
+# the header credentials of endpoints, the diagnostics bearer values and the knowledge base caller values are. With this file the MCPServer objects, their runners and
+# their server pods live in the namespace below (install.sh makes it and labels it Pod Security restricted), with no group reference. The shared group reaches each server
+# through an MCPServerEntry of the same name in the tools namespace, so profiles, filters and tool names do not change.
+# It is a platform switch. Put this file in the VALUES_FILE list of the full demo ONCE, and keep it in the list of every run of every installer (the use case installers with
+# --beside-full-demo and ALSO_COMPOSE included): Helm replaces the release values on every run, and install.sh refuses to set it back to "" on a live release
+# (ALLOW_SERVERS_IN_TOOLS_NAMESPACE=1 overrides). Turning it on restarts every tool server whose group holds a server, and calls to fetch and osv fail from the move
+# until then: do it between runs.
+mcp:
+  serversNamespace: openagentix-mcp-servers

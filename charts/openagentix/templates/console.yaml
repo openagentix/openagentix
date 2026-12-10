@@ -19,6 +19,7 @@
 {{- end }}
 {{- $hosts := $c.allowedHosts }}
 {{- if $routeOn }}{{ $hosts = append $hosts $rt.host }}{{ end }}
+{{- $replicas := include "oa.replicas" (dict "v" $c.replicas "path" "console.replicas") | int }}
 {{- $ts := $c.tokenSecret | default dict }}
 {{- $mOver := (($c.metrics | default dict).url | default "") }}
 {{- if and $mOver (not (and (kindIs "string" $mOver) (regexMatch "^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$" $mOver))) }}{{ fail "console.metrics.url must be an http or https URL of the form scheme://host[:port], without credentials, path or query" }}{{ end }}
@@ -40,6 +41,46 @@
 {{- range $x := $c.apiServerPorts }}
 {{- if not (and (or (kindIs "float64" $x) (kindIs "int64" $x) (kindIs "int" $x)) (ge (int $x) 1) (le (int $x) 65535)) }}{{ fail (printf "console.apiServerPorts entry %v is not a port number" $x) }}{{ end }}
 {{- end }}
+{{- $pg := $c.playground | default dict }}
+{{- if hasKey $pg "enabled" }}{{ if not (kindIs "bool" $pg.enabled) }}{{ fail "console.playground.enabled must be true or false" }}{{ end }}{{ end }}
+{{- if hasKey $pg "allChartAgents" }}{{ if not (kindIs "bool" $pg.allChartAgents) }}{{ fail "console.playground.allChartAgents must be true or false" }}{{ end }}{{ end }}
+{{- if and (hasKey $pg "agents") (not (kindIs "slice" $pg.agents)) }}{{ fail "console.playground.agents must be a list" }}{{ end }}
+{{- $playOn := $pg.enabled | default false }}
+{{- if $playOn }}
+{{- if not (include "oa.a2aGateOn" .) }}{{ fail "console.playground.enabled needs governance.a2a.enabled=true: the Playground reaches agents only through the A2A gate" }}{{ end }}
+{{- if $c.viewer }}{{ fail "console.playground.enabled is not allowed with console.viewer=true: a viewer console refuses to send messages" }}{{ end }}
+{{- end }}
+{{- /* console.playground.stream (ADR 0007 Amendment 3): off by default; with it off nothing below is rendered, so the default render does not change */}}
+{{- $streamOn := false }}
+{{- if hasKey $pg "stream" }}{{ if not (kindIs "bool" $pg.stream) }}{{ fail "console.playground.stream must be true or false" }}{{ end }}{{ $streamOn = $pg.stream }}{{ end }}
+{{- if and $streamOn (not $playOn) }}{{ fail "console.playground.stream needs console.playground.enabled=true: the streamed turn is the Playground's" }}{{ end }}
+{{- $maxTurns := $pg.maxTurns }}
+{{- if not (kindIs "invalid" $maxTurns) }}
+{{- if not (and (or (kindIs "float64" $maxTurns) (kindIs "int64" $maxTurns) (kindIs "int" $maxTurns)) (eq (float64 $maxTurns) (floor (float64 $maxTurns))) (ge (float64 $maxTurns) 1.0) (le (float64 $maxTurns) 128.0)) }}{{ fail "console.playground.maxTurns must be a whole number from 1 to 128 (open Playground turns per console replica; 128 is what one gate replica handles at once by default)" }}{{ end }}
+{{- end }}
+{{- /* The turns a console replica may hold at once: 32 with the stream on and no value, else the value (the code's own 4 is not rendered). */}}
+{{- $turns := 32 }}
+{{- if not (kindIs "invalid" $maxTurns) }}{{ $turns = int $maxTurns }}{{ end }}
+{{- /* MEMORY. A streamed turn peaks at about 3 MiB (measured: 2.8 MiB with a 1 MiB answer: the answer, its JSON event and the buffers held together), and
+       every open turn may finish at once. The console needs its base (128Mi, the chart's default limit, which the idle console fits in with room) plus 3Mi for
+       each turn: need = 128 + 3 x maxTurns (Mi). With nothing set the limit is need rounded up to the next 64Mi (32 turns: 224 -> 256Mi), or the limit of
+       console.resources when that is larger. A console.playground.streamMemoryLimit below need is refused with the number. */}}
+{{- $needMi := add 128 (mul 3 $turns) }}
+{{- $wantMi := mul (div (add $needMi 63) 64) 64 }}
+{{- $streamMem := "" }}
+{{- if hasKey $pg "streamMemoryLimit" }}
+{{- if not (kindIs "string" $pg.streamMemoryLimit) }}{{ fail "console.playground.streamMemoryLimit must be a quantity such as 512Mi, or an empty string (the limit then follows maxTurns)" }}{{ end }}
+{{- $streamMem = $pg.streamMemoryLimit }}
+{{- end }}
+{{- if and $streamMem (not (regexMatch "^[1-9][0-9]*(Mi|Gi)$" $streamMem)) }}{{ fail "console.playground.streamMemoryLimit must be a whole number of Mi or Gi, such as 512Mi, or an empty string (the limit then follows maxTurns)" }}{{ end }}
+{{- if and $streamOn $streamMem (lt (int (include "oa.miOf" $streamMem)) $needMi) }}{{ fail (printf "console.playground.streamMemoryLimit %s is below what %d open streamed turns need: 128Mi for the console plus 3Mi for each turn, so it needs %dMi or more. Raise it, leave it empty, or lower console.playground.maxTurns." $streamMem $turns $needMi) }}{{ end }}
+{{- /* GATE. Every open turn is one request in flight at the gate (A2A_GATE_MAX_INFLIGHT, governance.a2a.maxInFlight, 128 per replica by default), and the next one gets 503. */}}
+{{- if or $streamOn (not (kindIs "invalid" $maxTurns)) }}
+{{- $gateRep := include "oa.replicas" (dict "v" .Values.governance.a2a.replicas "path" "governance.a2a.replicas") | int }}
+{{- $gateMax := .Values.governance.a2a.maxInFlight | default 128 | int }}
+{{- if gt (mul $replicas $turns) (mul $gateRep $gateMax) }}{{ fail (printf "console.playground.maxTurns: %d console replicas x %d turns = %d is more than %d in flight x %d gate replicas = %d that the A2A gate handles at once. Lower maxTurns, or raise governance.a2a.replicas or governance.a2a.maxInFlight." $replicas $turns (mul $replicas $turns) $gateMax $gateRep (mul $gateRep $gateMax)) }}{{ end }}
+{{- end }}
+{{- $kbOn := include "oa.consoleKnowledgeOn" . }}
 {{- $kns := .Values.kagent.namespace }}
 {{- $sa := "openagentix-console" }}
 {{- $catalogJSON := include "oa.cpCatalog" . }}
@@ -90,8 +131,69 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
 subjects:
   - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
+{{- if .Values.schedules }}
 ---
-# One replica, hardened like the A2A gate and the control plane. The Secret of the token is created by install.sh (only when absent, never printed); until it
+# The Schedules page lists the chart's CronJobs: one read verb (list) on one kind, in the schedules namespace only. It never reads a
+# Job, a Pod or the prompt ConfigMap. Rendered only when the chart defines schedules.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}-schedules
+  namespace: {{ .Values.scheduling.namespace }}
+  labels:
+    app: console
+    {{- include "oa.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}-schedules
+  namespace: {{ .Values.scheduling.namespace }}
+  labels:
+    app: console
+    {{- include "oa.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}-schedules}
+subjects:
+  - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
+{{- end }}
+{{- if include "oa.a2aGateOn" . }}
+---
+# The Access page reads the gate's caller rules: one ConfigMap, by name, one read verb (get). The ConfigMap holds names, agents and
+# methods; the keys are hashes in a Secret that the console cannot read. Rendered only when the gate is on.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}-gate
+  namespace: {{ .Values.governance.a2a.namespace }}
+  labels:
+    app: console
+    {{- include "oa.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [a2a-gate-rules]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}-gate
+  namespace: {{ .Values.governance.a2a.namespace }}
+  labels:
+    app: console
+    {{- include "oa.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}-gate}
+subjects:
+  - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
+{{- end }}
+---
+{{- include "oa.pdb" (dict "root" $ "name" $sa "app" "console" "ns" $ns) }}
+# console.replicas (ADR 0024), hardened like the A2A gate and the control plane. No volume is read-write-once, so the pods roll one beside the other
+# (RollingUpdate, never below the wanted count of ready pods). The Secret of the token is created by install.sh (only when absent, never printed); until it
 # exists the pod waits in ContainerCreating.
 apiVersion: apps/v1
 kind: Deployment
@@ -102,9 +204,10 @@ metadata:
     app: console
     {{- include "oa.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ $replicas }}
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
   selector:
     matchLabels: {app: console}
   template:
@@ -123,9 +226,16 @@ spec:
         openagentix.io/source-hash: {{ $c.sourceHash | quote }}
         {{- end }}
     spec:
+      {{- with include "oa.priorityClass" $ }}
+      priorityClassName: {{ . }}
+      {{- end }}
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: true   # its own token talks to the API server
+      # the preStop sleep (5 s) plus the 10 s drain of the server on SIGTERM (services/console/cmd/console/main.go)
       terminationGracePeriodSeconds: 30
+      {{- with include "oa.spread" (dict "root" $ "app" "console" "replicas" $replicas) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         {{- if not (include "oa.openshift" $) }}
@@ -136,8 +246,9 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: console
-          image: {{ printf "%s:%s" $c.image.repository (toString $c.image.tag) | quote }}
+          image: {{ include "oa.image" (list $c.image "console") | quote }}
           imagePullPolicy: {{ $c.image.pullPolicy }}
+          {{- include "oa.preStop" . | nindent 10 }}
           ports:
             - {name: http, containerPort: 8080}
           env:
@@ -145,8 +256,30 @@ spec:
             - {name: CONSOLE_CATALOG_FILE, value: /etc/console/catalog/catalog.json}
             - {name: CONSOLE_POLICY_FILE, value: /etc/console/policy/policy.json}
             - {name: CONSOLE_NAMESPACE, value: {{ $kns | quote }}}
+            {{- if .Values.schedules }}
+            - {name: CONSOLE_SCHEDULES_NAMESPACE, value: {{ .Values.scheduling.namespace | quote }}}
+            {{- end }}
+            {{- if include "oa.a2aGateOn" . }}
+            - {name: CONSOLE_GATE_NAMESPACE, value: {{ .Values.governance.a2a.namespace | quote }}}
+            {{- end }}
             {{- if $c.viewer }}
             - {name: CONSOLE_VIEWER, value: "1"}
+            {{- end }}
+            {{- if $playOn }}
+            - {name: CONSOLE_A2A_URL, value: {{ include "oa.a2aGateUrl" . | quote }}}
+            - {name: CONSOLE_A2A_TOKEN_FILE, value: /var/run/secrets/openagentix/a2a/token}
+            {{- /* the same list as the gate rule of the caller console (oa.playgroundAgents): the page offers only agents the gate lets the console call */}}
+            - {name: CONSOLE_PLAYGROUND_AGENTS, value: {{ include "oa.playgroundAgents" . | fromJsonArray | join "," | quote }}}
+            {{- if $streamOn }}
+            - {name: CONSOLE_PLAYGROUND_STREAM, value: "1"}
+            {{- end }}
+            {{- if or $streamOn (not (kindIs "invalid" $maxTurns)) }}
+            - {name: CONSOLE_PLAYGROUND_MAX_TURNS, value: {{ ternary 32 (int $maxTurns) (kindIs "invalid" $maxTurns) | quote }}}
+            {{- end }}
+            {{- end }}
+            {{- if $kbOn }}
+            - {name: CONSOLE_KB_URL, value: {{ printf "http://kb.%s.svc.cluster.local:8081" .Values.knowledge.namespace | quote }}}
+            - {name: CONSOLE_KB_TOKEN_FILE, value: /var/run/secrets/openagentix/kb-stats/token}
             {{- end }}
             {{- if $tURL }}
             - {name: CONSOLE_TRACES_URL, value: {{ $tURL | quote }}}
@@ -161,6 +294,12 @@ spec:
             - {name: token, mountPath: /etc/console/token, readOnly: true}
             - {name: catalog, mountPath: /etc/console/catalog, readOnly: true}
             - {name: policy, mountPath: /etc/console/policy, readOnly: true}
+            {{- if $playOn }}
+            - {name: a2a-token, mountPath: /var/run/secrets/openagentix/a2a, readOnly: true}
+            {{- end }}
+            {{- if $kbOn }}
+            - {name: kb-stats, mountPath: /var/run/secrets/openagentix/kb-stats, readOnly: true}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -178,7 +317,16 @@ spec:
             httpGet: {path: /healthz, port: http, httpHeaders: [{name: Host, value: localhost}]}
             periodSeconds: 5
             timeoutSeconds: 3
-          resources: {{- toYaml $c.resources | nindent 12 }}
+          {{- /* with the stream on the memory limit follows maxTurns (see the formula at the top): the explicit value, else the computed one, never less than console.resources has */}}
+          {{- $res := $c.resources }}
+          {{- if $streamOn }}
+          {{- $setMi := 0 }}
+          {{- if and $c.resources $c.resources.limits $c.resources.limits.memory }}{{ $setMi = int (include "oa.miOf" (toString $c.resources.limits.memory)) }}{{ end }}
+          {{- $lim := printf "%dMi" $wantMi }}
+          {{- if $streamMem }}{{ $lim = $streamMem }}{{ else if ge $setMi $wantMi }}{{ $lim = toString $c.resources.limits.memory }}{{ end }}
+          {{- $res = mustMergeOverwrite (deepCopy $c.resources) (dict "limits" (dict "memory" $lim)) }}
+          {{- end }}
+          resources: {{- toYaml $res | nindent 12 }}
       volumes:
         - name: token
           secret:
@@ -190,6 +338,29 @@ spec:
           configMap: {name: openagentix-control-plane-catalog}
         - name: policy
           configMap: {name: openagentix-control-plane-policy}
+        {{- if $playOn }}
+        # The console's own credential for the A2A gate: a projected ServiceAccount token with the gate's audience. The kubelet renews it
+        # before it expires (10 minutes is the shortest it allows) and the console reads the file on every call. It is no Secret.
+        - name: a2a-token
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.governance.a2a.audience | quote }}
+                  expirationSeconds: 600
+                  path: token
+        {{- end }}
+        {{- if $kbOn }}
+        # The console's own value for the knowledge base's stats route (GET /v1/stats: counts and times, never text). One key of a Secret that install.sh
+        # makes (console-kb-reader); the chart renders only this reference. The value opens nothing else in the knowledge base.
+        - name: kb-stats
+          secret:
+            secretName: console-kb-reader
+            optional: true   # a missing Secret must not stop the console: the page then says the knowledge base is not ready
+            defaultMode: 0440
+            items:
+              - {key: token, path: token}
+        {{- end }}
 ---
 # ClusterIP only, no Ingress: it is reached with kubectl port-forward, which does not pass through a NetworkPolicy.
 apiVersion: v1
@@ -264,6 +435,22 @@ spec:
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
+    {{- end }}
+    {{- if $playOn }}
+    # The Playground: the A2A gate's port, nothing else in that namespace.
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.governance.a2a.namespace | quote }}}}
+          podSelector: {matchLabels: {app: a2a-gate}}
+      ports:
+        - {protocol: TCP, port: 8080}
+    {{- end }}
+    {{- if $kbOn }}
+    # The Knowledge page: the knowledge base's stats port (8081, GET /v1/stats and nothing else), never its tool port 8080 (/mcp and the admin API).
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.knowledge.namespace | quote }}}}
+          podSelector: {matchLabels: {app: kb}}
+      ports:
+        - {protocol: TCP, port: 8081}
     {{- end }}
     {{- if $mBundled }}
     # The bundled metrics store's query port, nothing else in that namespace.

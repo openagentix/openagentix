@@ -6,12 +6,13 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:        # release.yml runs the same checks before it publishes anything
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}   # github.workflow is the caller's name when release.yml calls this file
   cancel-in-progress: true
 
 env:
@@ -25,6 +26,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       heavy: ${{ steps.diff.outputs.heavy }}
+      docs: ${{ steps.diff.outputs.docs }}
       go_matrix: ${{ steps.matrix.outputs.go_matrix }}
       image_matrix: ${{ steps.matrix.outputs.image_matrix }}
     steps:
@@ -104,6 +106,12 @@ jobs:
           yq --version
       - run: helm lint charts/openagentix
       - run: charts/openagentix/tests/run.sh
+      - name: bank use case values and seed tests
+        run: examples/use-cases/bank/tests/run.sh
+      - name: equipment use case values, seed and composition tests
+        run: examples/use-cases/equipment/tests/run.sh
+      - name: software-org use case values, manifests, scenario and evaluation set tests
+        run: examples/use-cases/software-org/tests/run.sh
 
   # ---------------------------------------------------------------------------------------------------------------
   shell:
@@ -132,8 +140,49 @@ jobs:
         run: |
           hack/ci/dco-test.sh
           hack/ci/image-tag-test.sh
+          hack/ci/release-notes-test.sh
+          hack/ci/verify-release-test.sh
           hack/ci/kind-image-digest-test.sh
+          hack/ci/flake-sweep-test.sh
+          hack/ci/green-streak-test.sh
           components/quickstart/tests/run.sh
+          hack/ci/cluster-test.sh
+          hack/ci/images-test.sh
+          hack/ci/release-install-test.sh
+          hack/ci/preflight-test.sh
+          hack/ci/pdb-check-test.sh
+          hack/ci/compose-values-test.sh
+          hack/ci/default-storageclass-test.sh
+          hack/ci/sa-issuer-test.sh
+          hack/ci/uninstall-test.sh
+          hack/ci/diagnostics-bearer-test.sh
+          hack/ci/diagnostics-check-test.sh
+          hack/ci/kb-callers-test.sh
+          hack/ci/kb-live-mode-test.sh
+          hack/ci/compose-reader-test.sh
+          hack/ci/kb-graph-schema-test.sh
+          hack/ci/kb-ingest-delete-test.sh
+          hack/ci/kb-use-case-load-test.sh
+          hack/ci/kb-graph-load-test.sh
+          hack/ci/endpoints-check-test.sh
+          hack/ci/servers-namespace-check-test.sh
+          hack/ci/recovery-test-test.sh
+          hack/ci/upgrade-test-test.sh
+          hack/ci/lifecycle-test-test.sh
+          hack/gke/tests/run.sh
+          components/runtime/tests/run.sh
+          examples/use-cases/bank/tests/install-test.sh
+          examples/use-cases/software-org/tests/install-test.sh
+          examples/use-cases/bank/tests/live-guard-test.sh
+          examples/use-cases/equipment/tests/install-test.sh
+          examples/use-cases/equipment/tests/live-guard-test.sh
+          hack/ci/events-live-test.sh
+          hack/ci/use-case-classes-test.sh
+          hack/ci/also-compose-cross-test.sh
+          hack/ci/use-case-kb-access-test.sh
+          hack/ci/live-sweep-test.sh
+          hack/ci/use-case-class-live-test.sh
+          hack/use-case-eval-test.sh
       - name: reference docs tests
         run: |
           pip install --quiet pyyaml==6.0.2 jsonschema==4.26.0
@@ -211,8 +260,9 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------------------
   images:
-    # Proves every self-contained Dockerfile builds. Nothing is pushed or loaded. linux/amd64 only: the Dockerfiles do not
-    # pin a platform, so arm64 would build under QEMU emulation (slow) and is not covered yet (see hack/ci/README.md).
+    # Proves every self-contained Dockerfile builds. Nothing is pushed or loaded. The Go images build for linux/amd64 and
+    # linux/arm64 (the Go stages cross-compile on the amd64 runner, no emulation, as the release does). The Python sample
+    # stays amd64: its pip stage would run under QEMU. The job `arm64` starts one image on a real arm64 runner.
     needs: changes
     if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-24.04
@@ -230,11 +280,35 @@ jobs:
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
-          platforms: linux/amd64
+          platforms: ${{ matrix.dir == 'examples/agents/echo-a2a-python' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           push: false
           load: false
           cache-from: type=gha,scope=image-${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=image-${{ matrix.name }}
+
+  # ---------------------------------------------------------------------------------------------------------------
+  arm64:
+    # What `hack/images.sh` does on an Apple silicon laptop, on a native arm64 runner: `docker build` of stub-model, then
+    # start it and ask its health endpoint. This is the check that an arm64 image starts. It does not cover the release
+    # (the release job `arm64-start` does that after a push) or the other images.
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: docker build, as the installer does for kind and k3d
+        run: docker build -q -t stub-model:arm64-ci services/stub-model
+      - name: the image is arm64, starts, and answers its health endpoint
+        run: |
+          arch=$(docker image inspect --format '{{.Architecture}}' stub-model:arm64-ci)
+          [ "$arch" = arm64 ] || { echo "::error::built architecture is '$arch', want arm64"; exit 1; }
+          docker run -d --name stub -p 18080:8080 stub-model:arm64-ci
+          for _ in $(seq 1 20); do curl -fsS http://127.0.0.1:18080/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:18080/healthz || { docker logs stub; exit 1; }
+          echo "stub-model ($arch) started on a native arm64 runner" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------------------------------------------
   guard:
@@ -377,10 +451,35 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------------------------------------------
+  docs:
+    # Builds the Docusaurus site (website/) so a broken link fails the pull request. The site is set to fail on a broken link or
+    # broken markdown link. Nothing is deployed here; docs.yml deploys from main. Local: `cd website && npm ci && npm run build`.
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10            # about 2-3 minutes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0           # the site shows last-updated dates from git history
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci
+        working-directory: website
+      - run: npm run build
+        working-directory: website
+        env:
+          DO_NOT_TRACK: '1'
+
+  # ---------------------------------------------------------------------------------------------------------------
   ci-ok:
     # The one required status check. Skipped jobs (docs-only change) count as passing; failed or cancelled ones do not.
     if: always()
-    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, guard, apiserver, console, console-audit, console-e2e]
+    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, arm64, guard, apiserver, console, console-audit, console-e2e, docs]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

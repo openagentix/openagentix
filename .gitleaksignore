@@ -13,3 +13,17 @@ services/control-plane/testdata/golden-container.json:generic-api-key:36
 76465acd723702b6106b99ee16c68c5aa6b9ff6b:services/control-plane/internal/adapters/container/container_test.go:generic-api-key:40
 76465acd723702b6106b99ee16c68c5aa6b9ff6b:services/control-plane/testdata/container-objects.json:generic-api-key:50
 76465acd723702b6106b99ee16c68c5aa6b9ff6b:services/control-plane/testdata/golden-container.json:generic-api-key:36
+services/control-plane/testdata/container-objects-tools.json:generic-api-key:50
+services/control-plane/testdata/golden-container-tools.json:generic-api-key:36
+905ef73e86d04d132f04b344b28211c518e4c4b3:services/control-plane/testdata/container-objects-tools.json:generic-api-key:50
+905ef73e86d04d132f04b344b28211c518e4c4b3:services/control-plane/testdata/golden-container-tools.json:generic-api-key:36
+# A curl call in an early version of the live check of cluster-read that passed a shell variable ($VAL) as the bearer value: a reference, not a credential. Removed in the next commit (the header now goes through a curl config file).
+32c9fc87d253027ba523ec05e8d05490031df521:hack/ci/diagnostics-live.sh:curl-auth-header:36
+# A made-up value after --password in the arguments of a demo workload (examples/use-cases/software-org): the planted canary of the arguments, not a credential.
+examples/use-cases/software-org/manifests/rca-demo.yaml:generic-api-key:100
+# Synthetic marker text of the Playground tests (searched for in logs and the audit line). Not a credential.
+0df79e9ed5fe989eeb5d629cc7a34ba09ae1b38b:services/console/internal/server/playground_test.go:generic-api-key:24
+# A made-up key in the first version of the shared session key test (issue #199): a test value, not a credential. The next commit builds it at run time.
+ac0bb518dc10fdef9fb330c3e6fb8a44267f9391:services/console/internal/server/sessionkey_test.go:generic-api-key:23
+# A made-up marker string of the sanitiser test (it looked like a key to the scanner in one commit). Not a credential.
+9da2ec366510e5e83d92ee45dfceaac58172cb02:services/console/internal/playground/stream_hardening_test.go:generic-api-key:311

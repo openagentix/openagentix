@@ -27,7 +27,7 @@ The comparison below was made from the vendors' public documentation on 2026-11-
 
 | Area | The managed platforms offer | OpenAgentix today |
 |---|---|---|
-| Runtime | hosted agents, an isolated sandbox per session, long-running sessions, many frameworks, your own container | **built**: kagent on Agent Substrate (gVisor, per-session identity). **Missing**: long-running and resumable runs, your own container, other frameworks wired in |
+| Runtime | hosted agents, an isolated sandbox per session, long-running sessions, many frameworks, your own container | **built**: kagent on Agent Substrate (gVisor, per-session identity); your own A2A 1.0 container, proven in CI on kind only (ADR 0015). **Missing**: long-running and resumable runs, a registry pull and private registries for your own container, other frameworks checked |
 | Identity | an identity per agent, inbound authentication, a credential vault, acting on behalf of a user with OAuth | **partly**: per-session identity, tool-layer tokens, the A2A gate. **Missing**: credential vault, on-behalf-of-user |
 | Tools | an MCP gateway, OpenAPI as tools, tool search, per-agent filtering, registries | **built**: MCP gateway, tool profiles, tool access rules. **Missing**: OpenAPI as tools, a registry |
 | Built-in tools | code interpreter, browser, computer use, file search | **built**: knowledge search. **Missing**: code interpreter, browser |
@@ -36,13 +36,13 @@ The comparison below was made from the vendors' public documentation on 2026-11-
 | Builder | a no-code or low-code studio, a command-line tool, resources as code | **in progress**: ADR 0007 |
 | Models | a catalog, routing, failover | **built**: gateway, keys, failover, prompt caching. **Planned**: routing by rules and by a router (ADR 0008) |
 | Quality | evaluation, simulation, red teaming, prompt optimisation | **missing** |
-| Safety | content safety, prompt-attack detection, PII handling, egress control, human approval, deterministic tool policy | **built**: egress allowlists, tool policy. **Missing**: content guardrails, PII, approvals |
+| Safety | content safety, prompt-attack detection, PII handling, egress control, human approval, deterministic tool policy | **built**: egress allowlists, tool policy. **Missing**: content guardrails, PII. **Approvals**: in the system of record that owns the act (ADR 0028); the platform does not hold tool calls |
 | Observability and cost | traces, metrics, cost, budgets, alerts | **built**: traces, cost and tokens per agent, token budgets. **Planned**: FinOps and budgets (ADR 0009) |
 | Lifecycle | versions, environments, pinned endpoints | **missing** |
 | Channels | chat products, schedules | **built**: Telegram, signed webhooks, schedules. **Untested**: Slack |
 | Platform | tenancy, private networking, compliance attestations | **built**: network policies, one-command install. **Missing**: tenancy, more than one cluster. No attestations |
 
-Short version: the plumbing works (runtime, gateways, tools, memory, knowledge, observability, egress control). What a buyer sees first does not exist yet: a builder, evaluation, guardrails, approvals, versions, teams. Everything proven so far ran on one kind node.
+Short version: the plumbing works (runtime, gateways, tools, memory, knowledge, observability, egress control). What a buyer sees first does not exist yet: a builder, evaluation, guardrails, approvals, versions, teams. Everything proven so far ran on one kind node, or in CI on hosted runners (kind and k3s, one node each). Nothing ran on a managed cloud or OpenShift.
 
 ## Where this approach can be better, and where it cannot
 
@@ -72,6 +72,25 @@ Not better:
 3. Off by default, deny by default, no content capture by default.
 4. Nothing counts as done until it is proven on a cluster and the limits are written down.
 
+## Where release 0.3 stands (2026-11-29)
+
+Read against the tracking issue [#65](https://github.com/openagentix/openagentix/issues/65) and `docs/diary/what-works.md`. Nothing here is a release promise.
+
+Done, with the limits on the pages named:
+
+- The control plane, the admission guard and the console are on `main`, and the CRD and the guard are tested on a real API server in CI. The quick start with no key and no chat token runs in CI on kind and k3s. Bring your own A2A agent is proven in CI on kind, and with tools through a profile on kind and k3s (limits in what works).
+- The installer runs on an existing remote cluster (`CLUSTER_TYPE=remote`). The quick start ran once on GKE by hand. EKS, AKS and OpenShift were not run.
+- CI covers an upgrade from v0.2.0, install twice and reinstall, recovery after a node restart and a nightly flake sweep. The release workflow, signing and SBOM ran on a real tag on 2026-12-09: the pre-release `v0.3.0-rc.2` passed the release workflow, and the quick start installed from its images with no build on a linux/amd64 runner and a linux/arm64 runner (kind, stub model, smoke test 27 of 27 each). Not proven: the full demo from release images, a check of the signatures on your own machine, and Apple silicon. No final 0.3.0 yet (see what works).
+- Governed runs beyond the first plan, each opt-in and each proven on one kind cluster in CI: read-only cluster tools for diagnostic agents (ADR 0025), tool endpoints that already run (ADR 0026), event callers on the A2A gate (ADR 0027), budget classes (ADR 0029), knowledge base isolation and graph schemas (ADR 0030), and tool servers with no right on Secrets (ADR 0031, first part).
+- Approval stays in the system of record that owns the act (ADR 0028). The platform gives a result convention and rules for an approval point, and does not hold tool calls. So the "approvals" item of the managed platforms is not on the platform's list of work. What is not built: the trace link between a proposing call and the approval record.
+- Three sample use cases (bank, equipment, software organisation) run with the stub model in CI and a few times on a real model by hand, in small samples.
+
+Not done:
+
+- Still open in the tracking issue: the proof of the control plane and console end to end on a cluster (#1), `AgentAccess` as a resource (#3), `Schedule` as a resource (#4), the final 0.3.0 release (the release workflow and signed artefacts are proven by the pre-release `v0.3.0-rc.2`, #6, #7, #207) and the second security review (#10), and the `CHANGELOG.md` section for 0.3 with upgrade notes.
+- ADR 0031 Amendment 1 (the proxies of `mcp.servers[]` in a namespace of their own) is built (`mcp.serversNamespace`, off by default) and proven live on k3s and kind in CI, with limits (see what works).
+- No steady pass rate on a real model for the bank and equipment use cases, no run on EKS, AKS or OpenShift, no run with more than one node, and no load test.
+
 ## Releases
 
 > **Current plan: [ADR 0013](decisions/0013-focus-and-runtime-neutrality.md)** (2026-11-25). One focus, governed agent runs for platform teams; bring your own A2A agent in 0.3; identity adopted in 0.4. The table below is the earlier, wider plan; items not in ADR 0013 are postponed to the Backlog.
@@ -83,7 +102,7 @@ Sizes are relative. Each release has its own decision records before code.
 | Release | Theme | Adds | Depends on |
 |---|---|---|---|
 | **0.3** | **Control plane and console** | `AgentDefinition`, the controller, platform policy, the web console with the agent builder and playground; then the other kinds: `Schedule`, `Channel` and `Trigger`, `ModelProvider` and `ModelRoute` (static and rules), `ToolServer` and `ToolProfile`, `KnowledgeCollection` and `KnowledgeSource`, `Skill` with the organisation registry, `ObservabilitySettings`, `Budget`, costs and traces pages | ADR 0007, 0008, 0009 |
-| **0.4** | **Trust** | an identity per agent, a credential store for outbound access and acting on behalf of a user, guardrails (prompt attacks, content, PII) at the model and tool gateways, human approval for chosen tool calls, console login with OpenID Connect | platform policy, gate rule reload |
+| **0.4** | **Trust** | an identity per agent, a credential store for outbound access and acting on behalf of a user, guardrails (prompt attacks, content, PII) at the model and tool gateways, a convention for approvals in the system of record (ADR 0028; no platform hold on tool calls), a console inbox that lists agent proposals waiting for a person and links to the system of record where the decision is made ([#323](https://github.com/openagentix/openagentix/issues/323), read-only first, needs its own decision record), console login with OpenID Connect | platform policy, gate rule reload |
 | **0.5** | **Lifecycle** | immutable agent versions, environments, canary releases, registries for agents, tools and MCP servers, agent blueprints | stable `AgentDefinition`, skill registry |
 | **0.6** | **Quality** | datasets, evaluation suites and runs, simulation, red-team runs, a release gate on evaluation results, the model router service with measured savings | versions, traces |
 | **0.7** | **Teams** | tenants, quotas, budgets in money per team, showback, more than one namespace | identity and login |

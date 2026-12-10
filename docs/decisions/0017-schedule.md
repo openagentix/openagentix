@@ -1,6 +1,7 @@
 # ADR 0017: Schedule, scheduled agent runs as a resource
 
-Status: Proposed
+Status: Accepted. Owner decision, 2026-12-10.
+Note, 2026-12-10: written on 2026-11-25; the following has changed since: ADR 0016 (`AgentAccess`) is accepted, no longer proposed (it is still not built), and the A2A gate and the console run two replicas by default (ADR 0024). No `Schedule` kind exists yet; the chart's `schedules[]` still works as described.
 Date: 2026-11-25
 Issue: #4
 Replaces: none. Fills in the `Schedule` entry that ADR 0012 reserved for release 0.3. Builds on ADR 0002 (the CronJob approach) and ADR 0016 (`AgentAccess`, still proposed), and amends ADR 0016 in two narrow ways (see "Amendments").

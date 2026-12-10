@@ -47,6 +47,10 @@ type Namespaces struct {
 	Agents  string `json:"agents"`  // where definitions live and objects are written
 	Gateway string `json:"gateway"` // where the controller's key ConfigMap lives
 	Tools   string `json:"tools"`   // the tool servers' namespace: egress into it is refused
+	// Endpoints are the namespaces of the endpoints of mcp.endpoints (ADR 0026): egress into them is refused in every form, so that the guard does not depend on the shape of the name
+	Endpoints []string `json:"endpoints,omitempty"`
+	// Servers is the namespace of the MCP servers of mcp.servers (mcp.serversNamespace, ADR 0031 Amendment 1), empty when they stay in the tools namespace: egress into it is refused
+	Servers string `json:"servers,omitempty"`
 }
 
 // Feature is knowledge or notify: an optional service that adds tools and a prompt to an agent.
@@ -109,12 +113,61 @@ type ToolhiveProfile struct {
 	ToolServer string   `json:"toolServer"` // name of the tool-server object an agent with this profile uses
 	CodeMode   bool     `json:"codeMode"`
 	Tools      []string `json:"tools"` // agent-side names the profile offers, the code-mode tool included when codeMode
+	// Workload is set only for a profile the operator opened to container agents (ADR 0019): the second tool server of the
+	// profile, which accepts a Kubernetes ServiceAccount token of the workload namespace.
+	Workload *WorkloadAccess `json:"workload,omitempty"`
+}
+
+// WorkloadAccess is how a container agent reaches the tools of a profile (ADR 0019): the URL it calls, the audience of the
+// token the kubelet projects into its pod, and the pods and port its NetworkPolicy may reach.
+type WorkloadAccess struct {
+	URL         string            `json:"url"`
+	Audience    string            `json:"audience"`
+	Namespace   string            `json:"namespace"`
+	PodSelector map[string]string `json:"podSelector"`
+	Port        int               `json:"port"`
+}
+
+var audienceRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
+
+// validate checks one workload entry. It must point into the tools namespace: anything else would let the catalog open a path
+// from foreign code to some other service.
+func (w *WorkloadAccess) validate(prefix, toolsNS string) []error {
+	var errs []error
+	if u, err := url.Parse(w.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		errs = append(errs, fmt.Errorf("%s.url must be an http or https URL with a host and no user", prefix))
+	} else if h := u.Hostname(); toolsNS == "" || !(strings.HasSuffix(h, "."+toolsNS+".svc.cluster.local") || strings.HasSuffix(h, "."+toolsNS+".svc")) {
+		errs = append(errs, fmt.Errorf("%s.url must name a Service of the tools namespace (<name>.%s.svc[.cluster.local])", prefix, toolsNS))
+	}
+	if !audienceRE.MatchString(w.Audience) {
+		errs = append(errs, fmt.Errorf("%s.audience must be lower case letters, digits, dots and dashes", prefix))
+	}
+	if w.Namespace == "" || w.Namespace != toolsNS {
+		errs = append(errs, fmt.Errorf("%s.namespace must be the tools namespace %q", prefix, toolsNS))
+	}
+	if len(w.PodSelector) == 0 {
+		errs = append(errs, fmt.Errorf("%s.podSelector must name at least one label", prefix))
+	}
+	for k, v := range w.PodSelector {
+		if k == "" || v == "" {
+			errs = append(errs, fmt.Errorf("%s.podSelector must not have an empty key or value", prefix))
+		}
+	}
+	if w.Port < 1 || w.Port > 65535 {
+		errs = append(errs, fmt.Errorf("%s.port must be 1..65535", prefix))
+	}
+	return errs
 }
 
 // ToolhiveSettings is the tools adapter's own section of the catalog (tools.toolhive).
 type ToolhiveSettings struct {
 	CodeModeTool string            `json:"codeModeTool"` // the name of the code-mode tool a profile with codeMode offers
 	Profiles     []ToolhiveProfile `json:"profiles"`
+	// ChartProfiles are tool profiles that only chart agents (agents[] in the chart values) use: a profile with an endpoint tool
+	// of a tool group of its own (ADR 0026 A6) and a diagnostics profile (ADR 0025), unless definitions may use them. They are
+	// listed so the console can show them. They are never resolved (Profile does not look here), so a definition that names one
+	// is refused as an unknown profile and nothing a built agent may select changes. Absent when there is none.
+	ChartProfiles []ToolhiveProfile `json:"chartProfiles,omitempty"`
 }
 
 // Profile returns the profile called name.
@@ -158,6 +211,8 @@ type ToolProfile struct {
 	Name    string
 	Backend string
 	Tools   []string
+	// Workload is how a container agent reaches this profile; nil when the operator has not opened it to container agents.
+	Workload *WorkloadAccess
 }
 
 // ToolResolver turns a profile name into what it offers. It is what the Tools adapter provides.
@@ -243,6 +298,24 @@ func (c *Catalog) validate() error {
 				if p.CodeMode != slices.Contains(p.Tools, t.CodeModeTool) {
 					errs = append(errs, fmt.Errorf("tools.toolhive.profiles[%d] (%s): %s must be in tools exactly when codeMode is true", i, p.Name, t.CodeModeTool))
 				}
+				if p.Workload != nil {
+					errs = append(errs, p.Workload.validate(fmt.Sprintf("tools.toolhive.profiles[%d] (%s): workload", i, p.Name), c.Namespaces.Tools)...)
+				}
+			}
+			for i, p := range t.ChartProfiles {
+				if p.Name == "" || seen[p.Name] {
+					errs = append(errs, fmt.Errorf("tools.toolhive.chartProfiles[%d]: name is empty or used twice or is also in profiles", i))
+				}
+				seen[p.Name] = true
+				if p.ToolServer == "" {
+					errs = append(errs, fmt.Errorf("tools.toolhive.chartProfiles[%d] (%s): toolServer is required", i, p.Name))
+				}
+				if len(p.Tools) == 0 {
+					errs = append(errs, fmt.Errorf("tools.toolhive.chartProfiles[%d] (%s): tools must not be empty", i, p.Name))
+				}
+				if p.Workload != nil {
+					errs = append(errs, fmt.Errorf("tools.toolhive.chartProfiles[%d] (%s): a chart-only profile is not open to container agents (no workload)", i, p.Name))
+				}
 			}
 		}
 	}
@@ -311,7 +384,13 @@ type Policy struct {
 	ReservedNames []string `json:"reservedNames"`
 	// SuspendAll is the operator's stop switch: every definition is treated as suspended.
 	SuspendAll bool `json:"suspendAll"`
+	// BudgetClass is the one budget class of every definition (ADR 0029): the name written into the gateway key entry of each agent made from a
+	// definition. Empty is the default budget. The operator sets it; a definition has no field for it.
+	BudgetClass string `json:"budgetClass,omitempty"`
 }
+
+// BudgetClassRE is a DNS label of at most 40 characters; "default" is reserved (ADR 0029).
+var BudgetClassRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
 
 func allowed(list []string, v string) bool {
 	return slices.Contains(list, "*") || slices.Contains(list, v)
@@ -373,15 +452,29 @@ func ForbiddenEgressHost(host string, ns Namespaces) (string, bool) {
 			return fmt.Sprintf("inside the %s namespace %q: that would reach a platform service around its own controls", n.what, n.name), true
 		}
 	}
+	if ns.Servers != "" && HostInNamespace(host, ns.Servers) {
+		return fmt.Sprintf("inside the namespace %q of the MCP servers: that would reach an unauthenticated tool server proxy around its profile", ns.Servers), true
+	}
+	for _, n := range ns.Endpoints {
+		if HostInNamespace(host, n) {
+			return fmt.Sprintf("inside the namespace %q of an endpoint of mcp.endpoints: that would reach the endpoint around its tool profile", n), true
+		}
+	}
 	if host == "kubernetes" || host == "kubernetes.default" || strings.HasPrefix(host, "kubernetes.default.") {
 		return "the Kubernetes API service", true
 	}
 	return "", false
 }
 
+// publicTLDRE is the shape of a public top level domain: two to 63 letters, or a punycode label. A Kubernetes namespace name often has a dash or a digit
+// (fernvale-records, team1) and then cannot be a top level domain, so `<service>.<namespace>`, the short form of a cluster name, is told from a public name.
+// A namespace of letters only (payments) has the shape of a top level domain, and nothing offline can tell the two apart.
+var publicTLDRE = regexp.MustCompile(`^([a-z]{2,63}|xn--[a-z0-9-]{1,59})$`)
+
 // InternalEgressHost reports whether host (lower case, no port, a leading "*." already cut) is not a public name from the
-// cluster's point of view: an address, a name without a dot, a name whose last label is an InternalSuffixes entry, or a name
-// with a ".svc." label (a cluster name under any cluster domain). Such a host is refused unless the operator lists exactly its host:port.
+// cluster's point of view: an address, a name without a dot, a name whose last label is an InternalSuffixes entry or has not the shape of
+// a top level domain (the short form <service>.<namespace>, ADR 0026), or a name with a ".svc." label (a cluster name under any cluster
+// domain). Such a host is refused unless the operator lists exactly its host:port.
 func InternalEgressHost(host string) bool {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return true
@@ -390,7 +483,7 @@ func InternalEgressHost(host string) bool {
 	if i < 0 {
 		return true
 	}
-	return slices.Contains(InternalSuffixes, host[i+1:]) || strings.Contains(host, ".svc.")
+	return slices.Contains(InternalSuffixes, host[i+1:]) || !publicTLDRE.MatchString(host[i+1:]) || strings.Contains(host, ".svc.")
 }
 
 // CheckPolicy checks the policy against the catalog: an in-cluster destination may never be one that reaches a platform
@@ -441,6 +534,9 @@ func LoadPolicy(path string) (*Policy, error) {
 		if !reservedRE.MatchString(n) {
 			errs = append(errs, fmt.Errorf("reservedNames entry %q must be a name or namespace/name", n))
 		}
+	}
+	if p.BudgetClass != "" && (p.BudgetClass == "default" || !BudgetClassRE.MatchString(p.BudgetClass)) {
+		errs = append(errs, fmt.Errorf("budgetClass %q must be a DNS label of at most 40 characters and not \"default\"", p.BudgetClass))
 	}
 	errs = append(errs, p.validateRuntimes()...)
 	if err := errors.Join(errs...); err != nil {

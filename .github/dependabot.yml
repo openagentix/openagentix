@@ -30,6 +30,23 @@ updates:
     schedule:
       interval: weekly
 
+  - package-ecosystem: docker
+    directories:
+      - /services/a2a-gate
+      - /services/control-plane
+      - /services/kb
+      - /services/notify
+      - /services/console
+      - /services/stub-model
+      - /bridges/telegram
+      - /bridges/ax-adapter
+      - /tools/a2a-call
+    schedule:
+      interval: weekly
+    groups:
+      docker-base-images:
+        patterns: ['*']
+
   - package-ecosystem: npm
     directories:
       - /console
@@ -37,8 +54,8 @@ updates:
     schedule:
       interval: weekly
     # Held back on purpose: TypeScript 7 lacks the compiler API SvelteKit needs; prettier-plugin-svelte 4 reformats
-    # every component; @types/node must follow the Node 22 runtime; layout-elk 1.x conflicts with the peer range
-    # of the Docusaurus mermaid theme.
+    # every component; @types/node must follow the Node 22 runtime; layout-elk is held at ^0.1.9 (0.2 and 1.x
+    # conflict with the peer range of the Docusaurus mermaid theme; re-check when the theme updates).
     ignore:
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
@@ -47,7 +64,6 @@ updates:
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']
       - dependency-name: '@mermaid-js/layout-elk'
-        update-types: ['version-update:semver-major']
     groups:
       npm-dependencies:
         patterns: ['*']

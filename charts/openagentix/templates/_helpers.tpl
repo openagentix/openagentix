@@ -25,6 +25,8 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- $pfx := replace "{workload}" .Values.knowledge.mcp.entryName .Values.mcp.virtual.prefixFormat -}}
 {{- $l := list (printf "%skb_search" $pfx) (printf "%skb_get_document" $pfx) (printf "%skb_list_collections" $pfx) -}}
 {{- if .Values.knowledge.kb.graph.enabled }}{{ $l = concat $l (list (printf "%skb_graph_search" $pfx) (printf "%skb_graph_entity" $pfx) (printf "%skb_graph_paths" $pfx)) }}{{ end -}}
+{{- /* ADR 0030: the schema tool comes last, so the positions of the other names do not move */ -}}
+{{- if and .Values.knowledge.kb.graph.enabled ((.Values.knowledge.kb.graph.schemas | default dict).enabled) }}{{ $l = append $l (printf "%skb_graph_schema" $pfx) }}{{ end -}}
 {{- $l | toJson -}}
 {{- end -}}
 
@@ -209,8 +211,53 @@ exporters:
 {{- if $a.enabled -}}true{{- end -}}
 {{- end -}}
 
+{{- /* The Knowledge page of the console (ADR 0007, Amendment 2): the console reads the knowledge base's stats route (counts and times, never text) with its own
+       value, a file from a Secret that install.sh makes. On only when the console and the knowledge base are both on; with the console off the value changes nothing. */ -}}
+{{- define "oa.consoleKnowledgeOn" -}}
+{{- $c := .Values.console | default dict -}}
+{{- $k := $c.knowledge | default dict -}}
+{{- if hasKey $k "enabled" }}{{ if not (kindIs "bool" $k.enabled) }}{{ fail "console.knowledge.enabled must be true or false" }}{{ end }}{{ end -}}
+{{- if and $c.enabled $k.enabled -}}
+{{- if not .Values.knowledge.enabled }}{{ fail "console.knowledge.enabled needs knowledge.enabled=true: the Knowledge page reads the knowledge base, and it is off" }}{{ end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "oa.a2aGateUrl" -}}
 http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
+{{- end -}}
+
+{{- /* "ok" when .v is a whole number (not a string, not 1.5) from .min to .max, else empty. Used for the event block (ADR 0027). */ -}}
+{{- define "oa.wholeBetween" -}}
+{{- $v := .v -}}
+{{- if and (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) (eq (float64 $v) (float64 (int64 $v))) (ge (int64 $v) (int64 .min)) (le (int64 $v) (int64 .max)) -}}ok{{- end -}}
+{{- end -}}
+
+{{- /* The agents the console's Playground may call, as a JSON list of namespace/name (uniq, in the order of allChartAgents then console.playground.agents).
+       ONE source: the gate rule of the caller console (oa.a2aRules) and the console's own env CONSOLE_PLAYGROUND_AGENTS (console.yaml) both use it, so the
+       page offers exactly the agents the gate lets the console call. [] when the console or the Playground is off. Fails for a bad entry. */ -}}
+{{- define "oa.playgroundAgents" -}}
+{{- $kns := .Values.kagent.namespace -}}
+{{- $agents := list -}}{{- range .Values.agents }}{{ $agents = append $agents .name }}{{ end -}}
+{{- $cnr := .Values.console | default dict -}}
+{{- $cpg := $cnr.playground | default dict -}}
+{{- $pl := list -}}
+{{- if and $cnr.enabled $cpg.enabled -}}
+{{- if $cpg.allChartAgents }}{{ range $agents }}{{ $pl = append $pl (printf "%s/%s" $kns .) }}{{ end }}{{ end -}}
+{{- range ($cpg.agents | default list) -}}
+{{- if not (kindIs "string" .) }}{{ fail "console.playground.agents entries must be strings (an agents[] name or namespace/name)" }}{{ end -}}
+{{- if contains "/" . -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" .) }}{{ fail (printf "console.playground.agents entry %q is not namespace/name" .) }}{{ end -}}
+{{- $pl = append $pl . -}}
+{{- else -}}
+{{- if not (has . $agents) }}{{ fail (printf "console.playground.agents: %q is not in agents[] (have: %s). For an agent built in the console write namespace/name, for example %s/%s" . (join ", " $agents) $kns .) }}{{ end -}}
+{{- $pl = append $pl (printf "%s/%s" $kns .) -}}
+{{- end -}}
+{{- end -}}
+{{- $pl = uniq $pl -}}
+{{- if not $pl }}{{ fail "console.playground.enabled needs at least one agent: list them in console.playground.agents or set console.playground.allChartAgents=true (the gate refuses every agent that has no rule)" }}{{ end -}}
+{{- end -}}
+{{- $pl | toJson -}}
 {{- end -}}
 
 {{- /* The caller rules of the A2A gate, as JSON. Derived from the bridge, the schedules and the Kourier bindings, plus
@@ -236,13 +283,28 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- $callers = append $callers (dict "name" (printf "kourier-%s" .name) "key" true "agents" (list (printf "%s/%s" $kns .agent)) "userId" (dict "fixed" (default (printf "kourier:%s" .name) .userId)) "methods" (list "SendMessage" "SendStreamingMessage" "GetTask" "SubscribeToTask" "CancelTask")) -}}
 {{- end -}}
 {{- end -}}
+{{- /* The Playground of the console (ADR 0007): one caller, the console's own ServiceAccount, user ids console:<session>, SendMessage only, and only the agents
+       console.playground names (deny by default). The console's checks in console.yaml run when the console renders; the checks that need the agents list are here. */ -}}
+{{- $cnr := .Values.console | default dict -}}
+{{- $cpg := $cnr.playground | default dict -}}
+{{- if and $cnr.enabled $cpg.enabled -}}
+{{- $pl := include "oa.playgroundAgents" . | fromJsonArray -}}
+{{- $callers = append $callers (dict "name" "console" "serviceAccount" (dict "namespace" (default $.Release.Namespace $cnr.namespace) "name" "openagentix-console") "agents" $pl "userId" (dict "prefix" "console:") "methods" (ternary (list "SendMessage" "SendStreamingMessage") (list "SendMessage") (eq (toString $cpg.stream) "true"))) -}}
+{{- end -}}
 {{- $seen := list -}}
+{{- $evCount := 0 -}}
 {{- range $i, $c := $a.callers -}}
+{{- if not (kindIs "map" $c) }}{{ fail (printf "governance.a2a.callers[%d]: must be an object" $i) }}{{ end -}}
 {{- if not $c.name }}{{ fail (printf "governance.a2a.callers[%d]: name is required" $i) }}{{ end -}}
 {{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$" (toString $c.name)) }}{{ fail (printf "governance.a2a.callers[%d]: name %q must be letters, digits, '.', '_' or '-' (at most 63)" $i (toString $c.name)) }}{{ end -}}
-{{- if or (eq $c.name "bridge") (hasPrefix "schedule-" $c.name) (hasPrefix "kourier-" $c.name) }}{{ fail (printf "governance.a2a.callers[%d]: name %q is reserved for the callers the chart derives (bridge, schedule-*, kourier-*)" $i $c.name) }}{{ end -}}
+{{- if or (eq $c.name "bridge") (eq $c.name "console") (hasPrefix "schedule-" $c.name) (hasPrefix "kourier-" $c.name) }}{{ fail (printf "governance.a2a.callers[%d]: name %q is reserved for the callers the chart derives (bridge, console, schedule-*, kourier-*)" $i $c.name) }}{{ end -}}
 {{- if has $c.name $seen }}{{ fail (printf "governance.a2a.callers: name %q is used twice" $c.name) }}{{ end -}}
 {{- $seen = append $seen $c.name -}}
+{{- /* only the keys this helper reads: a misspelt key (evnet, userid, agent) must fail here, not be dropped and leave a caller with the defaults (ADR 0027) */ -}}
+{{- if and (hasKey $c "event") (hasKey $c "key") }}{{ fail (printf "governance.a2a.callers[%s]: an event caller authenticates with a ServiceAccount: the key is not allowed" $c.name) }}{{ end -}}
+{{- range $k, $v := $c -}}
+{{- if not (has $k (list "name" "serviceAccount" "agents" "userId" "methods" "memory" "event")) }}{{ fail (printf "governance.a2a.callers[%s]: unknown key %q (allowed: name, serviceAccount, agents, userId, methods, memory, event)" $c.name $k) }}{{ end -}}
+{{- end -}}
 {{- if not (and $c.serviceAccount $c.serviceAccount.namespace $c.serviceAccount.name) }}{{ fail (printf "governance.a2a.callers[%s]: serviceAccount needs namespace and name" $c.name) }}{{ end -}}
 {{- if not $c.agents }}{{ fail (printf "governance.a2a.callers[%s]: agents must list at least one agent" $c.name) }}{{ end -}}
 {{- $full := list -}}
@@ -254,6 +316,82 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- end -}}
 {{- end -}}
 {{- $u := $c.userId | default dict -}}
+{{- /* ADR 0027: the event block. Every field is required, every key is checked, and the user id is fixed (default event:<name>). */ -}}
+{{- $evEntry := dict -}}
+{{- if hasKey $c "event" -}}
+{{- $ev := $c.event -}}
+{{- $where := printf "governance.a2a.callers[%s]" $c.name -}}
+{{- if not (kindIs "map" $ev) }}{{ fail (printf "%s: event must be an object with text, rate and maxInFlight" $where) }}{{ end -}}
+{{- range $k, $v := $ev -}}
+{{- if not (has $k (list "text" "rate" "maxInFlight")) }}{{ fail (printf "%s: event has an unknown key %q (allowed: text, rate, maxInFlight)" $where $k) }}{{ end -}}
+{{- end -}}
+{{- if hasKey $c "methods" }}{{ fail (printf "%s: an event caller has no methods: it sends SendMessage only" $where) }}{{ end -}}
+{{- if hasKey $c "memory" }}{{ fail (printf "%s: an event caller may not have memory (the memory service is not for event callers)" $where) }}{{ end -}}
+{{- if not $u -}}
+{{- $u = dict "fixed" (printf "event:%s" $c.name) -}}
+{{- else if or (not (kindIs "string" (get $u "fixed"))) (not (get $u "fixed")) (get $u "exact") (get $u "prefix") (gt (len (toString (get $u "fixed"))) 256) -}}
+{{- fail (printf "%s: an event caller's userId must be {fixed: \"...\"} (default event:%s): an event sender never chooses its user id" $where $c.name) -}}
+{{- end -}}
+{{- if not (kindIs "string" $ev.text) }}{{ fail (printf "%s: event.text is required and must be a string" $where) }}{{ end -}}
+{{- $t := $ev.text -}}
+{{- if eq (len $t) 0 }}{{ fail (printf "%s: event.text must not be empty" $where) }}{{ end -}}
+{{- if gt (len $t) 256 }}{{ fail (printf "%s: event.text must be at most 256 characters" $where) }}{{ end -}}
+{{- if not (regexMatch "^[ -~]+$" $t) }}{{ fail (printf "%s: event.text must be printable ASCII" $where) }}{{ end -}}
+{{- /* tokens the gate's grammar refuses (the gate is the authority and re-checks the tree; this is stricter on purpose) */ -}}
+{{- $bare := regexReplaceAll "\\\\." $t "E" -}}
+{{- $bare = regexReplaceAll "\\[[^\\]]*\\]" $bare "C" -}}
+{{- $bare = regexReplaceAll "\\{[0-9]+(,[0-9]+)?\\}" $bare "R" -}}
+{{- range $tok := list "|" "*" "+" "(?" "[^" "^" "$" -}}
+{{- if contains $tok $t }}{{ fail (printf "%s: event.text %q uses %q: alternation, * and +, flags and groups with (?, negated classes and anchors are refused (one identifier, bounded)" $where $t $tok) }}{{ end -}}
+{{- end -}}
+{{- if or (contains "{" $bare) (contains "}" $bare) }}{{ fail (printf "%s: event.text %q has a brace that is not a repeat {n} or {n,m}" $where $t) }}{{ end -}}
+{{- if contains "." $bare }}{{ fail (printf "%s: event.text %q has an unescaped '.': it matches any character; write \\. or put it in a class" $where $t) }}{{ end -}}
+{{- if regexMatch "\\\\[A-Za-z0-9]" $t }}{{ fail (printf "%s: event.text %q uses an escape class or a letter escape (\\s \\S \\w \\W \\d \\D \\p ...): use a character class such as [0-9]" $where $t) }}{{ end -}}
+{{- if regexMatch "\\{[0-9]+,\\}" $t }}{{ fail (printf "%s: event.text %q has an open repeat {n,}: bound it with {n,m}" $where $t) }}{{ end -}}
+{{- /* parity with the gate's grammar, so a rendered values file can never stop the gate from starting: only the gate's alphabet, escapes only of . - : _, classes only inside it, repeats of at most 64, no word repeats */ -}}
+{{- if regexMatch "\\\\([^._:-]|$)" $t }}{{ fail (printf "%s: event.text %q has a backslash that is not before one of . - : _ (the only escapes the gate allows)" $where $t) }}{{ end -}}
+{{- range $cls := regexFindAll "\\[[^\\]]*\\]" $t -1 -}}
+{{- if not (regexMatch "^\\[-?([A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_.:]|\\\\[._:-])+-?\\]$" $cls) }}{{ fail (printf "%s: event.text %q has the character class %s: members may only be letters, digits and _ . : - (ranges A-Z, a-z, 0-9)" $where $t $cls) }}{{ end -}}
+{{- end -}}
+{{- if regexMatch "[^A-Za-z0-9_:() ?RCE-]" $bare }}{{ fail (printf "%s: event.text %q has a character outside the gate's alphabet (letters, digits and _ . : - and the space)" $where $t) }}{{ end -}}
+{{- range $rep := regexFindAll "\\{[0-9]+(,[0-9]+)?\\}" $t -1 -}}
+{{- range $num := regexFindAll "[0-9]+" $rep -1 -}}
+{{- if or (gt (len $num) 2) (gt (int $num) 64) }}{{ fail (printf "%s: event.text %q repeats more than 64 times (%s)" $where $t $rep) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- if or (regexMatch "\\(.* .*\\)" $t) (regexMatch " [?{]" $t) }}{{ fail (printf "%s: event.text %q has a space inside a group (also a nested one) or before ? or {: that lets words repeat. Keep spaces as fixed text, for example 'Work case CASE-[0-9]{4}'" $where $t) }}{{ end -}}
+{{- if or (regexMatch "[?}][?]" $t) (regexMatch "\\(\\)" $t) }}{{ fail (printf "%s: event.text %q has a lazy repeat (?? or }?) or an empty group ()" $where $t) }}{{ end -}}
+{{- if gt (len (regexFindAll " " $t -1)) 3 }}{{ fail (printf "%s: event.text %q has more than 3 spaces: fixed words would make a sentence. Use an identifier, for example 'Work case CASE-[0-9]{4}'" $where $t) }}{{ end -}}
+{{- if gt (len (regexFindAll "\\[[^\\]]*[A-Za-z][^\\]]*\\]" $t -1)) 2 }}{{ fail (printf "%s: event.text %q has more than 2 character classes with letters: variable-length words would make a sentence. Digits are the safe variable part" $where $t) }}{{ end -}}
+{{- /* plain regexMatch hides a compile error, so the pattern is compiled with mustRegexMatch, anchored the way the gate anchors it */ -}}
+{{- $_ := mustRegexMatch (printf "^(?:%s)$" $t) "" -}}
+{{- /* the gate parses the pattern on its own, before it anchors it: a ")" that only closes the wrapper (a)(b) would compile here and not there */ -}}
+{{- $depth := 0 -}}
+{{- range $par := regexFindAll "[()]" $bare -1 -}}
+{{- if eq $par "(" }}{{ $depth = add1 $depth }}{{ else }}{{ $depth = sub $depth 1 }}{{ end -}}
+{{- if lt (int $depth) 0 }}{{ fail (printf "%s: event.text %q closes a group that was not opened" $where $t) }}{{ end -}}
+{{- end -}}
+{{- if ne (int $depth) 0 }}{{ fail (printf "%s: event.text %q has a group that is not closed" $where $t) }}{{ end -}}
+{{- if regexMatch (printf "^(?:%s)$" $t) "" }}{{ fail (printf "%s: event.text %q matches the empty text" $where $t) }}{{ end -}}
+{{- if not (kindIs "map" $ev.rate) }}{{ fail (printf "%s: event.rate is required: {perMinute: 1..600, burst: 1..60}" $where) }}{{ end -}}
+{{- range $k, $v := $ev.rate -}}
+{{- if not (has $k (list "perMinute" "burst")) }}{{ fail (printf "%s: event.rate has an unknown key %q (allowed: perMinute, burst)" $where $k) }}{{ end -}}
+{{- end -}}
+{{- if not (include "oa.wholeBetween" (dict "v" $ev.rate.perMinute "min" 1 "max" 600)) }}{{ fail (printf "%s: event.rate.perMinute is required and must be a whole number from 1 to 600" $where) }}{{ end -}}
+{{- if not (include "oa.wholeBetween" (dict "v" $ev.rate.burst "min" 1 "max" 60)) }}{{ fail (printf "%s: event.rate.burst is required and must be a whole number from 1 to 60" $where) }}{{ end -}}
+{{- if not (include "oa.wholeBetween" (dict "v" $ev.maxInFlight "min" 1 "max" 32)) }}{{ fail (printf "%s: event.maxInFlight is required and must be a whole number from 1 to 32" $where) }}{{ end -}}
+{{- $evEntry = dict "text" $t "rate" (dict "perMinute" (int $ev.rate.perMinute) "burst" (int $ev.rate.burst)) "maxInFlight" (int $ev.maxInFlight) -}}
+{{- $evCount = add1 $evCount -}}
+{{- if gt (int $evCount) 16 }}{{ fail "governance.a2a.callers: at most 16 callers may have an event block" }}{{ end -}}
+{{- /* an event caller may not reach an agent with long-term memory (all its events share one user id and so one memory scope), nor a container agent (0.3) */ -}}
+{{- $cag := (($.Values.controlPlane | default dict).containerAgents | default dict) -}}
+{{- range $full -}}
+{{- $ns := first (splitList "/" .) -}}{{- $nm := last (splitList "/" .) -}}
+{{- if and $cag.namespace (eq $ns $cag.namespace) }}{{ fail (printf "%s: agent %q is a container agent: an event caller may not reach container agents in this release" $where .) }}{{ end -}}
+{{- if not (and (eq $ns $kns) (has $nm $agents)) }}{{ fail (printf "%s: agent %q is not an agent of agents[]: an event caller may name only agents of agents[] by name, so the chart can check that none has long-term memory" $where .) }}{{ end -}}
+{{- if eq $ns $kns }}{{ range $.Values.agents }}{{ if and (eq .name $nm) .memory .memory.enabled }}{{ fail (printf "%s: agent %q has long-term memory on: all events of one caller share one user id, so one memory scope. An event caller may not reach it" $where $nm) }}{{ end }}{{ end }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- $set := 0 -}}{{- range $k := list "exact" "prefix" "fixed" }}{{ if get $u $k }}{{ $set = add $set 1 }}{{ end }}{{ end -}}
 {{- if ne (int $set) 1 }}{{ fail (printf "governance.a2a.callers[%s]: userId needs exactly one of exact, prefix and fixed" $c.name) }}{{ end -}}
 {{- $methods := list -}}
@@ -271,7 +409,20 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- if not (kindIs "bool" $c.memory) }}{{ fail (printf "governance.a2a.callers[%s]: memory must be true or false" $c.name) }}{{ end -}}
 {{- if $c.memory }}{{ $_ := set $entry "memory" true }}{{ end -}}
 {{- end -}}
+{{- if $evEntry }}{{ $_ := set $entry "event" $evEntry }}{{ end -}}
 {{- $callers = append $callers $entry -}}
+{{- end -}}
+{{- /* an event caller's fixed user id belongs to it alone: no other rule (extra or derived) may equal it or cover it with a prefix, so no other caller can take its message ids */ -}}
+{{- range $e := $callers -}}
+{{- if hasKey $e "event" -}}
+{{- $id := get $e.userId "fixed" -}}
+{{- range $o := $callers -}}
+{{- if ne $o.name $e.name -}}
+{{- $ou := $o.userId -}}
+{{- if or (eq (get $ou "exact") $id) (eq (get $ou "fixed") $id) (and (get $ou "prefix") (hasPrefix (get $ou "prefix") $id)) }}{{ fail (printf "governance.a2a.callers: the user id rule of caller %q covers %q, the user id of the event caller %q, which belongs to that caller alone" $o.name $id $e.name) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- /* a caller of the controller's port that was admitted by networkPolicy.extraA2ACallers must have a rule, or it would be cut off silently */ -}}
 {{- range $x := .Values.networkPolicy.extraA2ACallers -}}
@@ -305,6 +456,8 @@ Needs the A2A gate (the only way to the MemoryService), the bridge, and the brid
 {{- range .Values.mcp.servers }}{{ $w = append $w .name }}{{ end -}}
 {{- if .Values.knowledge.enabled }}{{ $w = append $w .Values.knowledge.mcp.entryName }}{{ end -}}
 {{- if .Values.notify.enabled }}{{ $w = append $w .Values.notify.mcp.entryName }}{{ end -}}
+{{- if include "oa.diagOn" . }}{{ $w = append $w "cluster-read" }}{{ end -}}
+{{- range $n := (include "oa.epNames" . | fromJsonArray) }}{{ $w = append $w $n }}{{ end -}}
 {{- $w | toJson -}}
 {{- end -}}
 
@@ -314,7 +467,7 @@ Argument: dict "root" <top-level context> "profile" <one mcp.profiles entry>. */
 {{- $root := .root -}}
 {{- $names := list -}}
 {{- range $w := (keys .profile.tools | sortAlpha) -}}
-{{- $pfx := replace "{workload}" $w $root.Values.mcp.virtual.prefixFormat -}}
+{{- $pfx := replace "{workload}" (include "oa.groupWorkload" (dict "root" $root "profile" $.profile "w" $w)) $root.Values.mcp.virtual.prefixFormat -}}
 {{- range $t := (index $.profile.tools $w) }}{{ $names = append $names (printf "%s%s" $pfx $t) }}{{ end -}}
 {{- end -}}
 {{- if .profile.codeMode }}{{ $names = append $names "execute_tool_script" }}{{ end -}}
@@ -348,6 +501,7 @@ Argument: dict "root" <top-level context> "profile" <one mcp.profiles entry>. */
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- $_ := include "oa.epCheck" . -}}
 {{- end -}}
 
 {{/* The agent's tool profile as JSON ({} when it has none). Fails for a profile that does not exist. Argument: dict "root" <top> "agent" <agent>. */}}
@@ -383,7 +537,10 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- if has $o $allow }}{{ fail (printf "agent %q: egress.allow lists %q twice" $a.name $o) }}{{ end -}}
 {{- $host := regexReplaceAll "^https?://([^:/]+).*$" $o "${1}" | trimPrefix "*." -}}
 {{- $ns := $m.namespace -}}
+{{- $sns := include "oa.serversNs" $.root -}}
+{{- if and $sns (or (eq $host $sns) (eq $host (printf "%s.svc" $sns)) (eq $host (printf "%s.svc.cluster.local" $sns)) (hasSuffix (printf ".%s" $sns) $host) (hasSuffix (printf ".%s.svc" $sns) $host) (hasSuffix (printf ".%s.svc.cluster.local" $sns) $host)) }}{{ fail (printf "agent %q: egress.allow entry %q is inside the servers namespace %q (mcp.serversNamespace): that would reach an unauthenticated tool server proxy around the profile" $a.name $o $sns) }}{{ end -}}
 {{- if or (eq $host $ns) (eq $host (printf "%s.svc" $ns)) (eq $host (printf "%s.svc.cluster.local" $ns)) (hasSuffix (printf ".%s" $ns) $host) (hasSuffix (printf ".%s.svc" $ns) $host) (hasSuffix (printf ".%s.svc.cluster.local" $ns) $host) }}{{ fail (printf "agent %q: egress.allow entry %q is inside the tools namespace %q: that would reach a vMCP or a tool server around the profile" $a.name $o $ns) }}{{ end -}}
+{{- if include "oa.epHostNamed" (dict "host" (regexReplaceAll "^https?://([^:/]+).*$" $o "${1}") "forms" (include "oa.epHosts" $.root | fromJsonArray)) }}{{ fail (printf "agent %q: egress.allow entry %q names the host of an entry of mcp.endpoints (in any form: <service>.<namespace>, .svc or .svc.cluster.local, or a wildcard that covers it): that would reach the endpoint around its tool profile" $a.name $o) }}{{ end -}}
 {{- $allow = append $allow $o -}}
 {{- end -}}
 {{- end -}}
@@ -411,6 +568,35 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- .Values.controlPlane.containerAgents.namespace -}}
 {{- end -}}
 
+{{/* Tools for container agents (ADR 0019): the profiles opened to them, as a JSON list of {name, server, audience, url, port}. [] unless container
+agents are on and controlPlane.containerAgents.toolProfiles lists a profile. Fails the render for a malformed list. Safe to include from several templates. */}}
+{{- define "oa.caToolProfiles" -}}
+{{- $out := list -}}
+{{- if include "oa.caOn" . -}}
+{{- $ca := .Values.controlPlane.containerAgents -}}
+{{- $l := $ca.toolProfiles | default list -}}
+{{- if not (kindIs "slice" $l) }}{{ fail "controlPlane.containerAgents.toolProfiles must be a list of mcp.profiles names" }}{{ end -}}
+{{- if $l -}}
+{{- if not .Values.mcp.enabled }}{{ fail "controlPlane.containerAgents.toolProfiles needs mcp.enabled=true: the profiles live on the tool gateway" }}{{ end -}}
+{{- $_ := include "oa.profilesCheck" . -}}
+{{- $m := .Values.mcp -}}
+{{- $sat := $ca.serviceAccountTokens | default dict -}}
+{{- range $f := list "issuer" "jwksUrl" -}}
+{{- if not (regexMatch "^https://[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$" (toString (get $sat $f))) }}{{ fail (printf "controlPlane.containerAgents.serviceAccountTokens.%s must be an https URL without user, query or fragment" $f) }}{{ end -}}
+{{- end -}}
+{{- if ne (len $l) (len (uniq $l)) }}{{ fail "controlPlane.containerAgents.toolProfiles lists a profile twice" }}{{ end -}}
+{{- $names := list -}}{{- range $p := ($m.profiles | default list) }}{{ $names = append $names $p.name }}{{ end -}}
+{{- range $x := $l -}}
+{{- if not (and (kindIs "string" $x) (has $x $names)) }}{{ fail (printf "controlPlane.containerAgents.toolProfiles lists %q, which is not in mcp.profiles (%s)" (toString $x) (join ", " $names)) }}{{ end -}}
+{{- $srv := printf "%s-%s-workload" $m.virtual.name $x -}}
+{{- range $n := $names }}{{ if eq (printf "%s-%s" $m.virtual.name $n) $srv }}{{ fail (printf "the workload tool server %q of profile %q collides with the server of profile %q: rename that profile" $srv $x $n) }}{{ end }}{{ end -}}
+{{- $out = append $out (dict "name" $x "server" $srv "audience" (printf "%s-%s-workload" $m.virtual.incomingAuth.oidc.audience $x) "url" (printf "http://vmcp-%s.%s.svc.cluster.local:%d/mcp" $srv $m.namespace (int $m.virtual.port)) "port" (int $m.virtual.port)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
 {{/* Namespace of the controller: controlPlane.namespace, else the release namespace. */}}
 {{- define "oa.cpNamespace" -}}
 {{- default .Release.Namespace .Values.controlPlane.namespace -}}
@@ -423,10 +609,21 @@ adapter's own section (runtime.kagent, tools.toolhive). It holds no secret: name
 {{- $k := .Values.kagent -}}
 {{- $models := list -}}{{- range .Values.gateway.models }}{{ $models = append $models .name }}{{ end -}}
 {{- $profiles := list -}}
+{{- $chartProfiles := list -}}
 {{- if and .Values.mcp.enabled $k.remoteMCPServer.enabled -}}
 {{- $_ := include "oa.profilesCheck" . -}}
+{{- $wl := dict -}}{{- range $w := (include "oa.caToolProfiles" . | fromJsonArray) }}{{ $_ := set $wl $w.name $w }}{{ end -}}
 {{- range $p := (.Values.mcp.profiles | default list) -}}
-{{- $profiles = append $profiles (dict "name" $p.name "toolServer" (printf "%s-%s" $k.remoteMCPServer.name $p.name) "codeMode" (eq (toString (default false $p.codeMode)) "true") "tools" (include "oa.profileToolNames" (dict "root" $ "profile" $p) | fromJsonArray)) -}}
+{{- /* a diagnostics profile is left out of the catalog, and so of the AgentTemplate guard, unless definitions may use it (ADR 0025) */ -}}
+{{- /* a profile that lists an endpoint tool is left out too, unless every endpoint has allowDefinitions (ADR 0026 A6) */ -}}
+{{- /* A profile left out is listed under chartProfiles instead: the console shows it (chart agents use it), the controller never resolves it, so what a definition may select does not change. */ -}}
+{{- $e := dict "name" $p.name "toolServer" (printf "%s-%s" $k.remoteMCPServer.name $p.name) "codeMode" (eq (toString (default false $p.codeMode)) "true") "tools" (include "oa.profileToolNames" (dict "root" $ "profile" $p) | fromJsonArray) -}}
+{{- if and (or (not (include "oa.diagProfile" (dict "root" $ "profile" $p))) (($.Values.diagnostics | default dict).allowDefinitions)) (include "oa.epOpen" (dict "root" $ "profile" $p)) -}}
+{{- with (get $wl $p.name) }}{{ $_ := set $e "workload" (dict "url" .url "audience" .audience "namespace" $.Values.mcp.namespace "podSelector" (dict "app" "virtualmcpserver" "toolhive-name" .server) "port" (int .port)) }}{{ end -}}
+{{- $profiles = append $profiles $e -}}
+{{- else -}}
+{{- $chartProfiles = append $chartProfiles $e -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $knOn := and .Values.knowledge.enabled .Values.mcp.enabled -}}
@@ -473,6 +670,9 @@ the users from the render and fails if one is missing. */ -}}
     "skills" $skills
     "gateUrl" $gate
     "reservedNames" $reserved -}}
+{{- if include "oa.epOn" . }}{{ $_ := set $cat.namespaces "endpoints" (include "oa.epNamespaces" . | fromJsonArray) }}{{ end -}}
+{{- if $chartProfiles }}{{ $_ := set $cat.tools.toolhive "chartProfiles" $chartProfiles }}{{ end -}}
+{{- if include "oa.serversNs" . }}{{ $_ := set $cat.namespaces "servers" (include "oa.serversNs" .) }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $ca := .Values.controlPlane.containerAgents -}}
 {{- $gp := int $ca.gatewayPodPort | default (int .Values.gateway.port) -}}
@@ -499,6 +699,9 @@ the users from the render and fails if one is missing. */ -}}
     "egress" (dict "allowedOrigins" ($e.allowedOrigins | default list) "inClusterDestinations" ($e.inClusterDestinations | default list))
     "reservedNames" ($p.reservedNames | default list)
     "suspendAll" (default false $p.suspendAll) -}}
+{{- /* ADR 0029: the one budget class of definitions; the key is absent when there is none, so the file is what it was */ -}}
+{{- $def := (($p.budgetClasses | default dict).definitions | default "") -}}
+{{- if $def }}{{ $_ := set $pol "budgetClass" $def }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $c := $p.runtimes.container -}}
 {{- $_ := set $pol "allowedRuntimes" ($p.allowedRuntimes | default (list "builtin")) -}}
@@ -540,6 +743,17 @@ the users from the render and fails if one is missing. */ -}}
 {{- if not (kindIs "slice" ($p.reservedNames | default list)) }}{{ fail "controlPlane.policy.reservedNames must be a list of names" }}{{ end }}
 {{- $o := $e.allowedOrigins | default list -}}
 {{- if not (kindIs "slice" $o) }}{{ fail "controlPlane.policy.egress.allowedOrigins must be a list of origins (an empty list allows no egress)" }}{{ end -}}
+{{- /* the controller and the guard refuse the whole namespace of an endpoint of mcp.endpoints, so the render refuses a host in it too (the endpoint's own host forms are refused with their own sentence in oa.agentEgress) */ -}}
+{{- $epNs := include "oa.epNamespaces" . | fromJsonArray -}}
+{{- if $epNs -}}
+{{- range $x := $o }}
+{{- if kindIs "string" $x -}}
+{{- $oh := regexReplaceAll "^https?://([^:/]+).*$" $x "${1}" -}}
+{{- $in := include "oa.epInNs" (dict "host" $oh "nss" $epNs) -}}
+{{- if and $in (not (include "oa.epHostNamed" (dict "host" $oh "forms" (include "oa.epHosts" $ | fromJsonArray)))) }}{{ fail (printf "controlPlane.policy.egress.allowedOrigins entry %s is inside the namespace %q of an entry of mcp.endpoints: the controller and the admission guard refuse every host of that namespace, and the controller would not start. Take it out of the list" $x $in) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $_ := include "oa.agentEgress" (dict "root" . "agent" (dict "name" "controlPlane.policy.egress.allowedOrigins" "egress" (dict "allow" $o))) -}}
 {{- $ic := $e.inClusterDestinations | default list -}}
 {{- if not (kindIs "slice" $ic) }}{{ fail "controlPlane.policy.egress.inClusterDestinations must be a list of host:port (an empty list allows no in-cluster destination)" }}{{ end -}}
@@ -548,10 +762,14 @@ the users from the render and fails if one is missing. */ -}}
 {{- $h := first (splitList ":" $x) }}
 {{- if regexMatch "^[0-9.]+$" $h }}{{ fail (printf "controlPlane.policy.egress.inClusterDestinations entry %v is an address, not a service name" $x) }}{{ end }}
 {{- /* never listable, whatever the operator wants: a name inside the tools, agents or gateway namespace or kube-system (it would reach a platform service around its own controls), or the Kubernetes API service. The controller refuses the same at start-up and the admission guard refuses them too. */ -}}
-{{- range $what, $fn := (dict "tools" $.Values.mcp.namespace "agents" $.Values.kagent.namespace "gateway" $.Values.gateway.namespace "kube-system" "kube-system") }}
+{{- $sns := include "oa.serversNs" $ -}}
+{{- range $what, $fn := (dict "tools" $.Values.mcp.namespace "agents" $.Values.kagent.namespace "gateway" $.Values.gateway.namespace "kube-system" "kube-system" "servers" (default "kube-system" $sns)) }}
 {{- if or (hasSuffix (printf ".%s" $fn) $h) (hasSuffix (printf ".%s.svc" $fn) $h) (hasSuffix (printf ".%s.svc.cluster.local" $fn) $h) }}{{ fail (printf "controlPlane.policy.egress.inClusterDestinations entry %v is inside the %s namespace %q: that would reach a platform service around its own controls and can never be listed" $x $what $fn) }}{{ end }}
 {{- end }}
 {{- if or (eq $h "kubernetes") (eq $h "kubernetes.default") (hasPrefix "kubernetes.default." $h) }}{{ fail (printf "controlPlane.policy.egress.inClusterDestinations entry %v is the Kubernetes API service and can never be listed" $x) }}{{ end }}
+{{- if include "oa.epHostNamed" (dict "host" $h "forms" (include "oa.epHosts" $ | fromJsonArray)) }}{{ fail (printf "controlPlane.policy.egress.inClusterDestinations entry %v names the host of an entry of mcp.endpoints (in any form): that would reach the endpoint around its tool profile and can never be listed" $x) }}{{ end }}
+{{- $inEp := include "oa.epInNs" (dict "host" $h "nss" (include "oa.epNamespaces" $ | fromJsonArray)) }}
+{{- if $inEp }}{{ fail (printf "controlPlane.policy.egress.inClusterDestinations entry %v is inside the namespace %q of an entry of mcp.endpoints: the controller and the admission guard refuse every host of that namespace, and the controller would not start. Take it out of the list" $x $inEp) }}{{ end }}
 {{- end }}
 {{- if ne (len $ic) (len (uniq $ic)) }}{{ fail "controlPlane.policy.egress.inClusterDestinations lists an entry twice" }}{{ end -}}
 {{- if and $p.allowNotify (not (and .Values.notify.enabled .Values.mcp.enabled)) }}{{ fail "controlPlane.policy.allowNotify needs notify.enabled=true and mcp.enabled=true: the catalog has no notify tools, so every definition asking for notify would be refused" }}{{ end -}}
@@ -603,4 +821,257 @@ the users from the render and fails if one is missing. */ -}}
 {{/* "true" on OpenShift, empty otherwise. On OpenShift no pod pins runAsUser, runAsGroup or fsGroup: the restricted-v2 SCC assigns them from the namespace range. */}}
 {{- define "oa.openshift" -}}
 {{- if eq (include "oa.platform" .) "openshift" }}true{{ end -}}
+{{- end -}}
+
+{{/* The image of a component the installer builds (ADR 0022): "repository:tag", "repository:tag@digest" when image.digest is set,
+     "repository@digest" with an empty tag; an empty tag without a digest fails.
+     image.digest must be sha256:<64 hex>; the render fails with the value path otherwise. Usage: include "oa.image" (list $x.image "bridge") */}}
+{{- define "oa.image" -}}
+{{- $i := index . 0 -}}{{- $path := index . 1 -}}
+{{- $d := toString ($i.digest | default "") -}}{{- $t := toString ($i.tag | default "") -}}
+{{- if $d -}}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" $d) -}}{{- fail (printf "%s.image.digest must be sha256: followed by 64 lower case hex characters, got %q" $path $d) -}}{{- end -}}
+{{- if $t -}}{{- printf "%s:%s@%s" $i.repository $t $d -}}{{- else -}}{{- printf "%s@%s" $i.repository $d -}}{{- end -}}
+{{- else -}}
+{{- if not $t -}}{{- fail (printf "%s.image.tag is empty and %s.image.digest is not set: set one of them" $path $path) -}}{{- end -}}
+{{- printf "%s:%s" $i.repository $t -}}
+{{- end -}}
+{{- end -}}
+
+{{/* ADR 0024: the PodDisruptionBudget of one Deployment or StatefulSet. Call it on its own line right after a "---" (or at the top of a file), with
+dict "root" $ "name" <workload name> "app" <the app label of its selector> "ns" <its namespace>. It prints nothing when
+availability.podDisruptionBudgets.enabled is false, so the render is then byte-identical to a render without it. The selector is the workload's own
+selector plus the release and part-of labels, so a pod of another team with the same app label in the same namespace is not covered. */}}
+{{- define "oa.pdb" -}}
+{{- if .root.Values.availability.podDisruptionBudgets.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .name }}
+  namespace: {{ .ns }}
+  labels:
+    app: {{ .app }}
+    {{- include "oa.labels" .root | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: {{ .app }}
+      app.kubernetes.io/instance: {{ .root.Release.Name }}
+      app.kubernetes.io/part-of: openagentix
+---
+{{- end }}
+{{- end -}}
+
+{{/* ADR 0024: availability.priorityClassName for a pod template ("" when unset). Fails the render when it is not a DNS-1123 subdomain.
+Used in each pod template as: with (include "oa.priorityClass" $), then the field priorityClassName. */}}
+{{- define "oa.priorityClass" -}}
+{{- $n := toString .Values.availability.priorityClassName -}}
+{{- if $n -}}
+{{- if or (gt (len $n) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $n)) }}{{ fail (printf "availability.priorityClassName %q must be empty or a DNS-1123 subdomain (lower-case letters, digits, '-' and '.', at most 253 characters)" $n) }}{{ end -}}
+{{- $n -}}
+{{- end -}}
+{{- end -}}
+
+{{/* ADR 0024: a replica count that an operator may set (governance.a2a.replicas, console.replicas, knowledge.kb.replicas). It must be a whole number of at
+least 1; anything else (0, a negative number, a fraction, a string, nothing) fails the render with the value path and the range. Zero is refused because it
+looks like "off" and is not: the enabled switches turn a workload off. Usage: include "oa.replicas" (dict "v" $x.replicas "path" "console.replicas") */}}
+{{- define "oa.replicas" -}}
+{{- $v := .v -}}
+{{- if not (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) }}{{ fail (printf "%s must be a whole number of at least 1, got %s" .path (toString $v)) }}{{ end -}}
+{{- $f := float64 $v -}}
+{{- if or (lt $f 1.0) (ne $f (floor $f)) }}{{ fail (printf "%s must be a whole number of at least 1, got %s" .path (toString $v)) }}{{ end -}}
+{{- int $v -}}
+{{- end -}}
+
+{{/* ADR 0024: the soft spread of a workload with more than one replica over nodes and zones (a score, never a filter: on one node every replica still
+schedules). Prints nothing for one replica or with availability.topologySpread.enabled=false. matchLabelKeys counts the pods of one ReplicaSet only, so a
+rollout does not skew the new pods. Usage, in a pod spec:  with (include "oa.spread" (dict "root" $ "app" "a2a-gate" "replicas" $n)), then nindent 6 */}}
+{{- define "oa.spread" -}}
+{{- if and (gt (int .replicas) 1) .root.Values.availability.topologySpread.enabled -}}
+topologySpreadConstraints:
+{{- range $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+  - maxSkew: 1
+    topologyKey: {{ $key }}
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app: {{ $.app }}
+    matchLabelKeys: [pod-template-hash]
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/* ADR 0024: a stopping pod keeps serving for 5 s while the Service endpoints drop it, so a rollout does not refuse new connections. The built-in sleep action
+needs no shell in the image (Kubernetes 1.30 or newer). Used in the container of the gate and of the console. */}}
+{{- define "oa.preStop" -}}
+lifecycle:
+  preStop:
+    sleep: {seconds: 5}
+{{- end -}}
+
+{{/* ADR 0029: the budget classes of the one gateway policy. Validates gateway.policy.budgetClasses, the budgetClass of each chart agent and
+controlPlane.policy.budgetClasses.definitions, and prints the classes as a JSON list ("[]" when there are none). Any fault fails the render.
+Used by gateway.yaml (the conditional entries), kagent.yaml (the class of each chart agent, also with the gateway off) and
+control-plane-guard.yaml (the class of definitions). */}}
+{{- define "oa.budgetClasses" -}}
+{{- $raw := .Values.gateway.policy.budgetClasses | default list -}}
+{{- if not (kindIs "slice" $raw) }}{{ fail (printf "gateway.policy.budgetClasses must be a list, got %s" (kindOf $raw)) }}{{ end -}}
+{{- if gt (len $raw) 15 }}{{ fail (printf "gateway.policy.budgetClasses has %d entries, at most 15 are allowed (the classes and the fallback must fit the 16 conditional entries of the gateway policy)" (len $raw)) }}{{ end -}}
+{{- $names := dict -}}
+{{- $out := list -}}
+{{- range $i, $c := $raw -}}
+{{- $at := printf "gateway.policy.budgetClasses[%d]" $i -}}
+{{- if not (kindIs "map" $c) }}{{ fail (printf "%s must be a map with name, tokens, unit and per" $at) }}{{ end -}}
+{{- range $k, $v := $c }}{{ if not (has $k (list "name" "tokens" "unit" "per")) }}{{ fail (printf "%s has an unknown field %q (the fields are name, tokens, unit and per)" $at $k) }}{{ end }}{{ end -}}
+{{- $n := $c.name -}}
+{{- if not (kindIs "string" $n) }}{{ fail (printf "%s.name must be a string (a DNS label of at most 40 characters)" $at) }}{{ end -}}
+{{- if or (gt (len $n) 40) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $n)) }}{{ fail (printf "%s.name %q must be a DNS label of at most 40 characters (lower-case letters, digits and '-', starting and ending with a letter or digit)" $at $n) }}{{ end -}}
+{{- if eq $n "default" }}{{ fail (printf "%s.name: \"default\" is reserved for the budget of a key with no class (gateway.policy.tokenBudget)" $at) }}{{ end -}}
+{{- if hasKey $names $n }}{{ fail (printf "%s.name %q is a duplicate" $at $n) }}{{ end -}}
+{{- $_ := set $names $n true -}}
+{{- $t := $c.tokens -}}
+{{- if not (or (kindIs "float64" $t) (kindIs "int64" $t) (kindIs "int" $t)) }}{{ fail (printf "%s.tokens must be a whole number from 1 to 2147483647" $at) }}{{ end -}}
+{{- if or (lt (float64 $t) 1.0) (gt (float64 $t) 2147483647.0) (ne (float64 $t) (floor (float64 $t))) }}{{ fail (printf "%s.tokens must be a whole number from 1 to 2147483647, got %v" $at $t) }}{{ end -}}
+{{- if not (and (kindIs "string" $c.unit) (has $c.unit (list "Hours" "Minutes" "Seconds"))) }}{{ fail (printf "%s.unit must be Hours, Minutes or Seconds (case matters), got %v" $at $c.unit) }}{{ end -}}
+{{- if not (and (kindIs "string" $c.per) (has $c.per (list "agent" "class"))) }}{{ fail (printf "%s.per is required and must be agent (one bucket per key) or class (one bucket for every key of the class), got %v" $at $c.per) }}{{ end -}}
+{{- $out = append $out (dict "name" $n "tokens" (int64 $t) "unit" $c.unit "per" $c.per) -}}
+{{- end -}}
+{{- $known := ternary (join ", " (keys $names | sortAlpha)) "none defined" (gt (len $names) 0) -}}
+{{- range $a := (.Values.agents | default list) -}}
+{{- $bc := $a.budgetClass -}}
+{{- if and (hasKey $a "budgetClass") (not (kindIs "invalid" $bc)) -}}
+{{- if not (kindIs "string" $bc) }}{{ fail (printf "agents[%s]: budgetClass must be a string, the name of a class in gateway.policy.budgetClasses" $a.name) }}{{ end -}}
+{{- if $bc -}}
+{{- if eq $bc "default" }}{{ fail (printf "agents[%s]: budgetClass \"default\" is reserved: leave budgetClass out to get the default budget" $a.name) }}{{ end -}}
+{{- if not (hasKey $names $bc) }}{{ fail (printf "agents[%s]: budgetClass %q is not in gateway.policy.budgetClasses (%s)" $a.name $bc $known) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $cp := .Values.controlPlane | default dict -}}
+{{- $cpp := $cp.policy | default dict -}}
+{{- $bcd := $cpp.budgetClasses | default dict -}}
+{{- $def := $bcd.definitions | default "" -}}
+{{- if not (kindIs "string" $def) }}{{ fail "controlPlane.policy.budgetClasses.definitions must be a string: empty, or the name of a class with per: agent" }}{{ end -}}
+{{- if $def -}}
+{{- if eq $def "default" }}{{ fail "controlPlane.policy.budgetClasses.definitions: \"default\" is reserved: leave it empty to give definitions the default budget" }}{{ end -}}
+{{- if not (hasKey $names $def) }}{{ fail (printf "controlPlane.policy.budgetClasses.definitions %q is not in gateway.policy.budgetClasses (%s)" $def $known) }}{{ end -}}
+{{- range $c := $out }}{{ if and (eq $c.name $def) (ne $c.per "agent") }}{{ fail (printf "controlPlane.policy.budgetClasses.definitions %q must be a class with per: agent: a shared class would let one definition spend the budget of the others" $def) }}{{ end }}{{ end -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
+{{/* ADR 0031: the switch mcp.virtual.ownServiceAccounts must be a boolean. Empty output; fails the render otherwise. A null or a string never turns the reach back on silently. */}}
+{{- define "oa.toolAccountsCheck" -}}
+{{- if not (kindIs "bool" .Values.mcp.virtual.ownServiceAccounts) }}{{ fail (printf "mcp.virtual.ownServiceAccounts must be true or false, got %v (%s)" .Values.mcp.virtual.ownServiceAccounts (kindOf .Values.mcp.virtual.ownServiceAccounts)) }}{{ end -}}
+{{- end -}}
+
+{{/* ADR 0031 Amendment 1: the namespace of the mcp.servers[] MCPServer objects. "" (the default) keeps them in mcp.namespace. Empty output when off; the name when on.
+     Fails the render for anything that is not a string, a name that is not a namespace name, a name that is another namespace of the platform, a system namespace
+     or the namespace of an endpoint, and a value with mcp.enabled false. The namespace is made and labelled by install.sh, never by the chart. */}}
+{{- define "oa.serversNs" -}}
+{{- $v := .Values.mcp.serversNamespace -}}
+{{- if not (kindIs "string" $v) }}{{ if not (kindIs "invalid" $v) }}{{ fail (printf "mcp.serversNamespace must be a namespace name or empty, got %v (%s)" $v (kindOf $v)) }}{{ end }}{{ if kindIs "invalid" $v }}{{ fail "mcp.serversNamespace must be a namespace name or empty, got null" }}{{ end }}{{ end -}}
+{{- if $v -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $v) }}{{ fail (printf "mcp.serversNamespace %q is not a namespace name (lower case letters, digits and dashes, at most 63 characters)" $v) }}{{ end -}}
+{{- if not .Values.mcp.enabled }}{{ fail "mcp.serversNamespace needs mcp.enabled=true" }}{{ end -}}
+{{- $vals := deepCopy .Values -}}
+{{- $_ := set $vals.mcp "serversNamespace" "" -}}
+{{- $acc := dict "l" (list "default" "kube-system" "kube-public" "kube-node-lease" .Release.Namespace) -}}
+{{- $_ := include "oa.walkNs" (dict "v" $vals "acc" $acc "rel" .Release.Namespace) -}}
+{{- if has $v $acc.l }}{{ fail (printf "mcp.serversNamespace %q is %s: the servers need a namespace of their own that holds no other platform object, no credential and no endpoint (ADR 0031 Amendment 1)" $v (ternary "the tools namespace (mcp.namespace)" "a platform or system namespace (the namespaces of this chart's values, default, kube-system, kube-public, kube-node-lease, the release namespace)" (eq $v .Values.mcp.namespace))) }}{{ end -}}
+{{- /* hardening: namespaces that hold workload identities (the callers of the A2A gate) or that the diagnostics tools read are not namespaces for the servers either */ -}}
+{{- $idns := list -}}
+{{- range $c := (($.Values.governance).a2a).callers | default list }}{{ if kindIs "map" $c }}{{ if kindIs "map" $c.serviceAccount }}{{ if $c.serviceAccount.namespace }}{{ $idns = append $idns (toString $c.serviceAccount.namespace) }}{{ end }}{{ end }}{{ end }}{{ end -}}
+{{- range $c := ($.Values.networkPolicy).extraA2ACallers | default list }}{{ if kindIs "map" $c }}{{ if $c.namespace }}{{ $idns = append $idns (toString $c.namespace) }}{{ end }}{{ end }}{{ end -}}
+{{- range $n := ((($.Values.diagnostics).cluster).logNamespaces | default list) }}{{ $idns = append $idns (toString $n) }}{{ end -}}
+{{- range $n := ((($.Values.diagnostics).cluster).statusNamespaces | default list) }}{{ $idns = append $idns (toString $n) }}{{ end -}}
+{{- if has $v $idns }}{{ fail (printf "mcp.serversNamespace %q holds workload identities or is read by the diagnostics tools (a namespace of governance.a2a.callers, networkPolicy.extraA2ACallers, diagnostics.cluster.logNamespaces or statusNamespaces): the servers need a namespace that holds nothing else (ADR 0031 Amendment 1)" $v) }}{{ end -}}
+{{- if hasPrefix "kube-" $v }}{{ fail (printf "mcp.serversNamespace %q is a system namespace" $v) }}{{ end -}}
+{{- if has $v (include "oa.epNamespaces" . | fromJsonArray) }}{{ fail (printf "mcp.serversNamespace %q is the namespace of an entry of mcp.endpoints: the servers need a namespace that holds no endpoint" $v) }}{{ end -}}
+{{- range $s := (.Values.mcp.servers | default list) }}
+{{- if not (has (toString (default "streamable-http" $s.transport)) (list "streamable-http" "sse")) }}{{ fail (printf "mcp.serversNamespace is set and mcp.servers[%s].transport is %q: the entry that reaches the proxy needs streamable-http or sse" $s.name (toString $s.transport)) }}{{ end }}
+{{- end -}}
+{{- $v -}}
+{{- end -}}
+{{- end -}}
+
+{{/* ADR 0031 Amendment 1: the tool server pods (vMCP names) that call the proxy of the server $backend. The shared group's: the shared one, each profile on it and
+     their -workload variants. A profile on the diagnostics group is added only for a backend of diagnostics.allowWith (the entry <backend>-diagnostics points at the
+     same proxy). Argument: dict "root" <top> "backend" <mcp.servers name>. JSON list, sorted. */}}
+{{- define "oa.serversNsPeers" -}}
+{{- $r := .root -}}{{- $m := $r.Values.mcp -}}
+{{- $wl := list -}}{{- range $w := (include "oa.caToolProfiles" $r | fromJsonArray) }}{{ $wl = append $wl $w.name }}{{ end -}}
+{{- $aw := (($r.Values.diagnostics | default dict).allowWith | default dict) -}}
+{{- $out := list $m.virtual.name -}}
+{{- range $p := ($m.profiles | default list) -}}
+{{- $g := include "oa.profileGroup" (dict "root" $r "profile" $p) -}}
+{{- if or (eq $g "") (and (eq $g "diagnostics") (hasKey $aw $.backend)) -}}
+{{- $out = append $out (printf "%s-%s" $m.virtual.name $p.name) -}}
+{{- if has $p.name $wl }}{{ $out = append $out (printf "%s-%s-workload" $m.virtual.name $p.name) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- $out | uniq | sortAlpha | toJson -}}
+{{- end -}}
+
+{{/* ADR 0031: the ServiceAccount, the Role and the RoleBinding of one tool server (a VirtualMCPServer). Call with (dict "root" $ "name" <tool server name>).
+     The Role is the rules the tool server reads at run time in discovered mode (ToolHive 0.67.1, ADR 0031 "What ToolHive 0.67.1 does") and no more:
+     no rule on secrets; the get of the VirtualMCPServer and the update of its status are limited to its own object. */}}
+{{- define "oa.toolServerAccount" -}}
+{{- $m := .root.Values.mcp -}}
+{{- $n := printf "openagentix-%s" .name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $n }}
+  namespace: {{ $m.namespace }}
+  labels: {{- include "oa.labels" .root | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $n }}
+  namespace: {{ $m.namespace }}
+  labels: {{- include "oa.labels" .root | nindent 4 }}
+rules:
+  - apiGroups: [toolhive.stacklok.dev]
+    resources: [mcpgroups, mcpservers, mcpremoteproxies, mcpserverentries, mcpexternalauthconfigs, mcptoolconfigs]
+    verbs: [get, list, watch]
+  - apiGroups: [toolhive.stacklok.dev]
+    resources: [virtualmcpservers]
+    verbs: [get]
+    resourceNames: [{{ .name | quote }}]
+  - apiGroups: [toolhive.stacklok.dev]
+    resources: [virtualmcpservers/status]
+    verbs: [update, patch]
+    resourceNames: [{{ .name | quote }}]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $n }}
+  namespace: {{ $m.namespace }}
+  labels: {{- include "oa.labels" .root | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $n }}
+    namespace: {{ $m.namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $n }}
+{{- end -}}
+
+{{- /* The size in Mi of a whole-number quantity written in Mi or Gi; 0 for anything else. */ -}}
+{{- define "oa.miOf" -}}
+{{- $q := toString . -}}
+{{- if regexMatch "^[1-9][0-9]*Mi$" $q -}}{{ trimSuffix "Mi" $q }}
+{{- else if regexMatch "^[1-9][0-9]*Gi$" $q -}}{{ mul (int (trimSuffix "Gi" $q)) 1024 }}
+{{- else -}}0
+{{- end -}}
 {{- end -}}

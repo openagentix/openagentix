@@ -40,4 +40,18 @@ describe('inUse and recent', () => {
         expect(inUse(l, platform())).toEqual({ profiles: 1, profilesOf: 1, models: 1, modelsOf: 1 });
         expect(recent(l, 1).map((a) => a.name)).toEqual(['b']);
     });
+    it('counts a profile that only chart agents use, as the catalog lists it under chartProfiles', () => {
+        const p = platform();
+        p.chartProfiles = [
+            {
+                name: 'disputes',
+                toolServer: 'toolhive-vmcp-disputes',
+                codeMode: false,
+                tools: ['x'],
+                containerAccess: false,
+            },
+        ];
+        const l = [agent({ name: 'a' }), agent({ name: 'd', source: 'chart', toolProfile: 'disputes' })];
+        expect(inUse(l, p)).toMatchObject({ profiles: 2, profilesOf: 2 });
+    });
 });
