@@ -43,3 +43,17 @@ psfail "more console replicas raise the need: 3 x 100 = 300 against 2 x 128 = 25
 eq "the gate's own limit counts: governance.a2a.maxInFlight=256 lets 2 x 100 through with one gate replica" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true --set console.playground.maxTurns=100 --set governance.a2a.replicas=1 --set governance.a2a.maxInFlight=256)" ] && echo rendered || echo failed)" rendered
 eq "the default (2 console replicas x 32 turns against 2 gate replicas x 128) renders" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true)" ] && echo rendered || echo failed)" rendered
 psfail "a streamMemoryLimit below the need is refused and names the number" "needs 224Mi" --set console.playground.stream=true --set console.playground.streamMemoryLimit=200Mi
+
+# console.ingressNamespaces (ADR 0007 Amendment 3, note of 2026-12-10): the namespaces whose pods may reach the console on 8080, so an ingress controller can.
+echo "# console.ingressNamespaces: the console policy for an ingress controller"
+IN_POL='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.ingress'
+eq "ingressNamespaces null renders byte-identical to the default" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI --set 'console.ingressNamespaces=null' 2>&1 | shasum -a 256)" "$H_OFF"
+eq "default: the console policy admits no ingress" "$(q "$PS_OFF" "$IN_POL|tostring")" '[]'
+IN_ON=$(docs "${RCDEMO[@]}" $GKAPI --set 'console.ingressNamespaces={ingress-nginx}')
+eq "one namespace: the console policy admits that namespace on 8080 only" "$(q "$IN_ON" "$IN_POL|map(.ports|=map([.protocol,.port]))|tostring")" '[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ingress-nginx"}}}],"ports":[["TCP",8080]]}]'
+IN_TWO=$(docs "${RCDEMO[@]}" $GKAPI --set 'console.ingressNamespaces={ingress-nginx,edge}')
+eq "two namespaces: two from entries in one rule" "$(q "$IN_TWO" "$IN_POL|length") $(q "$IN_TWO" "$IN_POL|.[0].from|map(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"])|join(\",\")")" "1 ingress-nginx,edge"
+eq "the console policy egress does not change" "$(q "$IN_ON" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.egress|tostring')" "$(q "$PS_OFF" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.egress|tostring')"
+psfail "a namespace name with a slash is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={a/b}'
+psfail "an upper case namespace name is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={Ingress}'
+psfail "a string instead of a list is refused" "console.ingressNamespaces must be a list" --set-string console.ingressNamespaces=ingress-nginx

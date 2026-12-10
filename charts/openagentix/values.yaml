@@ -790,6 +790,9 @@ console:
   # platform: openshift only. A Route to the console (edge TLS, plain HTTP redirected). host is required; it is added to the allowed hosts
   # by the chart, and the NetworkPolicy admits the OpenShift router namespaces (label network.openshift.io/policy-group=ingress) on 8080.
   route: {enabled: false, host: ""}
+  # Namespaces whose pods may reach the console on port 8080, for example the namespace of your ingress controller (ADR 0007 Amendment 3, note of 2026-12-10). Empty (the
+  # default): the NetworkPolicy admits no ingress. Add the host of the Ingress to allowedHosts too. The console still asks for its token.
+  ingressNamespaces: []
   allowedHosts: []                    # more Host names the console answers (an Ingress name); localhost, 127.0.0.1 and [::1] are always accepted. The probes send Host: localhost
   # The API server addresses the console may reach (NetworkPolicy egress), set by install.sh like controlPlane.apiServerCIDRs. Empty: the
   # API server ports towards ANY address (a closed policy would cut the console off).
