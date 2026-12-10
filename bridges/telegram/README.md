@@ -70,7 +70,7 @@ only as `chat_hash`: 8 hex digits of SHA-256 over a random per-process salt and 
 against a list of ids, different after a restart). Every turn starts a W3C trace: the bridge sends `traceparent` to the agent (no
 `baggage`) and logs the same trace id, so a log line leads to the trace. It exports no spans of its own (standard library only).
 
-A failed turn logs the task state or the JSON-RPC error code and nothing the agent said (`a2a: task ended in "TASK_STATE_FAILED"`, `a2a: agent error -32000`). A message from a chat that is not on the allowlist is dropped before it is queued. A chat keeps at most 20 messages waiting behind its running turn; more are dropped, counted, and logged as one line per minute (`dropping messages`, with `chat_hash` and the count).
+A failed turn logs the task state or the JSON-RPC error code and nothing the agent said (`a2a: task ended in "TASK_STATE_FAILED"`, `a2a: agent error -32000`). A message from a chat that is not on the allowlist is dropped before it is queued. A chat keeps at most 20 messages waiting behind its running turn; and at most 1000 chats hold a worker at once; more are dropped, counted, and logged as one line per minute (`dropping messages`, with `chat_hash` and the count).
 
 ## Health
 

@@ -153,3 +153,34 @@ func TestBacklogCapDefaultAndOtherChatsUnaffected(t *testing.T) {
 		t.Fatalf("backlog of chat 5 = %d (want %d); chat 6 queued: %v", n5, defaultMaxChatBacklog, has6)
 	}
 }
+
+func TestNumberOfChatsWithAWorkerIsCappedWithAllowAll(t *testing.T) {
+	var buf syncBuf
+	now := time.Unix(1_000_000, 0)
+	b := &Bridge{Log: jsonLogger(&buf, slog.LevelInfo), AllowAll: true, MaxActiveChats: 5, Now: func() time.Time { return now }}
+	d, stop := newTestDispatcher(b)
+	defer stop()
+	for i := int64(0); i < 50; i++ {
+		b.route(d, textUpdate(i, 777000+i))
+	}
+	d.mu.Lock()
+	n := len(d.queues)
+	d.mu.Unlock()
+	if n != 5 {
+		t.Fatalf("chats with a worker = %d, want 5", n)
+	}
+	if b.Dropped() != 45 {
+		t.Fatalf("dropped = %d, want 45", b.Dropped())
+	}
+	if c := strings.Count(buf.String(), "dropping messages"); c != 1 {
+		t.Fatalf("log lines in one window = %d:\n%s", c, buf.String())
+	}
+	if strings.Contains(buf.String(), "777") || strings.Contains(buf.String(), `"chat_id"`) {
+		t.Fatalf("a chat id is in the log:\n%s", buf.String())
+	}
+	// a chat that already has a worker still queues
+	b.route(d, textUpdate(100, 777000))
+	if got, _ := d.queued(777000); got != 1 {
+		t.Fatalf("a chat that already has a worker could not queue: %d", got)
+	}
+}

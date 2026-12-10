@@ -54,6 +54,7 @@ type Bridge struct {
 	RetryOnWakeup      bool             // send the same message once more when the agent answers -32004 (input not accepted)
 	WakeupDelay        time.Duration    // wait before that retry; it counts against AgentTimeout
 	MaxChatBacklog     int              // updates that may wait behind a running turn of one chat; more are dropped (<=0: 20)
+	MaxActiveChats     int              // chats that may hold a worker at once; a message from a further chat is dropped (<=0: 1000)
 	UserIDPrefix       string           // prepended to the chat id to form the agent-side user id (X-User-Id); empty sends no user id
 	saltOnce           sync.Once
 	dropped            atomic.Int64 // updates dropped because a chat's backlog was full
@@ -78,6 +79,9 @@ const defaultMaxTurns = 8
 const defaultMaxChatBacklog = 20
 
 // dropLogWindow is the shortest time between two "dropping" log lines.
+// defaultMaxActiveChats is how many chats may hold a worker (a running turn or a backlog) at once.
+const defaultMaxActiveChats = 1000
+
 const dropLogWindow = time.Minute
 
 // Dropped is the number of updates dropped so far because a chat already had a full backlog.
@@ -96,7 +100,7 @@ func (b *Bridge) noteDrop(ch string) {
 	n := b.dropSinceLog
 	b.dropLogged, b.dropSinceLog = now, 0
 	b.dropMu.Unlock()
-	b.Log.Warn("dropping messages: a chat has too many waiting behind a running turn", "chat_hash", ch, "dropped_since_last_line", n, "dropped_total", b.dropped.Load())
+	b.Log.Warn("dropping messages: too many waiting behind running turns", "chat_hash", ch, "dropped_since_last_line", n, "dropped_total", b.dropped.Load())
 }
 
 // contextHash is a short alias of a conversation id for log lines, made like chatHash. The id itself is never logged.
@@ -151,6 +155,14 @@ func (d *dispatcher) dispatch(u telegram.Update) {
 			return
 		}
 		d.queues[chat] = append(q, u)
+		return
+	}
+	limit := d.b.MaxActiveChats
+	if limit <= 0 {
+		limit = defaultMaxActiveChats
+	}
+	if len(d.queues) >= limit {
+		d.b.noteDrop(d.b.chatHash(chat))
 		return
 	}
 	d.queues[chat] = nil
