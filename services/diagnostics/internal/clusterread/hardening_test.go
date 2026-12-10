@@ -116,11 +116,13 @@ func TestOrdinaryValuesPass(t *testing.T) {
 // ---- I2: size ----
 
 func TestResultTooLargeIsRefusedWithAFixedMessage(t *testing.T) {
-	// a pod whose result is large: many containers with long images
+	// a pod whose result is large: many containers with long images. The text has no run of 16 or more
+	// letters: a run that long is decoded and scanned again by the redactor, and 400 of them took over a
+	// minute under -race (issue 194).
 	big := pod("rca-demo", "big", "Running")
-	for i := 0; i < 400; i++ {
-		big.Spec.Containers = append(big.Spec.Containers, corev1.Container{Name: fmt.Sprintf("c%03d", i), Image: "registry.example/" + strings.Repeat("a", 400),
-			Command: []string{strings.Repeat("x", 400)}})
+	for i := 0; i < 280; i++ {
+		big.Spec.Containers = append(big.Spec.Containers, corev1.Container{Name: fmt.Sprintf("c%03d", i), Image: "registry.example/" + strings.Repeat("a.", 200),
+			Command: []string{strings.Repeat("x ", 200)}})
 	}
 	rg := newRig(t, nil, big)
 	_, err := rg.srv.PodsGet(ctx(), PodsGetArgs{Namespace: "rca-demo", Name: "big"})

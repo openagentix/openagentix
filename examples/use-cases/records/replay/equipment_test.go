@@ -70,11 +70,7 @@ func newEqEnv(t *testing.T) *eqEnv { return newEqEnvWith(t, eqScenarioFile) }
 
 func newEqEnvWith(t *testing.T, scenarios string) *eqEnv {
 	t.Helper()
-	db, err := core.Open(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := seededEquipmentDB(t)
 	p := filepath.Join(t.TempDir(), "approvers.json")
 	body := `[{"id":"dealer:svc-mgr-02","role":"dealer-manager","token_sha256":"` + hash(leadToken) + `"}]`
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
@@ -86,9 +82,6 @@ func newEqEnvWith(t *testing.T, scenarios string) *eqEnv {
 	}
 	d, err := equipment.New(db, slog.New(slog.NewJSONHandler(io.Discard, nil)), func() time.Time { return fixedNow }, ap)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Seed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(d.MCPHandler("replay"))

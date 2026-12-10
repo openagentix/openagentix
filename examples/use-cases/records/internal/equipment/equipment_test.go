@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http/httptest"
 	"os"
@@ -18,7 +20,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/openagentix/openagentix/examples/use-cases/records/internal/core"
+	"github.com/openagentix/openagentix/examples/use-cases/records/internal/testseed"
 )
+
+func TestMain(m *testing.M) { os.Exit(testseed.Run(m)) }
 
 var now = time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
 
@@ -38,6 +43,11 @@ func newUnseeded(t *testing.T) (*Domain, *bytes.Buffer) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	return newOn(t, db)
+}
+
+func newOn(t *testing.T, db *sql.DB) (*Domain, *bytes.Buffer) {
+	t.Helper()
 	p := filepath.Join(t.TempDir(), "approvers.json")
 	body := `[{"id":"dealer:svc-mgr-02","role":"dealer-manager","token_sha256":"` + hash(mgrToken) + `"},{"id":"dealer:clerk-01","role":"dealer-clerk","token_sha256":"` + hash(clerkToken) + `"}]`
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
@@ -55,13 +65,18 @@ func newUnseeded(t *testing.T) (*Domain, *bytes.Buffer) {
 	return d, logs
 }
 
+// newDomain is a domain on a seeded store. The seed is run once per test binary and each test gets a copy
+// of the file (see testseed), because seeding takes seconds under -race.
 func newDomain(t *testing.T) (*Domain, *bytes.Buffer) {
 	t.Helper()
-	d, logs := newUnseeded(t)
-	if err := d.Seed(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return d, logs
+	db := testseed.Open(t, "equipment "+now.String(), func(db *sql.DB) error {
+		d, err := New(db, slog.New(slog.NewJSONHandler(io.Discard, nil)), func() time.Time { return now }, &core.Approvers{})
+		if err != nil {
+			return err
+		}
+		return d.Seed(context.Background())
+	})
+	return newOn(t, db)
 }
 
 func count(t *testing.T, d *Domain, q string, args ...any) int {
