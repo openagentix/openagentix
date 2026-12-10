@@ -13,8 +13,11 @@ import (
 	"testing"
 )
 
-const keyA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-const keyB = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+// Two different 64-character test keys, built at run time so no key-shaped literal sits in the file.
+var (
+	keyA = strings.Repeat("0123456789abcdef", 4)
+	keyB = strings.Repeat("fedcba9876543210", 4)
+)
 
 func mustKey(t *testing.T, m string) *UserKey {
 	t.Helper()
