@@ -790,6 +790,12 @@ console:
   # platform: openshift only. A Route to the console (edge TLS, plain HTTP redirected). host is required; it is added to the allowed hosts
   # by the chart, and the NetworkPolicy admits the OpenShift router namespaces (label network.openshift.io/policy-group=ingress) on 8080.
   route: {enabled: false, host: ""}
+  # The proxies in front of the console, for example the pod range of your ingress controller (ADR 0007 Amendment 3, note of 2026-12-10). Empty (the default): the
+  # console never reads X-Forwarded-For, so behind an ingress every client has the address of the proxy and the failed-login limit (10 per address, back-off up to
+  # 15 minutes) is shared by all of them. With CIDRs or addresses here, a request whose connection comes from one of them is counted under the client address that
+  # X-Forwarded-For names (read from the right: the first address that is not itself a proxy); from any other peer the header is ignored. At most 64 entries; /0 is refused.
+  trustedProxies: []
+  hsts: false                         # true: the console sends Strict-Transport-Security (CONSOLE_HSTS). Set it when an ingress serves the console over TLS
   allowedHosts: []                    # more Host names the console answers (an Ingress name); localhost, 127.0.0.1 and [::1] are always accepted. The probes send Host: localhost
   # The API server addresses the console may reach (NetworkPolicy egress), set by install.sh like controlPlane.apiServerCIDRs. Empty: the
   # API server ports towards ANY address (a closed policy would cut the console off).

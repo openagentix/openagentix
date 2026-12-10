@@ -3,6 +3,7 @@ package server
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -245,14 +246,79 @@ func (t *throttle) size() int {
 	return len(t.ents)
 }
 
-// remoteAddr is the peer address without the port. X-Forwarded-For is not read: nothing in front of the console is
-// trusted to set it.
-func remoteAddr(r *http.Request) string {
-	h, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+// maxForwardedEntries is how many entries, counted from the right, of X-Forwarded-For are read.
+const maxForwardedEntries = 32
+
+// peerAddr is the address of the connection without the port, in its normal form (an IPv4-mapped IPv6 address is written as IPv4).
+func peerAddr(r *http.Request) netip.Addr {
+	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+		return ap.Addr().WithZone("").Unmap()
 	}
-	return h
+	if a, err := netip.ParseAddr(r.RemoteAddr); err == nil {
+		return a.WithZone("").Unmap()
+	}
+	return netip.Addr{}
+}
+
+func inAny(a netip.Addr, nets []netip.Prefix) bool {
+	for _, p := range nets {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardedAddr reads one entry of X-Forwarded-For: an IP address, with or without a port, an IPv6 address with or without brackets. Anything else is
+// not an address ("unknown", an obfuscated token, text).
+func forwardedAddr(e string) (netip.Addr, bool) {
+	e = strings.TrimSpace(e)
+	if e == "" {
+		return netip.Addr{}, false
+	}
+	if ap, err := netip.ParseAddrPort(e); err == nil {
+		return ap.Addr().WithZone("").Unmap(), true
+	}
+	e = strings.TrimSuffix(strings.TrimPrefix(e, "["), "]")
+	if a, err := netip.ParseAddr(e); err == nil {
+		return a.WithZone("").Unmap(), true
+	}
+	return netip.Addr{}, false
+}
+
+// clientAddr is the address that the per-address accounting (the failed-login throttle) uses. It is the address of the connection, except when that
+// address is inside a trusted proxy range: then it is the first address, walking X-Forwarded-For from the RIGHT, that is not itself a trusted proxy.
+// The leftmost entry is never used (a client can write anything there). A malformed entry is skipped, and when nothing usable is left the address of the
+// connection is used. From any other peer the header is not read at all, so a client cannot choose its address. Only the last maxForwardedEntries entries
+// are looked at. The header is never logged.
+func clientAddr(r *http.Request, trusted []netip.Prefix) string {
+	peer := peerAddr(r)
+	fallback := r.RemoteAddr
+	if peer.IsValid() {
+		fallback = peer.String()
+	} else if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		fallback = h
+	}
+	if len(trusted) == 0 || !peer.IsValid() || !inAny(peer, trusted) {
+		return fallback
+	}
+	var entries []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		entries = append(entries, strings.Split(v, ",")...)
+	}
+	if len(entries) > maxForwardedEntries {
+		entries = entries[len(entries)-maxForwardedEntries:]
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		a, ok := forwardedAddr(entries[i])
+		if !ok {
+			continue
+		}
+		if !inAny(a, trusted) {
+			return a.String()
+		}
+	}
+	return fallback
 }
 
 // --- fixed-window rate limit per key ---

@@ -17,6 +17,15 @@
 {{- if not (and (kindIs "string" $rt.host) (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?$" $rt.host)) }}{{ fail "console.route.host must be a host name (no scheme, port or path): the console answers only the hosts on its list" }}{{ end }}
 {{- $routeOn = true }}
 {{- end }}
+{{- $tp := $c.trustedProxies | default list }}
+{{- if not (kindIs "slice" $tp) }}{{ fail "console.trustedProxies must be a list of CIDRs or addresses" }}{{ end }}
+{{- if gt (len $tp) 64 }}{{ fail "console.trustedProxies has more than 64 entries" }}{{ end }}
+{{- range $x := $tp }}
+{{- $v4 := and (kindIs "string" $x) (regexMatch "^([0-9]{1,3}[.]){3}[0-9]{1,3}(/([1-9]|[12][0-9]|3[0-2]))?$" $x) }}
+{{- $v6 := and (kindIs "string" $x) (regexMatch "^[0-9a-fA-F:]*:[0-9a-fA-F:.]*(/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?$" $x) }}
+{{- if not (or $v4 $v6) }}{{ fail (printf "console.trustedProxies entry %v is not a CIDR (for example 10.244.0.0/16) or an address; a range that holds every address (/0) is refused" $x) }}{{ end }}
+{{- end }}
+{{- if hasKey $c "hsts" }}{{ if and (not (kindIs "invalid" $c.hsts)) (not (kindIs "bool" $c.hsts)) }}{{ fail "console.hsts must be true or false" }}{{ end }}{{ end }}
 {{- $hosts := $c.allowedHosts }}
 {{- if $routeOn }}{{ $hosts = append $hosts $rt.host }}{{ end }}
 {{- $replicas := include "oa.replicas" (dict "v" $c.replicas "path" "console.replicas") | int }}
@@ -289,6 +298,12 @@ spec:
             {{- end }}
             {{- if $hosts }}
             - {name: CONSOLE_ALLOWED_HOSTS, value: {{ join "," $hosts | quote }}}
+            {{- end }}
+            {{- if $tp }}
+            - {name: CONSOLE_TRUSTED_PROXIES, value: {{ join "," $tp | quote }}}
+            {{- end }}
+            {{- if $c.hsts }}
+            - {name: CONSOLE_HSTS, value: "1"}
             {{- end }}
           volumeMounts:
             - {name: token, mountPath: /etc/console/token, readOnly: true}

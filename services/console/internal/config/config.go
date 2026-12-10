@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -40,7 +41,10 @@ type Config struct {
 	DevFakeSettle time.Duration
 
 	// AllowedHosts are Host names accepted besides localhost, 127.0.0.1 and [::1] (CONSOLE_ALLOWED_HOSTS).
-	AllowedHosts        []string
+	AllowedHosts []string
+	// TrustedProxies are the address ranges of the proxies in front of the console (CONSOLE_TRUSTED_PROXIES, comma-separated CIDRs or single addresses).
+	// Empty (the default): X-Forwarded-For is never read.
+	TrustedProxies      []netip.Prefix
 	AuthFailLimit       int    // failed sign-ins per address per minute before 429 (default 10)
 	AuthFailLimitGlobal int    // the same over all addresses (default 100)
 	ValidatePerMinute   int    // POST /agents/validate per identity per minute (default 60)
@@ -204,6 +208,9 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.AllowedHosts = append(c.AllowedHosts, h)
 	}
+	if c.TrustedProxies, err = parseTrustedProxies(getenv("CONSOLE_TRUSTED_PROXIES")); err != nil {
+		return c, err
+	}
 	if v := getenv("CONSOLE_REQUEST_TIMEOUT"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d < time.Second || d > 5*time.Minute {
@@ -276,4 +283,35 @@ func urlEnv(getenv func(string) string, name string) (string, error) {
 		return "", fmt.Errorf("%s must be an http or https URL without credentials or query", name)
 	}
 	return v, nil
+}
+
+// parseTrustedProxies reads CONSOLE_TRUSTED_PROXIES: at most 64 entries, each a CIDR or a single address. A range that holds every address is refused
+// (trusting the whole internet would let any client choose its address). A repeat is dropped.
+func parseTrustedProxies(v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	n := 0
+	for _, e := range strings.Split(v, ",") {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		if n++; n > 64 {
+			return nil, errors.New("CONSOLE_TRUSTED_PROXIES has more than 64 entries")
+		}
+		p, err := netip.ParsePrefix(e)
+		if err != nil {
+			a, aerr := netip.ParseAddr(e)
+			if aerr != nil || a.Zone() != "" {
+				return nil, fmt.Errorf("CONSOLE_TRUSTED_PROXIES entry %q is not a CIDR (for example 10.244.0.0/16) or an address", e)
+			}
+			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
+		}
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("CONSOLE_TRUSTED_PROXIES entry %q holds every address: name the proxies, not the internet", e)
+		}
+		p = p.Masked()
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }

@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strconv"
@@ -124,6 +125,10 @@ type Options struct {
 	// HSTS adds Strict-Transport-Security to every response. Turn it on when the console is served behind TLS.
 	HSTS bool
 	Now  func() time.Time // the clock of the throttles; nil: time.Now
+	// TrustedProxies are the address ranges of the proxies in front of the console (CONSOLE_TRUSTED_PROXIES). A request whose connection comes from one of them
+	// is counted under the client address that X-Forwarded-For names (the first from the right that is not a proxy); from any other peer the header is ignored.
+	// Empty: the address of the connection is always used.
+	TrustedProxies []netip.Prefix
 	// SessionKey returns the key of the playground user ids, or nil. The chart's console derives it from the console token file (builtin.TokenAuth.PlaygroundKey),
 	// so every replica gives one token one id and a rotated token gives a new one. nil, or a nil result: a random key of this process (the demo mode).
 	SessionKey func() []byte
@@ -387,7 +392,7 @@ func (s *Server) api(action ext.Action, h func(http.ResponseWriter, *http.Reques
 			writeErr(w, http.StatusForbidden, "cross_origin", "This request came from another origin. The console accepts changes only from its own pages.")
 			return
 		}
-		addr := remoteAddr(r)
+		addr := clientAddr(r, s.o.TrustedProxies)
 		if wait := s.throttle.wait(addr); wait > 0 {
 			tooMany(w, "too_many_attempts", "Too many failed sign-in attempts. Wait before you try again.", wait)
 			return

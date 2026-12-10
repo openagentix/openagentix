@@ -155,7 +155,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		Audit:  builtin.LogAudit{Log: slog.New(slog.NewJSONHandler(d.Stdout, nil))},
 		Static: web.FS(), Log: d.Log, Demo: cfg.DevFake, Namespace: ns, Context: cfg.Context, Version: version, RequestTimeout: cfg.RequestTimeout,
 		SessionKey:   sessionKey,
-		AllowedHosts: cfg.AllowedHosts, AuthFailLimit: cfg.AuthFailLimit, AuthFailLimitGlobal: cfg.AuthFailLimitGlobal, ValidatePerMinute: cfg.ValidatePerMinute, HSTS: cfg.HSTS,
+		AllowedHosts: cfg.AllowedHosts, TrustedProxies: cfg.TrustedProxies, AuthFailLimit: cfg.AuthFailLimit, AuthFailLimitGlobal: cfg.AuthFailLimitGlobal, ValidatePerMinute: cfg.ValidatePerMinute, HSTS: cfg.HSTS,
 	})
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {

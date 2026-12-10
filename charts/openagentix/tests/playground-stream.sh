@@ -43,3 +43,19 @@ psfail "more console replicas raise the need: 3 x 100 = 300 against 2 x 128 = 25
 eq "the gate's own limit counts: governance.a2a.maxInFlight=256 lets 2 x 100 through with one gate replica" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true --set console.playground.maxTurns=100 --set governance.a2a.replicas=1 --set governance.a2a.maxInFlight=256)" ] && echo rendered || echo failed)" rendered
 eq "the default (2 console replicas x 32 turns against 2 gate replicas x 128) renders" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set console.playground.stream=true)" ] && echo rendered || echo failed)" rendered
 psfail "a streamMemoryLimit below the need is refused and names the number" "needs 224Mi" --set console.playground.stream=true --set console.playground.streamMemoryLimit=200Mi
+echo "# console.trustedProxies and console.hsts"
+TP_ENV() { q "$1" "$PS_CON|[.env[]|select(.name==\"$2\")|.value]|join(\",\")"; }
+eq "trustedProxies and hsts null render byte-identical to the default" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI --set 'console.trustedProxies=null' --set 'console.hsts=null' 2>&1 | shasum -a 256)" "$H_OFF"
+eq "default: no CONSOLE_TRUSTED_PROXIES and no CONSOLE_HSTS" "$(TP_ENV "$PS_OFF" CONSOLE_TRUSTED_PROXIES)|$(TP_ENV "$PS_OFF" CONSOLE_HSTS)" "|"
+TP_ON=$(docs "${RCDEMO[@]}" $GKAPI --set 'console.trustedProxies={10.244.0.0/16,192.0.2.7,fd00::/8}' --set console.hsts=true)
+eq "trustedProxies is passed as a comma list" "$(TP_ENV "$TP_ON" CONSOLE_TRUSTED_PROXIES)" "10.244.0.0/16,192.0.2.7,fd00::/8"
+eq "hsts=true sets CONSOLE_HSTS=1" "$(TP_ENV "$TP_ON" CONSOLE_HSTS)" 1
+eq "trustedProxies changes no object other than the console Deployment" "$(diff <(echo "$PS_OFF" | jq -c '.[]|select(.kind!="Deployment" or .metadata.name!="openagentix-console")') <(echo "$TP_ON" | jq -c '.[]|select(.kind!="Deployment" or .metadata.name!="openagentix-console")') >/dev/null && echo same || echo different)" same
+psfail "a trusted proxy that is not a CIDR is refused" "console.trustedProxies entry" --set 'console.trustedProxies={ingress}'
+psfail "a prefix length above 32 is refused" "console.trustedProxies entry" --set 'console.trustedProxies={10.0.0.0/33}'
+psfail "0.0.0.0/0 is refused (it trusts every address)" "console.trustedProxies entry" --set 'console.trustedProxies={0.0.0.0/0}'
+psfail "::/0 is refused" "console.trustedProxies entry" --set 'console.trustedProxies={::/0}'
+psfail "a comma inside an entry is refused" "console.trustedProxies entry" --set 'console.trustedProxies={10.0.0.0/8\,11.0.0.0/8}'
+psfail "a string instead of a list is refused" "console.trustedProxies must be a list" --set-string console.trustedProxies=10.0.0.0/8
+psfail "more than 64 entries are refused" "console.trustedProxies has more than 64" --set "console.trustedProxies={$(for i in $(seq 1 65); do printf '10.0.%d.0/24,' "$i"; done | sed 's/,$//')}"
+psfail "hsts must be true or false" "console.hsts must be true or false" --set-string console.hsts=yes
