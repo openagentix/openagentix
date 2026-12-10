@@ -226,30 +226,21 @@ func (h *handler) modifyResponse(resp *http.Response) error {
 		return h.rewriteEventResponse(resp, ec)
 	}
 	t, _ := resp.Request.Context().Value(keyTarget).(*target)
-	if _, ok := resp.Request.Context().Value(keyBind).(*binder); ok && t != nil && resp.Header.Get("Content-Encoding") != "" {
-		// the allowlist below drops the header: an encoded answer that the gate cannot read must not pass as plain
-		return errors.New("container agent answered with an encoded body")
-	}
-	if t != nil {
-		// a redirect would send the caller to an address the agent chose
-		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			return errors.New("container agent answered with a redirect")
-		}
-		// the answer of foreign code keeps only the headers a client needs; everything else (cookies, cross-origin
-		// grants, policies, links) is dropped, and the type may not be sniffed
-		for k := range resp.Header {
-			if !workloadResponseHeaders[http.CanonicalHeaderKey(k)] {
-				delete(resp.Header, k)
-			}
-		}
-		resp.Header.Set("X-Content-Type-Options", "nosniff")
-	}
-	if b, ok := resp.Request.Context().Value(keyBind).(*binder); ok {
-		return b.rewriteResponse(resp)
-	}
 	if t == nil {
 		return nil
 	}
+	// a redirect would send the caller to an address the agent chose
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return errors.New("container agent answered with a redirect")
+	}
+	// the answer of foreign code keeps only the headers a client needs; everything else (cookies, cross-origin
+	// grants, policies, links) is dropped, and the type may not be sniffed
+	for k := range resp.Header {
+		if !workloadResponseHeaders[http.CanonicalHeaderKey(k)] {
+			delete(resp.Header, k)
+		}
+	}
+	resp.Header.Set("X-Content-Type-Options", "nosniff")
 	if !t.card || resp.StatusCode != http.StatusOK {
 		return nil
 	}

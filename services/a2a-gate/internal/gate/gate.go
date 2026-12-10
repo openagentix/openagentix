@@ -102,9 +102,6 @@ type handler struct {
 	agentMu    sync.Mutex
 	agentSlots map[string]chan struct{} // per container agent, created on first use
 
-	callerMu    sync.Mutex
-	callerSlots map[string]chan struct{} // per plain caller, created on first use
-
 	evMu   sync.Mutex
 	events map[string]*eventState // per event caller (ADR 0027): rate bucket and open calls, in this process
 }
@@ -190,9 +187,6 @@ func (h *handler) rewrite(up *url.URL) func(*httputil.ProxyRequest) {
 			pr.Out.Header = keep
 		} else {
 			pr.SetURL(up)
-		}
-		if _, ok := pr.In.Context().Value(keyBind).(*binder); ok {
-			pr.Out.Header.Del("Accept-Encoding") // the answer is rewritten, so it must come in the clear
 		}
 		pr.Out.URL.RawQuery = "" // kagent reads ?user_id= before X-User-Id: no query reaches it
 		for _, n := range stripHeaders {
@@ -317,19 +311,6 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 		return
 	}
 	a.caller = caller.Name
-	if caller.Event == nil {
-		// A plain caller holds at most its own share of the gate's slots, so it cannot take every one. The slot is held from
-		// here on, a stalled body included (it ends at the sniff timeout).
-		slot := h.callerSlot(caller)
-		select {
-		case slot <- struct{}{}:
-			defer func() { <-slot }()
-		default:
-			w.Header().Set("Retry-After", "1")
-			refuse(http.StatusTooManyRequests, "caller_busy", "too many requests")
-			return
-		}
-	}
 	var evState *eventState
 	var evRateOK bool
 	var evRetry int
@@ -397,7 +378,6 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 		return
 	}
 
-	var bnd *binder
 	// 4. the body. Only its start is read (SniffBytes, within SniffTimeout), to learn the JSON-RPC method and the
 	// contextId; the rest streams through untouched. On the JSON-RPC route the whole body must fit in that start:
 	// the method is then checked on exactly the bytes the agent will read, duplicate keys included.
@@ -436,40 +416,35 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 			refuse(http.StatusForbidden, "method", "forbidden")
 			return
 		}
-		// 4a. conversation and task ids are bound to this caller and user (conversation.go, ADR 0006 Amendment 3): the body is
-		// rewritten, so it must be read whole and in the clear
-		if len(r.Header.Values("Content-Encoding")) > 0 {
-			refuse(http.StatusForbidden, reasonContext, "forbidden")
-			return
-		}
-		if over {
-			w.Header().Set("Connection", "close") // the rest of the body is not read: do not wait for it
-			refuse(http.StatusRequestEntityTooLarge, "body_too_large", "request too large")
-			return
-		}
-		bnd = &binder{key: h.o.UserKey, caller: caller.Name, user: uv.id}
-		out, clientCtx, err := bnd.rewriteRequest(head, route, method)
-		if err != nil {
-			var be bindError
-			reason := reasonContext
-			if errors.As(err, &be) {
-				reason = be.reason
+		// 4a. a message carries a conversation id that is bound to this caller and user (conversation.go, ADR 0006
+		// Amendment 3). The body is rewritten, so it must be read whole and in the clear. Other methods pass as they are.
+		if isMessageMethod(method) {
+			if len(r.Header.Values("Content-Encoding")) > 0 {
+				refuse(http.StatusForbidden, reasonContext, "forbidden")
+				return
 			}
-			refuse(http.StatusForbidden, reason, "forbidden")
-			return
-		}
-		if clientCtx != "" {
+			if over {
+				w.Header().Set("Connection", "close") // the rest of the body is not read: do not wait for it
+				refuse(http.StatusRequestEntityTooLarge, "body_too_large", "request too large")
+				return
+			}
+			bnd := &binder{key: h.o.UserKey, caller: caller.Name, user: uv.id}
+			out, clientCtx, err := bnd.rewriteRequest(head, route, method)
+			if err != nil {
+				refuse(http.StatusForbidden, reasonContext, "forbidden")
+				return
+			}
 			a.contextID = clientCtx
 			a.sessionID = bnd.bind(kindContext, clientCtx) // the id the runtime holds, for joining with its traces
+			if _, ok := bnd.unbind(kindContext, clientCtx); ok {
+				a.sessionID = clientCtx
+			}
+			r.Body = io.NopCloser(bytes.NewReader(out))
+			r.ContentLength = int64(len(out))
+			r.TransferEncoding, r.Trailer = nil, nil
 		}
-		r.Body = io.NopCloser(bytes.NewReader(out))
-		r.ContentLength = int64(len(out))
-		r.TransferEncoding, r.Trailer = nil, nil
 	}
 	ctx := context.WithValue(r.Context(), keyUser, uv)
-	if bnd != nil {
-		ctx = context.WithValue(ctx, keyBind, bnd)
-	}
 	if t := h.workloadTarget(ns, name, route); t != nil {
 		ctx = context.WithValue(ctx, keyTarget, t)
 	}
@@ -497,25 +472,6 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 		}
 	}
 	h.proxy.ServeHTTP(w, r.WithContext(ctx))
-}
-
-// callerSlot is the pool of one plain caller: its own maxInFlight, else three quarters of the gate's limit (rounded up).
-func (h *handler) callerSlot(c *rules.Caller) chan struct{} {
-	h.callerMu.Lock()
-	defer h.callerMu.Unlock()
-	if h.callerSlots == nil {
-		h.callerSlots = map[string]chan struct{}{}
-	}
-	ch, ok := h.callerSlots[c.Name]
-	if !ok {
-		n := c.MaxInFlight
-		if n <= 0 {
-			n = (3*h.o.MaxInFlight + 3) / 4
-		}
-		ch = make(chan struct{}, n)
-		h.callerSlots[c.Name] = ch
-	}
-	return ch
 }
 
 func (h *handler) agentSlot(ns, name string) chan struct{} {
@@ -629,7 +585,6 @@ func a2aPath(r *http.Request) (ns, name, route string, ok bool) {
 }
 
 var contextIDRe = regexp.MustCompile(`"contextId"\s*:\s*"([^"\\]{0,1000})"`)
-var contextIDOK = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 // sniffSize is how many bytes of a body the gate keeps for a request with this Content-Length (-1: unknown).
 func sniffSize(contentLength int64, window int) int {

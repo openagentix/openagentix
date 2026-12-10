@@ -31,7 +31,7 @@ usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 [ $# -eq 1 ] || usage 2
 case "$1" in -h|--help) usage 0 ;; esac
 ID=$1
-[[ "$ID" =~ ^[0-9a-fA-F-]{8,64}(\.[0-9a-f]{24})?$ ]] || die "argument must be a contextId (uuid) or a 32-hex trace id"
+[[ "$ID" =~ ^[A-Za-z0-9._:-]{8,153}$ ]] || die "argument must be a contextId (uuid) or a 32-hex trace id"
 for c in jq curl "$K"; do command -v "$c" >/dev/null || die "$c is required"; done
 
 PF_PID=""

@@ -10,11 +10,15 @@ renders a Secret. How the callers reach the gate is in bridge.yaml, schedules.ya
 {{- if not (has (toString $g.audit.userId) (list "hash" "raw")) }}{{ fail (printf "governance.a2a.audit.userId must be hash or raw, got %q" (toString $g.audit.userId)) }}{{ end }}
 {{- /* ADR 0006 Amendment 2 (issue #335): the key of the audit user id hash, a Secret made by install.sh (never rendered here), mounted as a file only in hash mode */}}
 {{- $ak := $g.audit.keySecret | default "" }}
-{{- $akOn := eq (toString $g.audit.userId) "hash" }}
-{{- $akReq := false }}{{ if hasKey $g.audit "requireKey" }}{{ if not (kindIs "bool" $g.audit.requireKey) }}{{ fail "governance.a2a.audit.requireKey must be true or false" }}{{ end }}{{ $akReq = $g.audit.requireKey }}{{ end }}
+{{- /* the key also keys the conversation ids (ADR 0006 Amendment 3), so it is mounted in raw audit mode too */}}
+{{- $akOn := true }}
+{{- $replicas := include "oa.replicas" (dict "v" $g.replicas "path" "governance.a2a.replicas") | int }}
+{{- /* requireKey: "auto" (the default) is true when the gate has more than one replica, because every replica must derive the same ids; true or false forces it */}}
+{{- $akReqV := "auto" }}{{ if hasKey $g.audit "requireKey" }}{{ $akReqV = $g.audit.requireKey }}{{ end }}
+{{- if not (or (kindIs "bool" $akReqV) (eq (toString $akReqV) "auto")) }}{{ fail "governance.a2a.audit.requireKey must be true, false or \"auto\"" }}{{ end }}
+{{- $akReq := false }}{{ if kindIs "bool" $akReqV }}{{ $akReq = $akReqV }}{{ else }}{{ $akReq = gt $replicas 1 }}{{ end }}
 {{- if and $akOn (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $ak)) }}{{ fail "governance.a2a.audit.keySecret must be a Secret name" }}{{ end }}
 {{- $ns := $g.namespace }}
-{{- $replicas := include "oa.replicas" (dict "v" $g.replicas "path" "governance.a2a.replicas") | int }}
 {{- $rules := include "oa.a2aRules" . }}
 ---
 apiVersion: v1
@@ -167,7 +171,7 @@ spec:
         - name: audit-key
           secret:
             secretName: {{ $ak | quote }}
-            optional: true   # no Secret (a chart-only install): the gate warns and uses a random key per process, user_key is "ephemeral"
+            optional: true   # no Secret: with more than one replica (requireKey auto) the gate refuses to start; with one it warns and uses a random key per process
             defaultMode: 0440
         {{- end }}
         {{- if include "oa.caOn" . }}

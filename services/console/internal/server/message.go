@@ -27,7 +27,7 @@ const (
 	maxMessageBody = playground.MaxMessageBytes*2 + 1<<10
 )
 
-var contextIDRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+var contextIDRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,153}$`)
 
 func isMessage(r *http.Request) bool {
 	return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/agents/") && strings.HasSuffix(r.URL.Path, "/messages")

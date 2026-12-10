@@ -147,26 +147,23 @@ func TestMemoryFlag(t *testing.T) {
 	}
 }
 
-func TestCallerMaxInFlight(t *testing.T) {
-	ok := `{"callers":[{"name":"a","key":true,"agents":["k/a"],"userId":{"fixed":"u"},"maxInFlight":5}]}`
-	if r, err := Parse([]byte(ok)); err != nil || r.Callers[0].MaxInFlight != 5 {
-		t.Fatalf("%v", err)
+func TestUnsupportedMethodNamesAreRefusedWhenTheRulesAreParsed(t *testing.T) {
+	mk := func(m string) string {
+		return `{"callers":[{"name":"a","key":true,"agents":["k/a"],"userId":{"fixed":"u"},"methods":["SendMessage","` + m + `"]}]}`
 	}
-	for name, v := range map[string]string{"zero is no cap, not a cap of zero": "0", "negative": "-1", "too big": "1025", "text": `"3"`} {
-		in := strings.Replace(ok, `"maxInFlight":5`, `"maxInFlight":`+v, 1)
-		_, err := Parse([]byte(in))
-		if name == "zero is no cap, not a cap of zero" {
-			if err != nil {
-				t.Errorf("%s: %v", name, err)
-			}
+	for _, m := range SupportedMethods {
+		if _, err := Parse([]byte(mk(m))); m != "SendMessage" && err != nil {
+			t.Errorf("%s is supported but refused: %v", m, err)
+		}
+	}
+	for _, m := range []string{"message/send", "message/stream", "tasks/get", "tasks/cancel", "tasks/resubscribe", "SendMessageX", "sendmessage", "Foo"} {
+		_, err := Parse([]byte(mk(m)))
+		if err == nil {
+			t.Errorf("%s: accepted", m)
 			continue
 		}
-		if err == nil {
-			t.Errorf("%s: accepted", name)
+		if !strings.Contains(err.Error(), m) || !strings.Contains(err.Error(), "SendStreamingMessage") {
+			t.Errorf("%s: the message must name the method and the supported list: %v", m, err)
 		}
-	}
-	ev := `{"callers":[{"name":"a","key":true,"agents":["k/a"],"userId":{"fixed":"u"},"maxInFlight":5,"event":{"text":"abc","rate":{"perMinute":6,"burst":3},"maxInFlight":2}}]}`
-	if _, err := Parse([]byte(ev)); err == nil {
-		t.Error("an event caller with a caller-level cap was accepted")
 	}
 }

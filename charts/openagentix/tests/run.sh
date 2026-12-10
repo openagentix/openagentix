@@ -1163,19 +1163,25 @@ eq "audit raw switch is passed on"                     "$(q "$(docs "${GON[@]}" 
 GC='.spec.template.spec.containers[0]'
 eq "audit key: the Secret is never rendered by the chart"        "$(count "$DG" '.kind=="Secret"')" 0
 eq "audit key: the gate reads the key from a file, not an env value" "$(q "$DG" "$GD|$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")|.value")" /etc/a2a-gate/audit-key/key
-eq "audit key: no env value holds the key (only names and paths)" "$(q "$DG" "$GD|[$GC.env[]|select(.name|test(\"KEY\"))|.name]|join(\",\")")" A2A_GATE_KEYS_DIR,A2A_GATE_AUDIT_KEY_FILE
+eq "audit key: no env value holds the key (only names and paths)" "$(q "$DG" "$GD|[$GC.env[]|select(.name|test(\"KEY\"))|.name]|join(\",\")")" A2A_GATE_KEYS_DIR,A2A_GATE_AUDIT_KEY_FILE,A2A_GATE_AUDIT_KEY_REQUIRED
 eq "audit key: mounted read-only from the named Secret, optional, mode 0440" "$(q "$DG" "$GD|(.spec.template.spec.volumes[]|select(.name==\"audit-key\")|[.secret.secretName,.secret.optional,.secret.defaultMode]|tostring), ($GC.volumeMounts[]|select(.name==\"audit-key\")|[.mountPath,.readOnly,.subPath]|tostring)")" $'["a2a-gate-audit-key",true,288]\n["/etc/a2a-gate/audit-key",true,null]'
 eq "audit key: the Secret name is a value"                       "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.keySecret=my-audit-key)" "$GD|.spec.template.spec.volumes[]|select(.name==\"audit-key\")|.secret.secretName")" my-audit-key
 eq "audit key: a bad Secret name fails the render"               "$(render_err "${GON[@]}" --set governance.a2a.audit.keySecret='Bad Name' | command grep -c 'audit.keySecret must be a Secret name')" 1
 eq "audit key: replicas=2 and replicas=1 both mount it"          "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1)" "$GD|[.spec.replicas,([.spec.template.spec.volumes[]|select(.name==\"audit-key\")]|length)]|tostring")" "[1,1]"
 RAWD=$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)
-eq "audit key: raw mode has no key env, volume or mount"         "$(q "$RAWD" "$GD|[($GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")),(.spec.template.spec.volumes[]|select(.name==\"audit-key\")),($GC.volumeMounts[]|select(.name==\"audit-key\"))]|length")" 0
-eq "audit key: requireKey is off by default (no env value, render unchanged)" "$(q "$DG" "$GD|[$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")]|length")" 0
-eq "audit key: requireKey=true sets A2A_GATE_AUDIT_KEY_REQUIRED"  "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.requireKey=true)" "$GD|$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")|.value")" true
-eq "audit key: requireKey is false in values.yaml"                "$(yq -c .governance.a2a.audit.requireKey "$CHART/values.yaml")" false
-eq "audit key: requireKey must be a boolean"                      "$(render_err "${GON[@]}" --set-string governance.a2a.audit.requireKey=yes | command grep -c 'audit.requireKey must be true or false')" 1
-eq "audit key: requireKey with raw renders no key env"            "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw --set governance.a2a.audit.requireKey=true)" "$GD|[$GC.env[]|select(.name|test(\"AUDIT_KEY\"))]|length")" 0
-eq "audit key: NOTES.txt warns for several replicas without requireKey" "$(command grep -c 'audit.requireKey is false' "$CHART/templates/NOTES.txt")" 1
+eq "audit key: raw mode mounts the key too (it keys the conversation ids)" "$(q "$RAWD" "$GD|[($GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")),(.spec.template.spec.volumes[]|select(.name==\"audit-key\")),($GC.volumeMounts[]|select(.name==\"audit-key\"))]|length")" 3
+REQ="$GD|[$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")|.value]|join(\",\")"
+eq "audit key: requireKey is auto in values.yaml"                 "$(yq -r .governance.a2a.audit.requireKey "$CHART/values.yaml")" auto
+eq "audit key: two replicas (the default) render the requirement" "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=2)" "$REQ")" true
+eq "audit key: the default replica count is more than one, so the requirement is on by default" "$(q "$DG" "$REQ")" true
+eq "audit key: one replica does not render it (the quick start works without the Secret)" "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1)" "$REQ")" ""
+eq "audit key: the opt-out requireKey=false removes it with two replicas" "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=2 --set governance.a2a.audit.requireKey=false)" "$REQ")" ""
+eq "audit key: requireKey=true renders it with one replica"       "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1 --set governance.a2a.audit.requireKey=true)" "$REQ")" true
+eq "audit key: requireKey=auto spelled out is the default"        "$(q "$(docs "${GON[@]}" --set-string governance.a2a.audit.requireKey=auto)" "$REQ")" true
+eq "audit key: requireKey must be true, false or auto"            "$(render_err "${GON[@]}" --set-string governance.a2a.audit.requireKey=yes | command grep -c 'audit.requireKey must be true, false or')" 1
+eq "audit key: raw mode with two replicas renders the requirement too" "$(q "$RAWD" "$REQ")" true
+eq "audit key: NOTES.txt warns when several replicas run with requireKey false" "$(command grep -c 'audit.requireKey is false' "$CHART/templates/NOTES.txt")" 1
+eq "audit key: NOTES.txt names the create command for several replicas" "$(command grep -c 'from-file=key=<(openssl rand -hex 32)' "$CHART/templates/NOTES.txt")" 1
 eq "source hash lands on the pod template"             "$(q "$(docs "${GON[@]}" --set-string governance.a2a.sourceHash=abc123)" "$GD|.spec.template.metadata.annotations[\"openagentix.io/source-hash\"]")" abc123
 
 echo "# governance: network policies"
