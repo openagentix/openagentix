@@ -296,7 +296,7 @@ The body of an error is `{"error":"<text>"}`, with `Content-Type: application/js
 | 413 | `request too large` | `body_too_large` | Body over `A2A_GATE_MAX_BODY`, or a memory call body over 605 bytes |
 | 431 | none (plain text from Go) | none | Header block over 16 KiB |
 | 429 | `too many requests` | `rate` | An event caller is over its token bucket (`event.rate`). Answered before the body is read. Header `Retry-After` in whole seconds |
-| 429 | `too many requests` | `caller_busy` | An event caller has `event.maxInFlight` calls open. Answered before the body is read. Header `Retry-After: 1` |
+| 429 | `too many requests` | `caller_busy` | An event caller has `event.maxInFlight` calls open, or a plain caller has its `maxInFlight` (default: three quarters of `A2A_GATE_MAX_INFLIGHT`, rounded up) requests open in this replica. Answered before the body is read. Header `Retry-After: 1` |
 | 502 | `bad gateway` | `upstream` | The controller did not answer; or, for an event caller, its answer could not be read or was over 1 MiB |
 | 503 | `service unavailable` | `auth_unavailable` | The token check could not run (TokenReview failed, or too many checks at once) |
 | 503 | `service unavailable` | `busy` | `A2A_GATE_MAX_INFLIGHT` requests are in progress. Header `Retry-After: 1` |
@@ -315,6 +315,7 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | Body read for method and `contextId` | 64 KiB, at most 1 MiB | `A2A_GATE_SNIFF_BYTES` |
 | Largest request body | 8 MiB (413) | `A2A_GATE_MAX_BODY` |
 | Requests at once | 128 (503 `busy`) | `A2A_GATE_MAX_INFLIGHT`, 1 to 10000. Chart: `governance.a2a.maxInFlight` |
+| Requests at once of one plain caller, per replica | three quarters of the line above, rounded up (429 `caller_busy`) | `maxInFlight` in the caller rule, 1 to 1024; in the chart, `maxInFlight` of an entry of `governance.a2a.callers`. Two callers together can still fill the shared pool, and the cap is per replica |
 | Bearer value | 8 KiB | fixed |
 | TokenReview cache | 30 s for a good answer, 5 s for a refusal | fixed |
 | TokenReview calls at once | at most 8, one for each token at a time | fixed |

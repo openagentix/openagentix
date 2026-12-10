@@ -27,6 +27,7 @@ const rulesJSON = `{"callers":[
  {"name":"bridge","serviceAccount":{"namespace":"gw","name":"bridge"},"agents":["kagent/assistant"],"userId":{"prefix":"telegram:"}},
  {"name":"bridge-mem","serviceAccount":{"namespace":"gw","name":"bridge-mem"},"agents":["kagent/assistant"],"userId":{"prefix":"telegram:"},"memory":true,"methods":["SendMessage"]},
  {"name":"schedule-x","serviceAccount":{"namespace":"sch","name":"schedule-x"},"agents":["kagent/assistant"],"userId":{"exact":"schedule:x"},"methods":["SendMessage"]},
+ {"name":"reader","serviceAccount":{"namespace":"gw","name":"reader"},"agents":["kagent/assistant"],"userId":{"prefix":"telegram:"},"methods":["SendMessage"],"maxInFlight":2},
  {"name":"kourier-b","key":true,"agents":["kagent/assistant"],"userId":{"fixed":"kourier:b"},"methods":["SendMessage","SendStreamingMessage","GetTask","SubscribeToTask","CancelTask"]}
 ]}`
 
@@ -40,6 +41,7 @@ var (
 	tokBridge    = jwt("bridge", time.Now().Add(time.Hour), "aud")
 	tokSchedule  = jwt("schedule", time.Now().Add(time.Hour), "aud")
 	tokBridgeMem = jwt("bridge-mem", time.Now().Add(time.Hour), "aud")
+	tokReader    = jwt("reader", time.Now().Add(time.Hour), "aud")
 	tokExpired   = jwt("expired", time.Now().Add(-time.Hour), "aud")
 	tokOtherAud  = jwt("other", time.Now().Add(time.Hour), "other")
 )
@@ -61,6 +63,8 @@ func (fakeReviewer) Review(_ context.Context, token, _ string) (string, error) {
 		return "system:serviceaccount:gw:bridge", nil
 	case tokBridgeMem:
 		return "system:serviceaccount:gw:bridge-mem", nil
+	case tokReader:
+		return "system:serviceaccount:gw:reader", nil
 	case tokSchedule:
 		return "system:serviceaccount:sch:schedule-x", nil
 	}
@@ -147,14 +151,19 @@ func (r *rig) do(method, path, token string, hdr map[string]string, body string)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := testClient.Do(req)
 	if err != nil {
-		r.t.Fatal(err)
+		// a request that does not finish fails the test; it never hangs it (a held request is the usual cause)
+		r.t.Errorf("%s %s: %v", method, path, err)
+		return &http.Response{StatusCode: 0, Header: http.Header{}}, ""
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return resp, string(b)
 }
+
+// testClient has a timeout, so a test whose runtime never answers fails instead of hanging.
+var testClient = &http.Client{Timeout: 5 * time.Second}
 
 func (r *rig) upstreamCalls() []seen {
 	r.mu.Lock()

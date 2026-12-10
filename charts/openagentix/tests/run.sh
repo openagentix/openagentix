@@ -1237,6 +1237,18 @@ governance:
       - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, methods: [SendMessage, GetTask]}
 YAML
 eq "an extra caller's own methods are kept"            "$(q "$(docs "${GON[@]}" -f "$GX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|.methods|join(",")')" SendMessage,GetTask
+cat > "$GX" <<'YAML'
+governance:
+  a2a:
+    callers:
+      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, maxInFlight: 7}
+YAML
+eq "an extra caller's own maxInFlight is kept in its rule" "$(q "$(docs "${GON[@]}" -f "$GX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|.maxInFlight|tostring')" 7
+eq "a caller without maxInFlight has none in its rule (the gate default applies)" "$(q "$DX" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|has("maxInFlight")|tostring')" false
+for bad in 0 -1 1025 1.5 '"3"' true; do
+  printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, maxInFlight: %s}\n' "$bad" > "$GX"
+  eq "invalid maxInFlight $bad fails the render"       "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
+done
 for bad in '[]' '[""]' '["Send Message"]' '[SendMessage, SendMessage]' 'SendMessage'; do
   printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, methods: %s}\n' "$bad" > "$GX"
   eq "invalid methods $bad fail the render"            "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
