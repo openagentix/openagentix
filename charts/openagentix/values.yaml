@@ -722,6 +722,20 @@ controlPlane:
       # discovery document and public signing keys, nothing else) to system:unauthenticated. Needs anonymous authentication on the API server.
       # false: you make the keys reachable some other way.
       anonymousKeys: true
+  # AgentAccess (ADR 0016, issue #3): who may call which agent, as a resource. OFF by default; with it off the chart renders byte-identically to a chart
+  # without this block. With it on, a team creates an `AgentAccess` (short name `oaa`) in the agents namespace and the controller writes the accepted rules
+  # into the ConfigMap `a2a-gate-access`, which the A2A gate mounts and reloads (about a minute, no gate restart, no helm upgrade). It needs controlPlane.enabled
+  # and governance.a2a.enabled. Nothing is granted by default: policy.access.callerNamespaces (below) is empty, so every rule is refused until the operator names
+  # the namespaces whose ServiceAccounts may be callers. Chart callers (governance.a2a.callers, the bridge, schedules, Kourier) keep their rules and win.
+  agentAccess:
+    enabled: false
+    # true: the console's Playground takes grants too. A rule for the console's ServiceAccount (the chart's own caller `console`) then lets the Playground call an
+    # agent built in the console builder, with no change of console.playground.agents. The rule must use the console's own user id rule (prefix console:) and the console's
+    # own methods; the agents of console.playground keep working as before. Needs console.enabled and console.playground.enabled.
+    consolePlayground: false
+    # How many AgentAccess objects may exist in the agents namespace (a ResourceQuota on count/agentaccesses.openagentix.io). Refused objects count too.
+    # Keep it above policy.access.maxGrants.
+    maxObjects: 100
   # What kagent uses as the lifetime of a saved memory when a definition sets none (kagent default 15). The controller needs it to check
   # `ttlDays` against policy.memory.maxTtlDays.
   memoryDefaultTtlDays: 15
@@ -768,6 +782,16 @@ controlPlane:
         defaultResources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
         maxResources: {cpu: "1", memory: 1Gi}   # ceiling for limits
         maxAgents: 3                    # container agents per namespace, inside policy.maxAgents
+    # The policy of AgentAccess (ADR 0016). Read only when controlPlane.agentAccess.enabled; it has no effect otherwise.
+    access:
+      # Namespaces whose ServiceAccounts a rule may name. Empty: every rule is refused (deny by default). The same list admits those namespaces at the gate's
+      # NetworkPolicy. The render fails for every namespace this chart installs into and for kube-system: a caller there could be any platform pod.
+      callerNamespaces: []
+      # The methods a rule may list. May add GetTask, CancelTask and SubscribeToTask (they are scoped to the user who made the task only if the runtime says so,
+      # which is not verified). The render refuses ListTasks, the push notification methods and any name it does not know.
+      allowedMethods: [SendMessage, SendStreamingMessage]
+      # Accepted rules in the namespace; the oldest keep their place. At most 31: maxGrants times 16 agents per rule may not pass the 500 entries of the access list.
+      maxGrants: 30
     reservedNames: []                 # more names a definition may not use: "name" in every namespace, "namespace/name" in one (the chart agents and kb, kb-extract, memory are always reserved in the agents namespace)
     suspendAll: false                 # the operator's stop switch: every definition is STOPPED: its agent object is removed (conversations end) and its gateway key is cut (resume: the same key, a fresh start), see the README
 
