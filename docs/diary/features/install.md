@@ -79,7 +79,7 @@ Uninstall: `./uninstall.sh` removes only the `openagentix` release and then the 
 
 - **The demo runs on one kind node inside a Rancher Desktop VM with 6 CPU and 8 GB. Platform controllers can lose leader election and restart while images are built or controllers roll.** This was seen as a start-up race of the kagent controller, and as crash loops of `ate-idp-server` and the controller during the 20-minute stall in ADR 0003, which needed pods deleted by hand. Do heavy steps when nobody uses the demo. Earlier notes give 5 CPU and about 7.7 GiB (README, ADR 0001) or Docker Desktop 5 CPU and 8 GB (kagent spike); the 6 CPU and 8 GB figure is newer.
 - Docker needs about 7.5 GB or more. The full stack idles at about 2.3 GiB in the node, and each agent sandbox adds more. Node memory requests grew from 3410 Mi to 4146 Mi as the knowledge base, memory, notify and observability were added.
-- A machine with nothing cached has not been tried. Allow longer when every image must be pulled.
+- The quick start was timed with nothing cached in CI. The full demo was not. Allow longer when every image must be pulled.
 - The skill registry container `openagentix-registry` survives cluster deletion but its IP can change: re-run `./install.sh` after recreating the cluster.
 - `FORCE_PREREQS=1` re-applies `components/runtime/values/substrate.yaml` and drops Substrate additions made by `spikes/ax`.
 - The first observability enable rolls the kagent controller; see [observability](./observability.md).
@@ -92,10 +92,10 @@ Only what was run. "CI" means a GitHub-hosted `ubuntu-24.04` amd64 runner with n
 | Cluster | How | What ran | Result | Limits |
 |---|---|---|---|---|
 | kind 1.37 (`kindest/node:v1.37.0`), one node | CI (`e2e` job) and the maintainer's VM | quick start with the stub, the sample container agent, the smoke test; the full demo on the VM | first answer 301 to 320 s in CI; smoke test passed | one node; kindnet does not enforce egress to the internet |
-| k3s v1.37.2 through k3d 5.9.0, one node | CI (`e2e-k3s` job) | quick start and the sample container agent (`QUICKSTART_BYO=1`), the smoke test | 5 min 51 s to both agents Ready; 28 smoke checks passed | one node in Docker; container agent tools through a profile do not work on k3s |
+| k3s v1.37.2 through k3d 5.9.0, one node | CI (`e2e-k3s` job) | quick start and the sample container agent (`QUICKSTART_BYO=1`), the smoke test | 5 min 51 s to both agents Ready; 28 smoke checks passed | one node in Docker; container agent tools through a profile work on k3s only with `hack/k3s-authn.yaml` |
 | GKE Standard 1.37.2-gke.1606000, one Spot `c3-standard-4`, Dataplane V2 | by hand, once, on 2026-11-26 | quick start with the stub (`CLUSTER_TYPE=remote`), images built in Cloud Build and given in a values file (manual workaround), one manual StorageClass patch; smoke test, NetworkPolicy test, demo | install 625 s; 13 smoke checks passed; ingress and egress enforced | no container agent, no real model, about 21 minutes, the model gateway got a public IP; see [Install on GKE](../guide/install-gke.md) |
 
-Not run: EKS, AKS, OpenShift, more than one node.
+Not run: EKS, AKS, OpenShift. More than one node ran only on kind with two workers in CI (drain, rolling restart, node loss).
 
 ## Managed cloud: known gaps, and what the GKE run showed
 

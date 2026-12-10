@@ -46,7 +46,7 @@ kubectl auth can-i get secrets -n rca-demo --as=system:serviceaccount:openagenti
 ## Limits
 
 - An agent on these tools can read the logs of the listed namespaces. Logs can hold text that people or attackers wrote, so treat them as untrusted. Read ADR 0025 before you list a namespace.
-- The live job's real calls use API server tokens, not Substrate's actor tokens. A root-cause run by an agent is proven only in the software-org use case, with the stub model scripting the run (`examples/use-cases/software-org`).
+- The live job's real calls use API server tokens, not Substrate's actor tokens. A root-cause run by an agent is proven in the software-org use case in CI with the stub model scripting the run, and was measured on one real model (`claude-haiku`, 24 of 24 case runs over 3 runs, a small sample) (`examples/use-cases/software-org`).
 - Every tool server of the tool group holds the bearer value, and by default every tool server can read Secrets in the tools namespace. See [Tool servers that cannot read Secrets](./tool-servers-without-secret-reach.md).
 - k3s and managed clusters were not tried.
 
