@@ -8,9 +8,14 @@
 set -euo pipefail
 K=${KUBECTL:-kubectl}
 SCHEMA=${KAGENT_VECTOR_SCHEMA:-extensions}
-$K -n kagent exec -i kagent-pg-0 -- psql --no-psqlrc -U postgres -d kagent --set=ON_ERROR_STOP=1 --single-transaction --set=vs="$SCHEMA" <<'SQL'
+# shellcheck source=retry.sh
+. "$(dirname "${BASH_SOURCE[0]}")/retry.sh"   # oa_retry: the database can restart once after its first boot (issue #100)
+install_vector(){
+  $K -n kagent exec -i kagent-pg-0 -- psql --no-psqlrc -U postgres -d kagent --set=ON_ERROR_STOP=1 --single-transaction --set=vs="$SCHEMA" <<'SQL'
 CREATE SCHEMA IF NOT EXISTS :"vs";
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA :"vs";
 GRANT USAGE ON SCHEMA :"vs" TO kagent_owner, kagent_readwrite;
 SQL
+}
+oa_retry 10 3 "the pgvector setup (kagent-pg-0)" install_vector || exit 1
 echo "pgvector: extension 'vector' in schema '$SCHEMA' of database kagent"
