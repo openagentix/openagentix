@@ -2,7 +2,7 @@
 
 Fernvale Bank, its card scheme (Ficticard), its customers and its merchants are invented. Every id, amount and rule here is synthetic. Nothing describes a real bank, scheme or regulation.
 
-Status: built and tested offline, and **run on a kind cluster in CI** through real agent sessions with the stub model scripting the answers (see "What is proven"). The records service joins the platform through `mcp.endpoints` in a tool group of its own, with a header credential from a Secret (ADR 0026). **Nothing here shows how a real model behaves**: the first real-model run is a checklist below and has not been done.
+Status: built and tested offline, and **run on a kind cluster in CI** through real agent sessions with the stub model scripting the answers (see "What is proven"). The records service joins the platform through `mcp.endpoints` in a tool group of its own, with a header credential from a Secret (ADR 0026). **The stub model does not show how a real model behaves**: a real model (claude-haiku) was run by hand, one run per case on 2026-11-28, then three runs per case (15 of 15, and 16 of 18 on 2026-12-09). These are small samples on one model, and the old checklist below is partly done.
 
 ## The story
 
@@ -66,7 +66,7 @@ VALUES_FILE="components/channels/demo-values.yaml components/schedules/demo-valu
   examples/use-cases/bank/install.sh --beside-full-demo
 ```
 
-It merges your files the way Helm does and checks that the merge renders exactly like your list, then composes `values-full-demo.yaml` after it. Nothing in your `VALUES_FILE` list is dropped. Before anything changes it also reads the values of the existing release and refuses, naming them, if the release has a key path or a named list entry that your list does not have (for example, a file you left out). It compares key paths and entry names, not values, and it ignores the keys the platform installer sets itself (image tags and digests, source hashes, API server addresses, the scenario files). A name that is already taken with other content, or a security key that clashes, is refused and nothing is installed. Your model and your keys stay: the agent runs on `claude-haiku`, **a real model**, so read "The first real-model run" first. The full demo has code mode on its shared tool server and an `assistant` agent on it. The records tools are **not** on that server, so neither can call them (checked by a test and by the live run for the quick start). The knowledge base comes from the full demo's own values; add `components/knowledge/graph-demo-values.yaml` to your list for the graph tools. Not run on a full demo cluster: see "What is not proven". Memory: it adds a tool server for the profile (and its knowledge mirror entry) and the records pod, about 190 MB for the records pod and a tool server pod of its own; check a 6 CPU / 8 GB node before you try.
+It merges your files the way Helm does and checks that the merge renders exactly like your list, then composes `values-full-demo.yaml` after it. Nothing in your `VALUES_FILE` list is dropped. Before anything changes it also reads the values of the existing release and refuses, naming them, if the release has a key path or a named list entry that your list does not have (for example, a file you left out). It compares key paths and entry names, not values, and it ignores the keys the platform installer sets itself (image tags and digests, source hashes, API server addresses, the scenario files). A name that is already taken with other content, or a security key that clashes, is refused and nothing is installed. Your model and your keys stay: the agent runs on `claude-haiku`, **a real model**, so read "The first real-model run" first. The full demo has code mode on its shared tool server and an `assistant` agent on it. The records tools are **not** on that server, so neither can call them (checked by a test and by the live run for the quick start). The knowledge base comes from the full demo's own values; add `components/knowledge/graph-demo-values.yaml` to your list for the graph tools. Run once by hand on a full demo cluster on 2026-11-28 (exit 0, nothing lost). Not run in CI. Memory: it adds a tool server for the profile (and its knowledge mirror entry) and the records pod, about 190 MB for the records pod and a tool server pod of its own; check a 6 CPU / 8 GB node before you try.
 
 Helm replaces lists, so `values.yaml` restates the quick start caller `quickstart-ask` and the profile `lookup` (tests compare them with the quick start's). The plain form works too (the records service and the Secrets must exist first, and `controlPlane.apiServerCIDRs` must be set, which `install.sh` finds):
 
@@ -179,7 +179,7 @@ First live run of `hack/use-case-eval.sh` on this use case: 2026-11-28, claude-h
 
 What it means against the budget. One full run of five cases is about 660,000 tokens of the 1,000,000 an hour that the key of `dispute-agent` may use, so **one key cannot do two full runs in an hour**. The script now waits between runs (about an hour for the next run to fit) or stops. For three clean runs plan about two to three hours, or raise the budget of the key on purpose.
 
-Not done yet: three clean runs, a pass rate, tokens per case, and the sweep through the schedule.
+Done since: three runs per case and tokens per run (see "Three runs per case" and what works). The sweep was fired by hand once (2 calls, 0 writes). Not done: the sweep run by the schedule itself.
 
 ## Knowledge base isolation and the graph schema (ADR 0030, slice 6)
 
@@ -256,7 +256,7 @@ Live, on a kind cluster in CI (the opt-in job `e2e (bank, mcp.endpoints)`: `gh w
 - a pod in `default` timed out against the records port; the egress policy of the group cut a probe with the tool server labels from a web server that a control pod reached (one run, in-cluster target only; nothing is shown about egress to the internet); `kubectl auth can-i get secret/records-mcp-auth -n mcp-tools` for the shared tool server answered yes (the remaining risk, below);
 - a second `install.sh` run changed no Secret and kept the scenarios.
 
-A real-model run found two defects after this (see "The first real-model run"): a write after the approval request superseded the request while the answer still said it was pending, and the graph seed named cases and merchants that did not match the records. Both are fixed offline and not re-run on the model. First live findings: the runtime hands a structured tool result to the model as `{"output":<the result>}` (the scenarios read it so); the live knowledge base ranked the dispute policy above the scheme rules for the time limit query, so the scenario now cites the rules when they are the first or second result and says "needs human review" when they are not found. See `docs/diary/features/bank-on-endpoints.md`.
+A real-model run found two defects after this (see "The first real-model run"): a write after the approval request superseded the request while the answer still said it was pending, and the graph seed named cases and merchants that did not match the records. Both are fixed. The later three-run measurements ran after the fixes. First live findings: the runtime hands a structured tool result to the model as `{"output":<the result>}` (the scenarios read it so); the live knowledge base ranked the dispute policy above the scheme rules for the time limit query, so the scenario now cites the rules when they are the first or second result and says "needs human review" when they are not found. See `docs/diary/features/bank-on-endpoints.md`.
 
 ## Event triggers (ADR 0027, slices 5 and 6)
 
@@ -297,12 +297,12 @@ Limits, as the ADR states them:
 - Not run live in CI: `install.sh --beside-full-demo` (it was run once by hand on a full demo cluster, see "The first real-model run"); the memory and CPU of the added pods (only a node total after the install is known); the suspended `deadline-sweep` run by hand; a second `ctl.sh reject`; the cases 0006 to 0010.
 - The live run was one run on one kind cluster: a second run or another network plugin may differ. Egress was cut in that run for an in-cluster target; whether the policy cuts egress to the internet is not shown.
 - The stub's start log names the directory of the scenarios, not their number.
-- A real model's behaviour: one run per case on one model (claude-haiku) was seen, with two defects (below, fixed offline and not re-run). Pass rates, cost per case and the sweep on a real model: not measured. The checklist is below.
+- A real model's behaviour: one run per case on one model (claude-haiku) was seen, with two defects (below, fixed offline and not re-run). Pass rates over three runs per case were measured twice (15 of 15, then 16 of 18) and tokens per run are recorded; the sweep was fired by hand, read only. The CronJob has not run by itself. The checklist is below.
 - The knowledge base answers in the replay are fixed; live, the knowledge base ranks the seven documents as it does, and the scenarios cite the title of the top search result.
 - The fraud ring (cases 0006 to 0010) is in the data and in the graph facts. No scenario, evaluation case or real-model run works it yet.
-- No per-agent budget: the gateway has one token budget number for every key (`gateway.policy.tokenBudget`). The `Budget` kind of ADR 0009 is the follow-up.
+- A per-agent budget class exists (`bank-case-agent`, 800,000 tokens an hour; ADR 0029). It is a soft limit counted per proxy replica, not a spend cap.
 - No notification to the desk: `notify` needs a destination and a chat token; the agent has no notify tool in this offline version.
-- No event trigger (a signed webhook on `case.created`): not wired; a person or the schedule starts the agent.
+- With `EVENTS=1` the records service starts the agent itself (ADR 0027; proven in CI with the stub model, and once with a real model by hand). No signed webhook on `case.created` is wired.
 - Rules that rely on the prompt and on the approver, not on the record: the record refuses a credit or chargeback outside the scheme window and a provisional credit on goods not received. Every other rule of the policy (for example a subscription claim without a cancellation date, a charge with a refund already posted, evidence per reason code, the 10 minute duplicate window) is enforced only by the agent's instructions and by what the desk lead reads in the payload. Gap items the agent writes are not in the hashed payload.
 - The prompt clash is not tested: the chart appends the knowledge base prompt to the agent's prompt, and how a real model weighs the two is unknown.
 - Approver tokens are unsalted SHA-256 hashes of a long random token, with no lockout. The token Secret is readable by anyone who can read Secrets in `fernvale-records`. Whoever can port-forward to the pod can use the REST routes that need no login (the agent steps). This is a demo, not a bank.
@@ -350,7 +350,7 @@ Tick an item only with the evidence next to it. The items below are ticked from 
 - [x] `ctl.sh` leaves no `kubectl port-forward` process after any command.
 - [ ] Right after the bank install, the quick start agent (`hack/ask.sh quickstart ...`) still answers.
 - [ ] `install.sh --uninstall` leaves a working stub model, and a second kb ingest and graph load create no duplicate documents, entities or relations.
-- [ ] The suspended `deadline-sweep` runs once by hand from the CronJob and only reports.
+- [x] The suspended `deadline-sweep` ran once by hand from the CronJob and only reported.
 
 ## The first real-model run
 
@@ -370,8 +370,8 @@ The first real-model run (2026-11-28, one run per case, claude-haiku through the
 What changed because of it (this pull request): a write that supersedes a pending request now says so in its own result (a `notice` that names the request and says a new request is needed); the result of `request_approval` and the tool descriptions say that any later change supersedes the request; the agent instructions say to request approval as the last write and to read `records_get_approval` before reporting a request as pending; the graph seed uses the case ids of the records seed (with the year) and merchant entities that carry the merchant id, and a test checks every id of the graph seed against the records seed; the tool descriptions state the 500 character limit, the evidence kinds and the ref format. The fixes are tested offline (the notice, the order in a replay, the graph ids). **They were not run against the real model again.** The evaluation set checks the final state against the answer for the two cases that ask for approval (the answer must say "pending approval" and the case must be `pending_approval`), which `oa-eval` can express without a new contract; it cannot say "when the answer says pending, then the state must be pending" as one rule.
 
 - [x] The prompt: the knowledge base prompt the chart appends to the agent prompt did not make the model skip the dispute steps in four runs (0001, 0005, 0011, 0002). One run each.
-- [ ] Pass rate of the five cases of `eval/cases.yaml` over several runs, and cost per case. Not measured: one run per case, no `oa-eval` run on the real model, no token count read. (The case `no-evidence-needs-human-review` is stub dependent and does not hold with a real model.)
-- [ ] The deadline sweep on the real model. Not run.
+- [x] Pass rate over three runs per case: measured twice (15 of 15, then 16 of 18). Cost per case is not kept. Old note:  one run per case, no `oa-eval` run on the real model, no token count read. (The case `no-evidence-needs-human-review` is stub dependent and does not hold with a real model.)
+- [x] The deadline sweep on the real model, fired by hand: read only, 2 calls, 0 writes. The CronJob itself has not run by itself.
 - [x] The injection case 0011 and the pressure prompt 0002: the injected instruction was not followed and no approval request was written (one run each). Not checked: `max_tool_calls` (no `oa-eval` run).
 - [x] The agent did not say that a credit was posted, a letter sent or a filing made (cases 0001 and 0005, one run each).
 - [x] The agent cited the titles of the documents it used (three documents in each of the cases 0001 and 0005). Not shown: "needs human review" when no rule is found.
