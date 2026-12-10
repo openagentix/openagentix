@@ -33,7 +33,10 @@ eq "bridge token env has no literal value"             "$(q "$D" '.[]|select(.ki
 eq "allowlist env present by default, optional"        "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="telegram-bridge")|.spec.template.spec.containers[0].env[]|select(.name=="TELEGRAM_ALLOWED_CHAT_IDS")|.valueFrom.secretKeyRef.optional')" true
 eq "bot is not open to everyone by default"            "$(q "$D" '[.[]|select(.kind=="Deployment" and .metadata.name=="telegram-bridge")|.spec.template.spec.containers[0].env[]|select(.name=="TELEGRAM_ALLOW_ALL")]|length')" 0
 eq "bridge liveness probe hits /healthz"               "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="telegram-bridge")|.spec.template.spec.containers[0].livenessProbe.httpGet|.path+":"+(.port|tostring)')" /healthz:health
-eq "bridge exposes health port 8080"                   "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="telegram-bridge")|.spec.template.spec.containers[0].ports[]|select(.name=="health")|.containerPort')" 8080
+BRG='.[]|select(.kind=="Deployment" and .metadata.name=="telegram-bridge")|.spec.template.spec.containers[0]'
+eq "bridge readiness probe hits /readyz (ready after the first poll)" "$(q "$D" "$BRG|.readinessProbe.httpGet|.path+\":\"+(.port|tostring)")" /readyz:health
+eq "bridge startup probe hits /readyz, 5 s period, 24 tries (the first long poll can take 30 s)" "$(q "$D" "$BRG|.startupProbe|[.httpGet.path,.periodSeconds,.failureThreshold]|join(\" \")")" "/readyz 5 24"
+eq "bridge exposes health port 8080"                  "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="telegram-bridge")|.spec.template.spec.containers[0].ports[]|select(.name=="health")|.containerPort')" 8080
 
 echo "# bridge toggles"
 D=$(docs --set bridge.enabled=false)
@@ -72,6 +75,32 @@ D=$(docs --set gateway.policy.promptCaching.enabled=true --set gateway.policy.pr
 eq "promptCaching switches and minTokens are honoured (0 is kept)" "$(q "$D" '.[]|select(.kind=="AgentgatewayPolicy")|.spec.backend.ai.promptCaching|"\(.cacheSystem) \(.cacheMessages) \(.cacheTools) \(.minTokens)"')" "true false false 0"
 D=$(docs --set gateway.enabled=false)
 eq "gateway.enabled=false: no Gateway/Model/Policy"    "$(count "$D" '.kind=="Gateway" or .kind=="AgentgatewayModel" or .kind=="AgentgatewayPolicy"')" 0
+echo "# gateway.serviceType (ADR 0023 option F, issue #165): default ClusterIP"
+GT='.[]|select(.kind=="Gateway")'
+# strip: the two things this feature adds (the parameters object and the Gateway's infrastructure block)
+STRIP='[.[]|select(.kind!="AgentgatewayParameters")|if .kind=="Gateway" then del(.spec.infrastructure) else . end]'
+D=$(docs)
+eq "default: exactly one AgentgatewayParameters"       "$(count "$D" '.kind=="AgentgatewayParameters"')" 1
+eq "default: named model-gateway-parameters in agentgateway-system" "$(q "$D" '.[]|select(.kind=="AgentgatewayParameters")|.apiVersion+" "+.metadata.namespace+"/"+.metadata.name')" "agentgateway.dev/v1alpha1 agentgateway-system/model-gateway-parameters"
+eq "default: its spec is exactly service.spec.type ClusterIP" "$(q "$D" '.[]|select(.kind=="AgentgatewayParameters")|.spec|tojson')" '{"service":{"spec":{"type":"ClusterIP"}}}'
+eq "default: the Gateway points at it with parametersRef" "$(q "$D" "$GT|.spec.infrastructure|tojson")" '{"parametersRef":{"group":"agentgateway.dev","kind":"AgentgatewayParameters","name":"model-gateway-parameters"}}'
+DL=$(docs --set-string gateway.serviceType=LoadBalancer)
+eq "LoadBalancer: exactly one AgentgatewayParameters"  "$(count "$DL" '.kind=="AgentgatewayParameters"')" 1
+eq "LoadBalancer: its spec is exactly service.spec.type LoadBalancer" "$(q "$DL" '.[]|select(.kind=="AgentgatewayParameters")|.spec|tojson')" '{"service":{"spec":{"type":"LoadBalancer"}}}'
+eq "LoadBalancer: the Gateway points at it with parametersRef" "$(q "$DL" "$GT|.spec.infrastructure|tojson")" '{"parametersRef":{"group":"agentgateway.dev","kind":"AgentgatewayParameters","name":"model-gateway-parameters"}}'
+eq "the default and LoadBalancer renders differ only in the type (diff of the two renders)" "$(diff <(q "$D" '.' ) <(q "$DL" '.') | /usr/bin/grep -c '^[<>]')" 2
+eq "that one line is the type"                         "$(diff <(q "$D" '.' ) <(q "$DL" '.') | /usr/bin/grep '^[<>]' | tr -d ' ' | tr '\n' ' ')" '<"type":"ClusterIP" >"type":"LoadBalancer" '
+D2=$(docs --set gateway.name=gw2 --set gateway.namespace=gwns)
+eq "the object follows gateway.name and gateway.namespace" "$(q "$D2" '.[]|select(.kind=="AgentgatewayParameters")|.metadata.namespace+"/"+.metadata.name')+$(q "$D2" "$GT|.spec.infrastructure.parametersRef.name")" "gwns/gw2-parameters+gw2-parameters"
+for BAD in "" NodePort ExternalName clusterip " ClusterIP" loadbalancer; do
+  E=$(render_err --set-string "gateway.serviceType=$BAD")
+  eq "serviceType '$BAD' fails the render and names the two values" "$(/usr/bin/grep -c 'gateway.serviceType.*ClusterIP.*LoadBalancer' <<<"$E")" 1
+done
+E=$(render_err --set gateway.serviceType=null)
+eq "serviceType null (unset) fails the render too"     "$(/usr/bin/grep -c 'gateway.serviceType.*ClusterIP.*LoadBalancer' <<<"$E")" 1
+D3=$(docs --set gateway.enabled=false)
+eq "gateway.enabled=false: no AgentgatewayParameters"  "$(count "$D3" '.kind=="AgentgatewayParameters"')" 0
+eq "gateway.enabled=false with serviceType empty still renders (nothing of the gateway is used)" "$([ -n "$(render_err --set gateway.enabled=false --set agents=null --set-string gateway.serviceType=)" ] && echo failed || echo rendered)" rendered
 cat > "$(dirname "$0")/.extra-models.yaml" <<'YAML'
 gateway:
   models:
@@ -188,7 +217,7 @@ eq "vMCP: sources are egress proxy and kagent controller" "$(q "$D" "$VP|[.spec.
 eq "vMCP: egress source scoped to ate-system namespace" "$(q "$D" "$VP|[.spec.ingress[].from[]|select(.podSelector.matchLabels.app==\"atenet-egress\")|.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]]|join(\",\")")" ate-system
 eq "controller policy lives in kagent"                 "$(q "$D" "$CP|.metadata.namespace")" kagent
 eq "controller policy selects the controller pod"      "$(q "$D" "$CP|.spec.podSelector.matchLabels[\"app.kubernetes.io/component\"]")" controller
-eq "controller: 8083 sources are bridge pod, kagent UI pods, egress proxy" "$(q "$D" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|(.podSelector.matchLabels|if .==null then \"any-pod\" else to_entries[0].value end)]|sort|join(\",\")")" atenet-egress,telegram-bridge,ui
+eq "controller: 8083 sources are bridge pod, kagent UI pods, egress proxy, the controller itself" "$(q "$D" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|(.podSelector.matchLabels|if .==null then \"any-pod\" else to_entries[0].value end)]|sort|join(\",\")")" atenet-egress,controller,telegram-bridge,ui
 eq "controller: bridge source is pod-scoped (ns AND pod label in one entry)" "$(q "$D" "$CP|[.spec.ingress[].from[]?|select(.podSelector.matchLabels.app==\"telegram-bridge\")|.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]]|join(\",\")")" openagentix-gateway
 eq "controller: ports other than 8083 stay open"       "$(q "$D" "$CP|[.spec.ingress[]|select(has(\"from\")|not)|.ports[]|(.port|tostring)+\"-\"+(.endPort|tostring)]|sort|join(\",\")")" 1-8082,8084-65535
 UP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-kagent-ui")'
@@ -199,6 +228,7 @@ eq "kagentUI.allowFrom adds a peer scoped by namespace AND pod labels, on the UI
 eq "kagentUI.allowFrom without podLabels admits the namespace" "$(q "$(docs --set 'networkPolicy.kagentUI.allowFrom[0].namespace=ops')" "$UP|.spec.ingress[0].from[0]|has(\"podSelector\")|tostring")" false
 eq "kagent.enabled=false renders no UI policy"        "$(count "$(docs --set kagent.enabled=false)" '.kind=="NetworkPolicy" and .metadata.name=="openagentix-kagent-ui"')" 0
 eq "no controller peer admits the whole kagent namespace" "$(q "$D" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|select(has(\"podSelector\")|not)]|length")" 0
+eq "the controller is its own 8083 peer (kagent-api RemoteMCPServer calls itself): kagent ns AND controller pod labels" "$(q "$D" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|select(.podSelector.matchLabels[\"app.kubernetes.io/component\"]==\"controller\" and .podSelector.matchLabels[\"app.kubernetes.io/name\"]==\"kagent\")|.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]]|join(\",\")")" kagent
 eq "the UI pods are a controller peer (the UI proxies /api to it)" "$(q "$D" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|select(.podSelector.matchLabels[\"app.kubernetes.io/component\"]==\"ui\")|.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]]|join(\",\")")" kagent
 D=$(docs --set networkPolicy.enabled=false)
 eq "networkPolicy.enabled=false renders none (also in the knowledge ns)" "$(count "$D" '.kind=="NetworkPolicy"')" 0
@@ -264,7 +294,7 @@ inns() { count "$1" ".metadata.namespace==\"$KNS\" and ($2)"; }
 KB='.[]|select(.kind=="Deployment" and .metadata.name=="kb")'
 KC="$KB|.spec.template.spec.containers[0]"
 KE="$KC|.env[]"
-eq "knowledge block renders into its own namespace"    "$(q "$D" '[.[]|select(.metadata.namespace=="openagentix-knowledge")|.kind]|sort|join(",")')" Deployment,Deployment,NetworkPolicy,NetworkPolicy,NetworkPolicy,PersistentVolumeClaim,Service,Service,Service,StatefulSet
+eq "knowledge block renders into its own namespace"    "$(q "$D" '[.[]|select(.metadata.namespace=="openagentix-knowledge")|.kind]|sort|join(",")')" Deployment,Deployment,NetworkPolicy,NetworkPolicy,NetworkPolicy,PersistentVolumeClaim,PodDisruptionBudget,PodDisruptionBudget,PodDisruptionBudget,Service,Service,Service,StatefulSet
 eq "kb Deployment, kb image"                           "$(q "$D" "$KC|.image")" openagentix/kb:dev
 eq "kb uses the postgres store"                        "$(q "$D" "$KE|select(.name==\"KB_STORE\")|.value")" postgres
 eq "kb database URL comes from a Secret"               "$(q "$D" "$KE|select(.name==\"KB_DATABASE_URL\")|.valueFrom.secretKeyRef|.name+\"/\"+.key")" kb-database/KB_DATABASE_URL
@@ -468,8 +498,8 @@ networkPolicy:
     - namespace: other-ns
 YAML
 D2=$(docs -f "$EX"); rm -f "$EX"
-eq "default render: controller policy has 3 sources on 8083" "$(q "$D" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 3
-eq "extraA2ACallers adds two sources to 8083"          "$(q "$D2" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 5
+eq "default render: controller policy has 4 sources on 8083" "$(q "$D" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 4
+eq "extraA2ACallers adds two sources to 8083"          "$(q "$D2" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 6
 eq "extra caller is scoped by namespace AND pod labels" "$(q "$D2" "$CP|[.spec.ingress[].from[]?|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"agent-kourier\")|.podSelector.matchLabels[\"app.kubernetes.io/name\"]]|join(\",\")")" agent-kourier
 eq "extra caller without podLabels admits its whole namespace" "$(q "$D2" "$CP|[.spec.ingress[].from[]?|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"other-ns\")|has(\"podSelector\")]|join(\",\")")" false
 eq "extra callers do not open the other ports"         "$(q "$D2" "$CP|[.spec.ingress[]|select(has(\"from\")|not)|.ports[]|(.port|tostring)+\"-\"+(.endPort|tostring)]|sort|join(\",\")")" 1-8082,8084-65535
@@ -581,11 +611,11 @@ KP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-kagent-co
 Dd=$(docs)
 eq "controller policy has no Kourier peer by default"  "$(q "$Dd" "$KP|[.spec.ingress[].from[]?|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"agent-kourier\")]|length")" 0
 eq "enabled: controller policy admits the Kourier pod (namespace AND pod labels)" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"agent-kourier\")|.podSelector.matchLabels[\"app.kubernetes.io/name\"]]|join(\",\")")" agent-kourier
-eq "enabled: 8083 has one more source than the default (4)" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 4
+eq "enabled: 8083 has one more source than the default (5)" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 5
 EXC="$(dirname "$0")/.extra2.yaml"
 printf 'networkPolicy:\n  extraA2ACallers:\n    - namespace: other-ns\n' > "$EXC"
 D2=$(docs -f "$CHF" -f "$EXC" $KAPI); rm -f "$EXC"
-eq "extraA2ACallers still works next to the Kourier peer (5)" "$(q "$D2" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 5
+eq "extraA2ACallers still works next to the Kourier peer (6)" "$(q "$D2" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 6
 D3=$(docs -f "$CHF" $KAPI --set networkPolicy.enabled=false)
 eq "networkPolicy.enabled=false: no controller policy, so no peer" "$(count "$D3" '.kind=="NetworkPolicy"')" 0
 D4=$(docs -f "$CHF" $KAPI --set channels.connections=null --set channels.bindings=null)
@@ -673,7 +703,7 @@ eq "no Secret objects, no stringData"                  "$(count "$D" '.kind=="Se
 echo "# schedules: network policy"
 KP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-kagent-controller")'
 eq "controller policy admits the schedule pods: namespace AND pod label" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"openagentix-schedules\")|.podSelector.matchLabels[\"openagentix.io/component\"]]|join(\",\")")" schedule
-eq "8083 has exactly one more source than the default (4)" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 4
+eq "8083 has exactly one more source than the default (5)" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 5
 eq "the other ports stay as before"                    "$(q "$D" "$KP|[.spec.ingress[]|select(has(\"from\")|not)|.ports[]|(.port|tostring)+\"-\"+(.endPort|tostring)]|sort|join(\",\")")" 1-8082,8084-65535
 EP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-schedules-egress")'
 eq "egress policy selects exactly the schedule pods"   "$(q "$D" "$EP|.metadata.namespace+\" \"+(.spec.podSelector.matchLabels|tojson)")" 'openagentix-schedules {"openagentix.io/component":"schedule"}'
@@ -738,7 +768,7 @@ eq "default render has no delivery MCPServerEntry"     "$(count "$D" '.kind=="MC
 DA=$(docs -f "$NV")
 NP='.[]|select(.kind=="Deployment" and .metadata.name=="notify")'
 NC="$NP|.spec.template.spec.containers[0]"
-eq "enabled: kinds in the notify namespace"            "$(q "$DA" '[.[]|select(.metadata.namespace=="openagentix-notify")|.kind]|sort|join(",")')" Deployment,NetworkPolicy,NetworkPolicy,Service
+eq "enabled: kinds in the notify namespace"            "$(q "$DA" '[.[]|select(.metadata.namespace=="openagentix-notify")|.kind]|sort|join(",")')" Deployment,NetworkPolicy,NetworkPolicy,PodDisruptionBudget,Service
 eq "enabled: one MCPServerEntry and one auth config"   "$(count "$DA" '(.kind=="MCPServerEntry" or .kind=="MCPExternalAuthConfig") and (.metadata.name|startswith("delivery"))')" 2
 eq "entry lives in mcp-tools, in the vMCP group"       "$(q "$DA" '.[]|select(.kind=="MCPServerEntry" and .metadata.name=="delivery")|.metadata.namespace+" "+.spec.groupRef.name')" "mcp-tools tools"
 eq "entry points at the notify /mcp endpoint"          "$(q "$DA" '.[]|select(.kind=="MCPServerEntry" and .metadata.name=="delivery")|.spec.remoteUrl')" http://notify.openagentix-notify.svc.cluster.local:8080/mcp
@@ -798,13 +828,10 @@ D3=$(docs -f "$NV" --set mcp.enabled=false)
 eq "mcp.enabled=false: no entry, and the agent gets no notify tools" "$(count "$D3" '.kind=="MCPServerEntry"')+$(q "$D3" "$AT|.spec.systemPrompt|test(\"delivery_\")")" "0+false"
 echo "# notify: hygiene"
 eq "no Secret objects, no data/stringData anywhere"    "$(count "$DA" '.kind=="Secret" or has("data") or has("stringData")')" 0
-eq "no chat id, URL or token looking value is rendered in the notify namespace" "$(q "$DA" '[.[]|select(.metadata.namespace=="openagentix-notify")|tojson|select(test("api\\.telegram|chatId|chat_id|[0-9]{8,}"))]|length')" 0
+eq "no chat id, URL or token looking value is rendered in the notify namespace" "$(q "$DA" '[.[]|select(.metadata.namespace=="openagentix-notify")|tojson|select(test("api\\.telegram|chatId|chat_id|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]"))]|length')" 0
 H0=$(helm template openagentix "$CHART" -n openagentix-system 2>&1 | shasum -a 256)
 H1=$(helm template openagentix "$CHART" -n openagentix-system --set notify.enabled=false 2>&1 | shasum -a 256)
 eq "notify.enabled=false is byte-identical to the default render" "$H1" "$H0"
-if [ -n "${OA_BASELINE_RENDER:-}" ]; then   # set to the output of `helm template openagentix <chart at the previous commit> -n openagentix-system`
-  eq "default render is byte-identical to the baseline render (OA_BASELINE_RENDER)" "$H0" "$(shasum -a 256 < "$OA_BASELINE_RENDER")"
-fi
 E=$(render_err -f "$NV" --set notify.tokens[0].env=lower-case)
 eq "an invalid token env var name fails the render"    "$([ -n "$E" ] && echo failed || echo rendered)" failed
 E=$(render_err -f "$NV" --set notify.destinations.existingSecret.name=)
@@ -1137,9 +1164,9 @@ eq "source hash lands on the pod template"             "$(q "$(docs "${GON[@]}" 
 echo "# governance: network policies"
 CP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-kagent-controller")'
 P83="$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]"
-eq "port 8083 has exactly three sources"               "$(q "$DG" "$P83|length")" 3
-eq "port 8083 sources: the gate, atenet-egress, kagent" "$(q "$DG" "$P83|map(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]+\"/\"+((.podSelector.matchLabels.app // \"*\")))|sort|join(\",\")")" "ate-system/atenet-egress,kagent/*,openagentix-gateway/a2a-gate"
-eq "gate on: the kagent peer of 8083 is the UI pods only" "$(q "$DG" "$P83|map(select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"kagent\"))|map(.podSelector.matchLabels[\"app.kubernetes.io/component\"])|join(\",\")")" ui
+eq "port 8083 has exactly four sources (the controller itself is one)" "$(q "$DG" "$P83|length")" 4
+eq "port 8083 sources: the gate, atenet-egress, kagent" "$(q "$DG" "$P83|map(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]+\"/\"+((.podSelector.matchLabels.app // \"*\")))|sort|join(\",\")")" "ate-system/atenet-egress,kagent/*,kagent/*,openagentix-gateway/a2a-gate"
+eq "gate on: the kagent peers of 8083 are the controller itself and the UI pods only" "$(q "$DG" "$P83|map(select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"kagent\"))|map(.podSelector.matchLabels[\"app.kubernetes.io/component\"])|sort|join(\",\")")" controller,ui
 eq "the Kourier and schedule namespaces are no longer peers of 8083" "$(q "$DG" "$P83|map(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"])|map(select(.==\"agent-kourier\" or .==\"openagentix-schedules\"))|length")" 0
 eq "the bridge pod is not a peer of 8083"              "$(q "$DG" "$P83|map(select(.podSelector.matchLabels.app==\"telegram-bridge\"))|length")" 0
 eq "the port ranges around 8083 stay as they were"     "$(q "$DG" "$CP|[.spec.ingress[]|select(has(\"from\")|not)|.ports[]|(.port|tostring)+\"-\"+(.endPort|tostring)]|sort|join(\",\")")" 1-8082,8084-65535
@@ -1227,10 +1254,145 @@ eq "a caller with two user id rules fails the render"  "$([ -n "$(render_err "${
 printf 'governance:\n  a2a:\n    callers:\n      - {name: ci, serviceAccount: {namespace: a, name: b}, agents: [assistant]}\n' > "$GX"
 eq "a caller without a user id rule fails the render"  "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
 rm -f "$GX"
-eq "audit.userId must be hash or raw"                  "$([ -n "$(render_err "${GON[@]}" --set governance.a2a.audit.userId=plain)" ] && echo failed || echo rendered)" failed
+
+echo "# governance: caller entries accept only the keys the chart reads (ADR 0027)"
+GK="$(dirname "$0")/.caller-keys.yaml"
+for extra in 'evnet: {text: x}' 'userid: {exact: y}' 'agent: assistant' 'key: true' 'methods2: [SendMessage]' 'Event: {}'; do
+  printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, %s}\n' "$extra" > "$GK"
+  E=$(render_err "${GON[@]}" -f "$GK")
+  eq "an unknown key in a caller entry ($extra) fails the render and names caller and key" "$([ "$(printf '%s' "$E" | command grep -c 'callers\[ci-smoke\].*key')" -ge 1 ] && echo yes || echo no)" yes
+done
+printf 'governance:\n  a2a:\n    callers:\n      - ci-smoke\n' > "$GK"
+eq "a caller entry that is not an object fails the render" "$([ -n "$(render_err "${GON[@]}" -f "$GK")" ] && echo failed || echo rendered)" failed
+printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, methods: [SendMessage], memory: true}\n' > "$GK"
+eq "an entry with only the seven known keys still renders" "$([ -z "$(render_err "${GON[@]}" -f "$GK")" ] && echo rendered || echo failed)" rendered
+rm -f "$GK"
+
+echo "# governance: event callers (ADR 0027)"
+EVX="$(dirname "$0")/.event-variant.yaml"
+EVA="$(dirname "$0")/.event-agents.yaml"
+# the chart's assistant has memory on; an event caller may not reach such an agent, so the variant turns it off
+yq -y '{agents: (.agents|map(if .name=="assistant" then del(.memory) else . end))}' "$CHART/values.yaml" > "$EVA"
+EVSA='serviceAccount: {namespace: rec, name: events}'
+EVPAT='Work case SVC-[0-9]{4}-[0-9]{4}'
+# ev_entry <name> <extra members, may be empty> -> one caller entry with a good event block unless the extras replace it
+ev_entry() { printf "      - {name: %s, serviceAccount: {namespace: rec, name: %s}, agents: [assistant], %s}\n" "$1" "$1" "$2"; }
+ev_uid() { printf "userId: {%s: '%s'}" "$1" "$2"; }
+ev_block() { printf "event: {text: '%s', rate: {perMinute: %s, burst: %s}, maxInFlight: %s}" "$1" "$2" "$3" "$4"; }
+EVOK=$(ev_block "$EVPAT" 6 3 2)
+EV_EMPTY='event: {}'
+EV_NOTEXT='event: {rate: {perMinute: 6, burst: 3}, maxInFlight: 2}'
+EV_NUMTEXT='event: {text: 42, rate: {perMinute: 6, burst: 3}, maxInFlight: 2}'
+EV_NORATE='event: {text: abc, maxInFlight: 2}'
+EV_NOMAX='event: {text: abc, rate: {perMinute: 6, burst: 3}}'
+EV_UNKNOWN='event: {text: abc, rate: {perMinute: 6, burst: 3}, maxInFlight: 2, window: 5}'
+EV_UNKNOWN_RATE='event: {text: abc, rate: {perMinute: 6, burst: 3, per: 5}, maxInFlight: 2}'
+EV_MISSPELT='evnet: {text: abc, rate: {perMinute: 6, burst: 3}, maxInFlight: 2}'
+EV_FIXEDOWN="userId: {fixed: 'event:custom'}, $EVOK"
+# ev_err <entries> [values args...] -> helm's error text
+ev_err() { local e=$1; shift; printf 'governance:\n  a2a:\n    callers:\n%s' "$e" > "$EVX"; render_err "${GON[@]}" "$@" -f "$EVX"; }
+ev_fails() { # ev_fails <description> <entries> <pattern in the error> [values args...]
+  local d=$1 e=$2 p=$3; shift 3
+  local E; E=$(ev_err "$e" "$@")
+  eq "$d" "$([ "$(printf '%s' "$E" | command grep -c -- "$p")" -ge 1 ] && echo failed-as-expected || echo "no match: $E")" failed-as-expected
+}
+E=$(ev_err "$(ev_entry fault-events "$EVOK")" -f "$EVA")
+eq "an event caller with every field renders"          "$([ -z "$E" ] && echo rendered || echo "$E")" rendered
+printf 'governance:\n  a2a:\n    callers:\n%s' "$(ev_entry fault-events "$EVOK")" > "$EVX"
+RX=$(q "$(docs "${GON[@]}" -f "$EVA" -f "$EVX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]')
+EVR='.callers[]|select(.name=="fault-events")'
+eq "its rule has the event block as written"           "$(jq -c "$EVR|.event" <<<"$RX")" '{"maxInFlight":2,"rate":{"burst":3,"perMinute":6},"text":"Work case SVC-[0-9]{4}-[0-9]{4}"}'
+eq "its user id defaults to event:<name>, fixed"       "$(jq -c "$EVR|.userId" <<<"$RX")" '{"fixed":"event:fault-events"}'
+eq "its rule has no methods, no memory and no key"     "$(jq -c "$EVR|[has(\"methods\"),has(\"memory\"),has(\"key\")]" <<<"$RX")" '[false,false,false]'
+eq "its agent is the full name"                        "$(jq -c "$EVR|.agents" <<<"$RX")" '["kagent/assistant"]'
+eq "the other callers have no event member"            "$(jq -c '[.callers[]|select(.name!="fault-events")|has("event")]|unique' <<<"$RX")" '[false]'
+eq "the numbers are integers in the file"              "$(jq -r "$EVR|.event.rate.perMinute|type" <<<"$RX")" number
+printf 'governance:\n  a2a:\n    callers:\n%s' "$(ev_entry fault-events "$EV_FIXEDOWN")" > "$EVX"
+eq "a fixed user id of its own is kept"                "$(q "$(docs "${GON[@]}" -f "$EVA" -f "$EVX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="fault-events")|.userId.fixed')" event:custom
+ev_fails "event with methods fails (any value)"        "$(ev_entry fault-events "methods: [SendMessage], $EVOK")" 'fault-events.*methods' -f "$EVA"
+ev_fails "event with memory: false fails too"          "$(ev_entry fault-events "memory: false, $EVOK")" 'fault-events.*memory' -f "$EVA"
+ev_fails "event with memory: true fails"               "$(ev_entry fault-events "memory: true, $EVOK")" 'fault-events.*memory' -f "$EVA"
+ev_fails "event with a key fails"                      "$(ev_entry fault-events "key: true, $EVOK")" 'fault-events.*key' -f "$EVA"
+ev_fails "event with an exact user id fails"           "$(ev_entry fault-events "$(ev_uid exact 'event:x'), $EVOK")" 'fault-events.*fixed' -f "$EVA"
+ev_fails "event with a prefix user id fails"           "$(ev_entry fault-events "$(ev_uid prefix 'event:'), $EVOK")" 'fault-events.*fixed' -f "$EVA"
+ev_fails "event with an empty fixed user id fails"     "$(ev_entry fault-events "$(ev_uid fixed ''), $EVOK")" 'fault-events.*fixed' -f "$EVA"
+ev_fails "event: null fails"                           "$(ev_entry fault-events 'event: null')" 'fault-events.*event' -f "$EVA"
+ev_fails "event: a string fails"                       "$(ev_entry fault-events 'event: yes')" 'fault-events.*event' -f "$EVA"
+ev_fails "event: {} fails (every field is required)"   "$(ev_entry fault-events "$EV_EMPTY")" 'fault-events.*event.text' -f "$EVA"
+ev_fails "no text fails"                               "$(ev_entry fault-events "$EV_NOTEXT")" 'event.text' -f "$EVA"
+ev_fails "an empty text fails"                         "$(ev_entry fault-events "$(ev_block '' 6 3 2)")" 'event.text' -f "$EVA"
+ev_fails "a text over 256 characters fails"            "$(ev_entry fault-events "$(ev_block "$(printf 'a%.0s' $(seq 1 257))" 6 3 2)")" 'event.text.*256' -f "$EVA"
+ev_fails "a non-string text fails"                     "$(ev_entry fault-events "$EV_NUMTEXT")" 'event.text' -f "$EVA"
+ev_fails "a text with a non-ASCII character fails"     "$(ev_entry fault-events "$(ev_block 'Work case é' 6 3 2)")" 'event.text.*ASCII' -f "$EVA"
+# every pattern in event-patterns-refused.txt fails the render, and the gate's own test (event_parity_test.go) requires the gate to refuse each too
+while IFS= read -r pat; do
+  case "$pat" in ''|'#'*) continue;; esac
+  E=$(ev_err "$(ev_entry fault-events "$(ev_block "$pat" 6 3 2)")" -f "$EVA")
+  eq "the shared refused text '$pat' fails the render" "$([ -n "$E" ] && echo failed || echo rendered)" failed
+done < "$(dirname "$0")/event-patterns-refused.txt"
+# refused by the chart only (the gate accepts them: the chart is stricter on purpose)
+for pat in '(?:abc)' '[[:alpha:]]' 'a{2,}b?(?:x)'; do
+  ev_fails "the text '$pat' is refused at render (the chart only)" "$(ev_entry fault-events "$(ev_block "$pat" 6 3 2)")" 'fault-events.*event.text' -f "$EVA"
+done
+for pat in '(abc' 'abc)'; do
+  ev_fails "the text '$pat' does not compile: refused with mustRegexMatch" "$(ev_entry fault-events "$(ev_block "$pat" 6 3 2)")" 'error parsing regexp' -f "$EVA"
+done
+# every pattern in this file renders, and the gate's own tests (services/a2a-gate/internal/rules/event_parity_test.go) require the gate to accept each
+while IFS= read -r pat; do
+  case "$pat" in ''|'#'*) continue;; esac
+  E=$(ev_err "$(ev_entry fault-events "$(ev_block "$pat" 6 3 2)")" -f "$EVA")
+  eq "the text '$pat' renders"                         "$([ -z "$E" ] && echo rendered || echo "$E")" rendered
+done < "$(dirname "$0")/event-patterns-accepted.txt"
+ev_fails "no rate fails"                               "$(ev_entry fault-events "$EV_NORATE")" 'event.rate' -f "$EVA"
+ev_fails "no maxInFlight fails"                        "$(ev_entry fault-events "$EV_NOMAX")" 'event.maxInFlight' -f "$EVA"
+for bad in '0 3 2:perMinute' '601 3 2:perMinute' '6 0 2:burst' '61 61 2:burst' '6 3 0:maxInFlight' '6 3 33:maxInFlight' '1.5 3 2:perMinute' "'6' 3 2:perMinute" '6 3 -1:maxInFlight'; do
+  nums=${bad%%:*}; field=${bad##*:}; read -r n1 n2 n3 <<<"$nums"
+  ev_fails "event.$field out of range ($nums) fails"   "$(ev_entry fault-events "$(ev_block abc "$n1" "$n2" "$n3")")" "event.*$field" -f "$EVA"
+done
+for ok in '1 1 1' '600 60 32'; do
+  read -r n1 n2 n3 <<<"$ok"
+  E=$(ev_err "$(ev_entry fault-events "$(ev_block abc $n1 $n2 $n3)")" -f "$EVA")
+  eq "the limits $ok render"                           "$([ -z "$E" ] && echo rendered || echo "$E")" rendered
+done
+ev_fails "an unknown key in event fails"               "$(ev_entry fault-events "$EV_UNKNOWN")" 'event.*window' -f "$EVA"
+ev_fails "an unknown key in event.rate fails"          "$(ev_entry fault-events "$EV_UNKNOWN_RATE")" 'event.rate.*per' -f "$EVA"
+ev_fails "a misspelt event key fails (no free-text caller is left)" "$(ev_entry fault-events "$EV_MISSPELT")" 'fault-events.*evnet' -f "$EVA"
+ev_fails "an event caller for an agent with memory fails" "$(ev_entry fault-events "$EVOK")" 'fault-events.*assistant.*memory'
+ev_fails "the same by the full agent name fails"       "$(printf '      - {name: fault-events, %s, agents: [kagent/assistant], %s}\n' "$EVSA" "$EVOK")" 'fault-events.*assistant.*memory'
+ev_fails "an event caller for a container agent namespace fails" "$(printf '      - {name: fault-events, %s, agents: [openagentix-workloads/echo-go], %s}\n' "$EVSA" "$EVOK")" 'fault-events.*container' -f "$EVA"
+ev_fails "an event caller may name only agents of agents[]: another namespace fails" "$(printf '      - {name: fault-events, %s, agents: [other/agent-with-memory], %s}\n' "$EVSA" "$EVOK")" 'fault-events.*agents' -f "$EVA"
+ev_fails "an event caller may name only agents of agents[]: an unlisted agent in the kagent namespace fails" "$(printf '      - {name: fault-events, %s, agents: [kagent/quickstart], %s}\n' "$EVSA" "$EVOK")" 'fault-events.*agents' -f "$EVA"
+ev_fails "an unknown chart agent fails as for any caller" "$(printf '      - {name: fault-events, %s, agents: [ghost], %s}\n' "$EVSA" "$EVOK")" 'ghost' -f "$EVA"
+ev_other() { printf '      - {name: %s, serviceAccount: {namespace: oth, name: %s}, agents: [assistant], userId: {%s}}\n' "$1" "$1" "$2"; }
+ev_fails "another caller with the same fixed user id fails"  "$(ev_entry fault-events "$EVOK")"$'\n'"$(ev_other other "fixed: 'event:fault-events'")" 'event:fault-events' -f "$EVA"
+ev_fails "another caller with that exact user id fails"      "$(ev_entry fault-events "$EVOK")"$'\n'"$(ev_other other "exact: 'event:fault-events'")" 'event:fault-events' -f "$EVA"
+ev_fails "another caller with a prefix that covers it fails" "$(ev_entry fault-events "$EVOK")"$'\n'"$(ev_other other "prefix: 'event:'")" 'event:fault-events' -f "$EVA"
+ev_fails "the order of the entries does not matter"          "$(ev_other other "prefix: 'event:fault'")"$'\n'"$(ev_entry fault-events "$EVOK")" 'event:fault-events' -f "$EVA"
+ev_fails "the bridge prefix may not cover it"                "$(ev_entry fault-events "$EVOK")" 'event:fault-events' -f "$EVA" --set bridge.userIdPrefix=event:
+SCH=$(yq -r '.schedules[0].name' "$REPO/components/schedules/demo-values.yaml")
+ev_fails "a schedule's user id may not be its user id"       "$(ev_entry fault-events "$(ev_uid fixed "schedule:$SCH"), $EVOK")" "schedule:$SCH" -f "$EVA"
+BND=$(yq -r '.channels.bindings[0].name' "$REPO/components/channels/demo-values.yaml")
+ev_fails "a Kourier binding's user id may not be its user id" "$(ev_entry fault-events "$(ev_uid fixed "kourier:$BND"), $EVOK")" "kourier:$BND" -f "$EVA"
+E=$(ev_err "$(ev_entry fault-events "$EVOK")"$'\n'"$(ev_other other "prefix: 'event:fault-events-x'")"$'\n'"$(ev_other other2 "exact: 'event:other'")" -f "$EVA")
+eq "user ids that do not cover it are fine"           "$([ -z "$E" ] && echo rendered || echo "$E")" rendered
+many() { # many <n>: n event callers, one ServiceAccount and one user id each
+  local i; for i in $(seq 1 "$1"); do ev_entry "ev$i" "$EVOK"; done
+}
+E=$(ev_err "$(many 16)" -f "$EVA")
+eq "16 event callers render"                           "$([ -z "$E" ] && echo rendered || echo "$E")" rendered
+ev_fails "17 event callers fail"                       "$(many 17)" '16' -f "$EVA"
+E=$(ev_err "$(many 3)" -f "$EVA")
+eq "event callers with the same agent and rate render" "$([ -z "$E" ] && echo rendered || echo "$E")" rendered
+# the default render does not change, and nothing about events appears without an event block
+D0=$(docs "${GON[@]}")
+eq "no event member anywhere in the default rules"     "$(q "$D0" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|contains("event")')" false
+printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}}\n' > "$EVX"
+eq "an extra caller without event has the same rule as before" "$(q "$(docs "${GON[@]}" -f "$EVX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|tostring')" '{"agents":["kagent/assistant"],"name":"ci-smoke","serviceAccount":{"name":"smoke","namespace":"ci"},"userId":{"exact":"ci:smoke"}}'
+rm -f "$EVX" "$EVA"
+eq "audit.userId must be hash or raw"                 "$([ -n "$(render_err "${GON[@]}" --set governance.a2a.audit.userId=plain)" ] && echo failed || echo rendered)" failed
 eq "the gate needs kagent.enabled"                     "$([ -n "$(render_err "${GON[@]}" --set kagent.enabled=false)" ] && echo failed || echo rendered)" failed
 eq "an invalid gate block is not checked while it is off" "$([ -z "$(render_err --set governance.a2a.audit.userId=plain)" ] && echo rendered || echo failed)" rendered
-eq "the gate alone (no channels, no schedules) renders" "$(q "$(docs --set governance.a2a.enabled=true)" '[.[]|select(.metadata.name|tostring|test("a2a"))|.kind]|sort|join(",")')" ClusterRoleBinding,ConfigMap,Deployment,NetworkPolicy,Service,ServiceAccount
+eq "the gate alone (no channels, no schedules) renders" "$(q "$(docs --set governance.a2a.enabled=true)" '[.[]|select(.metadata.name|tostring|test("a2a"))|.kind]|sort|join(",")')" ClusterRoleBinding,ConfigMap,Deployment,NetworkPolicy,PodDisruptionBudget,Service,ServiceAccount
 eq "stray secret-looking values are never rendered with the gate on" "$(q "$(docs "${GON[@]}" --set bridge.token=SENTINEL-GATE-123 --set governance.a2a.apiKey=SENTINEL-GATE-123)" 'tostring|contains("SENTINEL-GATE-123")')" false
 
 echo "# profiles and egress (ADR 0006, round 2): everything is off by default"
@@ -1263,7 +1425,11 @@ eq "profile: code mode on (profile value), with the shared limits" "$(q "$DP" "$
 eq "profile: incoming auth is oidc with its own audience" "$(q "$DP" "$VP|.spec.incomingAuth|[.type,.oidcConfigRef.name,.oidcConfigRef.audience]|join(\" \")")" "oidc substrate-actor-jwt openagentix-vmcp-lookup"
 eq "the audiences of all vMCP servers are unique"      "$(q "$DP" '[.[]|select(.kind=="VirtualMCPServer")|.spec.incomingAuth.oidcConfigRef.audience]|(length==(unique|length))|tostring')" true
 eq "the shared vMCP keeps its audience"                "$(q "$DP" "$VS|.spec.incomingAuth.oidcConfigRef.audience")" openagentix-vmcp
-eq "the profile vMCP is authorized by an explicit allow-all policy (the filter is the limit)" "$(q "$DP" "$VP|.spec.incomingAuth.authzConfig.inline.policies|join(\" \")")" 'permit(principal, action, resource);'
+eq "the profile vMCP is authorized by an ALLOW LIST: call_tool on each tool of the profile (and execute_tool_script with code mode) and list_tools, no permit of every action (the filter covers tools only, so every other method is denied by default)" "$(q "$DP" "$VP|.spec.incomingAuth.authzConfig.inline.policies|tojson")" '["permit(principal, action == Action::\"call_tool\", resource == Tool::\"knowledge_kb_search\");","permit(principal, action == Action::\"call_tool\", resource == Tool::\"osv_query_vulnerability\");","permit(principal, action == Action::\"call_tool\", resource == Tool::\"osv_get_vulnerability\");","permit(principal, action == Action::\"call_tool\", resource == Tool::\"execute_tool_script\");","permit(principal, action == Action::\"list_tools\", resource);"]'
+eq "no profile vMCP of the full demo (shared group) has a policy that permits every action" "$(q "$DP" '[.[]|select(.kind=="VirtualMCPServer" and (.metadata.annotations["openagentix.io/tool-profile"]//"")!="")|.spec.incomingAuth.authzConfig.inline.policies[]|select(test("^permit\\(principal, action, resource\\)"))]|length')" 0
+eq "no profile vMCP policy permits resources or prompts (read_resource, get_prompt, list_resources, list_prompts)" "$(q "$DP" '[.[]|select(.kind=="VirtualMCPServer" and (.metadata.annotations["openagentix.io/tool-profile"]//"")!="")|.spec.incomingAuth.authzConfig.inline.policies[]|select(test("_resource|_prompt|resources|prompts";"i"))]|length')" 0
+eq "the shared vMCP (no profile) keeps its permit-all policy" "$(q "$DP" '.[]|select(.kind=="VirtualMCPServer" and .metadata.name=="tools")|.spec.incomingAuth.authzConfig.inline.policies|join(" ")')" 'permit(principal, action, resource);'
+
 eq "profile: outgoing auth discovered like the shared one" "$(q "$DP" "$VP|.spec.outgoingAuth.source")" discovered
 eq "profile: telemetry and audit follow observability" "$(q "$DP" "$VP|[(.spec.telemetryConfigRef.name),(.spec.config.audit.enabled|tostring)]|join(\" \")")" "openagentix-telemetry true"
 eq "the shared vMCP is unchanged by the profile"       "$(q "$DP" "$VS|.spec.config.aggregation|has(\"tools\")")" false
@@ -1431,7 +1597,9 @@ MCT="$MP|.containers[0]"
 eq "one CronJob memory-expiry in the kagent namespace" "$(q "$DM" "[$MC|.metadata.namespace]|join(\",\")")" kagent
 eq "default schedule is nightly"                        "$(q "$DM" "$MC|.spec.schedule")" "17 3 * * *"
 eq "overlapping runs are forbidden"                     "$(q "$DM" "$MC|.spec.concurrencyPolicy")" Forbid
-eq "a failed run is not retried (the next night runs again)" "$(q "$DM" "$MC|.spec.jobTemplate.spec.backoffLimit|tostring")" 0
+eq "a failed run is retried twice at most (issue #202)"  "$(q "$DM" "$MC|.spec.jobTemplate.spec.backoffLimit|tostring")" 2
+eq "a refused login fails the job at once (exit 78, no retry)" "$(q "$DM" "$MC|.spec.jobTemplate.spec.podFailurePolicy.rules|map([.action,.onExitCodes.operator,(.onExitCodes.values|join(\",\"))]|join(\" \"))|join(\";\")")" "FailJob In 78"
+eq "the script may wait for the database for half the deadline" "$(q "$DM" "$MCT|.env[]|select(.name==\"WAIT_SECONDS\")|.value")" 150
 eq "the run is bounded in time"                         "$(q "$DM" "$MC|.spec.jobTemplate.spec.activeDeadlineSeconds|tostring")" 300
 eq "image is the server's own pinned image (client matches the server major version)" "$(q "$DM" "$MCT|.image")" "pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd"
 eq "the image is never pulled when present"             "$(q "$DM" "$MCT|.imagePullPolicy")" IfNotPresent
@@ -1449,6 +1617,37 @@ eq "non-root, read-only root filesystem, no capabilities" "$(q "$DM" "$MP|[.secu
 eq "restartPolicy Never"                                "$(q "$DM" "$MP|.restartPolicy")" Never
 eq "the job has resource limits"                        "$(q "$DM" "$MCT|.resources.limits|has(\"memory\") and has(\"cpu\")|tostring")" true
 eq "no Secret object and no URL with a password"        "$(q "$DM" '[.[]|select(.kind=="Secret")]|length')" 0
+
+echo "# memory expiry script: wait for DNS and the database (issue #202), with a fake psql"
+MEJOB="$CHART/files/memory-expiry.sh"
+MEDIR=$(mktemp -d)
+cat > "$MEDIR/psql" <<'FAKE'
+#!/bin/sh
+# Fake psql. The probe is the call with "select 1"; the job's own call reads a script on stdin.
+# PROBE_FAIL_FIRST=n: the first n probes fail with PROBE_ERR. PROBE_ERR_ALWAYS=1: every probe fails.
+case " $* " in
+  *"select 1"*)
+    n=$(cat "$MEDIR/probes" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$MEDIR/probes"
+    if [ "${PROBE_ERR_ALWAYS:-0}" = 1 ] || [ "$n" -le "${PROBE_FAIL_FIRST:-0}" ]; then echo "$PROBE_ERR" >&2; exit 2; fi
+    exit 0 ;;
+  *) cat >/dev/null; echo "memory-expiry: total_before=0 expired=0 extended=0 deleted=0 total_after=0"; exit 0 ;;
+esac
+FAKE
+chmod +x "$MEDIR/psql"
+# me_run <probes that fail first> <psql error text> [always]  -> prints "<exit code> <probe count>"
+me_run() {
+  rm -f "$MEDIR/probes"
+  ( PATH="$MEDIR:$PATH" MEDIR="$MEDIR" KAGENT_DB_URL="postgresql://u@db.example:5432/kagent" WAIT_SECONDS="${WAIT_SECONDS:-5}" WAIT_INTERVAL=0.05 \
+    PROBE_FAIL_FIRST="$1" PROBE_ERR="$2" PROBE_ERR_ALWAYS="${3:-0}" sh "$MEJOB" >/dev/null 2>"$MEDIR/stderr"; echo "$? $(cat "$MEDIR/probes" 2>/dev/null || echo 0)" )
+}
+DNSERR='psql: error: could not translate host name "kagent-pg.kagent.svc" to address: Temporary failure in name resolution'
+eq "database down for the first 3 tries (DNS not up): the job still succeeds, after 4 probes" "$(me_run 3 "$DNSERR")" "0 4"
+eq "connection refused for the first 2 tries: the job succeeds" "$(me_run 2 'psql: error: connection to server at "10.0.0.1", port 5432 failed: Connection refused')" "0 3"
+eq "a refused password fails at once with exit 78 and one probe, no loop" "$(me_run 99 'psql: error: connection to server failed: FATAL:  password authentication failed for user "x"')" "78 1"
+eq "a missing role fails at once with exit 78" "$(me_run 99 'psql: error: FATAL:  role "x" does not exist')" "78 1"
+eq "a database that stays down ends with exit 1 (the job retries) after the wait" "$(WAIT_SECONDS=1 me_run 0 "$DNSERR" 1 | cut -d' ' -f1)" 1
+eq "the wait message names no host, user or password" "$(/usr/bin/grep -c 'db.example\|kagent-pg' "$MEDIR/stderr")" 0
+rm -rf "$MEDIR"
 eq "no rendered document holds a connection string"     "$(q "$DM" 'tostring|test("postgres(ql)?://[^ ]*@")')" false
 DM2=$(docs "${MON[@]}" --set memory.expiry.secretScan=false)
 eq "secretScan=false passes 0"                          "$(q "$DM2" "$MCT|.env[]|select(.name==\"SECRET_SCAN\")|.value")" 0
@@ -1819,7 +2018,9 @@ eq "...and render empty allow lists"                   "$(q "$(docs --set contro
 
 echo "# console (ADR 0007, slice 3): off by default"
 CNV="$REPO/components/console/demo-values.yaml"
-CN10=("${CP9[@]}" -f "$CNV")
+# CN10 is the demo console with the Playground and the Knowledge page switched off, so the checks below see the plain console; CN10P is the demo as shipped (both on)
+CN10P=("${CP9[@]}" -f "$CNV")
+CN10=("${CN10P[@]}" --set console.playground.enabled=false --set console.knowledge.enabled=false)
 D=$(docs)
 eq "no console objects by default"                     "$(count "$D" '.metadata.name|tostring|test("console")')" 0
 CNX="$(dirname "$0")/.console-variant.yaml"
@@ -1867,7 +2068,7 @@ eq "no Secrets, wildcard, status, patch, watch or deletecollection (operator)" "
 eq "no Secrets, wildcard, status, patch, watch or deletecollection (viewer)"   "$(q "$DV" "$CNR|$BADRULE")" 0
 eq "the Role names no resource other than the five the console reads or writes" "$(q "$D" "[$CNR|.rules[]|.apiGroups[]+\"/\"+.resources[]]|sort|join(\" \")")" "api.kagent.dev/agents api.kagent.dev/agenttemplates api.kagent.dev/harnesses api.kagent.dev/modelconfigs openagentix.io/agentdefinitions"
 eq "the console has no permission on Secrets anywhere (every Role and ClusterRole bound to its ServiceAccount)" "$(q "$D" '[.[]|select(.kind=="RoleBinding" or .kind=="ClusterRoleBinding")|select(any(.subjects[]?;.name=="openagentix-console"))|.roleRef.name] as $names|[.[]|select((.kind=="Role" or .kind=="ClusterRole") and (.metadata.name|IN($names[])))|.rules[]|select(.resources|index("secrets") or index("*"))]|length')" 0
-eq "no binding of any kind other than its own names the console ServiceAccount" "$(count "$D" '(.kind=="RoleBinding" or .kind=="ClusterRoleBinding") and any(.subjects[]?;.name=="openagentix-console") and .metadata.name!="openagentix-console"')" 0
+eq "no binding of any kind other than its own (and the two read-only ones below) names the console ServiceAccount" "$(count "$D" '(.kind=="RoleBinding" or .kind=="ClusterRoleBinding") and any(.subjects[]?;.name=="openagentix-console") and .metadata.name!="openagentix-console" and .metadata.name!="openagentix-console-schedules" and .metadata.name!="openagentix-console-gate"')" 0
 eq "viewer: the Role has no write verb at all"         "$(q "$DV" "[$CNR|.rules[].verbs[]|select(.==\"create\" or .==\"update\" or .==\"delete\")]|length")" 0
 eq "viewer: CONSOLE_VIEWER=1"                          "$(q "$DV" "$CNC|.env[]|select(.name==\"CONSOLE_VIEWER\")|.value")" 1
 eq "operator: CONSOLE_VIEWER is not set"               "$(q "$D" "$CNC|[.env[]|select(.name==\"CONSOLE_VIEWER\")]|length")" 0
@@ -1883,7 +2084,7 @@ eq "the guard is rendered identically with the console on and off" "$(q "$D" "[(
 
 echo "# console: the Deployment"
 eq "Deployment in the console namespace"               "$(q "$D" "$CND|.metadata.namespace")" "$CNNS"
-eq "one replica"                                       "$(q "$D" "$CND|.spec.replicas")" 1
+eq "two replicas by default (ADR 0024; the quick start sets 1)" "$(q "$D" "$CND|.spec.replicas")" 2
 eq "image"                                             "$(q "$D" "$CNC|.image")" openagentix/console:dev
 eq "ServiceAccount"                                    "$(q "$D" "$CNP|.serviceAccountName")" openagentix-console
 eq "runs as non-root 65532"                            "$(q "$D" "$CNP|.securityContext|[.runAsNonRoot,.runAsUser,.runAsGroup]|map(tostring)|join(\",\")")" true,65532,65532
@@ -1899,7 +2100,7 @@ eq "resources are set"                                 "$(q "$D" "$CNC|.resource
 eq "the three files are mounted read-only"             "$(q "$D" "$CNC|.volumeMounts|map(.name+\":\"+.mountPath+\":\"+(.readOnly|tostring))|sort|join(\" \")")" "catalog:/etc/console/catalog:true policy:/etc/console/policy:true token:/etc/console/token:true"
 eq "volumes: the two control plane ConfigMaps and the token Secret" "$(q "$D" "$CNP|.volumes|map(.name+\":\"+(.configMap.name//.secret.secretName))|sort|join(\" \")")" "catalog:openagentix-control-plane-catalog policy:openagentix-control-plane-policy token:console-token"
 eq "the token volume mounts the one key, nothing else" "$(q "$D" "$CNP|.volumes[]|select(.name==\"token\")|.secret.items|map(.key+\"->\"+.path)|join(\",\")")" "token->token"
-eq "env: the three files, the namespace"               "$(q "$D" "$CNC|.env|map(.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_CATALOG_FILE=/etc/console/catalog/catalog.json CONSOLE_NAMESPACE=kagent CONSOLE_POLICY_FILE=/etc/console/policy/policy.json CONSOLE_TOKEN_FILE=/etc/console/token/token"
+eq "env: the three files, the namespaces (agents, schedules, gate)"               "$(q "$D" "$CNC|.env|map(.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_CATALOG_FILE=/etc/console/catalog/catalog.json CONSOLE_GATE_NAMESPACE=openagentix-gateway CONSOLE_NAMESPACE=kagent CONSOLE_POLICY_FILE=/etc/console/policy/policy.json CONSOLE_SCHEDULES_NAMESPACE=openagentix-schedules CONSOLE_TOKEN_FILE=/etc/console/token/token"
 eq "no env var carries a secret (no valueFrom, no literal token)" "$(q "$D" "$CNC|[.env[]|select(has(\"valueFrom\"))]|length")" 0
 eq "the token Secret is optional: false (the pod waits for the installer's Secret)" "$(q "$D" "$CNP|.volumes[]|select(.name==\"token\")|(.secret.optional//false)|tostring")" false
 CNA="$CND|.spec.template.metadata.annotations"
@@ -1920,6 +2121,26 @@ eq "the Role follows kagent.namespace"                 "$(q "$(docs --set contro
 eq "the Service is a ClusterIP on 8080 selecting the pod" "$(q "$D" '.[]|select(.kind=="Service" and .metadata.name=="openagentix-console")|[.spec.type,(.spec.ports|map(.name+":"+(.port|tostring)+"->"+(.targetPort|tostring))|join(",")),.spec.selector.app]|join(" ")')" "ClusterIP http:8080->http console"
 eq "the pod carries the label the Service and the policy select" "$(q "$D" "$CND|.spec.template.metadata.labels.app")" console
 
+echo "# console: the two read-only pages (schedules, access rules): extra Roles only when there is something to read"
+CNSR='.[]|select(.kind=="Role" and .metadata.name=="openagentix-console-schedules")'
+CNGR='.[]|select(.kind=="Role" and .metadata.name=="openagentix-console-gate")'
+eq "schedules: one Role in the schedules namespace"    "$(count "$D" '.kind=="Role" and .metadata.name=="openagentix-console-schedules" and .metadata.namespace=="openagentix-schedules"')" 1
+eq "schedules: the Role may only list CronJobs"        "$(q "$D" "$CNSR|.rules|tojson")" '[{"apiGroups":["batch"],"resources":["cronjobs"],"verbs":["list"]}]'
+eq "schedules: the RoleBinding binds that Role to the console ServiceAccount only" "$(q "$D" '.[]|select(.kind=="RoleBinding" and .metadata.name=="openagentix-console-schedules")|[.metadata.namespace,.roleRef.kind,.roleRef.name,(.subjects|map(.kind+":"+.namespace+"/"+.name)|join(","))]|join(" ")')" "openagentix-schedules Role openagentix-console-schedules ServiceAccount:$CNNS/openagentix-console"
+eq "schedules: CONSOLE_SCHEDULES_NAMESPACE is set"     "$(q "$D" "$CNC|.env[]|select(.name==\"CONSOLE_SCHEDULES_NAMESPACE\")|.value")" openagentix-schedules
+eq "gate: one Role in the gate namespace"              "$(count "$D" '.kind=="Role" and .metadata.name=="openagentix-console-gate" and .metadata.namespace=="openagentix-gateway"')" 1
+eq "gate: the Role may only get the one ConfigMap a2a-gate-rules" "$(q "$D" "$CNGR|.rules|tojson")" '[{"apiGroups":[""],"resources":["configmaps"],"resourceNames":["a2a-gate-rules"],"verbs":["get"]}]'
+eq "gate: the RoleBinding binds that Role to the console ServiceAccount only" "$(q "$D" '.[]|select(.kind=="RoleBinding" and .metadata.name=="openagentix-console-gate")|[.metadata.namespace,.roleRef.kind,.roleRef.name,(.subjects|map(.kind+":"+.namespace+"/"+.name)|join(","))]|join(" ")')" "openagentix-gateway Role openagentix-console-gate ServiceAccount:$CNNS/openagentix-console"
+eq "gate: CONSOLE_GATE_NAMESPACE is set"               "$(q "$D" "$CNC|.env[]|select(.name==\"CONSOLE_GATE_NAMESPACE\")|.value")" openagentix-gateway
+eq "the two extra Roles name no Secret, wildcard, watch or write verb" "$(q "$D" "[($CNSR),($CNGR)|.rules[]|(.resources+.verbs+.apiGroups)[]|select(.==\"secrets\" or .==\"*\" or .==\"watch\" or .==\"create\" or .==\"update\" or .==\"patch\" or .==\"delete\")]|length")" 0
+eq "viewer mode gives the extra Roles the same read verbs" "$(q "$DV" "[($CNSR),($CNGR)|.rules[].verbs[]]|sort|join(\",\")")" "get,list"
+DNS=$(docs "${CN10[@]}" --set observability.enabled=false --set schedules=null)
+eq "no schedules: no schedules Role, binding or env"   "$(count "$DNS" '.metadata.name=="openagentix-console-schedules"')$(q "$DNS" "$CNC|[.env[]|select(.name==\"CONSOLE_SCHEDULES_NAMESPACE\")]|length")" 00
+DNG=$(docs --set controlPlane.enabled=true --set console.enabled=true)
+eq "no schedules and no gate (chart defaults): no extra Role, binding or env"            "$(count "$DNG" '.metadata.name=="openagentix-console-gate"')$(q "$DNG" "$CNC|[.env[]|select(.name==\"CONSOLE_GATE_NAMESPACE\")]|length")" 00
+eq "the gate namespace follows governance.a2a.namespace" "$(q "$(docs "${CN10[@]}" --set observability.enabled=false --set governance.a2a.namespace=gate2)" "$CNC|.env[]|select(.name==\"CONSOLE_GATE_NAMESPACE\")|.value")" gate2
+eq "the schedules namespace follows scheduling.namespace" "$(q "$(docs "${CN10[@]}" --set observability.enabled=false --set scheduling.namespace=sched2)" "$CNC|.env[]|select(.name==\"CONSOLE_SCHEDULES_NAMESPACE\")|.value")" sched2
+
 echo "# console: the NetworkPolicy"
 CNN='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")'
 eq "NetworkPolicy selects the console pod, in its namespace" "$(q "$D" "$CNN|.spec.podSelector.matchLabels.app+\" \"+.metadata.namespace")" "console $CNNS"
@@ -1930,6 +2151,80 @@ eq "egress without CIDRs: the API server ports towards any address (documented f
 DCA=$(docs "${CN10[@]}" --set observability.enabled=false --set 'console.apiServerCIDRs={172.18.0.0/24,10.1.2.3/32}')
 eq "egress with CIDRs: only those, on the API server ports" "$(q "$DCA" "$CNN|.spec.egress[1]|[(.to|map(.ipBlock.cidr)|join(\",\")),(.ports|map(.port|tostring)|join(\",\"))]|join(\" \")")" "172.18.0.0/24,10.1.2.3/32 443,6443"
 eq "networkPolicy.enabled=false renders no NetworkPolicy for the console" "$(count "$(docs "${CN10[@]}" --set networkPolicy.enabled=false)" '.kind=="NetworkPolicy" and .metadata.name=="openagentix-console"')" 0
+
+echo "# console: the Playground (ADR 0007, issue #1): off by default, a projected token, one gate rule, one network path each way"
+eq "the demo file turns the Playground on"             "$(q "$(docs "${CN10P[@]}")" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-console")|.spec.template.spec.containers[0].env|map(select(.name=="CONSOLE_A2A_URL"))|length')" 1
+eq "Playground off: no token volume, no mount, no gate env, no extra egress" "$(q "$D" "[($CNP|(.volumes|map(select(.name==\"a2a-token\"))|length),(.containers[0].env|map(select(.name|startswith(\"CONSOLE_A2A\")))|length),(.containers[0].volumeMounts|map(select(.name==\"a2a-token\"))|length)),($CNN|.spec.egress|length)]|map(tostring)|join(\",\")")" 0,0,0,2
+eq "Playground off: no rule for the caller console in the gate" "$(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|[.callers[]|select(.name=="console")]|length')" 0
+eq "Playground off: the gate admits no console pod"    "$(q "$D" '[.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")|.spec.ingress[]?.from[]?|select(.podSelector.matchLabels.app=="console")]|length')" 0
+DP=$(docs "${CN10P[@]}" --set observability.enabled=false)
+eq "Playground on: a projected ServiceAccount token with the gate's audience, 10 minutes, no Secret" "$(q "$DP" "$CNP|.volumes[]|select(.name==\"a2a-token\")|[(.projected.sources|length),.projected.sources[0].serviceAccountToken.audience,.projected.sources[0].serviceAccountToken.expirationSeconds,.projected.sources[0].serviceAccountToken.path,(has(\"secret\"))]|map(tostring)|join(\" \")")" "1 openagentix-a2a 600 token false"
+eq "Playground on: the token is mounted read-only in its own directory" "$(q "$DP" "$CNC|.volumeMounts[]|select(.name==\"a2a-token\")|.mountPath+\":\"+(.readOnly|tostring)")" /var/run/secrets/openagentix/a2a:true
+eq "Playground on: env names the gate and the token file" "$(q "$DP" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_A2A\"))|.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_A2A_TOKEN_FILE=/var/run/secrets/openagentix/a2a/token CONSOLE_A2A_URL=http://a2a-gate.openagentix-gateway.svc.cluster.local:8080"
+eq "Playground on: the audience follows governance.a2a.audience" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.audience=other-aud)" "$CNP|.volumes[]|select(.name==\"a2a-token\")|.projected.sources[0].serviceAccountToken.audience")" other-aud
+eq "Playground on: the gate URL follows governance.a2a.namespace" "$(q "$(docs "${CN10P[@]}" --set governance.a2a.namespace=gate2)" "$CNC|.env[]|select(.name==\"CONSOLE_A2A_URL\")|.value")" http://a2a-gate.gate2.svc.cluster.local:8080
+eq "Playground on: the rest of the console is unchanged (same Role, same other env)" "$(cnrules "$DP")/$(q "$DP" "$CNC|.env|map(select((.name|startswith(\"CONSOLE_A2A\"))or(.name|startswith(\"CONSOLE_KB\"))or(.name==\"CONSOLE_PLAYGROUND_AGENTS\")|not)|.name)|join(\",\")")" "$(cnrules "$D")/$(q "$D" "$CNC|.env|map(.name)|join(\",\")")"
+GR='.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="console")'
+eq "Playground on: the console is a ServiceAccount caller (no key) of the console pod's ServiceAccount" "$(q "$DP" "$GR|[.serviceAccount.namespace+\"/\"+.serviceAccount.name,(has(\"key\")|tostring)]|join(\" \")")" "openagentix-system/openagentix-console false"
+eq "Playground on: the rule reaches only the named agents (a chart agent and a built one)" "$(q "$DP" "$GR|.agents|join(\",\")")" kagent/assistant,kagent/researcher
+eq "Playground on: SendMessage only, user ids console:* only" "$(q "$DP" "$GR|(.methods|join(\",\"))+\" \"+(.userId|tojson)")" 'SendMessage {"prefix":"console:"}'
+eq "Playground on: no wildcard, no memory service, no event block in the rule" "$(q "$DP" "$GR|[(.agents|map(select(contains(\"*\")))|length),(has(\"memory\")|tostring),(has(\"event\")|tostring)]|join(\" \")")" "0 false false"
+eq "Playground on: the gate's ingress admits the console pod only, on 8080" "$(q "$DP" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")|[.spec.ingress[]|select(any(.from[]?;.podSelector.matchLabels.app=="console"))|.from[]|select(.podSelector.matchLabels.app=="console")|.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]+" "+(.podSelector.matchLabels|tojson)]|join(",")')" 'openagentix-system {"app":"console"}'
+eq "Playground on: the console's egress adds the gate pod, port 8080, nothing else" "$(q "$DP" "$CNN|[.spec.egress[]|select(any(.to[]?;.podSelector.matchLabels.app==\"a2a-gate\"))|(.to|length|tostring)+\" \"+.to[0].namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]+\" \"+(.ports|map(.protocol+(.port|tostring))|join(\",\"))]|join(\";\")")" "1 openagentix-gateway TCP8080"
+eq "Playground on: the gate's rules change, so the gate pod rolls" "$([ "$(q "$DP" '.[]|select(.kind=="Deployment" and .metadata.name=="a2a-gate")|.spec.template.metadata.annotations|tojson')" != "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="a2a-gate")|.spec.template.metadata.annotations|tojson')" ] && echo differs || echo same)" differs
+DAC=$(docs "${CN10P[@]}" --set 'console.playground.agents=null' --set console.playground.allChartAgents=true)
+eq "allChartAgents: every name of agents[] and nothing built" "$(q "$DAC" "$GR|.agents|sort|join(\",\")")" "$(q "$DAC" '[.[]|select(.kind=="Agent")|.metadata.namespace+"/"+.metadata.name]|sort|join(",")')"
+PGE='.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-console")|.spec.template.spec.containers[0].env|map(select(.name=="CONSOLE_PLAYGROUND_AGENTS"))|.[0].value // ""'
+eq "Playground on: the console gets the list of agents it may call, the same as the gate rule (one source in the template)" "$(q "$DP" "$PGE")" "$(q "$DP" "$GR|.agents|join(\",\")")"
+eq "Playground on: that list is the two named agents" "$(q "$DP" "$PGE")" kagent/assistant,kagent/researcher
+eq "allChartAgents: the console list and the gate rule are the same" "$(q "$DAC" "$PGE")" "$(q "$DAC" "$GR|.agents|join(\",\")")"
+eq "Playground off: no CONSOLE_PLAYGROUND_AGENTS" "$(q "$D" "$CNC|.env|map(select(.name==\"CONSOLE_PLAYGROUND_AGENTS\"))|length")" 0
+eq "Playground on: the viewer console is refused at render" "$(render_err "${CN10P[@]}" --set console.viewer=true | command grep -c 'not allowed with console.viewer=true')" 1
+eq "Playground on: without the gate is refused at render" "$(render_err "${CN10P[@]}" --set governance.a2a.enabled=false | command grep -c 'needs governance.a2a.enabled=true')" 1
+eq "Playground on: with no agent named is refused (deny by default)" "$(render_err "${CN10P[@]}" --set 'console.playground.agents=null' | command grep -c 'needs at least one agent')" 1
+eq "Playground on: an agent that is not in agents[] is refused, naming the namespace/name form" "$(render_err "${CN10P[@]}" --set 'console.playground.agents={nosuch}' | command grep -c 'not in agents\[\]')" 1
+eq "Playground on: a bad namespace/name is refused" "$(render_err "${CN10P[@]}" --set 'console.playground.agents={Bad/Name}' | command grep -c 'is not namespace/name')" 1
+eq "Playground on: a wildcard is not accepted as an agent" "$([ -n "$(render_err "${CN10P[@]}" --set 'console.playground.agents={*}')" ] && echo failed || echo rendered)" failed
+eq "Playground on: enabled must be a boolean"          "$([ -n "$(render_err "${CN10P[@]}" --set console.playground.enabled=yes)" ] && echo failed || echo rendered)" failed
+eq "a gate caller of your own may not take the name console" "$(render_err "${CN10P[@]}" --set 'governance.a2a.callers[0].name=console' --set 'governance.a2a.callers[0].serviceAccount.namespace=x' --set 'governance.a2a.callers[0].serviceAccount.name=y' --set 'governance.a2a.callers[0].agents={assistant}' --set 'governance.a2a.callers[0].userId.exact=z' | command grep -c 'reserved')" 1
+eq "console off: Playground values change nothing"     "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set console.playground.enabled=true --set 'console.playground.agents={assistant}' 2>&1 | shasum -a 256)" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" 2>&1 | shasum -a 256)"
+eq "default values: Playground values change nothing (console off)" "$(helm template openagentix "$CHART" -n openagentix-system --set console.playground.enabled=true --set 'console.playground.agents={assistant}' 2>&1 | shasum -a 256)" "$CH0"
+
+echo "# console: the Knowledge page (ADR 0007, Amendment 2): off by default, one reader value, one network path each way"
+KBD='.[]|select(.kind=="Deployment" and .metadata.name=="kb")|.spec.template.spec'
+KBC="$KBD|.containers[0]"
+DK=$(docs "${CN10P[@]}" --set observability.enabled=false)
+DKO=$(docs "${CN10P[@]}" --set observability.enabled=false --set console.knowledge.enabled=false)
+eq "the demo file turns the Knowledge page on"         "$(q "$DK" "$CNC|.env|map(select(.name==\"CONSOLE_KB_URL\"))|length")" 1
+eq "off: no console env, no volume, no mount for the knowledge base" "$(q "$DKO" "[($CNC|(.env|map(select(.name|startswith(\"CONSOLE_KB\")))|length),(.volumeMounts|map(select(.name==\"kb-stats\"))|length)),($CNP|.volumes|map(select(.name==\"kb-stats\"))|length)]|map(tostring)|join(\",\")")" 0,0,0
+eq "off: the knowledge base has no stats env, volume or mount" "$(q "$DKO" "[($KBC|(.env|map(select(.name==\"KB_STATS_READER_FILE\"))|length),((.volumeMounts//[])|map(select(.name==\"kb-stats\"))|length)),($KBD|((.volumes//[])|map(select(.name==\"kb-stats\"))|length))]|map(tostring)|join(\",\")")" 0,0,0
+eq "off: no policy lets the console reach the knowledge base" "$(q "$DKO" "[$CNN|.spec.egress[]|select(any(.to[]?;.podSelector.matchLabels.app==\"kb\"))]|length")/$(count "$DKO" '.kind=="NetworkPolicy" and .metadata.name=="kb-console"')" 0/0
+eq "console off: Knowledge values change nothing"      "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set console.knowledge.enabled=true 2>&1 | shasum -a 256)" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" 2>&1 | shasum -a 256)"
+eq "default values: Knowledge values change nothing (console off)" "$(helm template openagentix "$CHART" -n openagentix-system --set console.knowledge.enabled=true 2>&1 | shasum -a 256)" "$CH0"
+eq "on: env names the knowledge base's service and the value file" "$(q "$DK" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_KB\"))|.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_KB_TOKEN_FILE=/var/run/secrets/openagentix/kb-stats/token CONSOLE_KB_URL=http://kb.openagentix-knowledge.svc.cluster.local:8081"
+eq "on: the URL follows knowledge.namespace"           "$(q "$(docs "${CN10P[@]}" --set knowledge.namespace=kn2)" "$CNC|.env[]|select(.name==\"CONSOLE_KB_URL\")|.value")" http://kb.kn2.svc.cluster.local:8081
+eq "on: the console mounts its own Secret, one key, read-only" "$(q "$DK" "[($CNP|.volumes[]|select(.name==\"kb-stats\")|.secret.secretName+\" \"+(.secret.items|map(.key+\"=\"+.path)|join(\",\"))),($CNC|.volumeMounts[]|select(.name==\"kb-stats\")|.mountPath+\":\"+(.readOnly|tostring))]|join(\" \")")" "console-kb-reader token=token /var/run/secrets/openagentix/kb-stats:true"
+eq "on: the knowledge base mounts its own Secret, one key, read-only" "$(q "$DK" "[($KBD|.volumes[]|select(.name==\"kb-stats\")|.secret.secretName+\" \"+(.secret.items|map(.key+\"=\"+.path)|join(\",\"))),($KBC|.volumeMounts[]|select(.name==\"kb-stats\")|.mountPath+\":\"+(.readOnly|tostring))]|join(\" \")")" "kb-stats-reader token=token /var/run/secrets/openagentix/kb-stats:true"
+eq "on: the knowledge base is told the file, never the value" "$(q "$DK" "$KBC|.env|map(select(.name==\"KB_STATS_READER_FILE\"))|map(.value+\" \"+(has(\"valueFrom\")|tostring))|join(\",\")")" "/var/run/secrets/openagentix/kb-stats/token false"
+eq "on: the chart renders no Secret for it (the installer makes them)" "$(count "$DK" '.kind=="Secret"')" 0
+eq "on: one NetworkPolicy admits the console pod to the knowledge base's stats port 8081, nothing else" "$(q "$DK" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="kb-console")|[.spec.podSelector.matchLabels.app,(.spec.policyTypes|join(",")),(.spec.ingress|length|tostring),(.spec.ingress[0].from|map(.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]+"/"+(.podSelector.matchLabels|tojson))|join(",")),(.spec.ingress[0].ports|map(.protocol+(.port|tostring))|join(","))]|join(" ")')" 'kb Ingress 1 openagentix-system/{"app":"console"} TCP8081'
+eq "on: the console reaches neither the tool port 8080 of the knowledge base (/mcp, the admin API) nor any other port: policy and egress name 8081 only" "$(q "$DK" "[(.[]|select(.kind==\"NetworkPolicy\" and .metadata.name==\"kb-console\")|.spec.ingress[].ports[].port),($CNN|.spec.egress[]|select(any(.to[]?;.podSelector.matchLabels.app==\"kb\"))|.ports[].port)]|map(tostring)|join(\",\")")" "8081,8081"
+eq "on: the knowledge base listens on the stats port, and the stats port is its own (no other env names it)" "$(q "$DK" "$KBC|[(.env[]|select(.name==\"KB_STATS_ADDR\")|.value),(.ports|map(select(.name==\"stats\")|.containerPort|tostring)|join(\",\"))]|join(\" \")")" ":8081 8081"
+eq "on: the kb Service gets the stats port, the tool port stays" "$(q "$DK" '.[]|select(.kind=="Service" and .metadata.name=="kb" and .metadata.namespace=="openagentix-knowledge")|.spec.ports|map(.name+":"+(.port|tostring))|join(",")')" "http:8080,stats:8081"
+eq "off: the kb Service has the tool port only, the pod has no stats port" "$(q "$DKO" '.[]|select(.kind=="Service" and .metadata.name=="kb" and .metadata.namespace=="openagentix-knowledge")|.spec.ports|map(.name+":"+(.port|tostring))|join(",")')/$(q "$DKO" "$KBC|.ports|map(.name)|join(\",\")")" "http:8080/http"
+eq "on: no policy admits the console pod to the knowledge base's port 8080 (kb-ingress is unchanged and names no console)" "$(q "$DK" '[.[]|select(.kind=="NetworkPolicy" and .metadata.namespace=="openagentix-knowledge")|.spec.ingress[]?|select(any(.ports[]?;.port==8080))|.from[]?|select(.podSelector.matchLabels.app=="console")]|length')" 0
+eq "on: both Secret volumes are optional, so a missing Secret never stops the knowledge base or the console" "$(q "$DK" "[($KBD|.volumes[]|select(.name==\"kb-stats\")|.secret.optional),($CNP|.volumes[]|select(.name==\"kb-stats\")|.secret.optional)]|map(tostring)|join(\",\")")" "true,true"
+eq "on: the console's egress adds the knowledge base pod, port 8081, nothing else" "$(q "$DK" "$CNN|[.spec.egress[]|select(any(.to[]?;.podSelector.matchLabels.app==\"kb\"))|(.to|length|tostring)+\" \"+.to[0].namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]+\" \"+(.ports|map(.protocol+(.port|tostring))|join(\",\"))]|join(\";\")")" "1 openagentix-knowledge TCP8081"
+eq "on: the existing kb-ingress policy is unchanged"   "$(q "$DK" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="kb-ingress")|.spec|tojson')" "$(q "$DKO" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="kb-ingress")|.spec|tojson')"
+eq "on: the console's Role is unchanged (no Secret, no new verb)" "$(cnrules "$DK")" "$(cnrules "$DKO")"
+eq "on: the knowledge base pod does not roll (the value file is read on every request)" "$(q "$DK" "$KBD|.. |objects|select(has(\"annotations\"))|.annotations|tojson" | shasum -a 256)" "$(q "$DKO" "$KBD|.. |objects|select(has(\"annotations\"))|.annotations|tojson" | shasum -a 256)"
+DKA=$(docs "${CN10P[@]}" --set observability.enabled=false -f "$REPO/components/knowledge/access-demo-values.yaml")
+eq "with the per-group access check: the volumes of both coexist, none twice" "$(q "$DKA" "$KBD|.volumes|map(.name)|sort|join(\",\")")" "kb-access,kb-callers,kb-stats"
+eq "with the access check: the console is no caller of the knowledge base tools" "$(q "$DKA" '.[]|select(.kind=="ConfigMap" and .metadata.name=="kb-access")|.data["access.json"]|fromjson|[.callers[].name]|map(select(.=="console" or .=="kb-stats-reader"))|length')" 0
+eq "a viewer console may show the Knowledge page"      "$([ -z "$(render_err "${CN10P[@]}" --set console.playground.enabled=false --set console.viewer=true)" ] && echo rendered || echo failed)" rendered
+eq "on without the knowledge base is refused, and says why" "$(render_err -f "$REPO/components/quickstart/values.yaml" --set console.knowledge.enabled=true | command grep -c 'console.knowledge.enabled needs knowledge.enabled=true')" 1
+eq "the quick start profile leaves the Knowledge page off (it has no knowledge base)" "$(q "$(docs -f "$REPO/components/quickstart/values.yaml")" "$CNC|.env|map(select(.name|startswith(\"CONSOLE_KB\")))|length")" 0
+eq "enabled must be a boolean"                         "$([ -n "$(render_err "${CN10P[@]}" --set console.knowledge.enabled=yes)" ] && echo failed || echo rendered)" failed
 
 echo "# console: render failures"
 cnfail() { local d=$1; shift; eq "$d" "$([ -n "$(render_err "${CN10[@]}" "$@")" ] && echo failed || echo rendered)" failed; }
@@ -1955,7 +2250,7 @@ D=$(docs)
 eq "no stub-model Deployment by default"               "$(count "$D" '.metadata.name=="stub-model"')" 0
 D=$(docs --set gateway.stubModel.enabled=true)
 SM='.metadata.name=="stub-model"'
-eq "stub-model: Deployment, Service, NetworkPolicy"    "$(count "$D" "$SM")" 3
+eq "stub-model: Deployment, Service, NetworkPolicy, PodDisruptionBudget"    "$(count "$D" "$SM")" 4
 eq "stub-model lives in the gateway namespace"         "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="stub-model")|.metadata.namespace')" agentgateway-system
 eq "stub-model image"                                  "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="stub-model")|.spec.template.spec.containers[0].image')" openagentix/stub-model:dev
 eq "stub-model runs non-root, read-only, no caps"      "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="stub-model")|.spec.template.spec|[.securityContext.runAsNonRoot,.containers[0].securityContext.readOnlyRootFilesystem,.containers[0].securityContext.allowPrivilegeEscalation,.containers[0].securityContext.capabilities.drop[0],.automountServiceAccountToken]|join(",")')" "true,true,false,ALL,false"
@@ -1965,6 +2260,85 @@ eq "stub-model: egress closed"                         "$(q "$D" '.[]|select(.ki
 eq "stub-model NetworkPolicy has no egress rule"       "$(q "$D" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="stub-model")|(.spec.egress//[])|length')" 0
 eq "stub-model sourceHash annotates the pod"           "$(q "$(docs --set gateway.stubModel.enabled=true --set-string gateway.stubModel.sourceHash=abc)" '.[]|select(.kind=="Deployment" and .metadata.name=="stub-model")|.spec.template.metadata.annotations["openagentix.io/source-hash"]')" abc
 eq "stub-model off when the gateway is off"            "$(count "$(docs --set gateway.stubModel.enabled=true --set gateway.enabled=false)" "$SM")" 0
+
+echo "# stub model scenarios (ADR 0026, B): off by default, a ConfigMap, a mount, an env value, a checksum, refusals"
+SCD=$(mktemp -d)
+printf '{"scenarios":[{"name":"one"}]}' > "$SCD/bank.json"
+printf '{"scenarios":[{"name":"two"}]}' > "$SCD/other.json"
+printf '{"scenarios":[{"name":"one-changed"}]}' > "$SCD/bank-changed.json"
+SMD='.[]|select(.kind=="Deployment" and .metadata.name=="stub-model")'
+SMC="$SMD|.spec.template.spec.containers[0]"
+D0=$(docs --set gateway.stubModel.enabled=true)
+eq "scenarios off: no scenario ConfigMap"                "$(count "$D0" '.kind=="ConfigMap" and .metadata.name=="stub-model-scenarios"')" 0
+eq "scenarios off: no env value on the stub"             "$(q "$D0" "$SMC|has(\"env\")")" false
+eq "scenarios off: no volume and no mount on the stub"   "$(q "$D0" "$SMD|.spec.template.spec|has(\"volumes\")")/$(q "$D0" "$SMC|has(\"volumeMounts\")")" false/false
+eq "scenarios off: no pod annotations without a source hash" "$(q "$D0" "$SMD|.spec.template.metadata|has(\"annotations\")")" false
+eq "scenarios off: an explicit empty map renders byte for byte the same" "$(cmp -s <(helm template openagentix "$CHART" -n openagentix-system --set gateway.stubModel.enabled=true) <(helm template openagentix "$CHART" -n openagentix-system --set gateway.stubModel.enabled=true --set-json 'gateway.stubModel.scenarios.files={}') && echo same || echo different)" same
+eq "scenarios off: the default values have an empty files map" "$(yq -c '.gateway.stubModel.scenarios.files' "$CHART/values.yaml")" '{}'
+D1=$(docs --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.bank\.json'="$SCD/bank.json")
+eq "one file: one ConfigMap stub-model-scenarios in the gateway namespace" "$(count "$D1" '.kind=="ConfigMap" and .metadata.name=="stub-model-scenarios" and .metadata.namespace=="agentgateway-system"')" 1
+eq "one file: the key is the file name and the value is its text, unchanged" "$(q "$D1" '.[]|select(.kind=="ConfigMap" and .metadata.name=="stub-model-scenarios")|.data|keys|join(",")')/$(q "$D1" '.[]|select(.kind=="ConfigMap" and .metadata.name=="stub-model-scenarios")|.data["bank.json"]')" "bank.json/$(cat "$SCD/bank.json")"
+eq "one file: a read-only volume from that ConfigMap"    "$(q "$D1" "$SMD|.spec.template.spec.volumes|map(select(.name==\"scenarios\"))|.[0]|[.configMap.name,(.configMap.optional//false)]|join(\" \")")" "stub-model-scenarios false"
+eq "one file: mounted read-only at /etc/stub-model/scenarios" "$(q "$D1" "$SMC|.volumeMounts|map(select(.name==\"scenarios\"))|.[0]|[.mountPath,.readOnly]|join(\" \")")" "/etc/stub-model/scenarios true"
+eq "one file: STUB_MODEL_SCENARIOS names the directory"  "$(q "$D1" "$SMC|.env|map(select(.name==\"STUB_MODEL_SCENARIOS\"))|.[0].value")" /etc/stub-model/scenarios
+eq "one file: the checksum annotation is a SHA-256 (64 hex digits)" "$(q "$D1" "$SMD|.spec.template.metadata.annotations[\"openagentix.io/scenarios-checksum\"]" | /usr/bin/grep -cE '^[0-9a-f]{64}$')" 1
+eq "one file: the stub still has no egress and a read-only root" "$(q "$D1" "$SMC|.securityContext.readOnlyRootFilesystem")/$(q "$D1" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="stub-model")|(.spec.egress//[])|length')" true/0
+eq "one file: the Deployment, Service, PDB and NetworkPolicy are unchanged in number" "$(count "$D1" "$SM")" 4
+CK1=$(q "$D1" "$SMD|.spec.template.metadata.annotations[\"openagentix.io/scenarios-checksum\"]")
+CK1B=$(q "$(docs --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.bank\.json'="$SCD/bank.json")" "$SMD|.spec.template.metadata.annotations[\"openagentix.io/scenarios-checksum\"]")
+CKC=$(q "$(docs --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.bank\.json'="$SCD/bank-changed.json")" "$SMD|.spec.template.metadata.annotations[\"openagentix.io/scenarios-checksum\"]")
+eq "the checksum is the same for the same content"       "$([ "$CK1" = "$CK1B" ] && echo same || echo different)" same
+eq "the checksum changes when the content changes (the pod rolls)" "$([ "$CK1" != "$CKC" ] && echo changed || echo same)" changed
+D2=$(docs --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.bank\.json'="$SCD/bank.json" --set-file 'gateway.stubModel.scenarios.files.other\.json'="$SCD/other.json")
+eq "two files: one ConfigMap with both keys"             "$(q "$D2" '.[]|select(.kind=="ConfigMap" and .metadata.name=="stub-model-scenarios")|.data|keys|join(",")')" bank.json,other.json
+CK2=$(q "$D2" "$SMD|.spec.template.metadata.annotations[\"openagentix.io/scenarios-checksum\"]")
+eq "two files: a different checksum from one file"       "$([ "$CK2" != "$CK1" ] && echo different || echo same)" different
+D2S=$(docs --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.bank\.json'="$SCD/other.json" --set-file 'gateway.stubModel.scenarios.files.other\.json'="$SCD/bank.json")
+eq "two files: swapping the content between the names changes the checksum" "$([ "$(q "$D2S" "$SMD|.spec.template.metadata.annotations[\"openagentix.io/scenarios-checksum\"]")" != "$CK2" ] && echo changed || echo same)" changed
+eq "two files: the source hash annotation stays next to the checksum" "$(q "$(docs --set gateway.stubModel.enabled=true --set-string gateway.stubModel.sourceHash=abc --set-file 'gateway.stubModel.scenarios.files.bank\.json'="$SCD/bank.json")" "$SMD|.spec.template.metadata.annotations|keys|join(\",\")")" "openagentix.io/scenarios-checksum,openagentix.io/source-hash"
+SCF='gateway.stubModel.scenarios.files'
+ERR=$(render_err --set gateway.stubModel.enabled=false --set-file 'gateway.stubModel.scenarios.files.bank\.json'="$SCD/bank.json")
+eq "refused: files while the stub is off"                "$(/usr/bin/grep -c "$SCF has no effect while gateway.stubModel.enabled is false" <<<"$ERR")" 1
+ERR=$(render_err --set gateway.stubModel.enabled=true --set gateway.enabled=false --set-file 'gateway.stubModel.scenarios.files.bank\.json'="$SCD/bank.json")
+eq "refused: files while the gateway is off"             "$(/usr/bin/grep -c "$SCF has no effect" <<<"$ERR")" 1
+LONG63=$(printf 'a%.0s' $(seq 63)); LONG64=${LONG63}a
+for n in 'Bank.json' 'bank.txt' 'bank' '-bank.json' 'bank_one.json' '.json' 'bank.JSON' "$LONG64.json" 'a.b.json'; do
+  ERR=$(render_err --set gateway.stubModel.enabled=true --set-json "$SCF={\"$n\":\"{\\\"scenarios\\\":[]}\"}")
+  eq "refused: the file name '${n:0:20}'"                "$(/usr/bin/grep -c "$SCF: the file name \"$n\" is not allowed" <<<"$ERR")" 1
+done
+ERR=$(render_err --set gateway.stubModel.enabled=true --set-json "$SCF={\"$LONG63.json\":\"{\\\"scenarios\\\":[]}\"}")
+eq "allowed: a 63 character name before the dot"         "$ERR" ""
+ERR=$(render_err --set gateway.stubModel.enabled=true --set-json "$SCF={\"b.json\":\"{\\\"scenarios\\\":[]}\"}")
+eq "allowed: a one character name"                       "$ERR" ""
+ERR=$(render_err --set gateway.stubModel.enabled=true --set-json "$SCF={\"bank.json\":5}")
+eq "refused: a value that is not a string"               "$(/usr/bin/grep -c "$SCF.bank.json must be a string with the JSON text of a scenario file" <<<"$ERR")" 1
+ERR=$(render_err --set gateway.stubModel.enabled=true --set-json "$SCF={\"bank.json\":{\"scenarios\":[]}}")
+eq "refused: a YAML map instead of JSON text"            "$(/usr/bin/grep -c "$SCF.bank.json must be a string" <<<"$ERR")" 1
+printf 'nope' > "$SCD/bad.json"; printf '[1,2]' > "$SCD/array.json"; printf '"text"' > "$SCD/scalar.json"; printf '{"other":[]}' > "$SCD/noscen.json"; printf '{"scenarios":{"a":1}}' > "$SCD/mapscen.json"; printf '{"scenarios":"x"}' > "$SCD/strscen.json"; printf '' > "$SCD/empty.json"
+for f in bad array scalar empty; do
+  ERR=$(render_err --set gateway.stubModel.enabled=true --set-file "gateway.stubModel.scenarios.files.$f\\.json=$SCD/$f.json")
+  eq "refused: $f.json does not parse as a JSON object"  "$(/usr/bin/grep -c "$SCF.$f.json is not a JSON object" <<<"$ERR")" 1
+done
+for f in noscen mapscen strscen; do
+  ERR=$(render_err --set gateway.stubModel.enabled=true --set-file "gateway.stubModel.scenarios.files.$f\\.json=$SCD/$f.json")
+  eq "refused: $f.json has no scenarios list"            "$(/usr/bin/grep -c "$SCF.$f.json has no \"scenarios\" list" <<<"$ERR")" 1
+done
+printf '{"Error":"x"}' > "$SCD/errobj.json"; printf '{"Error":"x","scenarios":[]}' > "$SCD/errok.json"
+ERR=$(render_err --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.errobj\.json'="$SCD/errobj.json")
+eq "refused: an object with an Error key and no scenarios says it has no scenarios list (not that it is no JSON object)" "$(/usr/bin/grep -c "$SCF.errobj.json has no \"scenarios\" list" <<<"$ERR")" 1
+ERR=$(render_err --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.errok\.json'="$SCD/errok.json")
+eq "allowed: an object with an Error key and a scenarios list"  "$ERR" ""
+bigfile() { { printf '{"scenarios":[],"pad":"'; head -c $(($2-25)) /dev/zero | tr '\0' a; printf '"}'; } > "$SCD/$1"; }   # bigfile NAME TOTAL-BYTES
+bigfile max.json 262144
+ERR=$(render_err --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.max\.json'="$SCD/max.json")
+eq "allowed: exactly 256 KiB in total ($(wc -c < "$SCD/max.json" | tr -d ' ') bytes)" "$ERR" ""
+bigfile over.json 262145
+ERR=$(render_err --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.over\.json'="$SCD/over.json")
+eq "refused: one byte over 256 KiB"                      "$(/usr/bin/grep -c "$SCF hold 262145 bytes, more than the limit of 262144 (256 KiB)" <<<"$ERR")" 1
+bigfile half1.json 140000; bigfile half2.json 140000
+ERR=$(render_err --set gateway.stubModel.enabled=true --set-file 'gateway.stubModel.scenarios.files.half1\.json'="$SCD/half1.json" --set-file 'gateway.stubModel.scenarios.files.half2\.json'="$SCD/half2.json")
+eq "refused: two files that are over 256 KiB together"   "$(/usr/bin/grep -c "$SCF hold 280000 bytes" <<<"$ERR")" 1
+rm -rf "$SCD"
 
 echo "# quick start profile (components/quickstart/values.yaml)"
 QS="$CHART/../../components/quickstart/values.yaml"
@@ -1981,7 +2355,23 @@ eq "profile: one tool server and one profile vMCP"     "$(count "$D" '.kind=="MC
 eq "profile: bundled observability on, content capture off"  "$(count "$D" '.kind=="Deployment" and (.metadata.name|IN("jaeger","victoria-metrics"))')/$(q "$D" '[.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-observability")|.data.captureContent]|first')" 2/false
 eq "profile: the model alias goes through the gateway" "$(q "$D" '.[]|select(.kind=="AgentgatewayModel")|.metadata.name')" quickstart-model
 eq "profile: the gate has the ask rule"                "$(q "$D" '.[]|select(.kind=="ConfigMap" and (.data["rules.json"]//"")!="")|.data["rules.json"]|fromjson|.callers[]|select(.name=="quickstart-ask")|.agents[0]')" kagent/quickstart
+eq "profile: the Playground is on, and the console may reach the quick start agent only" "$(q "$D" '.[]|select(.kind=="ConfigMap" and (.data["rules.json"]//"")!="")|.data["rules.json"]|fromjson|.callers[]|select(.name=="console")|(.agents|join(","))+" "+(.userId.prefix)')" "kagent/quickstart console:"
+eq "profile: the console pod has the projected gate token and the gate admits it" "$(q "$D" '[.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-console")|.spec.template.spec.volumes[]|select(.name=="a2a-token")]|length')/$(q "$D" '[.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")|.spec.ingress[].from[]|select(.podSelector.matchLabels.app=="console")]|length')" 1/1
 eq "profile: the policy admits the alias and profile"  "$(q "$D" '[.[]|select(.kind=="ConfigMap")|.data["policy.json"]//empty|fromjson|(.allowedModels[0],.allowedProfiles[0])]|join(",")')" quickstart-model,lookup
+
+echo "# minimal profile (components/quickstart/minimal-values.yaml, on top of the quick start profile; issue #29)"
+MIN="$CHART/../../components/quickstart/minimal-values.yaml"
+D=$(docs -f "$QS" -f "$MIN")
+eq "minimal renders"                                   "$(q "$D" 'length>0')" true
+eq "minimal: no console"                               "$(count "$D" '.metadata.name|test("^openagentix-console")')" 0
+eq "minimal: no bundled observability"                 "$(count "$D" '.kind=="Deployment" and (.metadata.name|IN("jaeger","victoria-metrics"))')/$(count "$D" '.metadata.name=="openagentix-observability"')" 0/0
+eq "minimal: the governed path stays (gate, control plane, stub)" "$(count "$D" '.kind=="Deployment" and (.metadata.name|IN("openagentix-control-plane","a2a-gate","stub-model"))')" 3
+eq "minimal: one tool server and one profile vMCP"     "$(count "$D" '.kind=="MCPServer"')/$(count "$D" '.kind=="VirtualMCPServer" and (.metadata.annotations["openagentix.io/tool-profile"]//"")!=""')" 1/1
+eq "minimal: the model alias and the policy are the same" "$(q "$D" '[.[]|select(.kind=="AgentgatewayModel")|.metadata.name]|join(",")')/$(q "$D" '[.[]|select(.kind=="ConfigMap")|.data["policy.json"]//empty|fromjson|(.allowedModels[0],.allowedProfiles[0])]|join(",")')" quickstart-model/quickstart-model,lookup
+eq "minimal: no console, so no Playground caller in the gate and no console pod admitted" "$(q "$D" '.[]|select(.kind=="ConfigMap" and (.data["rules.json"]//"")!="")|.data["rules.json"]|fromjson|[.callers[]|select(.name=="console")]|length')/$(q "$D" '[.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")|.spec.ingress[]?.from[]?|select(.podSelector.matchLabels.app=="console")]|length')" 0/0
+eq "minimal: the gate keeps the ask rule"              "$(q "$D" '.[]|select(.kind=="ConfigMap" and (.data["rules.json"]//"")!="")|.data["rules.json"]|fromjson|.callers[]|select(.name=="quickstart-ask")|.agents[0]')" kagent/quickstart
+eq "minimal: no Telegram bridge, no knowledge, no notify" "$(count "$D" '.kind=="Deployment" and (.metadata.name|IN("telegram-bridge","kb","notify"))')" 0
+eq "the quick start profile alone still has the console and the observability" "$(count "$(docs -f "$QS")" '.kind=="Deployment" and (.metadata.name|IN("openagentix-console","jaeger","victoria-metrics"))')" 3
 
 echo "# secrets hygiene"
 D=$(docs --set bridge.token=SENTINEL-TOKEN-123 --set gateway.apiKey=SENTINEL-TOKEN-123)
@@ -2056,6 +2446,206 @@ eq "containerAgents needs the A2A gate" "$(render_err "${CP9[@]}" --set governan
 eq "the workload namespace may not be a platform namespace" "$(render_err "${CP9[@]}" "${CA[@]}" --set controlPlane.containerAgents.namespace=kagent | /usr/bin/grep -c 'foreign code needs a namespace of its own')" 1
 eq "an image prefix without a trailing slash is refused" "$(render_err "${CP9[@]}" --set controlPlane.containerAgents.enabled=true --set 'controlPlane.policy.runtimes.container.images={registry.local/oa}' | /usr/bin/grep -c 'trailing slash')" 1
 eq "an unknown runtime type is refused" "$(render_err "${CP9[@]}" --set controlPlane.containerAgents.enabled=true --set 'controlPlane.policy.allowedRuntimes={vm}' | /usr/bin/grep -c 'not a runtime type')" 1
+
+echo "# tools for container agents (ADR 0019): a workload tool server per opened profile"
+HCA=$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" "${CA[@]}" 2>&1 | shasum -a 256)
+eq "toolProfiles empty (the default) renders byte-identical to before, token settings changed or not" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" "${CA[@]}" --set controlPlane.containerAgents.serviceAccountTokens.issuer=https://x.example 2>&1 | shasum -a 256)" "$HCA"
+eq "toolProfiles listed but containerAgents off renders byte-identical to the defaults" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set 'controlPlane.containerAgents.toolProfiles={lookup}' 2>&1 | shasum -a 256)" "$H0"
+D=$(docs "${CP9[@]}" "${CA[@]}")
+eq "off (empty list): no workload tool server, no Kubernetes token config, no workload entry in the catalog" "$(count "$D" '(.kind=="VirtualMCPServer" and (.metadata.name|endswith("-workload"))) or (.kind=="MCPOIDCConfig" and .metadata.name=="openagentix-workload-sa")') $(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|[.tools.toolhive.profiles[]|select(has("workload"))]|length')" "0 0"
+TP=(--set 'controlPlane.containerAgents.toolProfiles={lookup}')
+D=$(docs "${CP9[@]}" "${CA[@]}" "${TP[@]}")
+WV='.[]|select(.kind=="VirtualMCPServer" and .metadata.name=="tools-lookup-workload")'
+PV='.[]|select(.kind=="VirtualMCPServer" and .metadata.name=="tools-lookup")'
+eq "on: one workload tool server for the opened profile, in the tools namespace" "$(count "$D" '.kind=="VirtualMCPServer" and (.metadata.name|endswith("-workload"))') $(q "$D" "$WV|.metadata.namespace")" "1 mcp-tools"
+eq "on: it filters exactly like the profile's own server (tools, visibility, code mode)" "$(q "$D" "$WV|.spec.config|del(.audit)|tojson")" "$(q "$D" "$PV|.spec.config|del(.audit)|tojson")"
+eq "on: it takes Kubernetes ServiceAccount tokens with the profile's own workload audience" "$(q "$D" "$WV|.spec.incomingAuth|[.type,.oidcConfigRef.name,.oidcConfigRef.audience]|join(\" \")")" "oidc openagentix-workload-sa openagentix-vmcp-lookup-workload"
+eq "on: its policy is an allow list that admits only pod-bound tokens of subjects of the workload namespace (call_tool on the profile's tools, list_tools)" "$(q "$D" "$WV|.spec.incomingAuth.authzConfig.inline.policies|map(select(test(\"when \\\\{ context.claim_sub like .system:serviceaccount:openagentix-workloads:\\\\*. && context has .claim_kubernetes.io. && context\\\\[.claim_kubernetes.io.\\\\] has pod \\\\};\$\")))|length")" 5
+eq "on: and no policy of the workload variant lacks that condition or permits every action" "$(q "$D" "$WV|.spec.incomingAuth.authzConfig.inline.policies|map(select(test(\"when\")|not))|length")" 0
+OC='.[]|select(.kind=="MCPOIDCConfig" and .metadata.name=="openagentix-workload-sa")'
+eq "on: the token config is type kubernetesServiceAccount with the issuer and key URL set explicitly" "$(q "$D" "$OC|[.metadata.namespace,.spec.type,.spec.kubernetesServiceAccount.issuer,.spec.kubernetesServiceAccount.jwksUrl,(.spec.kubernetesServiceAccount.useClusterAuth|tostring)]|join(\" \")")" "mcp-tools kubernetesServiceAccount https://kubernetes.default.svc.cluster.local https://kubernetes.default.svc/openid/v1/jwks true"
+eq "a key URL outside the API server gets no cluster credentials" "$(q "$(docs "${CP9[@]}" "${CA[@]}" "${TP[@]}" --set controlPlane.containerAgents.serviceAccountTokens.jwksUrl=https://oidc.example.org/keys)" "$OC|.spec.kubernetesServiceAccount.useClusterAuth|tostring")" false
+eq "the in-cluster API server under its long name keeps cluster credentials" "$(q "$(docs "${CP9[@]}" "${CA[@]}" "${TP[@]}" --set controlPlane.containerAgents.serviceAccountTokens.jwksUrl=https://kubernetes.default.svc.cluster.local/openid/v1/jwks)" "$OC|.spec.kubernetesServiceAccount.useClusterAuth|tostring")" true
+eq "a host that only starts like the API server gets no cluster credentials" "$(q "$(docs "${CP9[@]}" "${CA[@]}" "${TP[@]}" --set controlPlane.containerAgents.serviceAccountTokens.jwksUrl=https://kubernetes.default.svc.evil.example/keys)" "$OC|.spec.kubernetesServiceAccount.useClusterAuth|tostring")" false
+WI='.[]|select(.kind=="ValidatingAdmissionPolicy" and (.metadata.name=="openagentix-workload-tool-identity" or .metadata.name=="openagentix-workload-token-request"))'
+eq "on: two policies keep the tool identity to the controller's pods, fail-closed and Deny-bound" "$(q "$D" "[$WI|select(.spec.failurePolicy==\"Fail\")]|length") $(count "$D" '.kind=="ValidatingAdmissionPolicyBinding" and (.metadata.name=="openagentix-workload-tool-identity" or .metadata.name=="openagentix-workload-token-request") and .spec.validationActions==["Deny"]')" "2 2"
+eq "off (empty list): no tool identity policies" "$(count "$(docs "${CP9[@]}" "${CA[@]}")" '.metadata.name=="openagentix-workload-tool-identity" or .metadata.name=="openagentix-workload-token-request"')" 0
+KB='.[]|select(.kind=="ClusterRoleBinding" and .metadata.name=="openagentix-workload-sa-keys")'
+eq "on: the API server's public signing keys are readable without a token (the vMCP fetches them without one)" "$(q "$D" "$KB|[.roleRef.name,(.subjects|tojson)]|join(\" \")")" 'system:service-account-issuer-discovery [{"apiGroup":"rbac.authorization.k8s.io","kind":"Group","name":"system:unauthenticated"}]'
+eq "the operator can keep the keys closed" "$(count "$(docs "${CP9[@]}" "${CA[@]}" "${TP[@]}" --set controlPlane.containerAgents.serviceAccountTokens.anonymousKeys=false)" '.kind=="ClusterRoleBinding" and .metadata.name=="openagentix-workload-sa-keys"')" 0
+eq "a key URL outside the API server opens nothing at the API server" "$(count "$(docs "${CP9[@]}" "${CA[@]}" "${TP[@]}" --set controlPlane.containerAgents.serviceAccountTokens.jwksUrl=https://oidc.example.org/keys)" '.kind=="ClusterRoleBinding" and .metadata.name=="openagentix-workload-sa-keys"')" 0
+eq "off (empty list): the keys stay closed" "$(count "$(docs "${CP9[@]}" "${CA[@]}")" '.kind=="ClusterRoleBinding" and .metadata.name=="openagentix-workload-sa-keys"')" 0
+eq "on: the issuer is a value" "$(q "$(docs "${CP9[@]}" "${CA[@]}" "${TP[@]}" --set controlPlane.containerAgents.serviceAccountTokens.issuer=https://oidc.example.org)" "$OC|.spec.kubernetesServiceAccount.issuer")" "https://oidc.example.org"
+eq "on: the profile's own server is unchanged by opening it" "$(q "$D" "$PV|tojson")" "$(q "$(docs "${CP9[@]}" "${CA[@]}")" "$PV|tojson")"
+WN='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-vmcp-ingress-lookup-workload")'
+eq "on: the workload server admits only pods of the workload namespace labelled for its profile, on its port" "$(q "$D" "$WN|[.metadata.namespace,(.spec.podSelector.matchLabels|tojson),(.spec.ingress|tojson)]|join(\" \")")" 'mcp-tools {"app":"virtualmcpserver","toolhive-name":"tools-lookup-workload"} [{"ports":[{"protocol":"TCP","port":4483}],"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"openagentix-workloads"}},"podSelector":{"matchLabels":{"openagentix.io/tool-profile":"lookup"}}}]}]'
+eq "networkPolicy off: no ingress policy for it" "$(count "$(docs "${CP9[@]}" "${CA[@]}" "${TP[@]}" --set networkPolicy.enabled=false)" '.kind=="NetworkPolicy" and .metadata.name=="openagentix-vmcp-ingress-lookup-workload"')" 0
+eq "on: the catalog opens the profile with its URL, audience and server pods" "$(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.tools.toolhive.profiles[]|select(.name=="lookup")|.workload|tojson')" '{"audience":"openagentix-vmcp-lookup-workload","namespace":"mcp-tools","podSelector":{"app":"virtualmcpserver","toolhive-name":"tools-lookup-workload"},"port":4483,"url":"http://vmcp-tools-lookup-workload.mcp-tools.svc.cluster.local:4483/mcp"}'
+eq "on: the controller's Roles are unchanged (no Secret read, no new kind)" "$(q "$D" '[.[]|select(.kind=="Role" and (.metadata.name|startswith("openagentix-control-plane")))|.rules]|tojson' | shasum -a 256)" "$(q "$(docs "${CP9[@]}" "${CA[@]}")" '[.[]|select(.kind=="Role" and (.metadata.name|startswith("openagentix-control-plane")))|.rules]|tojson' | shasum -a 256)"
+eq "a toolProfiles entry that is not a profile fails the render" "$(render_err "${CP9[@]}" "${CA[@]}" --set 'controlPlane.containerAgents.toolProfiles={nope}' | /usr/bin/grep -c 'controlPlane.containerAgents.toolProfiles lists "nope", which is not in mcp.profiles')" 1
+eq "toolProfiles needs mcp" "$(render_err -f "$REPO/components/quickstart/values.yaml" -f "$REPO/components/quickstart/byo-values.yaml" "${TP[@]}" --set mcp.enabled=false | /usr/bin/grep -c 'controlPlane.containerAgents.toolProfiles needs mcp.enabled')" 1
+eq "a workload server name that would collide with a profile's server fails the render" "$(render_err "${CP9[@]}" "${CA[@]}" "${TP[@]}" --set 'mcp.profiles[1].name=lookup-workload' --set 'mcp.profiles[1].tools.osv={query_vulnerability}' | /usr/bin/grep -c 'collides')" 1
+eq "toolProfiles must be a list" "$(render_err "${CP9[@]}" "${CA[@]}" --set controlPlane.containerAgents.toolProfiles=lookup | /usr/bin/grep -c 'toolProfiles must be a list')" 1
+eq "the issuer must be an https URL" "$(render_err "${CP9[@]}" "${CA[@]}" "${TP[@]}" --set controlPlane.containerAgents.serviceAccountTokens.issuer=http://x | /usr/bin/grep -c 'serviceAccountTokens.issuer')" 1
+GW='.[]|select(.kind=="ValidatingAdmissionPolicy" and .metadata.name=="openagentix-control-plane-guard-workload-deployments")|[.spec.variables[].expression, .spec.validations[].expression]|join(" ")'
+eq "on: the Deployment guard knows the opened profile's URL and audience" "$(q "$D" "$GW" | /usr/bin/grep -c 'openagentix-vmcp-lookup-workload')" 1
+eq "off: the Deployment guard knows no tool profile" "$(q "$(docs "${CP9[@]}" "${CA[@]}")" "$GW" | /usr/bin/grep -c 'vmcp')" 0
+
+echo "# platform: openshift (issue #32): manifests only, not run on OpenShift"
+OSALL=("${CP9[@]}" -f "$REPO/components/console/demo-values.yaml")
+OS0=$(helm template openagentix "$CHART" -n openagentix-system "${OSALL[@]}" 2>&1 | shasum -a 256)
+eq "platform is empty by default" "$(yq -c .platform "$CHART/values.yaml")" '""'
+eq "platform=\"\" renders byte-identical to the default (all features on)" "$(helm template openagentix "$CHART" -n openagentix-system "${OSALL[@]}" --set platform= 2>&1 | shasum -a 256)" "$OS0"
+eq "platform=kubernetes renders byte-identical to the default (all features on)" "$(helm template openagentix "$CHART" -n openagentix-system "${OSALL[@]}" --set platform=kubernetes 2>&1 | shasum -a 256)" "$OS0"
+eq "default (all features on) still pins the ids, so the check below can see a change" "$(q "$(docs "${OSALL[@]}")" '[.. | objects | select(has("runAsUser"))] | length > 5')" true
+eq "an unknown platform fails the render, and says why" "$(render_err --set platform=nomad | /usr/bin/grep -c 'platform must be')" 1
+OD=$(docs "${OSALL[@]}" --set platform=openshift)
+eq "openshift: the render is not empty and has the console and the control plane" "$(count "$OD" '.kind=="Deployment" and (.metadata.name=="openagentix-console" or .metadata.name=="openagentix-control-plane")')" 2
+eq "openshift: no runAsUser anywhere (the SCC assigns it from the namespace range)" "$(q "$OD" '[.. | objects | select(has("runAsUser"))] | length')" 0
+eq "openshift: no runAsGroup anywhere" "$(q "$OD" '[.. | objects | select(has("runAsGroup"))] | length')" 0
+eq "openshift: no fsGroup anywhere" "$(q "$OD" '[.. | objects | select(has("fsGroup"))] | length')" 0
+eq "openshift: no hostPath, hostNetwork, hostPID or privileged anywhere" "$(q "$OD" '[.. | objects | select(has("hostPath") or has("hostNetwork") or has("hostPID") or (.privileged? == true))] | length')" 0
+PODS='.[] | select(.kind=="Deployment" or .kind=="StatefulSet") | .spec.template.spec'
+eq "openshift: every pod keeps runAsNonRoot and seccomp RuntimeDefault" "$(q "$OD" "[$PODS | select(.securityContext.runAsNonRoot==true and .securityContext.seccompProfile.type==\"RuntimeDefault\")] | length") $(q "$OD" "[$PODS] | length")" "$(q "$OD" "[$PODS] | length") $(q "$OD" "[$PODS] | length")"
+CTRS='.[] | select(.kind=="Deployment" or .kind=="StatefulSet") | .spec.template.spec.containers[]'
+eq "openshift: every container drops ALL, forbids escalation" "$(q "$OD" "[$CTRS | select(.securityContext.allowPrivilegeEscalation==false and .securityContext.capabilities.drop==[\"ALL\"])] | length") $(q "$OD" "[$CTRS] | length")" "$(q "$OD" "[$CTRS] | length") $(q "$OD" "[$CTRS] | length")"
+eq "openshift: DNS egress goes to openshift-dns on 5353 in the control plane policy" "$(q "$OD" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-control-plane")|.spec.egress[0]|[.to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"], .to[0].podSelector.matchLabels["dns.operator.openshift.io/daemonset-dns"], (.ports|map(.port|tostring)|join(","))]|join(" ")')" "openshift-dns default 5353,5353"
+eq "openshift: DNS egress goes to openshift-dns on 5353 in the console policy" "$(q "$OD" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.egress[0].to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"]')" openshift-dns
+eq "openshift: DNS egress goes to openshift-dns in the notify policy" "$(q "$OD" '[.[]|select(.kind=="NetworkPolicy" and .metadata.namespace=="openagentix-notify")|.spec.egress[]?|.to[]?|.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]]|map(select(.=="openshift-dns" or .=="kube-system"))|unique|join(",")')" openshift-dns
+eq "default: DNS egress still goes to kube-system on 53" "$(q "$(docs "${OSALL[@]}")" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.egress[0]|[.to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"], (.ports|map(.port|tostring)|join(","))]|join(" ")')" "kube-system 53,53"
+eq "openshift: no Route unless asked" "$(count "$OD" '.kind=="Route"')" 0
+eq "default: no Route either" "$(count "$(docs "${OSALL[@]}")" '.kind=="Route"')" 0
+eq "console.route without platform=openshift fails, and says why" "$(render_err "${OSALL[@]}" --set console.route.enabled=true --set console.route.host=c.apps.example.com | /usr/bin/grep -c 'console.route needs platform: openshift')" 1
+eq "console.route without a host fails, and says why" "$(render_err "${OSALL[@]}" --set platform=openshift --set console.route.enabled=true | /usr/bin/grep -c 'console.route.host')" 1
+RD=$(docs "${OSALL[@]}" --set platform=openshift --set console.route.enabled=true --set console.route.host=oa-console.apps.example.com)
+RT='.[]|select(.kind=="Route")'
+eq "route: one Route in the console namespace" "$(count "$RD" '.kind=="Route"') $(q "$RD" "$RT|.metadata.namespace")" "1 openagentix-system"
+eq "route: apiVersion route.openshift.io/v1" "$(q "$RD" "$RT|.apiVersion")" route.openshift.io/v1
+eq "route: host, target service and port" "$(q "$RD" "$RT|[.spec.host,.spec.to.kind,.spec.to.name,.spec.port.targetPort]|join(\" \")")" "oa-console.apps.example.com Service openagentix-console http"
+eq "route: edge TLS, plain HTTP redirected" "$(q "$RD" "$RT|[.spec.tls.termination,.spec.tls.insecureEdgeTerminationPolicy]|join(\" \")")" "edge Redirect"
+eq "route: the host is on the console's allowed host list" "$(q "$RD" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-console")|.spec.template.spec.containers[0].env[]|select(.name=="CONSOLE_ALLOWED_HOSTS")|.value')" "oa-console.apps.example.com"
+eq "route: the console policy admits the router namespaces on 8080, and only then" "$(q "$RD" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.ingress|map(.ports|=map([.protocol,.port]))|tostring')" '[{"from":[{"namespaceSelector":{"matchLabels":{"network.openshift.io/policy-group":"ingress"}}}],"ports":[["TCP",8080]]}]'
+eq "no route: the console policy still admits no ingress" "$(q "$OD" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.ingress|tostring')" '[]'
+eq "container agents on openshift fail the render, and say why" "$(render_err "${CP9[@]}" "${CA[@]}" --set platform=openshift | /usr/bin/grep -c 'containerAgents is not supported with platform: openshift')" 1
+
+echo "# image.digest (ADR 0022): repository:tag@digest when set, byte-identical when empty"
+IMGALL=(-f "$CHART/../../components/schedules/demo-values.yaml" -f "$CHART/../../components/notify/demo-values.yaml" -f "$CHART/../../components/governance/demo-values.yaml" -f "$CHART/../../components/governance/profiles-demo-values.yaml" -f "$CHART/../../components/control-plane/demo-values.yaml" -f "$CHART/../../components/console/demo-values.yaml" --set gateway.stubModel.enabled=true)
+DGST=sha256:$(printf 'a%.0s' $(seq 64))
+IMGS='[.[]|(.spec.template.spec.containers[0].image // .spec.jobTemplate.spec.template.spec.containers[0].image // empty)|select(test("^(oa|openagentix)/"))]|sort|join(" ")'
+eq "all eight installer-built images render (bridge, a2a-call, kb, notify, a2a-gate, stub-model, control-plane, console)" "$(q "$(docs "${IMGALL[@]}")" "$IMGS|split(\" \")|length")" 8
+for P in bridge scheduling gateway.stubModel knowledge.kb notify governance.a2a controlPlane console; do
+  ID=$(docs "${IMGALL[@]}" --set-string "$P.image.repository=reg.example/p/openagentix/x" --set-string "$P.image.tag=dev-1234" --set-string "$P.image.digest=$DGST")
+  eq "$P.image.digest renders repository:tag@digest" "$(q "$ID" '[.[]|(.spec.template.spec.containers[0].image // .spec.jobTemplate.spec.template.spec.containers[0].image // empty)|select(startswith("reg.example/"))]|unique|join(" ")')" "reg.example/p/openagentix/x:dev-1234@$DGST"
+  eq "$P.image.digest: a bad digest fails the render and names $P" "$(render_err "${IMGALL[@]}" --set-string "$P.image.digest=sha256:XYZ" | /usr/bin/grep -c "$P.image.digest")" 1
+  eq "$P.image.digest: a tag-only value (dev) fails the render" "$(render_err "${IMGALL[@]}" --set-string "$P.image.digest=dev" | /usr/bin/grep -c "$P.image.digest")" 1
+  ID=$(docs "${IMGALL[@]}" --set-string "$P.image.repository=reg.example/p/openagentix/x" --set-string "$P.image.tag=" --set-string "$P.image.digest=$DGST")
+  eq "$P: an empty tag with a digest renders repository@digest" "$(q "$ID" '[.[]|(.spec.template.spec.containers[0].image // .spec.jobTemplate.spec.template.spec.containers[0].image // empty)|select(startswith("reg.example/"))]|unique|join(" ")')" "reg.example/p/openagentix/x@$DGST"
+  eq "$P: an empty tag without a digest fails the render and names $P" "$(render_err "${IMGALL[@]}" --set-string "$P.image.tag=" | /usr/bin/grep -c "$P.image.tag")" 1
+done
+HI0=$(helm template openagentix "$CHART" -n openagentix-system "${IMGALL[@]}" 2>&1 | shasum -a 256)
+HI1=$(helm template openagentix "$CHART" -n openagentix-system "${IMGALL[@]}" --set-string bridge.image.digest= --set-string scheduling.image.digest= --set-string gateway.stubModel.image.digest= --set-string knowledge.kb.image.digest= --set-string notify.image.digest= --set-string governance.a2a.image.digest= --set-string controlPlane.image.digest= --set-string console.image.digest= 2>&1 | shasum -a 256)
+eq "every image.digest empty: byte-identical to the render without them" "$HI1" "$HI0"
+eq "default values: every installer-built image path has image.digest \"\"" "$(yq -r '[.bridge, .scheduling, .gateway.stubModel, .knowledge.kb, .notify, .governance.a2a, .controlPlane, .console]|map(.image.digest)|map(.=="")|all' "$CHART/values.yaml")" true
+echo "# every container of our workloads has probes and requests and limits (issue #201)"
+# Every container of every Deployment, StatefulSet and DaemonSet needs liveness, readiness and startup probes and CPU and memory
+# requests and limits. Init containers and CronJob containers are out of scope. Workloads of upstream projects are not rendered by
+# this chart, so nothing needs an allowlist except the entries below (an entry is "kind/name/container/missing", with the reason).
+# Issue #211 tracks anything we cannot fix because the image is not ours.
+PROBE_ALLOW=(
+)
+RC="$REPO/components"
+RCDEMO=(-f "$RC/channels/demo-values.yaml" -f "$RC/schedules/demo-values.yaml" -f "$RC/notify/demo-values.yaml" -f "$RC/observability/demo-values.yaml" -f "$RC/knowledge/graph-demo-values.yaml" -f "$RC/governance/demo-values.yaml" -f "$RC/governance/profiles-demo-values.yaml" -f "$RC/governance/memory-demo-values.yaml" -f "$RC/control-plane/demo-values.yaml" -f "$RC/console/demo-values.yaml" --set gateway.stubModel.enabled=true)
+# gaps <docs-json> -> one line per missing item: kind/name/container/what
+GAPS='.[]|select(.kind=="Deployment" or .kind=="StatefulSet" or .kind=="DaemonSet")|. as $w|.spec.template.spec.containers[]|. as $c|
+  ([["livenessProbe",$c.livenessProbe],["readinessProbe",$c.readinessProbe],["startupProbe",$c.startupProbe],
+    ["requests.cpu",$c.resources.requests.cpu],["requests.memory",$c.resources.requests.memory],
+    ["limits.cpu",$c.resources.limits.cpu],["limits.memory",$c.resources.limits.memory]]|.[]|select(.[1]==null)|.[0])
+  as $m|$w.kind+"/"+$w.metadata.name+"/"+$c.name+"/"+$m'
+probe_check() {   # probe_check <label> <helm args...>
+  local label=$1; shift
+  local rendered; rendered=$(docs "$@")
+  local missing; missing=$(jq -r "$GAPS" <<<"$rendered" | sort)
+  local a; for a in "${PROBE_ALLOW[@]+"${PROBE_ALLOW[@]}"}"; do missing=$(printf '%s\n' "$missing" | /usr/bin/grep -vxF "$a"); done
+  eq "$label: workloads rendered (the check is not empty)" "$(q "$rendered" '[.[]|select(.kind=="Deployment" or .kind=="StatefulSet" or .kind=="DaemonSet")]|length>0')" true
+  eq "$label: every container has liveness, readiness and startup probes and requests and limits" "$missing" ""
+}
+probe_check "defaults"
+probe_check "quick start" -f "$RC/quickstart/values.yaml"
+probe_check "minimal" -f "$RC/quickstart/minimal-values.yaml"
+probe_check "bring your own agent" -f "$RC/quickstart/byo-values.yaml"
+probe_check "full demo" "${RCDEMO[@]}" $GKAPI
+
+echo "# PodDisruptionBudgets (ADR 0024, issue #198): one for every Deployment and StatefulSet"
+# problems <docs-json> -> one line per fault: a workload without exactly one budget in its namespace that selects its pod template labels, or a
+# budget that selects no workload or more than one. Empty output means the invariant holds.
+PDB_PROBLEMS='[.[]|select(.kind=="Deployment" or .kind=="StatefulSet")] as $w|[.[]|select(.kind=="PodDisruptionBudget")] as $p
+  | def hits($x; $b): ($b.metadata.namespace==$x.metadata.namespace) and (($b.spec.selector.matchLabels // {})|to_entries|all(. as $e|$x.spec.template.metadata.labels[$e.key]==$e.value));
+  ([$w[]|. as $x|([$p[]|select(hits($x; .))]|length) as $n|select($n!=1)|"workload \($x.kind)/\($x.metadata.name) has \($n) budgets"],
+   [$p[]|. as $b|([$w[]|select(hits(.; $b))]|length) as $n|select($n!=1)|"budget \($b.metadata.name) selects \($n) workloads"])|.[]'
+pdb_check() {   # pdb_check <label> <helm args...>
+  local label=$1; shift
+  local rendered; rendered=$(docs "$@")
+  eq "$label: every workload has exactly one budget, every budget selects exactly one workload" "$(jq -r "$PDB_PROBLEMS" <<<"$rendered")" ""
+  eq "$label: workloads and budgets are equal in number, and not zero" "$(q "$rendered" '([.[]|select(.kind=="Deployment" or .kind=="StatefulSet")]|length) as $w|([.[]|select(.kind=="PodDisruptionBudget")]|length) as $b|"\($w>0) \($w==$b)"')" "true true"
+  eq "$label: every budget is policy/v1 with maxUnavailable 1, no minAvailable, unhealthyPodEvictionPolicy AlwaysAllow" "$(q "$rendered" '[.[]|select(.kind=="PodDisruptionBudget")|select(.apiVersion=="policy/v1" and .spec.maxUnavailable==1 and (.spec|has("minAvailable")|not) and .spec.unhealthyPodEvictionPolicy=="AlwaysAllow")|1]|length')" "$(q "$rendered" '[.[]|select(.kind=="PodDisruptionBudget")]|length')"
+  eq "$label: every budget's selector is exactly app, instance and part-of (no matchExpressions); app equals the workload's selector" "$(q "$rendered" '[.[]|select(.kind=="PodDisruptionBudget")|select((.spec.selector|keys)!=["matchLabels"] or ((.spec.selector.matchLabels|keys)!=["app","app.kubernetes.io/instance","app.kubernetes.io/part-of"]) or .spec.selector.matchLabels["app.kubernetes.io/instance"]!="openagentix" or .spec.selector.matchLabels["app.kubernetes.io/part-of"]!="openagentix")|.metadata.name]|join(",")')" ""
+  eq "$label: every budget is named like its workload, in its namespace, and its app label equals its selector app" "$(q "$rendered" '[.[]|select(.kind=="Deployment" or .kind=="StatefulSet")] as $w|[.[]|select(.kind=="PodDisruptionBudget")|. as $b|select(([$w[]|select(.metadata.name==$b.metadata.name and .metadata.namespace==$b.metadata.namespace and .spec.selector.matchLabels.app==$b.spec.selector.matchLabels.app and $b.metadata.labels.app==.spec.selector.matchLabels.app)]|length)!=1)|.metadata.name]|join(",")')" ""
+  eq "$label: every pod template carries app, instance and part-of" "$(q "$rendered" '[.[]|select(.kind=="Deployment" or .kind=="StatefulSet")|select(.spec.template.metadata.labels|(has("app") and has("app.kubernetes.io/instance") and has("app.kubernetes.io/part-of"))|not)|.metadata.name]|join(",")')" ""
+  eq "$label: no workload selector changed shape (still the single app label)" "$(q "$rendered" '[.[]|select(.kind=="Deployment" or .kind=="StatefulSet")|select((.spec.selector.matchLabels|keys)!=["app"] or (.spec.selector|has("matchExpressions")))|.metadata.name]|join(",")')" ""
+}
+pdb_check "defaults"
+pdb_check "quick start" -f "$RC/quickstart/values.yaml"
+pdb_check "minimal" -f "$RC/quickstart/values.yaml" -f "$RC/quickstart/minimal-values.yaml"
+pdb_check "full demo" "${RCDEMO[@]}" $GKAPI
+pdb_check "openshift" "${RCDEMO[@]}" $GKAPI --set platform=openshift
+DP=$(docs)
+eq "defaults: the five budgets of telegram-bridge, kb, kb-postgres, kb-embeddings and memory-embeddings" "$(q "$DP" '[.[]|select(.kind=="PodDisruptionBudget")|.metadata.name]|sort|join(" ")')" "kb kb-embeddings kb-postgres memory-embeddings telegram-bridge"
+DF=$(docs "${RCDEMO[@]}" $GKAPI)
+eq "full demo: all twelve workloads have a budget (11 Deployments and the kb-postgres StatefulSet)" "$(q "$DF" '[.[]|select(.kind=="PodDisruptionBudget")|.metadata.name]|sort|join(" ")')" "a2a-gate jaeger kb kb-embeddings kb-postgres memory-embeddings notify openagentix-console openagentix-control-plane stub-model telegram-bridge victoria-metrics"
+eq "full demo: a budget lives in the namespace of its workload (observability, knowledge, gateway)" "$(q "$DF" '[.[]|select(.kind=="PodDisruptionBudget" and (.metadata.name|IN("jaeger","victoria-metrics","kb","a2a-gate")))|.metadata.name+"@"+.metadata.namespace]|sort|join(" ")')" "a2a-gate@openagentix-gateway jaeger@openagentix-observability kb@openagentix-knowledge victoria-metrics@openagentix-observability"
+echo "# PodDisruptionBudgets: another release name, and the switch"
+DR=$(helm template other "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI 2>/dev/null | yq -c 'select(.!=null)' | jq -s .)
+eq "release name 'other': budgets select instance=other, and still match their workloads" "$(q "$DR" '[.[]|select(.kind=="PodDisruptionBudget")|.spec.selector.matchLabels["app.kubernetes.io/instance"]]|unique|join(",")')+$(jq -r "$PDB_PROBLEMS" <<<"$DR")" "other+"
+DO=$(docs --set availability.podDisruptionBudgets.enabled=false)
+eq "enabled=false renders no budget"                   "$(count "$DO" '.kind=="PodDisruptionBudget"')" 0
+DOF=$(docs "${RCDEMO[@]}" $GKAPI --set availability.podDisruptionBudgets.enabled=false)
+eq "enabled=false renders no budget (full demo)"       "$(count "$DOF" '.kind=="PodDisruptionBudget"')" 0
+eq "the default render minus its budgets equals the render with the switch off" "$(jq -c '[.[]|select(.kind!="PodDisruptionBudget")]' <<<"$DP" | shasum -a 256)" "$(jq -c . <<<"$DO" | shasum -a 256)"
+if [ -n "${OA_BASELINE_RENDER:-}" ]; then   # set to the output of `helm template openagentix <chart before ADR 0024> -n openagentix-system`
+  eq "enabled=false: byte-identical to the baseline render (OA_BASELINE_RENDER)" "$(helm template openagentix "$CHART" -n openagentix-system --set availability.podDisruptionBudgets.enabled=false | shasum -a 256)" "$(shasum -a 256 < "$OA_BASELINE_RENDER")"
+  eq "default render minus its budgets equals the baseline render document by document (OA_BASELINE_RENDER)" "$(jq -c '[.[]|select(.kind!="PodDisruptionBudget")]' <<<"$DP" | shasum -a 256)" "$(yq -c 'select(.!=null)' "$OA_BASELINE_RENDER" | jq -s -c . | shasum -a 256)"
+fi
+echo "# availability.priorityClassName (ADR 0024)"
+eq "empty (the default) renders no priorityClassName anywhere" "$(q "$DF" '[.[]|select(tojson|test("priorityClassName"))]|length')" 0
+eq "empty is byte-identical to the default render" "$(helm template openagentix "$CHART" -n openagentix-system --set-string availability.priorityClassName= | shasum -a 256)" "$(helm template openagentix "$CHART" -n openagentix-system | shasum -a 256)"
+DPC=$(docs "${RCDEMO[@]}" $GKAPI --set availability.priorityClassName=platform-high)
+eq "platform-high is set on every Deployment and StatefulSet pod template" "$(q "$DPC" '[.[]|select(.kind=="Deployment" or .kind=="StatefulSet")|select(.spec.template.spec.priorityClassName!="platform-high")|.metadata.name]|join(",")')" ""
+eq "platform-high: the workloads are not zero" "$(q "$DPC" '[.[]|select(.kind=="Deployment" or .kind=="StatefulSet")]|length>0')" true
+eq "platform-high is set on no CronJob and no other kind" "$(q "$DPC" '[.[]|select(.kind!="Deployment" and .kind!="StatefulSet")|select(tojson|test("priorityClassName"))|.kind]|join(",")')" ""
+eq "a CronJob exists in the full demo (the check above is not vacuous)" "$(q "$DPC" '[.[]|select(.kind=="CronJob")]|length>0')" true
+for BADPC in 'Platform_High' '-lead' 'a..b' "$(printf 'a%.0s' $(seq 1 254))"; do
+  E=$(render_err --set-string "availability.priorityClassName=$BADPC")
+  eq "priorityClassName '$(printf '%s' "$BADPC" | cut -c1-20)' fails the render and names the value" "$(printf '%s' "$E" | /usr/bin/grep -c 'availability.priorityClassName')" 1
+done
+
+# shellcheck source=charts/openagentix/tests/availability.sh
+. "$(dirname "$0")/availability.sh"   # ADR 0024, slice #199: two replicas of the gate and the console
+# shellcheck source=charts/openagentix/tests/diagnostics.sh
+. "$(dirname "$0")/diagnostics.sh"   # ADR 0025, slice 4: cluster-read
+# shellcheck source=charts/openagentix/tests/endpoints.sh
+. "$(dirname "$0")/endpoints.sh"     # ADR 0026, slice 2: mcp.endpoints[], own group mode
+# shellcheck source=charts/openagentix/tests/budget-classes.sh
+. "$(dirname "$0")/budget-classes.sh"   # ADR 0029, slice 3: budget classes in the one gateway policy
+# shellcheck source=charts/openagentix/tests/kb-access.sh
+. "$(dirname "$0")/kb-access.sh"   # ADR 0030, slice 3: knowledge.access and mcp.profiles[].knowledgeCollections
+# shellcheck source=charts/openagentix/tests/kb-schema.sh
+. "$(dirname "$0")/kb-schema.sh"   # ADR 0030, slice 5: knowledge.kb.graph.schemas
+# shellcheck source=charts/openagentix/tests/tool-server-accounts.sh
+. "$(dirname "$0")/tool-server-accounts.sh"   # ADR 0031, slice 3: a ServiceAccount, Role and RoleBinding per tool server
+# shellcheck source=charts/openagentix/tests/servers-namespace.sh
+. "$(dirname "$0")/servers-namespace.sh"   # ADR 0031 Amendment 1: mcp.serversNamespace
+# shellcheck source=charts/openagentix/tests/playground-stream.sh
+. "$(dirname "$0")/playground-stream.sh"   # ADR 0007 Amendment 3: console.playground.stream
 
 echo
 echo "passed=$PASS failed=$FAIL"

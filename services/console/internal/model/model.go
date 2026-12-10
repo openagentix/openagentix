@@ -45,7 +45,7 @@ type Egress struct {
 type Spec struct {
 	Description  string   `json:"description,omitempty"`
 	Model        string   `json:"model"`
-	Instructions string   `json:"instructions"`
+	Instructions string   `json:"instructions,omitempty"` // empty for a container agent: the CRD has no instructions to hold
 	ToolProfile  string   `json:"toolProfile,omitempty"`
 	Tools        []string `json:"tools,omitempty"`
 	Knowledge    *Feature `json:"knowledge,omitempty"`
@@ -54,8 +54,8 @@ type Spec struct {
 	Skills       []Skill  `json:"skills,omitempty"`
 	Egress       *Egress  `json:"egress,omitempty"`
 	Suspend      bool     `json:"suspend,omitempty"`
-	// Runtime (ADR 0015) is carried through untouched, so that an update made in the console never drops a container agent's
-	// image. The console shows its type and does not edit it: container agents are created with kubectl (issue #107).
+	// Runtime (ADR 0015). The builder's "Bring your own agent" path creates it (issue #107). An update made in the console
+	// carries it through untouched, so a save never drops a container agent's image.
 	Runtime map[string]any `json:"runtime,omitempty"`
 }
 
@@ -82,8 +82,8 @@ type Endpoint struct {
 }
 
 // Status is the public status contract: conditions (Accepted and Ready are the contract; KeyReady, Applied and Synced are
-// informational), observedGeneration, endpoint, revision, effectiveTools, effectiveEgress, violations, capabilities and
-// agentRef. Everything else is under Controller, which is internal and may change without notice: the console shows it
+// informational), observedGeneration, endpoint, revision, effectiveTools, effectiveEgress, violations, capabilities, agentRef and
+// budget. Everything else is under Controller, which is internal and may change without notice: the console shows it
 // in a collapsed section and depends on none of it.
 type Status struct {
 	ObservedGeneration int64          `json:"observedGeneration"`
@@ -95,7 +95,14 @@ type Status struct {
 	Violations         []string       `json:"violations"`
 	Capabilities       map[string]any `json:"capabilities,omitempty"`
 	AgentRef           *ObjectRef     `json:"agentRef,omitempty"`
+	Budget             *Budget        `json:"budget,omitempty"`
 	Controller         map[string]any `json:"controller,omitempty"`
+}
+
+// Budget is status.budget (ADR 0029): the budget class the controller wrote to the agent's gateway key entry, "default" when it has none and
+// "unknown" when it cannot say. Read only: the console never writes it.
+type Budget struct {
+	Class string `json:"class"`
 }
 
 // State is the one word of the status badge (UI-SPEC section 7).

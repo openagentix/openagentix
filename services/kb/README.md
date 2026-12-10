@@ -91,6 +91,25 @@ All routes need `Authorization: Bearer $KB_ADMIN_TOKEN`.
 | `DELETE /v1/collections/{collection}/documents/{id}` | none | `204` (`404` if absent) |
 | `GET /v1/collections` | none | `200 {"collections":[{"name","documents"}]}` |
 
+### Stats route for the console
+
+`GET /v1/stats` exists only when `KB_STATS_READER_FILE` names a file (an absolute path) that holds the console's own bearer value
+(ADR 0007, Amendment 2). It is served on its own listener, `KB_STATS_ADDR` (default `:8081`), which has no other route (every other path is 404,
+`/mcp` included); the main port does not serve it. Only that value opens it: **not** `KB_ADMIN_TOKEN`, and not the value of a tool group. The value
+opens no other route, and in enforce mode `/mcp` refuses it (it is no caller). The file is read on every request, so a new value needs no restart.
+The knowledge base does not start if the value is shorter than 32 characters, is the admin token, or is a tool group's value; the message never
+holds a value. A missing or empty file only logs a warning (at most once a minute) and the route refuses everyone until it is there.
+The answer holds counts, times, collection names and type labels, never text:
+
+```json
+{"collections":[{"name":"runbooks","documents":3,"chunks":41,"lastIngest":"2026-12-01T10:00:00Z"}],
+ "graph":{"enabled":true,"collections":[{"name":"runbooks","entities":12,"relations":9,"jobs":{"pending":0,"done":5,"failed":0},
+   "entityTypes":[{"name":"service","count":8}],"relationTypes":[{"name":"depends_on","count":9}]}]}}
+```
+
+Type labels are listed only for a collection that has a declared graph schema (`"schema": true`, ADR 0030), and only the schema's own labels (at most 20 per list; every other label is added up under `other`). Without a schema the lists are empty: only the totals are shown. Each read logs one line,
+`stats read`, with the number of collections and no name.
+
 * **Fail closed**: with `KB_ADMIN_TOKEN` unset the API answers `403` to everything, unless
   `KB_ADMIN_ALLOW_ANONYMOUS=true` (dev only). A configured token always wins over the anonymous flag.
   Wrong or missing token: `401`. The token is compared in constant time.
@@ -130,6 +149,9 @@ All routes need `Authorization: Bearer $KB_ADMIN_TOKEN`.
 | `KB_EMBEDDINGS_DIM` | | vector dimension; required with the URL (1 to 2000: pgvector's HNSW index on `vector` supports at most 2000 dimensions, so larger models need a smaller output dimension, e.g. OpenAI `dimensions`) |
 | `KB_EMBEDDINGS_API_KEY` | | bearer key for the endpoint (secret) |
 | `KB_EMBEDDINGS_TIMEOUT` | `30s` | per embeddings request (ingest; retried once on 429/5xx) |
+| `KB_ACCESS_FILE` | empty (off) | absolute path of `access.json` (ADR 0030): `{"mode":"report" or "enforce","callers":[{"name":<tool group>,"collections":[...]}]}`, names only, never a value. Unset means no check on `/mcp`: every caller reads every collection. A bad file, a name that does not fit, or a caller whose value file is missing stops the start and names the item |
+| `KB_ACCESS_CALLERS_DIR` | `/var/run/secrets/openagentix/kb-callers` | one file per caller, named by the caller, holding the whole header value `Bearer <token>`. Read on every request, so a rotated value needs no restart. Compared as SHA-256 digests in constant time |
+| `KB_GRAPH_SCHEMAS_ENABLED` | `false` | graph schemas (ADR 0030; turning it off stops the checks, the stored schemas stay and come back when it is turned on again): the routes `PUT`, `GET` and `DELETE /v1/collections/{collection}/graph/schema`, the check of every fact set load and schema change, no extraction in a collection with a schema, and the tool `kb_graph_schema`. Needs `KB_GRAPH_ENABLED=true`; adds one table (migration 7) |
 | `KB_QUERY_EMBED_TIMEOUT` | `3s` | budget for embedding a search query, single attempt, no retry. On timeout or error search answers lexically with the rest of the request deadline |
 
 Secrets are never logged. The startup log line lists the configuration with secrets omitted. Request logs carry
@@ -176,8 +198,14 @@ column migration) and re-ingest.
   segment it. Use embeddings for such content.
 * **Ingest memory is not limited**: concurrent large `PUT`s are each held in memory (body, chunks, vectors);
   there is no concurrency limit yet. Bound it with replicas, memory limits and `KB_MAX_BODY_BYTES`.
-* **No per-collection authorization**: the admin token grants access to every collection and `/mcp` is open to
-  whatever can reach it.
+* **No per-collection authorization unless `KB_ACCESS_FILE` is set**: by default the admin token grants access to every
+  collection and `/mcp` is open to whatever can reach it. With `KB_ACCESS_FILE` (ADR 0030), `/mcp` checks one bearer value per
+  caller and, in `enforce`, filters every read by the caller's collections inside the store query; a collection outside the
+  list answers like a missing one. It tells tool groups apart, not profiles or agents, and it does not stop a tool server that
+  can read another group's value. The admin API keeps its own token and writes any collection.
+* **pgvector before 0.8**: the HNSW index filters after its scan, so with a collection filter (a named collection, or an access list) the vector half of a search can return fewer
+  than `top_k` hits when other collections hold closer vectors. pgvector 0.8 added iterative scans, which the kb turns on; with an older version it only widens `ef_search`
+  (best effort). The claim that `top_k` is filled from allowed rows needs 0.8 or newer.
 * **HNSW graph connectivity**: filtered iterative scans cannot reach vectors that the index graph does not connect
   to the query's neighbourhood; this is a pgvector property.
 

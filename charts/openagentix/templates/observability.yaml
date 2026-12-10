@@ -187,6 +187,7 @@ spec:
   resources: {requests: {storage: {{ $b.metrics.storage.size }}}}
 {{- end }}
 ---
+{{- include "oa.pdb" (dict "root" $ "name" "victoria-metrics" "app" "victoria-metrics" "ns" $ns) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -199,16 +200,23 @@ spec:
   selector: {matchLabels: {app: victoria-metrics}}
   template:
     metadata:
-      labels: {app: victoria-metrics}
+      labels:
+        app: victoria-metrics
+        {{- include "oa.labels" . | nindent 8 }}
       annotations:
         checksum/scrape: {{ $targets | toJson | sha256sum | trunc 16 }}
     spec:
+      {{- with include "oa.priorityClass" $ }}
+      priorityClassName: {{ . }}
+      {{- end }}
       serviceAccountName: victoria-metrics
       securityContext:
         runAsNonRoot: true
+        {{- if not (include "oa.openshift" $) }}
         runAsUser: 65534
         runAsGroup: 65534
         fsGroup: 65534
+        {{- end }}
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: victoria-metrics
@@ -221,6 +229,7 @@ spec:
             - -memory.allowedPercent=40
             - -promscrape.suppressDuplicateScrapeTargetErrors
           ports: [{name: http, containerPort: 8428}]
+          startupProbe: {httpGet: {path: /health, port: http}, periodSeconds: 2, failureThreshold: 30}
           readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 10}
           livenessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 20, failureThreshold: 6}
           resources: {{- toYaml $b.metrics.resources | nindent 12 }}
@@ -261,6 +270,7 @@ data:
   config.yaml: |
     {{- include "oa.jaegerConfig" . | nindent 4 }}
 ---
+{{- include "oa.pdb" (dict "root" $ "name" "jaeger" "app" "jaeger" "ns" $ns) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -273,15 +283,22 @@ spec:
   selector: {matchLabels: {app: jaeger}}
   template:
     metadata:
-      labels: {app: jaeger}
+      labels:
+        app: jaeger
+        {{- include "oa.labels" . | nindent 8 }}
       annotations:
         checksum/config: {{ include "oa.jaegerConfig" . | sha256sum | trunc 16 }}
     spec:
+      {{- with include "oa.priorityClass" $ }}
+      priorityClassName: {{ . }}
+      {{- end }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        {{- if not (include "oa.openshift" $) }}
         runAsUser: 10001
         runAsGroup: 10001
+        {{- end }}
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: jaeger
@@ -292,6 +309,7 @@ spec:
             - {name: otlp-http, containerPort: 4318}
             - {name: ui, containerPort: 16686}
             - {name: health, containerPort: 13133}
+          startupProbe: {httpGet: {path: /status, port: health}, periodSeconds: 2, failureThreshold: 30}
           readinessProbe: {httpGet: {path: /status, port: health}, periodSeconds: 10}
           livenessProbe: {httpGet: {path: /status, port: health}, periodSeconds: 20, failureThreshold: 6}
           resources: {{- toYaml $b.traces.resources | nindent 12 }}

@@ -186,6 +186,7 @@ rules:
     resources: [agentdefinitions, agentdefinitions/status]
     verbs: [get, list, watch]
 ---
+{{- include "oa.pdb" (dict "root" $ "name" $sa "app" "control-plane" "ns" $ns) }}
 # One replica, strategy Recreate, no leader election (ADR 0007). Hardened like the A2A gate.
 apiVersion: apps/v1
 kind: Deployment
@@ -215,18 +216,23 @@ spec:
         openagentix.io/source-hash: {{ $c.sourceHash | quote }}
         {{- end }}
     spec:
+      {{- with include "oa.priorityClass" $ }}
+      priorityClassName: {{ . }}
+      {{- end }}
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: true   # its own token talks to the API server
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
+        {{- if not (include "oa.openshift" $) }}
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
+        {{- end }}
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: control-plane
-          image: {{ printf "%s:%s" $c.image.repository (toString $c.image.tag) | quote }}
+          image: {{ include "oa.image" (list $c.image "controlPlane") | quote }}
           imagePullPolicy: {{ $c.image.pullPolicy }}
           ports:
             - {name: health, containerPort: 8081}
@@ -282,12 +288,22 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress: []
   egress:
+    {{- if include "oa.openshift" $ }}
+    # OpenShift: the DNS pods are in openshift-dns and listen on 5353 (a NetworkPolicy sees the pod port, not the service port)
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}
+          podSelector: {matchLabels: {dns.operator.openshift.io/daemonset-dns: default}}
+      ports:
+        - {protocol: UDP, port: 5353}
+        - {protocol: TCP, port: 5353}
+    {{- else }}
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
           podSelector: {matchLabels: {k8s-app: kube-dns}}
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
+    {{- end }}
     {{- if $c.apiServerCIDRs }}
     # The API server's addresses (install.sh sets them, as for Agent Kourier: on kind the /24 of the node address, elsewhere the exact endpoints).
     - to:

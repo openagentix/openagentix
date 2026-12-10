@@ -6,7 +6,7 @@ description: Dated diary of OpenAgentix milestones, oldest first, with commit id
 
 # Timeline
 
-Dates are commit dates from `git log --date=short`. The whole history is 110 commits over four days. Commit ids are short hashes. Where a lesson comes from a spike note or a decision record rather than a commit message, the source is named.
+Dates are commit dates from `git log --date=short`. The whole history is about 230 commits on `main` over eight days (to 2026-11-29). Commit ids are short hashes. Where a lesson comes from a spike note or a decision record rather than a commit message, the source is named.
 
 ## 2026-11-22
 
@@ -223,3 +223,43 @@ The quick start (ADR 0014, commit `b84cc09`) installs a governed agent with one 
 
 - The README and the landing page now start with one definition, five points in the reader's terms, a diagram of the request path, the quick start commands and the status. The detailed reference moved below that, unchanged in content.
 - New pages under "Start here": [Why OpenAgentix](./guide/why.md), [Concepts](./guide/concepts.md), [Use cases](./guide/use-cases.md) and the [FAQ](./guide/faq.md).
+
+## 2026-11-26: the quick start on GKE, once
+
+The quick start ran on a managed cloud for the first time: one GKE Standard cluster (1.37.2-gke.1606000, one Spot `c3-standard-4`, Dataplane V2) in a new project, with `CLUSTER_TYPE=remote` and the stub model. The four images were built in Cloud Build and given in a values file, because the installer cannot push to a registry yet (issue #162). The preflight stopped on a missing default StorageClass, which was marked by hand. Install 625 s; smoke test 13 passed; NetworkPolicy ingress and egress enforced; demo passed. The model gateway Service got a public IP, the known gap (issue #165). The project was deleted after about 21 minutes. Page: [Install on GKE](./guide/install-gke.md). Scripts that repeat it: `hack/gke/` (tested offline only).
+
+## 2026-11-26: install, CI and release work around the GKE run
+
+The same day as the GKE run, the installer and CI got most of what a second cluster type needs. `CLUSTER_TYPE=remote` with a preflight, images built and pushed by digest (ADR 0022), the model gateway Service as `ClusterIP` by default (ADR 0023), and the docs site built on every pull request that touches docs (a broken link now fails the pull request). Release signing, SBOM and provenance were built (unproven until a real tag runs). CI got a green-streak script, a nightly flake sweep (`-race -count=20` per module), the real result of the k3s job, an upgrade test from v0.2.0 (issue #205) and an install, uninstall and reinstall test (issue #206). Bring your own agent got tools through a workload tool server (ADR 0019), and the console got the container agent form and read-only Schedules and Access pages.
+
+Two flaky Go tests (control plane, knowledge base) were fixed.
+
+## 2026-11-27: evaluation harness, sample use cases and diagnostic tools
+
+- Availability defaults (ADR 0024): a PodDisruptionBudget for every Deployment and StatefulSet, on by default. A drain of one of two kind workers finished in CI with the budgets in place. A second replica, a one-node drain and a node failure are not proven.
+- Two replicas of the A2A gate and the console by default (issue #199, ADR 0024): soft spread, rolling update, a preStop sleep, and a shared key so the Playground user id is the same on both console replicas. Rendered and unit tested; the live rolling-restart check ran in CI (job `rolling`: no request failed, none was in flight when a pod stopped).
+- `tools/oa-eval` (evaluation and replay of a set of cases through the A2A gate) and stub model scenario files (a scripted multi-step run). A scripted run is not the behaviour of a model, and the docs say so wherever it appears.
+- Sample use cases: `examples/use-cases/records`, a small system of record with a bank domain and then an equipment domain, and the bank dispute agent in offline mode.
+- ADR 0025: read-only cluster tools for diagnostic agents. `services/diagnostics` (`cluster-read`) and then its chart block. The live run on kind found that the server never became Ready because its rights check refused a default read of `clustertrustbundles`; the check was fixed the same day.
+- ADR 0026: chart contracts for wiring a use case. Stub model scenarios through the chart, and `hack/compose-values.sh`, which merges values files by entry name and reports what it did.
+- Recovery after a node restart (issue #203): a nightly workflow measures the time until every pod is Ready. It found that kagent 1.0.1 exits when the Substrate API does not answer within 10 s; the installer now adds an init container that waits for it.
+- Hardening: database passwords out of process arguments, link previews off in the Telegram bridge.
+
+## 2026-11-28: events, budgets, approval, isolation, tool server accounts
+
+- `mcp.endpoints` (ADR 0026, slice 2): an MCP service that already runs joins a tool profile in a tool group of its own with a header credential from a Secret. Profile tool servers now allow only tool calls and listing.
+- The three use cases ran live on kind in CI with the stub model: the bank dispute agent, the equipment service agent and the pod root-cause agent. The first runs on a real model (`claude-haiku`, by hand) found defects that were fixed (a write that replaced a pending approval request, one coolant rise rule that three documents stated differently). Pass rates with tokens per run were measured with `hack/use-case-eval.sh`: small samples, three runs per case.
+- Installer safety: `install.sh` stops when the release holds values this run would drop (`ALLOW_VALUE_REMOVAL=1` goes on), and `CHECK_NETPOL=1` probes whether the network plugin enforces NetworkPolicy.
+- Four decisions: ADR 0027 (event triggers through the A2A gate; Amendments 1 and 2 after the build review and a found repeat of a message id), ADR 0028 (approval stays in the system of record; the platform gives a result convention `v1alpha1` and rules, not a hold on tool calls), ADR 0029 (budget classes) and ADR 0030 (knowledge base isolation per tool group and a graph schema per collection).
+- Built from them: event callers on the gate and event senders in the equipment and bank use cases; budget classes in the gateway policy, in the control plane and in the use cases; knowledge base isolation (`knowledge.access`) and graph schemas (`knowledge.kb.graph.schemas`), each proven on one kind cluster in CI with the stub model.
+- ADR 0031 and `mcp.virtual.ownServiceAccounts`: tool servers under accounts with no right on Secrets, proven on one kind cluster in CI. A live script sweep: every live script now refuses a kube context that is not a named throwaway cluster.
+- Fixes found by live runs: the Substrate API server restarted a second time after a node restart (it now waits for its PostgreSQL); the knowledge base and notify network policies now admit the workload tool servers; the event sender repeated a run that finished fast, and a record id that came back reused an old message id (the id now carries a store epoch).
+- By hand, on a full demo cluster with the three use cases: the seven ConfigMaps that the tool operator had created in the tools namespace held none of the three header credential values and no line that looked like a credential. One cluster, one point in time (see [what works](./what-works.md)).
+
+## 2026-11-29: the next step for tool server Secrets, decided and not built
+
+ADR 0031 Amendment 1 (the proxies of `mcp.servers[]` in a namespace of their own) was accepted after a spike on a throwaway cluster. It is now **built** (chart value `mcp.serversNamespace`, off by default) and ran live in CI on k3s and kind (see [what works](./what-works.md)); until it is turned on, those proxies stay in `mcp.namespace`. The documentation sweep of this day (issue #212) added guides for event callers, budget classes, knowledge isolation and graph schemas, tool server accounts, `mcp.endpoints`, the diagnostics tools and the installer guards, and removed duplicate rows from [what works](./what-works.md).
+
+## 2026-12-09: the first real release tags
+
+The tag `v0.3.0-rc.1` (2026-12-08) built, pushed and signed its images and chart (linux/amd64 only) and then failed at the last step: the release body was too long (fixed in #311). It has no release page. The tag `v0.3.0-rc.2` replaced it and went through the release workflow green ([run 48271563595](https://github.com/openagentix/openagentix/actions/runs/48271563595)): images for linux/amd64 and linux/arm64, the OCI chart, signatures, SBOMs, provenance, the `hack/verify-release.sh` gate and a pre-release with 23 files. The ghcr.io packages are public. The quick start then installed from those images with no build, on a linux/amd64 runner ([run 48275751603](https://github.com/openagentix/openagentix/actions/runs/48275751603)) and on a linux/arm64 runner ([run 48276845527](https://github.com/openagentix/openagentix/actions/runs/48276845527)): smoke test 27 passed, 0 failed, on kind with the stub model. Limits are in [what works](./what-works.md): the full demo from release images, a check of the signatures outside the workflow, and Apple silicon are not proven, and there is no final 0.3.0 yet.

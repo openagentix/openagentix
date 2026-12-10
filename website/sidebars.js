@@ -6,7 +6,13 @@ module.exports = {
       type: 'category',
       label: 'Start here',
       collapsed: false,
-      items: ['guide/why', 'guide/concepts', 'guide/quick-start', 'guide/install-k3s', 'guide/built-with', 'guide/use-cases', 'guide/faq'],
+      items: ['guide/why', 'guide/concepts', 'guide/quick-start', 'guide/demo', 'guide/install-k3s', 'guide/openshift', 'guide/bring-your-own-agent', 'guide/verify-release', 'guide/built-with', 'guide/use-cases', 'guide/sample-use-cases', 'guide/use-case-bank-disputes', 'guide/use-case-equipment-service', 'guide/use-case-pod-root-cause', 'guide/faq', 'guide/first-contribution'],
+    },
+    {
+      type: 'category',
+      label: 'Guides',
+      collapsed: true,
+      items: ['guide/write-an-evaluation-set', 'guide/approval-at-the-system-of-record', 'guide/start-an-agent-from-an-event', 'guide/give-an-agent-a-token-budget', 'guide/isolate-knowledge-and-set-a-graph-schema', 'guide/tool-servers-without-secret-reach', 'guide/add-your-own-tool-endpoint', 'guide/read-only-cluster-diagnostics', 'guide/compose-values-and-installer-guards'],
     },
     {
       type: 'category',

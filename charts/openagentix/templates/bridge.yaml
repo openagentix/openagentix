@@ -1,6 +1,7 @@
 {{- $_ := include "oa.bridgeMemoryCheck" . }}
 {{- if .Values.bridge.enabled }}
 {{- $b := .Values.bridge }}
+{{- include "oa.pdb" (dict "root" $ "name" "telegram-bridge" "app" "telegram-bridge" "ns" $b.namespace) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,18 +27,23 @@ spec:
         openagentix.io/source-hash: {{ $b.sourceHash | quote }}
       {{- end }}
     spec:
+      {{- with include "oa.priorityClass" $ }}
+      priorityClassName: {{ . }}
+      {{- end }}
       {{- if include "oa.a2aGateOn" . }}
       serviceAccountName: telegram-bridge
       {{- end }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        {{- if not (include "oa.openshift" $) }}
         runAsUser: 65532
         runAsGroup: 65532
+        {{- end }}
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: bridge
-          image: {{ printf "%s:%s" $b.image.repository (toString $b.image.tag) | quote }}
+          image: {{ include "oa.image" (list $b.image "bridge") | quote }}
           imagePullPolicy: {{ $b.image.pullPolicy }}
           env:
             - name: A2A_URL
@@ -79,8 +85,19 @@ spec:
             {{- end }}
           ports:
             - {name: health, containerPort: 8080}
+          # /readyz is 503 until the first getUpdates succeeds, so a rollout waits
+          # for a bridge that really polls. The first long poll can take 30 s, so
+          # the startup probe allows 2 minutes.
+          startupProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 10
+            failureThreshold: 3
           # /healthz turns 503 when no Telegram poll has succeeded recently, so a
-          # stalled poller gets restarted.
+          # stalled poller gets restarted. It counts the start-up moment as fresh.
           livenessProbe:
             httpGet: {path: /healthz, port: health}
             initialDelaySeconds: 20

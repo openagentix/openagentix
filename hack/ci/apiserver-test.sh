@@ -52,8 +52,14 @@ refused() {
 
 SA="system:serviceaccount:openagentix-system:openagentix-control-plane"
 AS=(--as="$SA")
-NODE_IMAGE=()
-[ -z "${KIND_NODE_IMAGE:-}" ] || NODE_IMAGE=(--image "$KIND_NODE_IMAGE")
+# The node image is pinned to the one the installer uses (hack/kind-config.yaml), not to kind's own default, so the API server is the same on every
+# machine. ADR 0024: the objects of the chart need Kubernetes 1.30 or newer (unhealthyPodEvictionPolicy, matchLabelKeys, the preStop sleep), so
+# a KIND_NODE_IMAGE older than 1.30 is refused.
+KIND_NODE_IMAGE=${KIND_NODE_IMAGE:-$(sed -n 's/^ *image: *//p' "$ROOT/hack/kind-config.yaml" | head -1)}
+[ -n "$KIND_NODE_IMAGE" ] || { echo "ERROR: no node image in hack/kind-config.yaml and KIND_NODE_IMAGE is not set" >&2; exit 2; }
+NODE_MINOR=$(printf '%s' "$KIND_NODE_IMAGE" | sed -n 's/.*:v1\.\([0-9][0-9]*\)\..*/\1/p')
+if [ -n "$NODE_MINOR" ] && [ "$NODE_MINOR" -lt 30 ]; then echo "ERROR: KIND_NODE_IMAGE=$KIND_NODE_IMAGE is older than Kubernetes 1.30, which ADR 0024 needs" >&2; exit 2; fi
+NODE_IMAGE=(--image "$KIND_NODE_IMAGE")
 
 echo "# cluster $CLUSTER (kubeconfig $KUBECONFIG)"
 kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 180s ${NODE_IMAGE[@]+"${NODE_IMAGE[@]}"} >/dev/null
@@ -200,6 +206,11 @@ jq -c '.spec.destinations[0].origin="https://metadata.google.internal"' "$TMP/eg
 refused "M5: a name that only looks public (.internal) is refused" "may not name a host inside the cluster" asctl create --dry-run=server -f "$TMP/eg-int.json"
 jq -c '.spec.destinations[0].origin="https://kubernetes.default.svc"' "$TMP/egresspolicy.json" > "$TMP/eg-k8s.json"
 refused "M5: the Kubernetes API service is refused" "may not name a host inside the cluster" asctl create --dry-run=server -f "$TMP/eg-k8s.json"
+# ADR 0026 (slice 2): the host of an endpoint of mcp.endpoints, in every form. The short form <service>.<namespace> is a cluster name too
+for O in https://records.fernvale-records http://records.fernvale-records:8080 https://records.fernvale-records.svc https://records.fernvale-records.svc.cluster.local https://'*.fernvale-records.svc' https://'*.fernvale-records.svc.cluster.local'; do
+  jq -c --arg o "$O" '.spec.destinations[0].origin=$o' "$TMP/egresspolicy.json" > "$TMP/eg-ep.json"
+  refused "ADR 0026: an EgressPolicy naming an endpoint host as $O is refused" "may not name a host inside the cluster" asctl create --dry-run=server -f "$TMP/eg-ep.json"
+done
 jq -c '.spec.destinations[0].origin="https://registry.ci.svc:5000"' "$TMP/egresspolicy.json" > "$TMP/eg-listed.json"
 allowed "an in-cluster destination the operator listed is allowed" asctl create --dry-run=server -f "$TMP/eg-listed.json"
 jq -c '.spec.workload.command=["/bin/sh","-c","id"]' "$TMP/harness.json" > "$TMP/h-cmd.json"
@@ -361,6 +372,326 @@ refused "a key Secret with an owner reference in the workload namespace is refus
 allowed "the controller may patch the route list" asctl -n "$GNS" patch configmap a2a-gate-routes --type merge --dry-run=server -p '{"data":{"routes.json":"{\"container\":[\"kagent/echo-go\"]}"}}'
 refused "the route list may not hold a URL" "namespace/name entries" asctl -n "$GNS" patch configmap a2a-gate-routes --type merge --dry-run=server -p '{"data":{"routes.json":"{\"container\":[\"http://evil.example\"]}"}}'
 
+# ---- tools for container agents (ADR 0019): the profile lookup opened; the guard then admits the token, the label, the env and the third rule ----
+echo "# tools for container agents: the workload guard with an opened profile (server-side dry run as the controller)"
+helm "${CARGS[@]}" --set 'controlPlane.containerAgents.toolProfiles={lookup}' | yq -c 'select(.!=null)' > "$TMP/render-tp.jsonl"
+jq -c 'select((.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding") and ((.metadata.name|startswith("openagentix-control-plane-guard-workload")) or .metadata.name=="openagentix-workload-tool-identity" or .metadata.name=="openagentix-workload-token-request"))' "$TMP/render-tp.jsonl" > "$TMP/policies-tp.jsonl"
+allowed "the workload policies with an opened profile are accepted with server-side validation" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/policies-tp.jsonl'"
+for p in openagentix-control-plane-guard-workload-deployments openagentix-control-plane-guard-workload-networkpolicies; do
+  j=""
+  for _ in $(seq 1 90); do
+    j=$(kubectl get validatingadmissionpolicy "$p" -o json)
+    jq -e '(.status.observedGeneration // 0) >= .metadata.generation' >/dev/null <<<"$j" && break
+    sleep 1
+  done
+  w=$(jq -c '[.status.typeChecking.expressionWarnings[]?|{fieldRef,warning}]' <<<"$j")
+  [ "$w" = "[]" ] && ok "$p (opened profile): no type-checking warning" || bad "$p (opened profile): type-checking warnings" "$w"
+done
+jq -c '.items[]' services/control-plane/testdata/container-objects-tools.json | sed -E "$SUB" |
+  jq -c --argjson p "$(jq -r 'select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.runtime.container.gatewayPort' "$TMP/render-tp.jsonl")" 'if .kind=="NetworkPolicy" then .spec.egress[1].ports[0].port=$p else . end' > "$TMP/tp-objects.jsonl"
+for k in Deployment NetworkPolicy; do jq -c "select(.kind==\"$k\")" "$TMP/tp-objects.jsonl" > "$TMP/tp-$k.json"; done
+# the updated policies reach admission within a few seconds (see above): wait until the Deployment with a profile is admitted
+probe=""
+for _ in $(seq 1 60); do
+  probe=$(asctl create --dry-run=server -f "$TMP/tp-Deployment.json" 2>&1) && { probe=""; break; }
+  sleep 1
+done
+[ -z "$probe" ] && ok "the controller may create a Deployment with a tool profile (token, label, env) once the profile is opened" || bad "the controller may create a Deployment with a tool profile once the profile is opened" "$(printf '%s' "$probe" | head -3 | cut -c1-300)"
+allowed "the controller may create the NetworkPolicy with the third egress rule" asctl create --dry-run=server -f "$TMP/tp-NetworkPolicy.json"
+allowed "an agent without a profile is still admitted" asctl create --dry-run=server -f "$TMP/ca-Deployment.json"
+tp_refused() { # tp_refused <desc> <pattern> <jq filter on the Deployment>
+  jq -c "$3" "$TMP/tp-Deployment.json" > "$TMP/tp-dep-bad.json"
+  refused "$1" "$2" asctl create --dry-run=server -f "$TMP/tp-dep-bad.json"
+}
+tp_refused "a token for another audience is refused" "one projected token of that profile" '.spec.template.spec.volumes[1].projected.sources[0].serviceAccountToken.audience="openagentix-a2a"'
+tp_refused "a token that lives a day is refused" "one projected token of that profile" '.spec.template.spec.volumes[1].projected.sources[0].serviceAccountToken.expirationSeconds=86400'
+tp_refused "a projected Secret next to the token is refused" "one projected token of that profile" '.spec.template.spec.volumes[1].projected.sources+=[{secret:{name:"kagent-db-credentials"}}]'
+tp_refused "a writable token mount is refused" "one projected token of that profile" '.spec.template.spec.containers[0].volumeMounts[1].readOnly=false'
+tp_refused "a profile label that is not opened is refused" "selects only this agent's pod label" '.spec.template.metadata.labels["openagentix.io/tool-profile"]="other"'
+tp_refused "another tool URL is refused" "the tool URL and token file of the labelled profile" '(.spec.template.spec.containers[0].env[]|select(.name=="OPENAGENTIX_MCP_URL")|.value)="http://vmcp-tools.mcp-tools.svc.cluster.local:4483/mcp"'
+jq -c '.spec.egress[2].to[0].podSelector.matchLabels["toolhive-name"]="tools-lookup"' "$TMP/tp-NetworkPolicy.json" > "$TMP/tp-np-bad.json"
+refused "egress to the profile's server for Substrate agents is refused" "the workload tool server of one opened profile" asctl create --dry-run=server -f "$TMP/tp-np-bad.json"
+# every other user, the cluster admin running this test included: no tool label, no projected token, no token request in the workload namespace
+echo "# tools for container agents: the tool identity stays with the controller's pods (as the cluster admin)"
+for p in openagentix-workload-tool-identity openagentix-workload-token-request; do
+  j=$(kubectl get validatingadmissionpolicy "$p" -o json 2>/dev/null)
+  w=$(jq -c '[.status.typeChecking.expressionWarnings[]?|{fieldRef,warning}]' <<<"${j:-{\}}")
+  [ "$w" = "[]" ] && ok "$p: no type-checking warning" || bad "$p: type-checking warnings" "$w"
+done
+jq -c '{apiVersion:"v1",kind:"Pod",metadata:(.spec.template.metadata+{name:"probe",namespace:"'$WNS'"}),spec:(.spec.template.spec|.serviceAccountName="default")}' "$TMP/ca-Deployment.json" > "$TMP/pod-plain.json"
+jq -c '{apiVersion:"v1",kind:"Pod",metadata:(.spec.template.metadata+{name:"probe",namespace:"'$WNS'"}),spec:(.spec.template.spec|.serviceAccountName="default")}' "$TMP/tp-Deployment.json" > "$TMP/pod-tool.json"
+probe=""
+for _ in $(seq 1 60); do
+  probe=$(kubectl create --dry-run=server -f "$TMP/pod-tool.json" 2>&1) || { grep -qF "only the control plane may" <<<"$probe" && { probe=""; break; }; }
+  sleep 1
+done
+[ -z "$probe" ] && ok "the admin may not create a pod with the controller's tool pod spec (label and token)" || bad "the admin may not create a pod with the controller's tool pod spec" "$(printf '%s' "$probe" | head -3 | cut -c1-300)"
+allowed "the admin may still create a plain pod there" kubectl create --dry-run=server -f "$TMP/pod-plain.json"
+jq -c 'del(.metadata.labels["openagentix.io/tool-profile"])' "$TMP/pod-tool.json" > "$TMP/pod-token.json"
+refused "the admin may not create a pod with only a projected token" "only the control plane may give a pod a projected ServiceAccount token" kubectl create --dry-run=server -f "$TMP/pod-token.json"
+jq -c '{apiVersion:"batch/v1",kind:"Job",metadata:{name:"probe",namespace:"'$WNS'"},spec:{template:(.spec.template|.spec.restartPolicy="Never"|.spec.serviceAccountName="default"|del(.metadata.labels["openagentix.io/tool-profile"]))}}' "$TMP/tp-Deployment.json" > "$TMP/job-token.json"
+refused "the admin may not create a Job with a projected token" "only the control plane may give a pod a projected ServiceAccount token" kubectl create --dry-run=server -f "$TMP/job-token.json"
+kubectl create serviceaccount probe -n "$WNS" >/dev/null
+refused "the admin may not request a token in the workload namespace" "only the kubelet may request a ServiceAccount token" kubectl create token probe -n "$WNS" --audience openagentix-vmcp-lookup-workload
+
+
+echo "# the model gateway Service type (ADR 0023): the rendered Gateway and AgentgatewayParameters on a real API server"
+# The Gateway API standard channel CRDs (what install.sh applies) and the agentgateway CRD chart, both at the versions the installer pins.
+# This proves the API server accepts the two objects and keeps their fields (no pruning); it does not prove the controller acts on them.
+GWAPI_VER=v1.6.3
+AGW_CRDS_VER=v1.7.0
+GW_DIR="$TMP/gwcrds"; mkdir -p "$GW_DIR"
+if curl -fsSL --retry 3 -o "$GW_DIR/standard-install.yaml" "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GWAPI_VER/standard-install.yaml" \
+   && helm pull oci://cr.agentgateway.dev/charts/agentgateway-crds --version "$AGW_CRDS_VER" --untar --untardir "$GW_DIR" >/dev/null 2>&1; then
+  kubectl apply --server-side -f "$GW_DIR/standard-install.yaml" >/dev/null
+  kubectl apply --server-side -f "$GW_DIR/agentgateway-crds/templates/agentgateway.dev_agentgatewayparameters.yaml" >/dev/null
+  for c in gateways.gateway.networking.k8s.io agentgatewayparameters.agentgateway.dev; do
+    for _ in $(seq 1 90); do
+      [ "$(kubectl get crd "$c" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)" = True ] && break
+      sleep 1
+    done
+  done
+  for T in ClusterIP LoadBalancer; do
+    helm template openagentix charts/openagentix -n openagentix-system --set-string "gateway.serviceType=$T" | yq -c 'select(.!=null)' > "$TMP/gw-$T.jsonl"
+    jq -c 'select(.kind=="AgentgatewayParameters")' "$TMP/gw-$T.jsonl" > "$TMP/agwp-$T.json"
+    jq -c 'select(.kind=="Gateway")' "$TMP/gw-$T.jsonl" > "$TMP/gw-$T.json"
+    allowed "serviceType=$T: the AgentgatewayParameters is accepted (server-side dry run, strict validation)" kubectl apply --server-side --dry-run=server --validate=strict -f "$TMP/agwp-$T.json"
+    allowed "serviceType=$T: the Gateway is accepted (server-side dry run, strict validation)" kubectl apply --server-side --dry-run=server --validate=strict -f "$TMP/gw-$T.json"
+    GOT=$(kubectl apply --server-side --dry-run=server -o json -f "$TMP/agwp-$T.json" 2>/dev/null | jq -r '.spec.service.spec.type // "pruned"')
+    [ "$GOT" = "$T" ] && ok "serviceType=$T: the API server keeps spec.service.spec.type ($GOT)" || bad "serviceType=$T: spec.service.spec.type kept" "got '$GOT'"
+    GOT=$(kubectl apply --server-side --dry-run=server -o json -f "$TMP/gw-$T.json" 2>/dev/null | jq -r '.spec.infrastructure.parametersRef|[.group,.kind,.name]|join("/")' 2>/dev/null)
+    [ "$GOT" = "agentgateway.dev/AgentgatewayParameters/model-gateway-parameters" ] && ok "serviceType=$T: the API server keeps infrastructure.parametersRef ($GOT)" || bad "serviceType=$T: infrastructure.parametersRef kept" "got '$GOT'"
+  done
+else
+  bad "the Gateway API and agentgateway CRDs could be fetched (needs network: github.com and cr.agentgateway.dev)" "fetch failed; the Service type objects were not checked on an API server"
+fi
+
+# ---- PodDisruptionBudgets and the availability fields (ADR 0024, issue #198): a real API server, server-side dry run ----
+echo "# PodDisruptionBudgets of the full demo, and the gate and console Deployments (server-side dry run)"
+FULL=(template openagentix charts/openagentix -n openagentix-system)
+for f in components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml \
+         components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml \
+         components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml; do FULL+=(-f "$f"); done
+FULL+=(--set gateway.stubModel.enabled=true --api-versions agentkourier.dev/v1alpha1 --set availability.priorityClassName=system-cluster-critical)
+helm "${FULL[@]}" | yq -c 'select(.!=null)' > "$TMP/full.jsonl"
+for n in $(jq -r 'select(.kind=="PodDisruptionBudget" or .kind=="Deployment" or .kind=="StatefulSet")|.metadata.namespace' "$TMP/full.jsonl" | sort -u); do
+  kubectl get namespace "$n" >/dev/null 2>&1 || kubectl create namespace "$n" >/dev/null
+done
+jq -c 'select(.kind=="PodDisruptionBudget")' "$TMP/full.jsonl" > "$TMP/pdbs.jsonl"
+NPDB=$(wc -l < "$TMP/pdbs.jsonl" | tr -d ' ')
+[ "$NPDB" -ge 11 ] && ok "the full demo renders $NPDB budgets" || bad "the full demo renders at least 11 budgets" "got $NPDB"
+allowed "all $NPDB budgets are accepted (server-side dry run, strict validation)" bash -c "kubectl apply --server-side --dry-run=server --validate=strict -f - < '$TMP/pdbs.jsonl'"
+GOT=$(kubectl apply --server-side --dry-run=server -o json -f "$TMP/pdbs.jsonl" 2>/dev/null | jq -s -r '[.[]|.items // [.]|.[]|select(.spec.unhealthyPodEvictionPolicy=="AlwaysAllow" and .spec.maxUnavailable==1)]|length')
+[ "$GOT" = "$NPDB" ] && ok "the API server keeps unhealthyPodEvictionPolicy: AlwaysAllow and maxUnavailable: 1 on every budget ($GOT)" || bad "unhealthyPodEvictionPolicy and maxUnavailable are kept on every budget" "got $GOT of $NPDB"
+for d in a2a-gate openagentix-console; do
+  jq -c --arg d "$d" 'select(.kind=="Deployment" and .metadata.name==$d)' "$TMP/full.jsonl" > "$TMP/dep-$d.json"
+  allowed "the $d Deployment is accepted (server-side dry run, strict validation, priorityClassName system-cluster-critical)" kubectl apply --server-side --dry-run=server --validate=strict -f "$TMP/dep-$d.json"
+  GOT=$(kubectl apply --server-side --dry-run=server -o json -f "$TMP/dep-$d.json" 2>/dev/null | jq -r '.spec.template.spec.priorityClassName // "pruned"')
+  [ "$GOT" = system-cluster-critical ] && ok "the API server keeps priorityClassName on $d ($GOT)" || bad "priorityClassName kept on $d" "got '$GOT'"
+done
+# ---- diagnostics (ADR 0025, slice 4): cluster-read's roles, the admission policy openagentix-diagnostics-rbac, and what the ServiceAccount may do ----
+echo "# diagnostics: the three roles, their bindings and the admission policy (a real API server)"
+DGLOG=rca-demo; DGST=rca-status; DGNS=openagentix-diagnostics
+DGSA="system:serviceaccount:$DGNS:cluster-read"; DBSA="system:serviceaccount:$DGNS:db-read"
+helm template openagentix charts/openagentix -n openagentix-system --set diagnostics.enabled=true --set diagnostics.cluster.enabled=true --set "diagnostics.apiServerCIDRs={172.18.0.0/24}" \
+  --set "diagnostics.cluster.logNamespaces={$DGLOG}" --set "diagnostics.cluster.statusNamespaces={$DGST}" | yq -c 'select(.!=null)' > "$TMP/diag.jsonl"
+for n in $DGLOG $DGST $DGNS; do kubectl get namespace "$n" >/dev/null 2>&1 || kubectl create namespace "$n" >/dev/null; done
+jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding") | select(.metadata.name=="openagentix-diagnostics-rbac")' "$TMP/diag.jsonl" > "$TMP/diag-policy.jsonl"
+allowed "the policy openagentix-diagnostics-rbac and its binding are accepted with server-side validation" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/diag-policy.jsonl'"
+j=""
+for _ in $(seq 1 90); do
+  j=$(kubectl get validatingadmissionpolicy openagentix-diagnostics-rbac -o json)
+  jq -e '(.status.observedGeneration // 0) >= .metadata.generation' >/dev/null <<<"$j" && break
+  sleep 1
+done
+if jq -e '(.status.observedGeneration // 0) >= .metadata.generation' >/dev/null <<<"$j"; then
+  w=$(jq -c '[.status.typeChecking.expressionWarnings[]?|{fieldRef,warning}]' <<<"$j")
+  [ "$w" = "[]" ] && ok "openagentix-diagnostics-rbac: no type-checking warning" || bad "openagentix-diagnostics-rbac: type-checking warnings" "$w"
+else
+  bad "openagentix-diagnostics-rbac: the API server did not report typeChecking in 90 s" ""
+fi
+# the policy needs a moment to be active: wait until a known refusal is a refusal
+cat > "$TMP/dg-role-probe.json" <<JSON
+{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"name":"probe","namespace":"$DGNS"},"rules":[]}
+JSON
+for _ in $(seq 1 60); do kubectl create --dry-run=server -f "$TMP/dg-role-probe.json" >/dev/null 2>&1 || break; sleep 1; done
+# the objects the chart renders must pass its own policy (admission runs for every user, the administrator included)
+jq -c 'select(.kind=="ServiceAccount" or .kind=="ClusterRole" or .kind=="ClusterRoleBinding" or .kind=="RoleBinding") | select((.metadata.name|test("^(cluster-read|openagentix-cluster-read)"))) ' "$TMP/diag.jsonl" > "$TMP/diag-rbac.jsonl"
+NRB=$(wc -l < "$TMP/diag-rbac.jsonl" | tr -d ' ')
+[ "$NRB" -ge 8 ] && ok "the chart renders $NRB RBAC objects for cluster-read (ServiceAccount, 3 ClusterRoles, ClusterRoleBinding, RoleBindings)" || bad "the chart renders at least 8 RBAC objects" "got $NRB"
+allowed "the rendered ServiceAccount, ClusterRoles and bindings are admitted by the policy" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/diag-rbac.jsonl'"
+# refusals, one per rule; each object is valid for the API server itself, so that the refusal is the policy's
+dgobj() { printf '%s' "$1" > "$TMP/dg-obj.json"; echo "$TMP/dg-obj.json"; }
+rbind() { # rbind <kind> <ns or ""> <role> <subject json>
+  local md="{\"name\":\"probe\"}"; [ -z "$2" ] || md="{\"name\":\"probe\",\"namespace\":\"$2\"}"
+  dgobj "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"$1\",\"metadata\":$md,\"roleRef\":{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"ClusterRole\",\"name\":\"$3\"},\"subjects\":[$4]}"
+}
+SUB_SA="{\"kind\":\"ServiceAccount\",\"name\":\"cluster-read\",\"namespace\":\"$DGNS\"}"
+SUB_USER="{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"User\",\"name\":\"$DGSA\"}"
+SUB_GROUP="{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"Group\",\"name\":\"system:serviceaccounts:$DGNS\"}"
+SUB_DB="{\"kind\":\"ServiceAccount\",\"name\":\"db-read\",\"namespace\":\"$DGNS\"}"
+SUB_DBUSER="{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"User\",\"name\":\"$DBSA\"}"
+for role in view cluster-admin; do
+  refused "a RoleBinding of the ServiceAccount form to $role is refused" "may reference only the ClusterRoles openagentix-cluster-read" kubectl create --dry-run=server -f "$(rbind RoleBinding $DGLOG $role "$SUB_SA")"
+  refused "a RoleBinding of the User form (system:serviceaccount:...) to $role is refused" "may reference only the ClusterRoles openagentix-cluster-read" kubectl create --dry-run=server -f "$(rbind RoleBinding $DGLOG $role "$SUB_USER")"
+  refused "a RoleBinding of the Group form (system:serviceaccounts:<ns>) to $role is refused" "no binding may name the group" kubectl create --dry-run=server -f "$(rbind RoleBinding $DGLOG $role "$SUB_GROUP")"
+  refused "a ClusterRoleBinding of the ServiceAccount form to $role is refused" "may reference only the ClusterRoles openagentix-cluster-read" kubectl create --dry-run=server -f "$(rbind ClusterRoleBinding "" $role "$SUB_SA")"
+  refused "a ClusterRoleBinding of the User form to $role is refused" "may reference only the ClusterRoles openagentix-cluster-read" kubectl create --dry-run=server -f "$(rbind ClusterRoleBinding "" $role "$SUB_USER")"
+  refused "a ClusterRoleBinding of the Group form to $role is refused" "no binding may name the group" kubectl create --dry-run=server -f "$(rbind ClusterRoleBinding "" $role "$SUB_GROUP")"
+done
+refused "a ClusterRoleBinding of cluster-read to the roles of the namespaces is refused" "may reference only openagentix-cluster-read-nodes" kubectl create --dry-run=server -f "$(rbind ClusterRoleBinding "" openagentix-cluster-read "$SUB_SA")"
+refused "any binding of db-read (ServiceAccount form) is refused" "no binding may name the ServiceAccount db-read" kubectl create --dry-run=server -f "$(rbind RoleBinding $DGLOG openagentix-cluster-read "$SUB_DB")"
+refused "any binding of db-read (User form) is refused" "no binding may name the ServiceAccount db-read" kubectl create --dry-run=server -f "$(rbind RoleBinding $DGLOG openagentix-cluster-read "$SUB_DBUSER")"
+refused "the logs role is refused in kube-system" "may not be bound in a platform or system namespace" kubectl create --dry-run=server -f "$(rbind RoleBinding kube-system openagentix-cluster-read-logs "$SUB_SA")"
+refused "the logs role is refused in the release namespace (a platform namespace)" "may not be bound in a platform or system namespace" kubectl create --dry-run=server -f "$(rbind RoleBinding openagentix-system openagentix-cluster-read-logs "$SUB_SA")"
+refused "a RoleBinding that the chart does not render is refused in $DGNS (even one to an allowed role)" "no RoleBinding may exist in openagentix-diagnostics" kubectl create --dry-run=server -f "$(rbind RoleBinding $DGNS openagentix-cluster-read "$SUB_SA")"
+refused "a foreign RoleBinding (another account, another role) is refused in $DGNS" "no RoleBinding may exist in openagentix-diagnostics" kubectl create --dry-run=server -f "$(rbind RoleBinding $DGNS edit '{"kind":"ServiceAccount","name":"other","namespace":"default"}')"
+refused "a Role is refused in $DGNS" "no Role may exist in openagentix-diagnostics" kubectl create --dry-run=server -f "$TMP/dg-role-probe.json"
+allowed "the same Role in another namespace is fine (the policy is about its own namespace)" bash -c "sed 's/$DGNS/$DGLOG/' '$TMP/dg-role-probe.json' | kubectl create --dry-run=server -f -"
+allowed "an unrelated binding of view is fine" kubectl create --dry-run=server -f "$(rbind RoleBinding $DGLOG view '{"kind":"ServiceAccount","name":"builder","namespace":"default"}')"
+for rn in openagentix-cluster-read openagentix-cluster-read-logs openagentix-cluster-read-nodes; do
+  kubectl get clusterrole "$rn" -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)|.aggregationRule={clusterRoleSelectors:[{matchLabels:{"rbac.example/aggregate":"true"}}]}' > "$TMP/dg-agg-$rn.json"
+  refused "$rn with an aggregationRule is refused" "may not have an aggregationRule" kubectl replace --dry-run=server -f "$TMP/dg-agg-$rn.json"
+  for bad in '{"apiGroups":[""],"resources":["secrets"],"verbs":["get"]}' '{"apiGroups":[""],"resources":["configmaps"],"verbs":["get"]}' '{"apiGroups":[""],"resources":["pods/exec"],"verbs":["create"]}' \
+             '{"apiGroups":[""],"resources":["pods"],"verbs":["watch"]}' '{"apiGroups":["*"],"resources":["*"],"verbs":["*"]}' '{"apiGroups":[""],"resources":["pods"],"verbs":["delete"]}'; do
+    kubectl get clusterrole "$rn" -o json | jq --argjson r "$bad" 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)|.rules+=[$r]' > "$TMP/dg-rule.json"
+    refused "$rn with the rule $(jq -r '.resources[0]+" "+.verbs[0]' <<<"$bad") is refused" "$rn may hold only" kubectl replace --dry-run=server -f "$TMP/dg-rule.json"
+  done
+done
+echo "# diagnostics: what the ServiceAccount may do (kubectl auth can-i, impersonated)"
+# kubectl reads "pods/exec" as the pod NAMED exec; a subresource is --subresource=exec. The lists below use the ADR's shorthand (pods/exec), so it is translated here.
+can() { local a=() r; for r in "$@"; do case "$r" in -*) a+=("$r");; */*) a+=("${r%%/*}" "--subresource=${r#*/}");; *) a+=("$r");; esac; done; kubectl auth can-i "${a[@]}" 2>/dev/null || true; }
+canas() { local who=$1; shift; can "$@" --as="$who"; }
+# yes: exactly what the three roles give
+for q in "get pods/log -n $DGLOG" "list pods -n $DGLOG" "list events -n $DGLOG" "list events -n $DGST" "list pods -n $DGST" "get deployments.apps -n $DGST" "list statefulsets.apps -n $DGLOG" "list daemonsets.apps -n $DGLOG" "list replicasets.apps -n $DGST" "list services -n $DGLOG" "get services -n $DGST" "list endpointslices.discovery.k8s.io -n $DGST" "list endpointslices.discovery.k8s.io -n $DGLOG" "list nodes" "get nodes"; do
+  [ "$(canas $DGSA $q)" = yes ] && ok "cluster-read may: $q" || bad "cluster-read may: $q" "the API server says no"
+done
+# no: everything the ADR forbids, in every listed namespace, in kube-system, at cluster scope
+for ns in $DGLOG $DGST kube-system $DGNS; do
+  for q in "get secrets" "list secrets" "list configmaps" "get configmaps" "create pods/exec" "create pods/attach" "create pods/portforward" "get pods/proxy" "get services/proxy" "get nodes/proxy" "get nodes/stats" \
+           "create serviceaccounts/token" "get serviceaccounts" "watch pods" "watch events" "delete pods" "create pods" "patch deployments.apps" "update deployments.apps" "delete deployments.apps" "patch pods" "create pods/ephemeralcontainers" "list roles.rbac.authorization.k8s.io" "create rolebindings.rbac.authorization.k8s.io" \
+           "watch services" "create services" "patch services" "get services/status" "get endpoints" "watch endpointslices.discovery.k8s.io" "create endpointslices.discovery.k8s.io" "update endpointslices.discovery.k8s.io"; do
+    [ "$(canas $DGSA $q -n $ns)" = no ] && ok "cluster-read may not: $q in $ns" || bad "cluster-read may not: $q in $ns" "the API server does not say no"
+  done
+done
+for ns in kube-system $DGST; do
+  [ "$(canas $DGSA get pods/log -n $ns)" = no ] && ok "cluster-read may not read pod logs in $ns (status only or system)" || bad "cluster-read may not read pod logs in $ns" "the API server does not say no"
+done
+for q in "get secrets" "list configmaps" "create pods/exec" "get nodes/proxy" "create serviceaccounts/token" "impersonate users" "impersonate serviceaccounts" "impersonate groups" "bind clusterroles" "escalate clusterroles" "watch pods" "watch nodes" "delete nodes" "patch nodes" "get namespaces" "list namespaces" "get pods/log"; do
+  [ "$(canas $DGSA $q --all-namespaces)" = no ] && ok "cluster-read may not (cluster scope): $q" || bad "cluster-read may not (cluster scope): $q" "the API server does not say no"
+done
+# db-read has no rights in the cluster at all: not one of the answers above, the yes cases included
+for q in "get pods/log -n $DGLOG" "list pods -n $DGLOG" "list events -n $DGST" "list nodes" "get secrets -n $DGLOG" "list configmaps -n $DGLOG" "create pods/exec -n $DGLOG" "get nodes/proxy" "watch pods -n $DGLOG" "list deployments.apps -n $DGST" "list services -n $DGST" "list endpointslices.discovery.k8s.io -n $DGST"; do
+  [ "$(canas $DBSA $q)" = no ] && ok "db-read may not: $q" || bad "db-read may not: $q" "the API server does not say no"
+done
+# ---- mcp.endpoints (ADR 0026, slice 2): the ToolHive objects and the two network policies, on a real API server ----
+echo "# mcp.endpoints: MCPGroup, MCPServerEntry (headerForward), MCPExternalAuthConfig, VirtualMCPServer and both network policies (a real API server)"
+# The ToolHive CRDs at the version the installer pins (components/tools/install.sh), fetched like the agentgateway CRDs above. The server-side dry run
+# checks the field names against the real schema: a field the schema does not know is refused by --validate=strict, and one that is pruned shows below.
+TH_VER=$(sed -n 's/^TOOLHIVE_VERSION=//p' components/tools/install.sh | head -1)
+TH_DIR="$TMP/thcrds"; mkdir -p "$TH_DIR"
+if [ -n "$TH_VER" ] && helm pull oci://ghcr.io/stacklok/toolhive/toolhive-operator-crds --version "$TH_VER" --untar --untardir "$TH_DIR" >/dev/null 2>&1; then
+  helm template thcrds "$TH_DIR/toolhive-operator-crds" --set crds.install=true | yq -c 'select(.!=null)|select(.metadata.name|IN("mcpgroups.toolhive.stacklok.dev","mcpserverentries.toolhive.stacklok.dev","mcpexternalauthconfigs.toolhive.stacklok.dev","virtualmcpservers.toolhive.stacklok.dev"))' > "$TMP/thcrds.jsonl"
+  [ "$(wc -l < "$TMP/thcrds.jsonl" | tr -d ' ')" = 4 ] && ok "the four ToolHive CRDs of version $TH_VER are in the chart" || bad "the four ToolHive CRDs are in the chart" "got $(wc -l < "$TMP/thcrds.jsonl" | tr -d ' ')"
+  kubectl apply --server-side -f "$TMP/thcrds.jsonl" >/dev/null
+  for c in mcpgroups mcpserverentries mcpexternalauthconfigs virtualmcpservers; do
+    for _ in $(seq 1 90); do
+      [ "$(kubectl get crd "$c.toolhive.stacklok.dev" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)" = True ] && break
+      sleep 1
+    done
+  done
+  cat > "$TMP/ep-values.yaml" <<YAML
+controlPlane:
+  apiServerCIDRs: [172.18.0.0/24]
+notify:
+  enabled: true
+mcp:
+  endpoints:
+    - name: records
+      url: http://records.fernvale-records.svc.cluster.local:8080/mcp
+      group: disputes
+      auth:
+        header: {name: Authorization, secret: {name: records-mcp-auth, key: value}}
+      ingress:
+        podSelector: {app: records}
+        port: 8080
+  profiles:
+    - name: disputes
+      codeMode: false
+      tools:
+        records: [get_case, set_route]
+        knowledge: [kb_search]
+        delivery: [notify_send]
+YAML
+  helm template openagentix charts/openagentix -n openagentix-system -f "$TMP/ep-values.yaml" | yq -c 'select(.!=null)' > "$TMP/ep.jsonl"
+  for n in mcp-tools fernvale-records; do kubectl get namespace "$n" >/dev/null 2>&1 || kubectl create namespace "$n" >/dev/null; done
+  jq -c 'select(.kind=="MCPGroup" or .kind=="MCPExternalAuthConfig" or .kind=="MCPServerEntry")' "$TMP/ep.jsonl" > "$TMP/ep-toolhive.jsonl"
+  jq -c 'select(.kind=="VirtualMCPServer" and .metadata.name=="tools-disputes")' "$TMP/ep.jsonl" > "$TMP/ep-vmcp.json"
+  NTH=$(wc -l < "$TMP/ep-toolhive.jsonl" | tr -d ' ')
+  [ "$NTH" = 12 ] && ok "the render has 12 group, auth and entry objects (two groups, five entries with five auth configs: knowledge and delivery of the shared group, the endpoint and the two mirrors)" || bad "the render has 12 group, auth and entry objects" "got $NTH"
+  allowed "the MCPGroup, MCPServerEntry (with headerForward) and MCPExternalAuthConfig objects are accepted (server-side dry run, strict validation)" bash -c "kubectl apply --server-side --dry-run=server --validate=strict -f - < '$TMP/ep-toolhive.jsonl'"
+  allowed "the VirtualMCPServer tools-disputes is accepted (server-side dry run, strict validation)" kubectl apply --server-side --dry-run=server --validate=strict -f "$TMP/ep-vmcp.json"
+  GOT=$(kubectl apply --server-side --dry-run=server -o json -f "$TMP/ep-toolhive.jsonl" 2>/dev/null | jq -s -r '[.[]|.items // [.]|.[]|select(.kind=="MCPServerEntry" and .metadata.name=="records")|.spec.headerForward.addHeadersFromSecret[0]|[.headerName,.valueSecretRef.name,.valueSecretRef.key]|join("/")]|first // "pruned"')
+  [ "$GOT" = "Authorization/records-mcp-auth/value" ] && ok "the API server keeps headerForward.addHeadersFromSecret of the endpoint entry ($GOT)" || bad "headerForward.addHeadersFromSecret is kept" "got '$GOT'"
+  GOT=$(kubectl apply --server-side --dry-run=server -o json -f "$TMP/ep-vmcp.json" 2>/dev/null | jq -r '[.spec.groupRef.name,.spec.config.aggregation.defaultToolVisibility,(.spec.config.aggregation.tools|map(.workload)|sort|join(",")),(.spec.config.audit|[.includeRequestData,.includeResponseData]|map(tostring)|join(","))]|join(" ")' 2>/dev/null)
+  [ "$GOT" = "disputes deny delivery-disputes,knowledge-disputes,records false,false" ] && ok "the API server keeps the group, the deny default, the filter and the audit switches of the profile vMCP ($GOT)" || bad "the profile vMCP's fields are kept" "got '$GOT'"
+  # a field the schema does not know is refused by strict validation (a negative control: the check above is not blind)
+  jq -c '.spec.headerForward.addHeadersFromSecrets=.spec.headerForward.addHeadersFromSecret|del(.spec.headerForward.addHeadersFromSecret)' <(jq -c 'select(.kind=="MCPServerEntry" and .metadata.name=="records")' "$TMP/ep-toolhive.jsonl") > "$TMP/ep-badfield.json"
+  refused "a wrong field name under headerForward is refused by the schema (negative control)" "addHeadersFromSecrets" kubectl apply --server-side --dry-run=server --validate=strict -f "$TMP/ep-badfield.json"
+  # both policies, for real, in namespaces made for the test (the chart renders one of them in a namespace it does not own)
+  jq -c 'select(.kind=="NetworkPolicy" and (.metadata.name|test("^openagentix-(endpoint-records|vmcp-egress-disputes)$")))' "$TMP/ep.jsonl" > "$TMP/ep-np.jsonl"
+  [ "$(wc -l < "$TMP/ep-np.jsonl" | tr -d ' ')" = 2 ] && ok "the render has both network policies of the endpoint (ingress in the endpoint's namespace, egress on the group's vMCPs)" || bad "the render has both network policies" "got $(wc -l < "$TMP/ep-np.jsonl" | tr -d ' ')"
+  allowed "both network policies are applied (strict validation)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/ep-np.jsonl'"
+  GOT=$(kubectl get networkpolicy openagentix-endpoint-records -n fernvale-records -o json | jq -r '[(.spec.podSelector.matchLabels|tojson),(.spec.ingress[0].ports[0].port|tostring),(.spec.ingress[0].from|length|tostring)]|join(" ")')
+  [ "$GOT" = '{"app":"records"} 8080 1' ] && ok "the endpoint's ingress policy is stored as rendered ($GOT)" || bad "the endpoint's ingress policy is stored as rendered" "got '$GOT'"
+  GOT=$(kubectl get networkpolicy openagentix-vmcp-egress-disputes -n mcp-tools -o json | jq -r '[(.spec.podSelector.matchExpressions[0]|[.key,.operator,(.values|join(","))]|join(":")),(.spec.egress|length|tostring)]|join(" ")')
+  [ "$GOT" = "toolhive-name:In:tools-disputes 6" ] && ok "the egress policy of the group's vMCPs is stored as rendered ($GOT)" || bad "the egress policy of the group's vMCPs is stored as rendered" "got '$GOT'"
+
+  # ---- ADR 0031, slice 3: mcp.virtual.ownServiceAccounts. The tool servers name an account of the chart, and that account has no right on Secrets ----
+  echo "# mcp.virtual.ownServiceAccounts: spec.serviceAccount is accepted by the ToolHive CRD, and the rendered accounts cannot read a Secret (a real API server)"
+  helm template openagentix charts/openagentix -n openagentix-system -f "$TMP/ep-values.yaml" --set mcp.virtual.ownServiceAccounts=true | yq -c 'select(.!=null)' > "$TMP/ta.jsonl"
+  jq -c 'select(.kind=="VirtualMCPServer")' "$TMP/ta.jsonl" > "$TMP/ta-vmcps.jsonl"
+  jq -c 'select(.metadata.namespace=="mcp-tools" and (.kind=="ServiceAccount" or .kind=="Role" or .kind=="RoleBinding"))' "$TMP/ta.jsonl" > "$TMP/ta-rbac.jsonl"
+  [ "$(wc -l < "$TMP/ta-vmcps.jsonl" | tr -d ' ')" = 2 ] && ok "the render has two tool servers (tools and tools-disputes)" || bad "the render has two tool servers" "got $(wc -l < "$TMP/ta-vmcps.jsonl" | tr -d ' ')"
+  [ "$(wc -l < "$TMP/ta-rbac.jsonl" | tr -d ' ')" = 6 ] && ok "the render has six account objects (a ServiceAccount, a Role and a RoleBinding for each)" || bad "the render has six account objects" "got $(wc -l < "$TMP/ta-rbac.jsonl" | tr -d ' ')"
+  allowed "the tool servers with spec.serviceAccount are accepted (server-side dry run, strict validation)" bash -c "kubectl apply --server-side --dry-run=server --validate=strict -f - < '$TMP/ta-vmcps.jsonl'"
+  GOT=$(kubectl apply --server-side --dry-run=server -o json -f "$TMP/ta-vmcps.jsonl" 2>/dev/null | jq -s -r '[.[]|.items // [.]|.[]|.metadata.name+"="+(.spec.serviceAccount // "none")]|sort|join(" ")')
+  [ "$GOT" = "tools-disputes=openagentix-tools-disputes tools=openagentix-tools" ] && ok "the API server keeps spec.serviceAccount of each tool server ($GOT)" || bad "spec.serviceAccount is kept" "got '$GOT'"
+  jq -c '.spec.serviceAcount=.spec.serviceAccount|del(.spec.serviceAccount)' <(sed -n 1p "$TMP/ta-vmcps.jsonl") > "$TMP/ta-badfield.json"
+  refused "a wrong field name for the account is refused by the schema (negative control)" "serviceAcount" kubectl apply --server-side --dry-run=server --validate=strict -f "$TMP/ta-badfield.json"
+  allowed "the three kinds of account objects are applied (strict validation)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/ta-rbac.jsonl'"
+  for TS in tools tools-disputes; do
+    TSA="system:serviceaccount:mcp-tools:openagentix-$TS"
+    for q in "get secrets" "list secrets" "watch secrets" "get secrets/records-mcp-auth" "create pods" "create statefulsets.apps" "create deployments.apps" "create pods --subresource=exec" "create pods --subresource=attach" "update virtualmcpservers.toolhive.stacklok.dev"; do
+      [ "$(kubectl auth can-i $q -n mcp-tools --as="$TSA" 2>/dev/null || true)" = no ] && ok "openagentix-$TS may not: $q" || bad "openagentix-$TS may not: $q" "the API server does not say no"
+    done
+    # positive controls, so that the no answers above are not an account that can do nothing
+    for q in "list mcpgroups.toolhive.stacklok.dev" "watch mcpserverentries.toolhive.stacklok.dev" "list mcpexternalauthconfigs.toolhive.stacklok.dev" "watch configmaps" "get virtualmcpservers.toolhive.stacklok.dev/$TS" "patch virtualmcpservers.toolhive.stacklok.dev/$TS --subresource=status"; do
+      [ "$(kubectl auth can-i $q -n mcp-tools --as="$TSA" 2>/dev/null || true)" = yes ] && ok "openagentix-$TS may: $q" || bad "openagentix-$TS may: $q" "the API server does not say yes"
+    done
+  done
+  # the status of ANOTHER tool server is not its to write (resourceNames), and the account of one is not the account of the other
+  for q in "get virtualmcpservers.toolhive.stacklok.dev/tools-disputes" "patch virtualmcpservers.toolhive.stacklok.dev/tools-disputes --subresource=status"; do
+    [ "$(kubectl auth can-i $q -n mcp-tools --as="system:serviceaccount:mcp-tools:openagentix-tools" 2>/dev/null || true)" = no ] && ok "openagentix-tools may not: $q (only its own object)" || bad "openagentix-tools may not: $q" "the API server does not say no"
+  done
+  # negative control for the whole check: an account that is given get on secrets would show a yes
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ta-control, namespace: mcp-tools}
+rules: [{apiGroups: [""], resources: [secrets], verbs: [get]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ta-control, namespace: mcp-tools}
+subjects: [{kind: ServiceAccount, name: openagentix-tools, namespace: mcp-tools}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ta-control}
+YAML
+  [ "$(kubectl auth can-i get secrets -n mcp-tools --as="system:serviceaccount:mcp-tools:openagentix-tools" 2>/dev/null || true)" = yes ] && ok "negative control: with a binding that gives get on secrets, the same question answers yes" || bad "negative control for the can-i check" "the question did not answer yes with a Secret rule bound"
+  kubectl delete rolebinding ta-control -n mcp-tools >/dev/null 2>&1 || true; kubectl delete role ta-control -n mcp-tools >/dev/null 2>&1 || true
+else
+  bad "the ToolHive CRDs could be fetched (needs network: ghcr.io)" "fetch failed (version '$TH_VER'); the endpoint objects were not checked on an API server"
+fi
 echo
 echo "apiserver-test: passed=$PASS failed=$FAIL"
 [ "$FAIL" = 0 ]

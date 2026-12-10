@@ -2,18 +2,26 @@ name: e2e-k3s
 
 # The keyless quick start on k3s (issue #30): a k3s cluster in Docker made by k3d (CLUSTER_TYPE=k3d), `PROFILE=quickstart ./install.sh` with the
 # stub model, then hack/ci/smoke.sh. Same steps as e2e.yml, other cluster.
-# NOT part of the required `ci-ok` gate and never will be until it has passed reliably; a failure here is a report, not a block.
+# NOT part of the required `ci-ok` gate (a separate workflow; the required checks of main are `ci-ok` and `DCO`) until it has passed reliably.
+# It shows its real result: a failure is a red check on the pull request or the nightly run, and it does not block a merge.
 # It runs nightly, by hand, and on pull requests that change this file or the cluster helper.
 on:
   pull_request:
     paths:
       - .github/workflows/e2e-k3s.yml
       - hack/cluster.sh
+      - hack/images.sh
+      - hack/k3s-authn.yaml
       - install.sh
       - hack/kind-image-digest.sh
       - components/runtime/up.sh
       - hack/ci/cluster-test.sh
       - hack/ci/netpol-test.sh
+      - hack/ci/servers-namespace-netpol.sh
+      - hack/servers-namespace-check.sh
+      - components/tools/servers-namespace-values.yaml
+      - charts/openagentix/templates/networkpolicy.yaml
+      - charts/openagentix/templates/mcp.yaml
   schedule:
     - cron: '47 3 * * *'   # nightly, after e2e.yml
   workflow_dispatch:
@@ -28,8 +36,7 @@ concurrency:
 jobs:
   e2e-k3s:
     runs-on: ubuntu-24.04          # 4 vCPU / 16 GB for public repositories
-    timeout-minutes: 45
-    continue-on-error: true        # the job never turns a pull request red
+    timeout-minutes: 45            # no continue-on-error (issue #195): a failed step shows as a red check; it is still not required
     env:
       CLUSTER_TYPE: k3d
       CLUSTER: oa-k3s-ci
@@ -51,7 +58,19 @@ jobs:
           set -o pipefail
           start=$(date +%s)
           ./install.sh 2>&1 | tee install.log
+          echo "install_start=$start" >> "$GITHUB_OUTPUT"
           echo "install_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
+      - name: anonymous access is closed except for the signing keys (issue #189)
+        run: |
+          # k3s sets anonymous-auth=false unless an authentication config is given (hack/k3s-authn.yaml). Call the API server with no token.
+          ctx=$(kubectl config current-context); server=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+          [ "$ctx" = "k3d-$CLUSTER" ] || { echo "unexpected context $ctx"; exit 1; }
+          fail=0
+          check() { code=$(curl -ksS -o /dev/null -w '%{http_code}' "$server$1"); if [ "$code" = "$2" ]; then echo "ok   $1 -> $code"; else echo "FAIL $1 -> $code, want $2"; fail=1; fi; }
+          check /api 401
+          check /healthz 401
+          check /openid/v1/jwks 200
+          exit $fail
       - name: smoke test
         id: smoke
         env:
@@ -66,6 +85,44 @@ jobs:
         run: |
           set -o pipefail
           hack/ci/netpol-test.sh 2>&1 | tee netpol.log
+      - name: the MCP servers in a namespace of their own, on a plugin that enforces NetworkPolicy (ADR 0031 Amendment 1)
+        # The upgrade path as a user does it: the same install again, with components/tools/servers-namespace-values.yaml in the list. install.sh makes and labels the namespace,
+        # moves fetch and osv, restarts the tool servers that call them and runs its install check; then the smoke test makes a real call of osv through the profile
+        # (a listing alone would pass through a stale address), and hack/ci/servers-namespace-netpol.sh shows the policy set: an admitted peer reaches the proxy, a pod of
+        # the tools namespace that is not a tool server and a pod of default do not.
+        if: always() && steps.smoke.outcome == 'success'
+        env:
+          PROFILE: quickstart
+          QUICKSTART_BYO: "1"
+          AGENT_WAIT: 300s
+          VALUES_FILE: components/tools/servers-namespace-values.yaml
+          SERVERS_NAMESPACE_LIVE: "1"
+          SMOKE_BYO: "1"
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install-servers-ns.log
+          # The first smoke run after the move found the agent without its tool: the kagent agent lists its tools through the tool server, and it only sees them again
+          # after its own refresh, which is later than the restart. So the step asks the agent for the tool until it answers with a call (up to 5 minutes) and prints how
+          # long that took; the smoke test then runs as usual.
+          t0=$(date +%s); got=no
+          for _ in $(seq 1 60); do
+            ans=$(hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)" 2>&1 || true)
+            if grep -q osv_query_vulnerability <<<"$ans"; then got=yes; break; fi
+            sleep 5
+          done
+          echo "the agent used osv_query_vulnerability through tools-lookup after the move: $got, $(( $(date +%s) - t0 )) s after the install ended" | tee agent-tool-after-move.log
+          [ "$got" = yes ]
+          hack/ci/smoke.sh 2>&1 | tee smoke-servers-ns.log
+          hack/ci/servers-namespace-netpol.sh 2>&1 | tee servers-ns-netpol.log
+      - name: phases (time to first working agent, issue #35)
+        if: always()
+        env:
+          INSTALL_START: ${{ steps.install.outputs.install_start }}
+        run: |
+          if [ -n "${INSTALL_START:-}" ] && [ -f install.log ]; then
+            hack/ci/phases.sh --install-log install.log --smoke-log smoke.log --install-start "$INSTALL_START" --json phases.json --title "Time to first working agent on k3s (phases)" > phases.md || true
+            cat phases.md phases.json 2>/dev/null || true
+          fi
       - name: job summary
         if: always()
         env:
@@ -73,6 +130,7 @@ jobs:
           SMOKE_S: ${{ steps.smoke.outputs.smoke_seconds }}
         run: |
           {
+            if [ -f phases.md ]; then cat phases.md; echo '```json'; cat phases.json; echo '```'; echo; fi
             echo "## Quick start on k3s (k3d), keyless (stub model)"
             echo
             echo "- k3s: $(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}' 2>/dev/null || echo n/a)"
@@ -80,6 +138,11 @@ jobs:
             echo '```'
             grep '^=== ' install.log 2>/dev/null || true
             cat smoke.log 2>/dev/null || true
+            echo '```'
+            echo '### The MCP servers in a namespace of their own (ADR 0031 Amendment 1)'
+            echo '```'
+            grep -E 'MCP servers in|restarted the tool' install-servers-ns.log 2>/dev/null || true
+            cat agent-tool-after-move.log 2>/dev/null; tail -n 30 smoke-servers-ns.log servers-ns-netpol.log 2>/dev/null || echo 'did not run'
             echo '```'
             echo '### NetworkPolicy'
             echo '```'

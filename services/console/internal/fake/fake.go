@@ -29,6 +29,10 @@ var catalogJSON []byte
 var policyJSON []byte
 
 // Platform returns the demo catalog and policy (the control plane's own test data).
+// PlaygroundAgents are the agents the demo's Playground may call (namespace/name). dispute-agent is Ready and not in the list, so the
+// page shows an agent it will not let the user choose.
+var PlaygroundAgents = []string{"kagent/assistant", "kagent/profile-demo", "kagent/researcher"}
+
 func Platform() platform.Both {
 	var b platform.Both
 	if err := json.Unmarshal(catalogJSON, &b.Catalog); err != nil {
@@ -38,6 +42,9 @@ func Platform() platform.Both {
 		panic(err)
 	}
 	b.Catalog.Demo = true
+	// A profile of a tool group of its own: a chart agent uses it, a built agent cannot (it is not in Profiles and not in the policy list).
+	b.Catalog.Tools.Toolhive.ChartProfiles = []platform.Profile{{Name: "disputes", ToolServer: "toolhive-vmcp-disputes", Tools: []string{
+		"records_get_case", "records_list_open_cases", "records_get_card_status", "records_set_route", "records_request_approval", "knowledge_kb_search"}}}
 	return b
 }
 
@@ -147,7 +154,7 @@ func (b *Backend) ready(d backend.Definition, at time.Time) model.Status {
 	if d.Spec.Egress != nil {
 		eg = append(eg, d.Spec.Egress.Allow...)
 	}
-	srv := b.p.Catalog.ToolServer
+	srv := ""
 	if p, ok := b.p.Catalog.Profile(d.Spec.ToolProfile); ok {
 		srv = p.ToolServer
 	}
@@ -183,6 +190,7 @@ func (b *Backend) seedCharts(t time.Time) {
 	}
 	mk("assistant", "General assistant reachable from messaging channels", "", true, true, &model.Memory{Enabled: true, TTLDays: 30},
 		append([]string{"execute_tool_script", "fetch_fetch", "osv_get_vulnerability", "osv_query_vulnerability"}, b.p.Catalog.Knowledge.Tools...))
+	mk("dispute-agent", "Works a card dispute case through its own tool profile", "disputes", true, false, nil, []string{"records_get_case", "records_set_route", "records_request_approval", "knowledge_kb_search"})
 	mk("profile-demo", "Looks up vulnerabilities through the lookup profile", "lookup", false, false, nil, []string{"osv_query_vulnerability", "osv_get_vulnerability"})
 }
 
@@ -272,7 +280,7 @@ func crd(name string, s model.Spec) []string {
 	if s.Model == "" {
 		m = append(m, "spec.model: Required value")
 	}
-	if s.Instructions == "" {
+	if s.Instructions == "" && !predict.IsContainer(s) {
 		m = append(m, "spec.instructions: Required value")
 	}
 	if len([]rune(s.Instructions)) > 16384 {

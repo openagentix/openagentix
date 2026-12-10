@@ -34,6 +34,18 @@ export interface ReadOnlyContent {
 }
 
 export const READONLY: Record<string, ReadOnlyContent> = {
+    schedules: {
+        title: 'Schedules',
+        strip: 'CronJob · namespace openagentix-schedules · chart values schedules',
+        noticeTitle: 'Read-only in this release',
+        notice: 'Schedules are set in chart values under `schedules`. Change them there and run `install.sh`. Every firing is at least one model call. Editing schedules from the console is postponed (ADR 0013).',
+    },
+    access: {
+        title: 'Access',
+        strip: 'A2A gate · ConfigMap a2a-gate-rules',
+        noticeTitle: 'Owned by operators',
+        notice: 'The gate rules are not edited in the console. Change `governance.a2a.callers` in chart values or Git. This page shows names, agents and methods only.',
+    },
     skills: {
         title: 'Skills',
         strip: 'platform catalog · skills (digest-pinned OCI images) · platform policy',
@@ -58,6 +70,12 @@ export const READONLY: Record<string, ReadOnlyContent> = {
         noticeTitle: 'Settings are edited per agent in the builder',
         notice: "This page only reads. A person's memories are never listed in the console. A Telegram user can list and forget their own with `/memories` and `/forget`.",
     },
+    knowledge: {
+        title: 'Knowledge',
+        strip: 'kb service · namespace openagentix-knowledge · counts and times only',
+        noticeTitle: 'Read-only in this release',
+        notice: 'This page shows counts and times. A document, a chunk or a search result is never read here. Documents are added with `hack/kb-ingest.sh <dir> <collection>` and curated facts with `hack/kb-graph-load.sh`.',
+    },
     governance: {
         title: 'Governance',
         strip: 'ConfigMap control-plane-policy · AgentDefinition status',
@@ -67,32 +85,6 @@ export const READONLY: Record<string, ReadOnlyContent> = {
 };
 
 export const PLANNED: Record<string, PlannedContent> = {
-    playground: {
-        title: 'Playground',
-        strip: 'A2A gate · caller console',
-        noticeTitle: 'Not available yet',
-        notice: 'Sending a message goes through the A2A gate as caller `console`. The console API has no route for it in this release.',
-        willShow: [
-            'A conversation with one Ready agent, with its tool calls as collapsed rows',
-            'A footer per turn: model calls, tokens, cost, duration and a link to the trace',
-            'The caller `console` and the user id the agent sees',
-        ],
-        why: 'The playground needs a gate caller rule for `console`, the gate switched on, and a route that sends the message. ADR 0007 puts it in a later slice than the registry and the builder.',
-        today: 'Call an agent through the A2A gate with a caller rule from `governance.a2a.callers` in chart values, or ask it through a channel binding in `channels.bindings`.',
-    },
-    knowledge: {
-        title: 'Knowledge',
-        strip: 'kb service · namespace openagentix-knowledge',
-        noticeTitle: 'No data source in this release',
-        notice: 'Today documents are added with `hack/kb-ingest.sh <dir> <collection>` and curated facts with `hack/kb-graph-load.sh`.',
-        willShow: [
-            'Collections with documents, chunks and last ingest; graph statistics where the graph is on',
-            'Sources and their sync schedule',
-            'A graph view with the path of a question and the document each fact came from',
-        ],
-        why: 'The console API has no route to the knowledge service, and the `KnowledgeCollection` and `KnowledgeSource` kinds are postponed (ADR 0013).',
-        today: "`hack/kb-ingest.sh` and `hack/kb-graph-load.sh`; whether a built agent may use knowledge is the policy `allowKnowledge` and the builder's Knowledge switch.",
-    },
     channels: {
         title: 'Channels and triggers',
         strip: 'Agent Kourier · ChatConnection, Binding · Telegram bridge',
@@ -105,19 +97,6 @@ export const PLANNED: Record<string, PlannedContent> = {
         ],
         why: 'The console API does not read Kourier resources, and the `Channel` and `Trigger` kinds are not in the release plan of ADR 0013.',
         today: '`channels.connections` and `channels.bindings` in chart values.',
-    },
-    schedules: {
-        title: 'Schedules',
-        strip: 'CronJob · namespace openagentix-schedules · chart values schedules[]',
-        noticeTitle: 'No data source in this release',
-        notice: 'Today schedules are set in chart values under `schedules`. Every firing is at least one model call.',
-        willShow: [
-            'Each schedule with its agent, cron expression in plain English, state and next run',
-            'The last runs with outcome and duration',
-            'The user id the agent sees, which is the scope of its memory',
-        ],
-        why: 'The console API does not read CronJobs, and the `Schedule` kind is planned for release 0.3 (ADR 0013).',
-        today: '`schedules` in chart values.',
     },
     traces: {
         title: 'Traces',

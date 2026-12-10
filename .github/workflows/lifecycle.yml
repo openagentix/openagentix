@@ -1,0 +1,179 @@
+name: lifecycle
+
+# Install twice, uninstall and reinstall (issue #206): a kind cluster on a hosted runner, the keyless quick start (stub model), and
+# hack/ci/lifecycle-test.sh: install, smoke, install again (no object recreated, lost or doubled), uninstall (only the documented keep-policy
+# objects and data volumes stay), install again, smoke. The offline test of the script is hack/ci/lifecycle-test-test.sh (in `make test-shell`).
+# The `drain` job (ADR 0024, issue #198) installs the same quick start on a kind cluster with two workers and drains the worker with the most platform
+# pods: the PodDisruptionBudgets of the chart must not block it (hack/ci/drain-test.sh).
+# The `rolling` job (ADR 0024, issue #199) installs the quick start with two replicas of the A2A gate and of the console on the same kind of cluster, sends one request
+# per second through the gate and to the console API from a pod in the cluster, and restarts each Deployment: no request may fail (hack/ci/rolling-restart-test.sh).
+# NOT part of the required `ci-ok` gate; see hack/ci/README.md.
+on:
+  pull_request:
+    paths:
+      - install.sh
+      - uninstall.sh
+      - charts/**
+      - components/**
+      - hack/cluster.sh
+      - hack/ci/lifecycle-test.sh
+      - hack/ci/drain-test.sh
+      - hack/ci/rolling-restart-test.sh
+      - hack/ci/rolling-restart-values.yaml
+      - services/console/**
+      - services/a2a-gate/**
+      - hack/kind-config-drain.yaml
+      - hack/ci/smoke.sh
+      - hack/ask.sh
+      - hack/kind-config.yaml
+      - .github/workflows/lifecycle.yml
+  schedule:
+    - cron: '47 4 * * *'   # nightly
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lifecycle-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lifecycle:
+    name: lifecycle (quickstart)
+    runs-on: ubuntu-24.04          # 4 vCPU / 16 GB for public repositories
+    timeout-minutes: 60
+    env:
+      PROFILE: quickstart          # no key, no chat token: the built-in stub model
+      AGENT_WAIT: 300s
+      SMOKE_BYO: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: lifecycle test (install, install again, uninstall, install)
+        run: |
+          set -o pipefail
+          hack/ci/lifecycle-test.sh 2>&1 | tee lifecycle.log
+      - name: job summary
+        if: always()
+        run: |
+          {
+            echo "## Install lifecycle, PROFILE=quickstart (stub model)"
+            echo '```'
+            grep -E '^(#|ok|FAIL|lifecycle:|      )' lifecycle.log 2>/dev/null | grep -v '^      |' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
+          kubectl get agentdefinitions.openagentix.io,agents.api.kagent.dev -A -o yaml | head -150 || true
+          helm list -A || true
+          kubectl logs -n openagentix-system deploy/openagentix-control-plane --tail=60 || true
+          kind export logs ./kind-logs --name openagentix || true
+      - name: upload cluster logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-logs
+          path: kind-logs
+          retention-days: 7
+
+  drain:
+    name: drain (two workers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PROFILE: quickstart          # no key, no chat token: the built-in stub model
+      AGENT_WAIT: 300s
+      NODE_SETTINGS: daemonset     # the runtime's node sysctls on every node, not by docker exec on the control plane only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: kind cluster with a control plane and two workers
+        run: |
+          kind create cluster --name openagentix --config hack/kind-config-drain.yaml --wait 180s
+          kubectl get nodes -o wide
+      - name: install (PROFILE=quickstart) on that cluster
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install.log
+      - name: drain the worker with the most platform pods
+        run: |
+          set -o pipefail
+          hack/ci/drain-test.sh 2>&1 | tee drain.log
+      - name: job summary
+        if: always()
+        run: |
+          {
+            echo "## Drain of one of two workers, PROFILE=quickstart (stub model)"
+            echo '```'
+            cat drain.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -A -o wide || true
+          kubectl get pdb -A -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
+
+  rolling:
+    name: rolling restart (two gate and console replicas)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PROFILE: quickstart          # no key, no chat token: the built-in stub model
+      AGENT_WAIT: 300s
+      NODE_SETTINGS: daemonset     # the runtime's node sysctls on every node, not by docker exec on the control plane only
+      VALUES_FILE: hack/ci/rolling-restart-values.yaml   # two replicas of the gate and of the console (the quick start keeps one)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: kind cluster with a control plane and two workers
+        run: |
+          kind create cluster --name openagentix --config hack/kind-config-drain.yaml --wait 180s
+          kubectl get nodes -o wide
+      - name: install (PROFILE=quickstart, two replicas) on that cluster
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install.log
+      - name: restart the gate and the console under a request every second
+        run: |
+          set -o pipefail
+          hack/ci/rolling-restart-test.sh 2>&1 | tee rolling.log
+      - name: job summary
+        if: always()
+        run: |
+          {
+            echo "## Rolling restart of the A2A gate and the console, two replicas each (stub model)"
+            echo '```'
+            cat rolling.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -A -o wide || true
+          kubectl get pdb -A -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
+          kubectl logs -n openagentix-gateway -l app=a2a-gate --tail=40 --prefix || true
+          kubectl logs -n openagentix-system -l app=console --tail=40 --prefix || true

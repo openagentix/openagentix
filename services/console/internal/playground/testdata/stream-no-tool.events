@@ -1,0 +1,4 @@
+started {"traceId":"0123456789abcdef0123456789abcdef","contextId":"ctx-0001"}
+model {"n":1}
+text {"delta":"Placeholder text 2."}
+final {"state":"completed","answer":"Placeholder text 2.","contextId":"ctx-0001","traceId":"0123456789abcdef0123456789abcdef","tools":[],"tokens":{"input":7981,"output":40,"cachedInput":0,"reasoning":0,"total":8021},"durationMs":1500}

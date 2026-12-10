@@ -1,6 +1,7 @@
 # ADR 0016: AgentAccess, the A2A gate's caller rules as a resource
 
-Status: Proposed
+Status: Accepted. Owner decision, 2026-12-10.
+Note, 2026-12-10: written on 2026-11-25; the following has changed since: the A2A gate and the console run two replicas by default (ADR 0024), and the console has a read-only Access page that lists the chart's caller rules (issue #5). No `AgentAccess` kind exists yet; nothing else here is built.
 Date: 2026-11-25
 Issue: #3
 Replaces: none. Fills in the `AgentAccess` entry that ADR 0012 reserved for release 0.3. Changes one line of `services/control-plane/README.md` ("What it never does": write gate rules), see "Amendments".

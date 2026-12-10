@@ -19,13 +19,18 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openagentix/openagentix/services/console/ext"
 	"github.com/openagentix/openagentix/services/console/internal/backend"
+	"github.com/openagentix/openagentix/services/console/internal/govern"
+	"github.com/openagentix/openagentix/services/console/internal/knowledge"
 	"github.com/openagentix/openagentix/services/console/internal/model"
 	"github.com/openagentix/openagentix/services/console/internal/observe"
 	"github.com/openagentix/openagentix/services/console/internal/platform"
+	"github.com/openagentix/openagentix/services/console/internal/playground"
 	"github.com/openagentix/openagentix/services/console/internal/predict"
 )
 
@@ -46,6 +51,9 @@ var Routes = []string{
 	"GET /api/v1/platform",
 	"GET /api/v1/agents",
 	"GET /api/v1/metrics/summary",
+	"GET /api/v1/schedules",
+	"GET /api/v1/access",
+	"GET /api/v1/knowledge",
 	"GET /api/v1/traces",
 	"GET /api/v1/traces/{traceId}",
 	"POST /api/v1/agents",
@@ -53,6 +61,7 @@ var Routes = []string{
 	"GET /api/v1/agents/{name}",
 	"PUT /api/v1/agents/{name}",
 	"DELETE /api/v1/agents/{name}",
+	"POST /api/v1/agents/{name}/messages",
 	"/", // every other path and method: the web app for GET and HEAD, a JSON 404 or 405 otherwise
 }
 
@@ -75,6 +84,31 @@ type Options struct {
 	RequestTimeout time.Duration
 	// Observe reads metrics; nil: not configured (GET /api/v1/metrics/summary answers 503 and /platform says so).
 	Observe observe.Observability
+	// Schedules and Access read the chart's schedules and the gate's caller rules; nil: not configured (the routes answer
+	// an empty list with configured: false).
+	Schedules govern.ScheduleSource
+	Access    govern.AccessSource
+	// Knowledge reads the counts the Knowledge page shows; nil: not configured (GET /api/v1/knowledge answers configured: false).
+	Knowledge knowledge.Source
+	// Playground sends a message to an agent through the A2A gate; nil: the playground is off (POST /agents/{name}/messages
+	// answers 503 and the session says so).
+	Playground playground.Sender
+	// PlaygroundTimeout is how long one turn may take. It replaces RequestTimeout for that route only. 0: 2 minutes.
+	PlaygroundTimeout time.Duration
+	// PlaygroundAgents are the namespace/name entries of the agents the A2A gate lets the console call (the chart's list for the console's gate rule).
+	// The session carries them so the page offers only those. nil: not known, the page offers every Ready agent and the gate decides.
+	PlaygroundAgents []string
+	// PlaygroundStream turns on the streamed turn (ADR 0007 Amendment 3): a message request with Accept: text/event-stream is answered as a stream of
+	// the console's own events, when Playground can stream (playground.Streamer). Off: the Accept header changes nothing.
+	PlaygroundStream bool
+	// PlaygroundMaxTurns is the most open turns of this process, streamed or not. 0: 4.
+	PlaygroundMaxTurns int
+	// PlaygroundSessionCap is the most open streamed turns of one session (until console login a session is the token). 0: a quarter of the open turns, at least 1.
+	PlaygroundSessionCap int
+	// StreamHeartbeat is how often a streamed turn sends a comment line. 0: 15 s. StreamWriteTimeout is the deadline of each write of a stream; a
+	// browser that does not read for that long loses the stream. 0: 10 s. Both are for tests to shorten.
+	StreamHeartbeat    time.Duration
+	StreamWriteTimeout time.Duration
 
 	// AllowedHosts are host names (optionally with a port) accepted in the Host header besides localhost, 127.0.0.1 and
 	// [::1]; a future Ingress name goes here. Any other Host is answered 421 before routing.
@@ -90,6 +124,9 @@ type Options struct {
 	// HSTS adds Strict-Transport-Security to every response. Turn it on when the console is served behind TLS.
 	HSTS bool
 	Now  func() time.Time // the clock of the throttles; nil: time.Now
+	// SessionKey returns the key of the playground user ids, or nil. The chart's console derives it from the console token file (builtin.TokenAuth.PlaygroundKey),
+	// so every replica gives one token one id and a rotated token gives a new one. nil, or a nil result: a random key of this process (the demo mode).
+	SessionKey func() []byte
 }
 
 // Server is the http.Handler.
@@ -100,12 +137,23 @@ type Server struct {
 	hosts    *hostList
 	throttle *throttle
 	vrate    *rateLimiter
+	turns    chan struct{} // open playground turns
+	sidKey   []byte        // key of the playground user ids when o.SessionKey gives none, made at start
+
+	open      atomic.Int64  // open streamed turns
+	drain     chan struct{} // closed by BeginDrain
+	drainOnce sync.Once
+	sessMu    sync.Mutex
+	sess      map[string]int // open streamed turns per session
 }
 
 // New builds the handler.
 func New(o Options) *Server {
 	if o.RequestTimeout <= 0 {
 		o.RequestTimeout = 15 * time.Second
+	}
+	if o.PlaygroundTimeout <= 0 {
+		o.PlaygroundTimeout = 2 * time.Minute
 	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -115,12 +163,26 @@ func New(o Options) *Server {
 	if o.ValidatePerMinute == 0 {
 		o.ValidatePerMinute = 60
 	}
+	turns := maxTurns
+	if o.PlaygroundMaxTurns > 0 {
+		turns = o.PlaygroundMaxTurns
+	}
+	s.turns = make(chan struct{}, turns)
+	s.drain = make(chan struct{})
+	s.sess = map[string]int{}
+	s.sidKey = make([]byte, 32)
+	if _, err := rand.Read(s.sidKey); err != nil {
+		panic("no randomness for the playground key: " + err.Error())
+	}
 	s.vrate = newRateLimiter(o.ValidatePerMinute, time.Minute, o.Now)
 	s.handle("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	s.handle("GET /api/v1/session", s.api(ext.ActionRead, s.session))
 	s.handle("GET /api/v1/platform", s.api(ext.ActionRead, s.platform))
 	s.handle("GET /api/v1/agents", s.api(ext.ActionRead, s.list))
 	s.handle("GET /api/v1/metrics/summary", s.api(ext.ActionRead, s.metricsSummary))
+	s.handle("GET /api/v1/schedules", s.api(ext.ActionRead, s.schedules))
+	s.handle("GET /api/v1/access", s.api(ext.ActionRead, s.access))
+	s.handle("GET /api/v1/knowledge", s.api(ext.ActionRead, s.knowledge))
 	s.handle("GET /api/v1/traces", s.api(ext.ActionRead, s.traces))
 	s.handle("GET /api/v1/traces/{traceId}", s.api(ext.ActionRead, s.traceOne))
 	s.handle("POST /api/v1/agents", s.api(ext.ActionCreate, s.create))
@@ -128,6 +190,7 @@ func New(o Options) *Server {
 	s.handle("GET /api/v1/agents/{name}", s.api(ext.ActionRead, s.get))
 	s.handle("PUT /api/v1/agents/{name}", s.api(ext.ActionUpdate, s.update))
 	s.handle("DELETE /api/v1/agents/{name}", s.api(ext.ActionDelete, s.remove))
+	s.handle("POST /api/v1/agents/{name}/messages", s.api(ext.ActionMessage, s.message))
 	s.handle("/", s.fallback)
 	return s
 }
@@ -179,7 +242,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "The console API answers GET, HEAD, POST, PUT and DELETE only.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.o.RequestTimeout)
+	timeout := s.o.RequestTimeout
+	if isMessage(r) {
+		// one turn waits for an agent, which takes much longer than any other route; the write deadline of the connection moves with it
+		timeout = s.o.PlaygroundTimeout
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 15*time.Second))
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(context.WithValue(ctx, ridKey{}, rid))
 	sw := &statusWriter{ResponseWriter: w}
@@ -201,6 +270,7 @@ func (w *statusWriter) WriteHeader(c int) {
 	}
 	w.ResponseWriter.WriteHeader(c)
 }
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.code == 0 {
 		w.code = 200
@@ -255,17 +325,21 @@ func (s *Server) backendErr(w http.ResponseWriter, r *http.Request, err error) {
 
 // decode reads the JSON body: the right content type, at most MaxBody bytes, no unknown field, nothing after the value.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeMax(w, r, v, MaxBody)
+}
+
+func decodeMax(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		writeErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Send the body as application/json.")
 		return false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, max))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "The request body is larger than 256 KiB.")
+			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "The request body is larger than "+strconv.FormatInt(max>>10, 10)+" KiB.")
 		} else {
 			writeErr(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON for this route: "+err.Error()+".")
 		}
@@ -300,6 +374,9 @@ type call struct {
 	// Name is what the audit line names. A handler whose name comes from the body (create) sets it.
 	Name   string
 	action ext.Action
+	// outcome and duration are set by a streamed turn: the audit line then says completed, failed, client_gone or fallback, and how long it took.
+	outcome  string
+	duration time.Duration
 }
 
 // api wraps a handler of the API: throttle, authentication, authorisation, and the audit line of a write.
@@ -333,7 +410,7 @@ func (s *Server) api(action ext.Action, h func(http.ResponseWriter, *http.Reques
 			if len(res.Name) > 64 {
 				res.Name = res.Name[:64]
 			}
-			s.record(r.Context(), rid, ext.AuditEvent{Time: time.Now().UTC(), Subject: id.Subject, Action: action, Resource: res, Outcome: outcome, Status: sw.code, RequestID: rid})
+			s.record(r.Context(), rid, ext.AuditEvent{Time: time.Now().UTC(), Subject: id.Subject, Action: action, Resource: res, Outcome: outcome, Status: sw.code, RequestID: rid, Duration: c.duration})
 		}
 		if d := s.o.Authorizer.Authorize(r.Context(), id, action, res); !d.Allowed {
 			writeErr(sw, http.StatusForbidden, "forbidden", d.Reason)
@@ -347,7 +424,11 @@ func (s *Server) api(action ext.Action, h func(http.ResponseWriter, *http.Reques
 			}
 		}
 		h(sw, r, c)
-		audit(outcomeOf(sw.code))
+		if c.outcome != "" {
+			audit(c.outcome)
+		} else {
+			audit(outcomeOf(sw.code))
+		}
 	}
 }
 
@@ -450,12 +531,14 @@ type sessionBody struct {
 	Edition      string          `json:"edition"`
 	Namespace    string          `json:"namespace"`
 	Context      string          `json:"context"`
+	// Playground says whether this session can send messages to agents, and as whom (user id console:<session>).
+	Playground playgroundInfo `json:"playground"`
 }
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request, c *call) {
 	res := ext.Resource{Kind: "agentdefinition"}
 	caps := map[string]bool{}
-	for _, a := range []ext.Action{ext.ActionCreate, ext.ActionUpdate, ext.ActionDelete, ext.ActionValidate} {
+	for _, a := range []ext.Action{ext.ActionCreate, ext.ActionUpdate, ext.ActionDelete, ext.ActionValidate, ext.ActionMessage} {
 		caps[string(a)] = s.o.Authorizer.Authorize(r.Context(), c.ID, a, res).Allowed
 	}
 	// canWrite is what the UI shows its write controls for: it must not promise more than the Authorizer would allow.
@@ -469,7 +552,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, c *call) {
 		demo = true
 	}
 	writeJSON(w, 200, sessionBody{Subject: c.ID.Subject, Role: role, CanWrite: can, Capabilities: caps, Demo: demo, Version: s.o.Version, Edition: "community",
-		Namespace: s.o.Namespace, Context: s.o.Context})
+		Namespace: s.o.Namespace, Context: s.o.Context, Playground: s.playgroundInfo(r, c, caps["message"])})
 }
 
 func (s *Server) both(w http.ResponseWriter) (platform.Both, bool) {
@@ -562,7 +645,26 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c *call) {
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", "The name is not valid: "+p+".")
 		return
 	}
-	if !s.authorizeSpec(w, r, c, req.Name, summary(req.Spec, "", "")) || !s.preWrite(w, r, c) {
+	if !s.authorizeSpec(w, r, c, req.Name, summary(req.Spec, "", "")) {
+		return
+	}
+	// A container agent is created only when the checks of the validate route pass: it runs a user's image, so the console
+	// does not hand the cluster a definition it already knows the platform refuses. The controller still decides.
+	if predict.IsContainer(req.Spec) || req.Spec.Runtime != nil {
+		b, ok := s.both(w)
+		if !ok {
+			return
+		}
+		if ps := s.predictions(r.Context(), req.Name, req.Spec, b); len(ps) > 0 {
+			msgs := make([]string, len(ps))
+			for i, p := range ps {
+				msgs[i] = p.Message
+			}
+			writeErr(w, http.StatusUnprocessableEntity, "invalid", "The platform would refuse this agent, so it was not created: "+strings.Join(msgs, "; ")+".")
+			return
+		}
+	}
+	if !s.preWrite(w, r, c) {
 		return
 	}
 	d, err := s.o.Backend.Create(r.Context(), req.Name, req.Spec)
@@ -650,17 +752,28 @@ func (s *Server) validate(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		res.Schema = sr
 	}
-	others := 0
-	if l, err := s.o.Backend.List(r.Context()); err == nil {
+	res.Predicted = append(res.Predicted, s.predictions(r.Context(), req.Name, req.Spec, b)...)
+	writeJSON(w, 200, res)
+}
+
+// predictions runs the console's rules over a definition, with the counts of the other definitions that the limits need.
+func (s *Server) predictions(ctx context.Context, name string, spec model.Spec, b platform.Both) []model.Prediction {
+	others, otherContainers := 0, 0
+	if l, err := s.o.Backend.List(ctx); err == nil {
 		others = l.Used
 		for _, a := range l.Items {
-			if a.Source == "built" && a.Name == req.Name {
-				others--
+			if a.Source != "built" || a.Name == name {
+				if a.Source == "built" {
+					others--
+				}
+				continue
+			}
+			if a.RuntimeType == "container" {
+				otherContainers++
 			}
 		}
 	}
-	res.Predicted = append(res.Predicted, predict.Check(predict.Input{Name: req.Name, Spec: req.Spec, Others: others, P: b})...)
-	writeJSON(w, 200, res)
+	return predict.Check(predict.Input{Name: name, Spec: spec, Others: others, OthersContainer: otherContainers, P: b})
 }
 
 // --- static files ---
@@ -763,7 +876,7 @@ func matchPath(pattern, p string) bool {
 }
 
 // HTTPServer wraps the handler in an http.Server with the limits of this service: headers at most 16 KiB (431 above),
-// and read, write and idle timeouts. There is no streaming route, so a write timeout is safe.
+// and read, write and idle timeouts. The one long answer, a streamed Playground turn, moves the write deadline of its own connection before every event (stream.go), so the 60 s here is not a limit on it.
 func HTTPServer(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, MaxHeaderBytes: MaxHeaderBytes, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
@@ -830,4 +943,32 @@ func (s *Server) traceOne(w http.ResponseWriter, r *http.Request, _ *call) {
 	default:
 		writeJSON(w, 200, d)
 	}
+}
+
+// schedules answers GET /api/v1/schedules: the chart's CronJobs, without prompts, tokens or user ids.
+func (s *Server) schedules(w http.ResponseWriter, r *http.Request, _ *call) {
+	if s.o.Schedules == nil {
+		writeJSON(w, 200, govern.ScheduleList{Items: []govern.Schedule{}})
+		return
+	}
+	l, err := s.o.Schedules.Schedules(r.Context())
+	if err != nil {
+		s.backendErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, l)
+}
+
+// access answers GET /api/v1/access: the gate's caller rules by name, agents and methods; never keys, hashes or user id values.
+func (s *Server) access(w http.ResponseWriter, r *http.Request, _ *call) {
+	if s.o.Access == nil {
+		writeJSON(w, 200, govern.AccessList{Items: []govern.Caller{}})
+		return
+	}
+	l, err := s.o.Access.Access(r.Context())
+	if err != nil {
+		s.backendErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, l)
 }

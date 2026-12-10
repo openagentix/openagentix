@@ -102,7 +102,11 @@ All routes are **available** unless the table says otherwise.
 | GET | `/api/v1/agents/{name}` | yes | read | Read one agent |
 | PUT | `/api/v1/agents/{name}` | yes | update | Change an agent definition |
 | DELETE | `/api/v1/agents/{name}` | yes | delete | Delete an agent definition |
+| POST | `/api/v1/agents/{name}/messages` | yes | message | The Playground: send one message to a Ready agent through the A2A gate (**available but off by default**) |
 | GET | `/api/v1/metrics/summary` | yes | read | Spend and tokens (**available but off by default**) |
+| GET | `/api/v1/schedules` | yes | read | The chart's schedules |
+| GET | `/api/v1/knowledge` | yes | read | The Knowledge page: counts and times (**available but off by default**) |
+| GET | `/api/v1/access` | yes | read | The A2A gate's caller rules |
 | GET | `/api/v1/traces` | yes | read | Recent agent turns (**available but off by default**) |
 | GET | `/api/v1/traces/{traceId}` | yes | read | The spans of one turn (**available but off by default**) |
 | GET, HEAD | any other path | no | none | The web app (see below) |
@@ -122,7 +126,8 @@ Answer 200:
 | `subject` | string | Always `console` in the community build |
 | `role` | string | `operator`, or `viewer` when the Authorizer refuses create, update or delete |
 | `canWrite` | boolean | True only when `capabilities.create`, `update` and `delete` are all true |
-| `capabilities` | object of booleans | Keys `create`, `update`, `delete`, `validate`. What the Authorizer allows for a bare resource |
+| `capabilities` | object of booleans | Keys `create`, `update`, `delete`, `validate`, `message`. What the Authorizer allows for a bare resource |
+| `playground` | object | `enabled` (boolean), and when true `caller` (`console`), `userId` (`console:<session>`, the id the agent sees) and `agents` (array of `namespace/name`: the agents the gate lets the console call, the chart's list for the gate rule; absent when the console does not know it, then the page offers every Ready agent and the gate decides). False when the playground is off or the Authorizer refuses `message` (viewer mode) |
 | `demo` | boolean | True in demo mode, or when the catalog says `"demo": true` |
 | `version` | string | Build version, `dev` for a local build |
 | `edition` | string | Always `community` |
@@ -141,8 +146,8 @@ Answer 200. It is built from the two mounted files (catalog and policy). It has 
 | `gatewayBaseUrl` | string | Model gateway base URL |
 | `gateEnabled` | boolean | True when the catalog has a gate URL |
 | `models` | array of string | Model names |
-| `toolServer` | string | Tool server name |
-| `profiles` | array of object | Each has `name`, `toolServer`, `codeMode` (boolean), `tools` (array of string) |
+| `profiles` | array of object | Each has `name`, `toolServer`, `codeMode` (boolean), `tools` (array of string). The profiles a built agent may choose |
+| `chartProfiles` | array of object | Same fields. Profiles only chart agents use (a tool group of their own, or diagnostics). Read-only: never a choice of the builder. An agent row of `GET /agents` with `source: chart` shows its profile from either list |
 | `knowledge` | object | `available` (boolean), `tools` (array), `prompt` (string) |
 | `notify` | object | Same fields as `knowledge` |
 | `memory` | object | `available`, `expiryEnabled` (boolean), `defaultTtlDays` (integer), `prompt` |
@@ -307,6 +312,38 @@ The `predicted` list is not the controller's answer. After you save, `status.vio
 
 Limit: `CONSOLE_VALIDATE_PER_MINUTE` per identity, default 60. Over the limit: 429 `rate_limited` and `Retry-After`.
 
+### POST /api/v1/agents/`{name}`/messages
+
+The Playground. It sends one message to a Ready agent through the A2A gate. It needs `console.playground.enabled` in chart values (the console gets `CONSOLE_A2A_URL` and `CONSOLE_A2A_TOKEN_FILE`). Without it the route answers 503 `playground_unavailable`. A console in viewer mode answers 403 `forbidden`: sending a message makes an agent act, so the action `message` is refused like a write and is audited like one.
+
+How the console calls the gate: caller `console`, its own projected ServiceAccount token (audience of the gate, 10 minutes, read from the file on every call, never kept), the user id `console:<session>` and the JSON-RPC method `SendMessage`. The id is 16 hex characters, an HMAC of the trimmed console token under a key made at start. It is the same for one token while the console runs, changes on a restart, and does not reveal the token. Everyone with the token is the same user. The gate's rule for `console` names the agents it may reach; any other agent gets 403 `gate_forbidden`.
+
+Request body (at most 64 KiB, `application/json`, no other field):
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `message` | string | yes | At most 16 KiB. Not blank |
+| `contextId` | string | no | The id an earlier answer returned, to continue that conversation. 1 to 128 characters of letters, digits and `._:-` |
+
+Answer 200:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `agent`, `caller`, `userId` | string | The agent, `console`, and the user id sent |
+| `state` | string | The task state: `completed`, `failed`, `rejected`, `canceled`, `input_required` or `auth_required` |
+| `answer` | string | The agent's text. Empty when the task did not complete |
+| `error` | string | When the task did not complete: the agent's own short reason (at most 300 characters) |
+| `contextId` | string | Send it back in the next turn to continue |
+| `traceId` | string | The trace id the console started. It may not be in the trace store |
+| `tools` | array | Each has `name` and `outcome` (`ok`, `error`, or `unknown` when the answer has no result for the call). Arguments and results are never copied |
+| `tokens` | object | `input`, `output`, `cachedInput`, `reasoning`, `total`, from the usage the runtime writes into the task metadata. Absent when it reports none. There is no cost |
+| `durationMs` | integer | Measured by the console around the call to the gate |
+| `demo` | boolean | True in demo mode: the answer is fixed demo text |
+
+Errors: 400 `invalid` (blank message, bad context id, bad name), 401, 403 `forbidden` (viewer), `cross_origin`, `gate_forbidden`, 404 `not_found` or `agent_not_found`, 409 `not_ready`, 413 `too_large`, 415, 429 `busy` (more than 4 turns open at once) or `budget_or_rate_limit`, 502 `gate_unreachable`, `gate_rejected_token`, `agent_error` or `response_too_large`, 503 `playground_unavailable`, `token_unavailable` or `gate_busy`, 504 `timeout` (`CONSOLE_PLAYGROUND_TIMEOUT`, default 2 minutes; this route does not use the short request timeout of the other routes).
+
+The console logs one audit line (who, action `message`, agent, outcome, status, request id). It never logs or stores the message, the answer, the tool names or the token, and nothing from the gate's body is copied into an error.
+
 ### PUT /api/v1/agents/`{name}`
 
 Request body:
@@ -355,6 +392,68 @@ Answer 200:
 The queries are fixed text. The browser chooses only the window name.
 
 Limits: 8 second timeout, 1 MiB read per answer, 100 series. Any failure is 503 `metrics_unavailable`.
+
+### GET /api/v1/schedules
+
+Needs `CONSOLE_SCHEDULES_NAMESPACE`. The chart sets it when `schedules` is not empty. Without it the answer is 200 with `"configured": false` and an empty list.
+
+Answer 200: `{"configured": true, "namespace": "...", "items": [Schedule]}`, sorted by name. The console lists the CronJobs that carry the label `openagentix.io/schedule`.
+
+| Schedule field | Type | Meaning |
+|---|---|---|
+| `name` | string | CronJob name |
+| `agent` | string | The agent the schedule calls, read from the end of the call address. Empty if it cannot be read |
+| `cron` | string | The cron expression |
+| `timeZone` | string | Time zone name, or empty |
+| `concurrencyPolicy` | string | `Forbid`, `Allow` or `Replace` |
+| `timeout` | string | The call timeout, for example `5m` |
+| `state` | string | `active` or `suspended` |
+| `active` | integer | Runs going now |
+| `lastScheduled` | string | Time of the last start, or empty |
+| `lastSucceeded` | string | Time of the last success, or empty |
+| `created` | string | Time |
+
+The prompt, the token and the user id of a schedule are not read into the answer. The console does not read Jobs, so the outcome of single runs is not shown. A refused read is 502 `cluster_error`.
+
+### GET /api/v1/knowledge
+
+**Available but off by default.** Needs `CONSOLE_KB_URL` and `CONSOLE_KB_TOKEN_FILE`; the chart sets them with `console.knowledge.enabled`. Without them the answer is 200 with `"configured": false` and empty lists. Allowed in viewer mode: it reads counts and times only.
+
+The console reads `GET /v1/stats` (the knowledge base's own stats port, 8081) with its own value, a file it reads again on every call. That value opens nothing else there. The answer is copied field by field, so a field that is not listed below never reaches the browser.
+
+Answer 200: `{"configured": true, "demo": false, "truncated": false, "collections": [...], "graph": {"enabled": true, "collections": [...]}}`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `collections[].name` | string | Collection name |
+| `collections[].documents`, `.chunks` | integer | Counts |
+| `collections[].lastIngest` | string | Time of the newest document write, or empty when the collection holds no document |
+| `graph.enabled` | boolean | The knowledge base runs its graph. When false the graph list is empty |
+| `graph.collections[].entities`, `.relations` | integer | Counts |
+| `graph.collections[].jobs` | object | `pending`, `done` and `failed` extraction jobs |
+| `graph.collections[].schema` | boolean | The collection has a declared graph schema (ADR 0030) |
+| `graph.collections[].entityTypes`, `.relationTypes` | array | `{name, count}`, at most 21 each, and only when `schema` is true: the schema's own labels, and everything else added up under `other`. Without a schema both are empty (labels a model chose can name a person) |
+| `truncated` | boolean | The knowledge base has more than 500 collections; the first 500 are listed |
+| `demo` | boolean | True in demo mode, where the data is invented |
+
+No document text, chunk text, title, source address, entity name, evidence or search result is ever in the answer. Errors, each with one sentence and the request id: 502 `knowledge_refused` (the knowledge base did not accept the console's value), 502 `knowledge_no_route` (no stats route), 503 `knowledge_not_ready` (the console has no value file yet), 503 `knowledge_unavailable` (unreachable, or an answer that is not the contract). The upstream text goes to the console log only.
+
+### GET /api/v1/access
+
+Needs `CONSOLE_GATE_NAMESPACE`. The chart sets it when `governance.a2a.enabled` is true. Without it the answer is 200 with `"configured": false` and an empty list. If the ConfigMap `a2a-gate-rules` is not there the answer is 404 `gate_rules_missing`.
+
+Answer 200: `{"configured": true, "namespace": "...", "items": [Caller]}`, sorted by name.
+
+| Caller field | Type | Meaning |
+|---|---|---|
+| `name` | string | Caller name |
+| `source` | string | `chart` for the bridge, schedule and channel callers, `values` for `governance.a2a.callers` |
+| `serviceAccount` | string | `namespace/name`, or empty for a caller that uses a key |
+| `key` | boolean | The caller signs in with a static key. The key and its hash are never read |
+| `agents` | array of string | `namespace/name` of each agent it may call |
+| `userIdRule` | string | `exact`, `prefix` or `fixed`. The value is never sent, because it can name a person |
+| `methods` | array of string | The methods it may use. The gate's default when the rule has none |
+| `memory` | boolean | May list and delete memories for its own user ids |
 
 ### GET /api/v1/traces
 

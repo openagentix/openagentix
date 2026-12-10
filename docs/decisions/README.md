@@ -54,7 +54,7 @@ Follow the style of the existing records:
 | [0004](0004-knowledge-graph.md) | Knowledge graph in the knowledge base | Implemented and tested | 2026-11-23 |
 | [0005](0005-runtime-speed-kagent-vs-ax.md) | Runtime speed, kagent versus AX, and whether to build on AX | Accepted: continue with kagent | 2026-11-23 |
 | [0006](0006-governance.md) | Governance: who may call an agent, which tools, where it may connect, what it remembers, what is recorded | Rounds 1 to 3 implemented, opt-in | 2026-11-24 |
-| [0007](0007-control-plane-and-agent-builder.md) | Control plane and agent builder | Accepted | 2026-11-25 |
+| [0007](0007-control-plane-and-agent-builder.md) | Control plane and agent builder (Amendments 1 to 3 are in the file; Amendment 3, live progress of a turn in the Playground: proposed) | Accepted | 2026-11-25 |
 | [0008](0008-model-routing-and-gateways.md) | Model routing, and one gateway or two | Accepted as direction | 2026-11-25 |
 | [0009](0009-finops-and-agent-tracing.md) | Cost, FinOps and agent tracing | Accepted as direction | 2026-11-25 |
 | [0010](0010-community-and-enterprise-editions.md) | Community and enterprise editions | Accepted as direction (changed by 0011) | 2026-11-25 |
@@ -63,6 +63,20 @@ Follow the style of the existing records:
 | [0013](0013-focus-and-runtime-neutrality.md) | One focus, bring your own agent, adopted identity | Accepted | 2026-11-25 |
 | [0014](0014-quick-start-profile.md) | A quick start profile that needs no paid key and no chat token | Accepted | 2026-11-25 |
 | [0015](0015-bring-your-own-agent.md) | Bring your own agent: run a user's A2A container under platform control | Accepted | 2026-11-25 |
-| [0016](0016-agent-access.md) | AgentAccess, the A2A gate's caller rules as a resource | Proposed | 2026-11-25 |
+| [0016](0016-agent-access.md) | AgentAccess, the A2A gate's caller rules as a resource | Accepted | 2026-11-25 |
+| [0018](0018-release-signing-and-sbom.md) | How release artefacts are signed, described and verified | Proposed | 2026-11-25 |
+| [0019](0019-container-agent-tools.md) | Tools for container agents through a workload tool server | Proposed | 2026-11-26 |
+| [0022](0022-image-registry-and-platform.md) | Build images for a remote cluster and push them to a registry | Accepted | 2026-11-26 |
+| [0023](0023-model-gateway-service-type.md) | The model gateway Service type | Accepted | 2026-11-26 |
+| [0024](0024-availability-defaults.md) | Availability defaults for platform workloads | Accepted | 2026-11-27 |
+| [0025](0025-read-only-diagnostic-tools.md) | Read-only cluster and database tools for diagnostic agents, and how a tool server gets a credential | Accepted | 2026-11-27 |
+| [0026](0026-use-case-wiring-contracts.md) | Chart contracts for wiring a use case: running MCP endpoints in tool profiles, stub model scenarios, composed values | Accepted | 2026-11-27 |
+| [0027](0027-event-triggers-through-the-gate.md) | Event triggers, how a system starts an agent run through the A2A gate (Amendments 1 and 2 of 2026-11-28 are in the file) | Accepted | 2026-11-28 |
+| [0028](0028-approval-at-the-system-of-record.md) | Approval stays in the system of record; the platform gives a result convention and a trace link | Accepted | 2026-11-28 |
+| [0029](0029-per-agent-token-budgets.md) | Per-agent token budgets in the one gateway policy, by budget class | Accepted | 2026-11-28 |
+| [0030](0030-knowledge-base-isolation-and-graph-schema.md) | Knowledge base isolation per tool group, and an optional graph schema per collection | Accepted | 2026-11-28 |
+| [0031](0031-tool-server-secret-reach.md) | Credentials of tool endpoints, and tool servers that cannot read the Secrets of the tools namespace (Amendment 1, the proxies of `mcp.servers[]` in a namespace of their own: accepted 2026-11-29, **not built**) | Accepted | 2026-11-28 |
+
+The numbers 0017, 0020 and 0021 have no file here. Other records name 0020 and 0021 as proposed in pull requests that are not merged. Do not reuse a number for another subject without checking the pull request.
 
 Dates and statuses are copied from the first lines of each file. If they differ, the file is right; fix this table.

@@ -31,12 +31,15 @@ Current focus ([ADR 0013](docs/decisions/0013-focus-and-runtime-neutrality.md)):
 | `services/kb/` | Go knowledge base, an MCP server (PostgreSQL + pgvector) | same; `make -C services/kb test-integration` needs Docker |
 | `services/notify/` | Go MCP server that delivers to named destinations | same |
 | `services/stub-model/` | Go scripted model for tests and the quick start (no paid calls) | same |
+| `services/diagnostics/` | Go MCP server `cluster-read`: ten read-only cluster tools for diagnostic agents (ADR 0025) | same |
 | `console/` | Svelte single-page app (pnpm, Node 22) | vitest and Playwright in `console/` |
 | `bridges/telegram/` | Go Telegram bridge (optional) | `go test` in the module |
 | `bridges/ax-adapter/` | AX adapter experiment; needs a local AX checkout, skipped by CI | none in CI |
 | `tools/a2a-call/` | Go caller image used by schedules | `make -C tools/a2a-call test` |
+| `tools/oa-eval/` | Go evaluation and replay tool: runs an evaluation set through the A2A gate and checks the results with plain code | `go test ./...` in the module |
+| `examples/use-cases/` | Three sample use cases (`bank`, `equipment`, `software-org`) and the `records` service they use; each has a README, values, an evaluation set and tests | `examples/use-cases/*/tests/run.sh` (in `make test-shell`) |
 | `components/` | Values files, manifests and scripts per area (runtime, model-gateway, tools, knowledge, channels, governance, quickstart, schedules, notify, observability, console, control-plane, agents, bench) | `components/*/tests/`, `components/bench` (Python) |
-| `hack/` | Helper scripts; `hack/ci/` holds CI scripts, `guardtest/` (admission guard test), `apiserver-test.sh` | `make test-guard`, `make test-apiserver` |
+| `hack/` | Helper scripts; `hack/ci/` holds CI scripts, `guardtest/` (admission guard test), `apiserver-test.sh`. `hack/compose-values.sh` merges values files by entry name (ADR 0026). `hack/use-case-eval.sh` runs a use case's real-model evaluation set several times (kind only, needs a model key; not part of any test target) | `make test-guard`, `make test-apiserver`; `hack/ci/compose-values-test.sh` and `hack/use-case-eval-test.sh` run in `make test-shell` |
 | `docs/` | Roadmap, ADRs (`decisions/`), diary (`diary/`), console design (`console/`), API conventions | `website/` builds `diary` and `decisions` |
 | `website/` | Docusaurus docs site | `npm ci && npm run build` in `website/` |
 | `install.sh`, `uninstall.sh` | The installer (options are in the header of `install.sh`) | `hack/ci/smoke.sh` after install |
@@ -55,10 +58,11 @@ Run `make help` for the targets. Prerequisites that trip people up:
 make test              # offline: go (-race) + chart + shell suites
 make test-go           # go test ./... -race -count=1 in every module
 make test-chart        # helm lint + charts/openagentix/tests/run.sh (same as: bash charts/openagentix/tests/run.sh)
-make test-shell        # channels, quickstart, dashboard, bench, image-tag tests
+make test-shell        # channels, quickstart, dashboard, bench, image-tag, use case, compose-values and docs reference tests
 make test-guard        # admission guard executed with the Kubernetes CEL code (hack/ci/guardtest)
 make test-apiserver    # CRD and guard on a real API server in a throwaway kind cluster "oa-ci-test"
 make test-integration  # needs Docker: kb on PostgreSQL+pgvector, memory-expiry job
+make test-python-samples  # Python sample agent: hash-checked venv, pytest, contract test (needs python3)
 make test-console      # pnpm install --frozen-lockfile, lint, svelte-check, vitest
 make test-console-e2e  # Playwright in Chromium against the Go binary in demo mode
 make lint              # gofmt, go vet, shellcheck (shellcheck is a report unless SHELLCHECK_STRICT=1)
@@ -71,7 +75,7 @@ Install on a cluster (only when your change touches the installer or live behavi
 ```sh
 PROFILE=quickstart ./install.sh        # no key, no chat token: the stub model answers; then hack/ask.sh quickstart "..."
 hack/ci/smoke.sh                       # checks the quick start end to end
-VALUES_FILE="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml" ./install.sh
+VALUES_FILE="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml components/knowledge/graph-demo-values.yaml components/governance/demo-values.yaml components/governance/profiles-demo-values.yaml components/governance/memory-demo-values.yaml components/control-plane/demo-values.yaml components/console/demo-values.yaml components/tools/own-service-accounts-values.yaml components/tools/servers-namespace-values.yaml" ./install.sh
 ```
 
 The full demo needs `ANTHROPIC_API_KEY` and, with the Telegram bridge, `TELEGRAM_BOT_TOKEN`. Helm replaces release values on every run, so pass the same `VALUES_FILE` each time. See the README, "Full demo install".
@@ -95,7 +99,8 @@ The full demo needs `ANTHROPIC_API_KEY` and, with the Telegram bridge, `TELEGRAM
 
 - Every configurable thing is an `openagentix.io` resource. No hidden config in a ConfigMap that users edit by hand.
 - Upstream projects live only behind adapters. No upstream vocabulary in core packages or in a spec; tests enforce it (see `services/control-plane/internal/core/vocabulary_test.go`).
-- Off by default, deny by default. With a feature off, the default chart render is byte-identical to before; the chart tests check this.
+- Off by default, deny by default. With a feature off, the default chart render is byte-identical to before; the chart tests check this. One stated exception: the PodDisruptionBudgets are on by default ([ADR 0024](docs/decisions/0024-availability-defaults.md)), so the default render gains one budget per Deployment and StatefulSet. `availability.podDisruptionBudgets.enabled=false` gives back the old render byte for byte, and a chart test checks that.
+  One recorded exception ([ADR 0024](docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render, and a chart test checks that. A new exception needs its own ADR.
 - The controller never reads Secrets. It cannot read a key back, so design around that.
 - No secret values in files, argv, logs, status or reports. Audit lines never hold message text.
 - Admission guard policies are key allowlists (a field not listed is refused) and are executed in tests, not only rendered.
@@ -109,6 +114,7 @@ The full demo needs `ANTHROPIC_API_KEY` and, with the Telegram bridge, `TELEGRAM
 - No personal identifiers (chat ids, email addresses, phone numbers) in files, logs, issues or pull requests.
 - An unfixed security finding never goes in a public issue or pull request. Use private vulnerability reporting ([SECURITY.md](SECURITY.md)).
 - `spikes/` and `WHAT.txt` are local scratch, gitignored, never commit them.
+- Live CI scripts refuse a context that is not a named throwaway cluster; do not run them by hand against the current context (the table is in `hack/ci/README.md`).
 - Do not delete or recreate a cluster the user is using. Use a separately named kind cluster with its own kubeconfig for tests.
 - Do not run `install.sh` while another process edits a service's source (image tags come from a hash of the source).
 - One writer per working tree. Use a git worktree for parallel work.
