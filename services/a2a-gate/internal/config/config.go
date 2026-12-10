@@ -13,17 +13,18 @@ import (
 
 // Config holds all settings.
 type Config struct {
-	Addr         string
-	Upstream     string
-	Audience     string
-	RulesPath    string
-	KeysDir      string
-	AuditUserID  string // hash | raw
-	AuditKeyFile string // A2A_GATE_AUDIT_KEY_FILE: the key of the user id hash (ADR 0006 Amendment 2); empty: a random key per process
-	SniffBytes   int
-	MaxBody      int64
-	MaxInFlight  int // requests handled at once; the next gets 503
-	LogLevel     string
+	Addr             string
+	Upstream         string
+	Audience         string
+	RulesPath        string
+	KeysDir          string
+	AuditUserID      string // hash | raw
+	AuditKeyRequired bool   // A2A_GATE_AUDIT_KEY_REQUIRED: refuse to start when there is no key file (hash mode)
+	AuditKeyFile     string // A2A_GATE_AUDIT_KEY_FILE: the key of the user id hash (ADR 0006 Amendment 2); empty: a random key per process
+	SniffBytes       int
+	MaxBody          int64
+	MaxInFlight      int // requests handled at once; the next gets 503
+	LogLevel         string
 
 	// Bring your own A2A agent: all empty/zero (feature off) unless RoutesFile is set.
 	RoutesFile        string // A2A_GATE_ROUTES_FILE, written by the controller
@@ -72,6 +73,13 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.AuditUserID != "hash" && c.AuditUserID != "raw" {
 		return c, fmt.Errorf("A2A_GATE_AUDIT_USER_ID must be hash or raw, got %q", c.AuditUserID)
+	}
+	switch v := getenv("A2A_GATE_AUDIT_KEY_REQUIRED"); v {
+	case "", "false", "0":
+	case "true", "1":
+		c.AuditKeyRequired = true
+	default:
+		return c, errors.New("A2A_GATE_AUDIT_KEY_REQUIRED must be true or false")
 	}
 	if v := getenv("A2A_GATE_SNIFF_BYTES"); v != "" {
 		n, err := strconv.Atoi(v)

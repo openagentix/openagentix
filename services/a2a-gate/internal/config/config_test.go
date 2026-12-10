@@ -20,6 +20,29 @@ func TestAuditKeyFile(t *testing.T) {
 	}
 }
 
+func TestAuditKeyRequired(t *testing.T) {
+	base := map[string]string{"A2A_GATE_UPSTREAM": "http://x:1", "A2A_GATE_RULES": "/r.json"}
+	if c, err := Load(env(base)); err != nil || c.AuditKeyRequired {
+		t.Fatalf("default: %v %v", err, c.AuditKeyRequired)
+	}
+	for _, v := range []string{"true", "1"} {
+		base["A2A_GATE_AUDIT_KEY_REQUIRED"] = v
+		if c, err := Load(env(base)); err != nil || !c.AuditKeyRequired {
+			t.Errorf("%q: %v %v", v, err, c.AuditKeyRequired)
+		}
+	}
+	for _, v := range []string{"false", "0", ""} {
+		base["A2A_GATE_AUDIT_KEY_REQUIRED"] = v
+		if c, err := Load(env(base)); err != nil || c.AuditKeyRequired {
+			t.Errorf("%q: %v %v", v, err, c.AuditKeyRequired)
+		}
+	}
+	base["A2A_GATE_AUDIT_KEY_REQUIRED"] = "maybe"
+	if _, err := Load(env(base)); err == nil {
+		t.Error("a value that is not a boolean must be refused")
+	}
+}
+
 func TestDefaults(t *testing.T) {
 	c, err := Load(env(map[string]string{"A2A_GATE_UPSTREAM": "http://kagent-controller.kagent.svc.cluster.local:8083", "A2A_GATE_RULES": "/r.json"}))
 	if err != nil {

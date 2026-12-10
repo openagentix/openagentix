@@ -635,6 +635,9 @@ The gate writes `user_id` in its audit line as `h:` and 8 hex digits of SHA-256 
 4. **Missing or bad key.**
    - The file is there but shorter than 32 bytes (after trailing white space is cut), or cannot be read: the gate **refuses to start** and says so without the content. An operator who made the file wants one key on every replica, so a mistake must be seen, not hidden.
    - The file is not there (a chart-only install without the Secret, an old Secret store, `helm template` and GitOps tools that never run `install.sh`) or no file is set: the gate **starts**, logs one warning, and uses a random key for this process, like today. Every audit line then has `user_key: "ephemeral"`, so a reader knows those hashes are not joinable across pods. This keeps the quick start, one-replica installs and chart-only installs working with no extra step, and loses nothing against today. Refusing here would stop every chart-only upgrade of an existing install.
+   - **Opt-in refusal (review of this amendment):** `governance.a2a.audit.requireKey: true` (default `false`) sets `A2A_GATE_AUDIT_KEY_REQUIRED=true`, and the gate then also refuses to start when the file is missing or no file is set. **Recommended for GitOps and chart-only installs with more than one replica**, where a missing Secret would otherwise give each pod its own key without anyone noticing. `raw` mode ignores it. The default render is unchanged; with the value on, the gate gains one env value.
+   - **Warnings.** `NOTES.txt` (printed by `helm install` and `helm upgrade`, never by `helm template`) warns when the gate is on, in hash mode, with more than one replica and `requireKey` false. `install.sh` warns when the Secret exists but has no data key `key` (it reads key names only, never a value; it does not replace a Secret it did not make).
+   - **A Secret made after the pods started** is not seen until `kubectl rollout restart deploy/a2a-gate -n openagentix-gateway`: the gate reads the key once at start. The kubelet may add the file to a running pod later, but the gate has already chosen its key (the per-process one) and does not look again.
 
 ### Why this source (options considered)
 
@@ -644,7 +647,7 @@ The gate writes `user_id` in its audit line as `h:` and 8 hex digits of SHA-256 
 | B. Derive from a Secret the gate already mounts | Refused. The only one is the key hash Secret (`a2a-gate-keys`). It is optional, absent without a Kourier binding, and holds hashes of caller keys that rotate for other reasons. Reusing it ties audit joinability to caller key rotation, and mixes two purposes. |
 | C. A Secret made by `install.sh` | **Chosen.** It is how every secret of this chart is made (gate keys, console token, kb passwords), and the gate already reads such a Secret as an optional mount. The console's per-replica key can be derived from a Secret every install has (its login token); the gate has no such Secret on every profile, so it needs its own. The cost of C (a chart-only install has no Secret) is handled by the stated fallback above, which is today's behaviour with a visible marker. |
 
-A chart-only or GitOps install gets a joinable hash by creating the Secret itself before the first sync: `kubectl create secret generic a2a-gate-audit-key -n openagentix-gateway --from-literal=key="$(openssl rand -hex 32)"`. This amendment does not add a way for the chart to do it, on purpose.
+A chart-only or GitOps install gets a joinable hash by creating the Secret itself before the first sync: `kubectl create secret generic a2a-gate-audit-key -n openagentix-gateway --from-file=key=<(openssl rand -hex 32)`. This amendment does not add a way for the chart to do it, on purpose.
 
 ### Scope of the key: per cluster
 
@@ -653,13 +656,14 @@ One key per cluster is the default: `install.sh` makes a random one in each clus
 ### Rotation
 
 - **What it does.** A new key gives new hashes. Lines written under the old key keep their old hash and old `user_key`; lines under the new key use the new ones. Old and new lines of one user **cannot be joined** (this is the point of rotating), and only `user_key` tells a reader which side a line is on. The raw id is not stored anywhere, so old lines cannot be recomputed.
-- **How to rotate.** Replace the Secret value (`kubectl create secret generic a2a-gate-audit-key -n openagentix-gateway --from-literal=key="$(openssl rand -hex 32)" --dry-run=client -o yaml | kubectl apply -f -`), then `kubectl rollout restart deploy/a2a-gate -n openagentix-gateway`. The gate reads the key at start, so a changed Secret has no effect until the restart. This is deliberate: a mounted file that changes under a running pod would give two keys in one pod.
+- **How to rotate.** Replace the Secret value (`kubectl create secret generic a2a-gate-audit-key -n openagentix-gateway --from-file=key=<(openssl rand -hex 32) --dry-run=client -o yaml | kubectl apply -f -`), then `kubectl rollout restart deploy/a2a-gate -n openagentix-gateway`. The gate reads the key at start, so a changed Secret has no effect until the restart. This is deliberate: a mounted file that changes under a running pod would give two keys in one pod.
 - **During the rollout** old and new pods write different `user_key` values for a short time. That is visible, not silent.
 - **Losing the key** (the Secret deleted, then a restart) behaves like a rotation, or, if no new Secret exists, like the fallback above (`ephemeral`).
 - Re-running `install.sh` never rotates it.
 
 ### What this does not change or protect
 
+- **Anyone who can read the key Secret can recover low-entropy user ids from the hashes.** User ids such as Telegram chat ids are short numbers, so a reader with the key tries every candidate, computes its hash and matches it against the audit lines. The hash is a pseudonym that protects against readers of the audit log only, not against a reader of the key. Do not treat the audit log plus the key as anonymous.
 - The hash is still a pseudonym: anyone with the key can test a guessed user id (for example a chat id) against the hashes. The key protects against a reader of the audit log who does not have the Secret. Anyone who can read Secrets in the gate namespace can also read the key; that is the same trust as for the gate's key hashes.
 - A longer hash makes collisions rare (64 bits) and does not make it harder to guess a low-entropy id for a key holder.
 - The controller's access: the key is not a Secret the controller reads (rule kept).
@@ -668,8 +672,8 @@ One key per cluster is the default: `install.sh` makes a random one in each clus
 
 ### Tests
 
-- Go (`services/a2a-gate`): two instances with one key give one hash and one key id; a different key gives a different hash; the format is `h:` and 16 hex digits; a canary key never appears in audit output, the process log or an error; a short key file stops the gate; a missing file or no setting gives the `ephemeral` fallback with a warning; `raw` needs no key.
-- Chart (`charts/openagentix/tests/run.sh`): no Secret is rendered; the gate mounts the Secret as an optional read-only directory; the key is a file path, never an env value; the name is a value and a bad name fails the render; both replica counts mount it; `raw` renders none of it.
+- Go (`services/a2a-gate`): two instances with one key give one hash and one key id; a different key gives a different hash; the format is `h:` and 16 hex digits; a canary key and its derived subkey never appear in audit output, the process log or an error; a `UserKey` printed by pointer or by value shows its id only; an unreadable key file (mode 0000) stops the gate; with `A2A_GATE_AUDIT_KEY_REQUIRED` a missing file stops it too; a short key file stops the gate; a missing file or no setting gives the `ephemeral` fallback with a warning; `raw` needs no key.
+- Chart (`charts/openagentix/tests/run.sh`): no Secret is rendered; the gate mounts the Secret as an optional read-only directory; the key is a file path, never an env value; the name is a value and a bad name fails the render; both replica counts mount it; `requireKey` is off by default and sets the env value when on; `raw` renders none of it.
 - Not run here: `hack/ci/rolling-restart-test.sh` was not extended. A live check needs an authenticated call to each gate pod and a read of each pod's log; it is not cheap, and it cannot be run from this session. It stays as a follow-up for the cluster proof. The offline tests above are the proof of the hash; the live proof of two real pods is **not done**.
 
 

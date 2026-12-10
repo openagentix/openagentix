@@ -17,7 +17,7 @@ It needs the control plane. It is off by default (`console.enabled`).
 Two parts, one image:
 
 - `services/console`: a small Go API. It has fixed routes, a bearer token and a strict Content-Security-Policy. It does not proxy requests to the cluster. It uses only the standard library.
-- `console/`: a SvelteKit single-page app, built into the Go binary. It has a shell, an agents registry, an agent builder whose options follow the platform policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory, Governance, Schedules and Access show read-only data from the cluster. With the bundled observability on, Overview and Costs show spend and tokens per agent and Traces shows recent turns. Areas without a data source (Knowledge, Channels and triggers) say "not available yet". The Playground sends a message to a Ready agent through the A2A gate (off by default, `console.playground`; see "Playground" below).
+- `console/`: a SvelteKit single-page app, built into the Go binary. It has a shell, an agents registry, an agent builder whose options follow the platform policy, a YAML view, pause and delete. Overview, Models, Tools, Skills, Memory, Governance, Schedules and Access show read-only data from the cluster. With the bundled observability on, Overview and Costs show spend and tokens per agent and Traces shows recent turns. Channels and triggers has no data source and says "not available yet". Knowledge shows counts when `console.knowledge.enabled` is on. The Playground sends a message to a Ready agent through the A2A gate (off by default, `console.playground`; see "Playground" below).
 
 The design contract is `docs/console/UI-SPEC.md`. The approved mockup is `docs/console/mockup.html`.
 
@@ -204,7 +204,7 @@ Issue #1, 2026-12-09. The page `/knowledge` shows the collections of the knowled
 - The browser UI was not driven against the real cluster. In the live run only the API was used. The UI was exercised in demo mode. The one exception is the streamed Playground turn, which was driven in Chromium against a kind cluster on 2026-12-09 (see "The streamed turn").
 - The Playground shows the answer, the tool names with their outcome, and the duration. It does not show cost, tool arguments or results (never copied). It shows no steps unless `console.playground.stream` is on (see "The streamed turn"). The tool list depends on what the agent runtime puts in the A2A task (read for kagent; see the Playground section).
 - A container agent can be created in the builder but not edited there: it opens read-only. To change its image, port or variables create a new agent, or edit the definition with kubectl. The form has no resource limits, and a private registry is not supported (ADR 0015). The builder's rules are a copy of the controller's; the controller stays the authority.
-- Chart agents are read-only. Areas without a data source show "not available yet".
+- Chart agents are read-only. Channels and triggers has no data source and shows "not available yet".
 - Schedules shows the CronJob's own times, not the result of single runs. Access shows the kind of user id rule, never its value. Neither reads `Schedule` or `AgentAccess` resources, which do not exist yet.
 - One shared operator identity. No login by user, no per-user audit yet.
 - Reachable only through a port-forward. Serving it over TLS behind an ingress is not done or tested.

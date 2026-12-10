@@ -634,6 +634,7 @@ governance:
     audit:
       userId: hash                    # hash | raw: the user id in the gate's audit line is a keyed hash (HMAC-SHA-256, "h:" and 16 hex digits), or the id itself with raw
       keySecret: a2a-gate-audit-key   # ADR 0006 Amendment 2: Secret with key `key` (at least 32 bytes) in the gate namespace; install.sh creates it only when absent, never rendered here.
+      requireKey: false               # true: the gate refuses to start when the key Secret is absent (no quiet per-pod fallback). Recommended for GitOps and chart-only installs with more than one replica.
                                       # One key on every replica and over restarts gives one hash per user. Without the Secret the gate warns and uses a random key per process (user_key "ephemeral").
     # Rules for the chart's own callers are derived: the bridge (user id prefix bridge.userIdPrefix), each schedule (exactly
     # its user id) and each Kourier binding (its user id, fixed by the gate). Extra callers, for example a service of your own

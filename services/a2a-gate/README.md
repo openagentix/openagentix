@@ -58,7 +58,7 @@ What it does for each request:
    recorded only after the caller is authenticated, and cut to 128 bytes. `user_id` is a keyed hash by default (`h:` and 16 hex
    digits of HMAC-SHA-256 under the key in `A2A_GATE_AUDIT_KEY_FILE`, ADR 0006 Amendment 2) and `user_key` is the short, non-secret id of that key: lines with
    the same `user_key` can be joined, across replicas and restarts. A key file that is there but shorter than 32 bytes stops the gate. With no file the gate warns and
-   uses a random key per process (`user_key` is `ephemeral`: not joinable across pods). The chart mounts the Secret `a2a-gate-audit-key` that `install.sh` makes (only when
+   uses a random key per process (`user_key` is `ephemeral`: not joinable across pods); with `A2A_GATE_AUDIT_KEY_REQUIRED=true` it refuses to start instead (recommended for GitOps with several replicas). A Secret created after the pods started needs a rollout restart. Anyone who can read the key can recover low-entropy ids (chat ids) by trying candidates. The chart mounts the Secret `a2a-gate-audit-key` that `install.sh` makes (only when
    absent). To rotate: replace the Secret value, then `kubectl rollout restart deploy/a2a-gate -n openagentix-gateway`; lines before and after cannot be joined, and `user_key`
    shows which side a line is on. The key is read once at start. `A2A_GATE_AUDIT_USER_ID=raw` logs the id itself. The gate reads at
    most `A2A_GATE_SNIFF_BYTES` of a request body to find `contextId`, and never logs or keeps the body.

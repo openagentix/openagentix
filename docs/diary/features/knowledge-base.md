@@ -116,4 +116,4 @@ The graph has nine built-in entity types and any predicate. For a collection who
 
 ## Knowledge graph
 
-In progress, design decided: entity/relation extraction at ingest, plain tables in the knowledge base Postgres, recursive SQL, three planned tools `knowledge_kb_graph_search`, `knowledge_kb_graph_entity`, `knowledge_kb_graph_paths`.
+The knowledge graph is built, off by default, and proven on kind with a real model (see the Knowledge graph row of what works). The design was: entity/relation extraction at ingest, plain tables in the knowledge base Postgres, recursive SQL, three planned tools `knowledge_kb_graph_search`, `knowledge_kb_graph_entity`, `knowledge_kb_graph_paths`.

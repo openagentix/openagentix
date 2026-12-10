@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -13,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/openagentix/openagentix/services/a2a-gate/internal/config"
 )
 
 const auditKeyCanary = "canary-audit-key-0123456789abcdef0123456789abcdef"
@@ -96,7 +95,13 @@ func TestKeyNeverAppearsInAuditOrLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m := hmac.New(sha256.New, []byte(auditKeyCanary))
+	m.Write([]byte("openagentix.io/a2a-gate/audit-user-id/v1"))
+	sub := m.Sum(nil)
 	for _, s := range []string{audit, log} {
+		if strings.Contains(s, hex.EncodeToString(sub)) || strings.Contains(s, string(sub)) {
+			t.Errorf("output holds the derived subkey:\n%s", s)
+		}
 		if strings.Contains(s, auditKeyCanary) || strings.Contains(s, auditKeyCanary[:12]) || strings.Contains(s, "kourier:k") {
 			t.Errorf("output holds the key or the raw user id:\n%s", s)
 		}
@@ -145,13 +150,43 @@ func TestRawModeNeedsNoKey(t *testing.T) {
 	}
 }
 
-// The same key file keys the conversation ids, which every replica must derive alike whatever the audit mode is.
-func TestRawAuditModeStillLoadsTheKeyFile(t *testing.T) {
+func TestUnreadableKeyFileRefusesToStart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a mode 0000 file")
+	}
 	kf := filepath.Join(t.TempDir(), "audit-key")
 	os.WriteFile(kf, []byte(auditKeyCanary), 0o600)
-	cfg := config.Config{AuditUserID: "raw", AuditKeyFile: kf}
-	k, err := loadUserKey(cfg, slog.New(slog.DiscardHandler))
-	if err != nil || k.Ephemeral() {
-		t.Fatalf("key from the file expected, got %v, %v", k, err)
+	if err := os.Chmod(kf, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, log, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_KEY_FILE": kf})
+	if err == nil {
+		t.Fatal("an unreadable key file must stop the gate, not fall back")
+	}
+	if strings.Contains(err.Error(), auditKeyCanary) || strings.Contains(log, auditKeyCanary) {
+		t.Errorf("key text in %v / %s", err, log)
+	}
+}
+
+func TestRequiredKeyRefusesWhenFileIsMissing(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"missing file": {"A2A_GATE_AUDIT_KEY_FILE": "$DIR/nope/audit-key", "A2A_GATE_AUDIT_KEY_REQUIRED": "true"},
+		"no setting":   {"A2A_GATE_AUDIT_KEY_REQUIRED": "true"},
+	} {
+		_, _, err := startGate(t, env)
+		if err == nil || !strings.Contains(err.Error(), "A2A_GATE_AUDIT_KEY_REQUIRED") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestRequiredKeyStartsWithAGoodFileAndIgnoresRaw(t *testing.T) {
+	kf := filepath.Join(t.TempDir(), "audit-key")
+	os.WriteFile(kf, []byte(auditKeyCanary), 0o600)
+	if audit, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_KEY_FILE": kf, "A2A_GATE_AUDIT_KEY_REQUIRED": "true"}); err != nil || strings.Contains(audit, "ephemeral") {
+		t.Errorf("%v\n%s", err, audit)
+	}
+	if _, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_USER_ID": "raw", "A2A_GATE_AUDIT_KEY_REQUIRED": "true"}); err != nil {
+		t.Errorf("raw mode needs no key: %v", err)
 	}
 }

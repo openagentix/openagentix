@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -84,6 +85,8 @@ func (k *UserKey) Hash(id string) string {
 	return "h:" + hex.EncodeToString(m.Sum(nil))[:16]
 }
 
-// String and GoString never show key material, so a stray %v or %#v in a log line cannot leak it.
-func (k *UserKey) String() string   { return "UserKey(" + k.id + ")" }
-func (k *UserKey) GoString() string { return k.String() }
+// String, GoString and Format are on the value, not the pointer, so a dereferenced UserKey (or a struct that holds one by value)
+// printed with any verb shows the key id only, never the derived key.
+func (k UserKey) String() string             { return "UserKey(" + k.id + ")" }
+func (k UserKey) GoString() string           { return k.String() }
+func (k UserKey) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, k.String()) }
