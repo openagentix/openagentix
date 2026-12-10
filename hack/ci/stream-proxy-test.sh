@@ -149,7 +149,7 @@ $K wait --for=condition=Ready pod/stream-client -n "$CI_NS" --timeout=180s >/dev
 ok "the client pod is Ready"
 
 # stream <outfile> <url> <host> <max seconds> <message>
-stream(){ $K exec -n "$CI_NS" stream-client -- /script/stream.sh "$2" "$3" /hdr/header "$4" "$5" > "$1" 2>/dev/null; }
+stream(){ $K exec -n "$CI_NS" stream-client -- sh /script/stream.sh "$2" "$3" /hdr/header "$4" "$5" > "$1" 2> "$1.err"; }
 SLOW_MSG="slow turn: look up lodash 4.17.20 (npm)"
 QUICK_MSG="Look up known vulnerabilities of lodash 4.17.20 (npm)"
 
@@ -173,6 +173,7 @@ report_a(){   # report_a <label> <file>
   local an v
   an=$(sse_analyze "$2")
   echo "      $1: $an"
+  [ ! -s "$2.err" ] || sed 's/^/      client stderr: /' "$2.err" | head -5
   v=$(sse_verdict_through_proxy "$an" "$SLOW_MIN")
   if [ -z "$v" ]; then ok "A. $1: HTTP 200 text/event-stream, started within 5 s, a heartbeat after 10 s, the tool event 10 s or more before final, ends with final, the turn lasted $(sse_get "$an" final) s"
   else bad "A. $1" "$v"; fi
@@ -218,6 +219,7 @@ row(){   # row <name> <kind> <file>
   local an st
   an=$(sse_analyze "$3"); st=$(sse_end_state "$an")
   printf '      %-12s %-10s %-5s %-16s %-14s %-8s %s\n' "$1" "$2" "$(sse_get "$an" http)" "$(sse_get "$an" last)" "$(sse_get "$an" errcode)" "$(sse_get "$an" end)" "$st"
+  [ ! -s "$3.err" ] || sed 's/^/      client stderr: /' "$3.err" | head -3
   case "$st" in "ok final") fin=$((fin+1));; "ok server_shutdown") shut=$((shut+1));; *) badn=$((badn+1));; esac
 }
 i=0; while [ "$i" -lt "$OPEN" ]; do i=$((i+1)); row "open-$i" "slow" "$W/b-slow-$i.txt"; done
