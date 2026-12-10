@@ -246,6 +246,7 @@ func deny(w http.ResponseWriter, code int, text string) {
 // fields of the audit line, filled in as the request goes
 type auditRec struct {
 	caller, agent, userID, contextID, traceID, reason, rpc string
+	access                                                 string // namespace/name of the AgentAccess that allowed the request (ADR 0016); empty for a chart rule
 	event                                                  bool   // the caller has an event block: the line gets event_id
 	eventID                                                string // the caller's messageId once the shape check passed, else "invalid"
 }
@@ -352,8 +353,14 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 	}
 	a.agent = ns + "/" + name
 	if !caller.AllowsAgent(ns, name) {
-		refuse(http.StatusForbidden, "agent", "forbidden")
-		return
+		// not an agent of the chart rule: a grant of an AgentAccess resource may allow it (ADR 0016). The grant is a complete
+		// caller of its own, so the user id rule and the methods below are the grant's, and nothing of the chart rule leaks in.
+		g := caller.Grants[ns+"/"+name]
+		if g == nil {
+			refuse(http.StatusForbidden, "agent", "forbidden")
+			return
+		}
+		caller, a.access = g, g.Access
 	}
 
 	// 3. which user: the rule decides; the agent card needs no user
@@ -738,6 +745,9 @@ func (h *handler) writeAudit(r *http.Request, a *auditRec, status int, d time.Du
 	}
 	if a.reason != "" {
 		attrs = append(attrs, "reason", a.reason)
+	}
+	if a.access != "" {
+		attrs = append(attrs, "access", a.access) // the AgentAccess resource, namespace/name (ADR 0016)
 	}
 	if a.event {
 		attrs = append(attrs, "event_id", a.eventID) // the sender's messageId, never the text

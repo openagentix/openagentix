@@ -47,6 +47,13 @@ type Caller struct {
 	Memory bool `json:"memory,omitempty"`
 	// Event, when set, makes this an event caller (ADR 0027): the gate rebuilds its message and limits its rate. See event.go.
 	Event *Event `json:"event,omitempty"`
+
+	// Access is the namespace/name of the AgentAccess resource a request was allowed by (ADR 0016). Set only on the per-agent
+	// caller the access package builds; never read from the rules file.
+	Access string `json:"-"`
+	// Grants are the resource grants of this identity by "namespace/agent", from the access list that was current when the
+	// token was checked (ADR 0016). Each value is a complete per-agent caller. Never read from the rules file.
+	Grants map[string]*Caller `json:"-"`
 }
 
 // DefaultMethods are what a caller without its own list may use: send a message, and stream one. Reading, cancelling

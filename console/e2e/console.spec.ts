@@ -153,6 +153,9 @@ test('Schedules and Access show the demo data read-only, with a detail view, and
     const acc = page.getByRole('region', { name: 'Who may call which agent' });
     await expect(acc.getByRole('row', { name: /ci-checker/ })).toContainText('kagent/researcher');
     await expect(acc.getByRole('row', { name: /bridge/ })).toContainText('any user id with a fixed start');
+    // an AgentAccess resource (ADR 0016) is listed next to the chart rules, with where it stands
+    await expect(acc.getByRole('row', { name: /team-smoke/ })).toContainText('AgentAccess');
+    await expect(acc.getByRole('row', { name: /team-smoke/ })).toContainText('In force');
     await expect(page.locator('body')).not.toContainText('telegram:');
     await acc.getByRole('button', { name: 'ci-checker' }).click();
     await expect(page.getByRole('dialog')).toContainText('ci/checker');

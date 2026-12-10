@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/openagentix/openagentix/services/a2a-gate/internal/access"
 	"github.com/openagentix/openagentix/services/a2a-gate/internal/auth"
 	"github.com/openagentix/openagentix/services/a2a-gate/internal/config"
 	"github.com/openagentix/openagentix/services/a2a-gate/internal/gate"
@@ -70,10 +71,24 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	}
 	salt := make([]byte, 16)
 	_, _ = rand.Read(salt) // per process, like the bridge's chat hash
+	// Grants of AgentAccess resources (ADR 0016): a directory the controller writes. Unset: nothing changes. The source starts with
+	// the list it can read now (none, when the directory or the list is not usable) and reloads every 10 s.
+	var grants auth.Grants
+	if cfg.AccessDir != "" {
+		ac := access.Config{AgentsNamespace: cfg.AccessAgentsNamespace, CallerNamespaces: cfg.AccessCallerNamespaces, Grantees: cfg.AccessGrantees, Chart: rl}
+		if err := ac.Check(); err != nil {
+			return fmt.Errorf("invalid access configuration: %w", err)
+		}
+		src := access.NewSource(cfg.AccessDir, ac, d.Log)
+		src.Reload()
+		go src.Run(ctx, access.DefaultPoll)
+		grants = src
+		d.Log.Info("access list: resource grants are on", "grants", src.Len(), "agents_namespace", cfg.AccessAgentsNamespace)
+	}
 	h, err := gate.New(gate.Options{
 		UpstreamURL: cfg.Upstream,
 		Auth: auth.New(auth.Options{
-			Rules: rl, Audience: cfg.Audience, Reviewer: rv,
+			Rules: rl, Access: grants, Audience: cfg.Audience, Reviewer: rv,
 			Keys: &auth.DirKeys{Dir: cfg.KeysDir, TTL: 10 * time.Second, OnProblem: func(name, why string) {
 				d.Log.Warn("key hash file unusable: that caller cannot authenticate with a key", "caller", name, "why", why)
 			}},

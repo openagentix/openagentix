@@ -20,7 +20,10 @@ POLICY_GO="$ROOT/services/control-plane/internal/policy/policy.go"
 VALUES="$ROOT/charts/openagentix/values.yaml"
 PAGES="$ROOT/docs/diary/reference"
 
-crd_json() { yq '.' "$CRD"; }
+ACCESS_CRD="$ROOT/services/control-plane/crd/agentaccess.yaml"
+ACCESS_GO="$ROOT/services/control-plane/internal/api/access.go"
+
+crd_json() { yq '.' "${CRD_FILE:-$CRD}"; }
 
 # One table of fields from an OpenAPI schema node. $1 = jq path of the node, $2 = prefix shown in the table.
 fields_table() {
@@ -89,6 +92,25 @@ block_cp_defaults() {
   echo "| Key | Default |"
   echo "|---|---|"
   yq '.controlPlane | del(.policy) | del(.resources) | del(.image)' "$VALUES" | jq -r 'to_entries[] | "| `controlPlane.\(.key)` | `\(.value | tojson)` |"'
+}
+
+# AgentAccess (ADR 0016): the same generators over its own CRD, its own reasons and its own values.
+block_aa_names() { CRD_FILE="$ACCESS_CRD" block_ad_names; }
+block_aa_spec_fields() { CRD_FILE="$ACCESS_CRD" block_ad_spec_fields; }
+block_aa_status_fields() { CRD_FILE="$ACCESS_CRD" block_ad_status_fields; }
+block_aa_status_controller() { CRD_FILE="$ACCESS_CRD" block_ad_status_controller; }
+block_aa_object_rules() { CRD_FILE="$ACCESS_CRD" block_ad_object_rules; }
+block_aa_printer_columns() { CRD_FILE="$ACCESS_CRD" block_ad_printer_columns; }
+block_aa_reasons() { REASONS="$ACCESS_GO" block_ad_reasons; }
+block_aa_policy_defaults() {
+  echo "| Key | Default |"
+  echo "|---|---|"
+  yq '.controlPlane.policy.access' "$VALUES" | jq -r 'to_entries[] | "| `controlPlane.policy.access.\(.key)` | `\(.value | tojson)` |"'
+}
+block_aa_switch_defaults() {
+  echo "| Key | Default |"
+  echo "|---|---|"
+  yq '.controlPlane.agentAccess' "$VALUES" | jq -r 'to_entries[] | "| `controlPlane.agentAccess.\(.key)` | `\(.value | tojson)` |"'
 }
 
 emit_block() {

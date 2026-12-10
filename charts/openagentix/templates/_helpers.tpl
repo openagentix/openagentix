@@ -428,6 +428,8 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- range $x := .Values.networkPolicy.extraA2ACallers -}}
 {{- $has := false -}}
 {{- range $a.callers }}{{ if eq .serviceAccount.namespace $x.namespace }}{{ $has = true }}{{ end }}{{ end -}}
+{{- /* ADR 0016: a namespace in access.callerNamespaces has its callers in AgentAccess resources, which need no chart rule */ -}}
+{{- if and (include "oa.aaOn" $) (has $x.namespace ((($.Values.controlPlane.policy).access).callerNamespaces | default list)) }}{{ $has = true }}{{ end -}}
 {{- if not $has }}{{ fail (printf "networkPolicy.extraA2ACallers: namespace %q has no matching entry in governance.a2a.callers (serviceAccount.namespace). With the A2A gate on every caller needs a rule." $x.namespace) }}{{ end -}}
 {{- end -}}
 {{- toJson (dict "callers" $callers) -}}
@@ -561,6 +563,96 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- $c := .Values.controlPlane | default dict -}}
 {{- $ca := $c.containerAgents | default dict -}}
 {{- if and $c.enabled $ca.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* "true" when AgentAccess (ADR 0016) is switched on. Needs the control plane and the A2A gate (oa.aaCheck fails the render otherwise). */}}
+{{- define "oa.aaOn" -}}
+{{- $c := .Values.controlPlane | default dict -}}
+{{- $a := $c.agentAccess | default dict -}}
+{{- if and $c.enabled $a.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* "true" when the console's Playground takes AgentAccess grants (controlPlane.agentAccess.consolePlayground). */}}
+{{- define "oa.aaConsoleOn" -}}
+{{- $a := (.Values.controlPlane | default dict).agentAccess | default dict -}}
+{{- if and (include "oa.aaOn" .) $a.consolePlayground -}}true{{- end -}}
+{{- end -}}
+
+{{/* The namespaces this chart installs anything into, as a JSON list. A rule of AgentAccess may never name a ServiceAccount there (ADR 0016). */}}
+{{- define "oa.chartNamespaces" -}}
+{{- $v := .Values -}}
+{{- $l := list "kube-system" .Release.Namespace (include "oa.cpNamespace" .) -}}
+{{- range $x := list (($v.kagent).namespace) (($v.gateway).namespace) ((($v.governance).a2a).namespace) (($v.bridge).namespace) (($v.bridge).agentNamespace) (($v.scheduling).namespace) (($v.mcp).namespace) (($v.mcp).serversNamespace) (($v.knowledge).namespace) (($v.notify).namespace) (($v.memory).namespace) (($v.observability).namespace) (($v.channels).namespace) (((($v.channels).kourier).broker).namespace) (($v.console).namespace) ((($v.controlPlane).containerAgents).namespace) -}}
+{{- if $x }}{{ $l = append $l (toString $x) }}{{ end -}}
+{{- end -}}
+{{- $l | uniq | sortAlpha | toJson -}}
+{{- end -}}
+
+{{/* Fails the render when controlPlane.agentAccess is not usable. Prints nothing. Called by control-plane.yaml. */}}
+{{- define "oa.aaCheck" -}}
+{{- $c := .Values.controlPlane | default dict -}}
+{{- $a := $c.agentAccess | default dict -}}
+{{- $p := (($c.policy | default dict).access) | default dict -}}
+{{- range $f := list "enabled" "consolePlayground" -}}
+{{- if and (hasKey $a $f) (not (kindIs "bool" (get $a $f))) }}{{ fail (printf "controlPlane.agentAccess.%s must be true or false" $f) }}{{ end -}}
+{{- end -}}
+{{- if and $a.enabled (not $c.enabled) }}{{ fail "controlPlane.agentAccess.enabled needs controlPlane.enabled=true (the controller writes the access list)" }}{{ end -}}
+{{- if $a.enabled -}}
+{{- if not (include "oa.a2aGateOn" .) }}{{ fail "controlPlane.agentAccess.enabled needs governance.a2a.enabled=true (the gate enforces the rules)" }}{{ end -}}
+{{- $m := $a.maxObjects -}}
+{{- if not (or (kindIs "float64" $m) (kindIs "int64" $m) (kindIs "int" $m)) }}{{ fail "controlPlane.agentAccess.maxObjects must be a whole number" }}{{ end -}}
+{{- $mg := $p.maxGrants -}}
+{{- if not (or (kindIs "float64" $mg) (kindIs "int64" $mg) (kindIs "int" $mg)) }}{{ fail "controlPlane.policy.access.maxGrants must be a whole number" }}{{ end -}}
+{{- if or (lt (int $mg) 1) (gt (int $mg) 31) }}{{ fail (printf "controlPlane.policy.access.maxGrants must be 1 to 31, got %v (maxGrants times 16 agents per rule may not pass the 500 entries of the access list)" $mg) }}{{ end -}}
+{{- if lt (int $m) (int $mg) }}{{ fail "controlPlane.agentAccess.maxObjects must be at least controlPlane.policy.access.maxGrants" }}{{ end -}}
+{{- $cn := $p.callerNamespaces | default list -}}
+{{- if not (kindIs "slice" $cn) }}{{ fail "controlPlane.policy.access.callerNamespaces must be a list of namespace names (an empty list refuses every rule)" }}{{ end -}}
+{{- $chartNs := include "oa.chartNamespaces" . | fromJsonArray -}}
+{{- range $n := $cn -}}
+{{- if not (and (kindIs "string" $n) (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $n)) }}{{ fail (printf "controlPlane.policy.access.callerNamespaces entry %v is not a namespace name" $n) }}{{ end -}}
+{{- if has $n $chartNs }}{{ fail (printf "controlPlane.policy.access.callerNamespaces lists %q, a namespace this chart installs into (or kube-system): any pod there would be a caller. Use a namespace of your own" $n) }}{{ end -}}
+{{- end -}}
+{{- if ne (len $cn) (len ($cn | uniq)) }}{{ fail "controlPlane.policy.access.callerNamespaces lists a namespace twice" }}{{ end -}}
+{{- $am := $p.allowedMethods | default list -}}
+{{- if or (not (kindIs "slice" $am)) (not $am) }}{{ fail "controlPlane.policy.access.allowedMethods must be a list of at least one method" }}{{ end -}}
+{{- range $x := $am -}}
+{{- if not (has $x (list "SendMessage" "SendStreamingMessage" "GetTask" "CancelTask" "SubscribeToTask")) }}{{ fail (printf "controlPlane.policy.access.allowedMethods entry %v is not a method a rule may list (SendMessage, SendStreamingMessage, GetTask, CancelTask, SubscribeToTask; never ListTasks or a push notification method)" $x) }}{{ end -}}
+{{- end -}}
+{{- if ne (len $am) (len ($am | uniq)) }}{{ fail "controlPlane.policy.access.allowedMethods lists a method twice" }}{{ end -}}
+{{- if $a.consolePlayground -}}
+{{- $cn2 := .Values.console | default dict -}}
+{{- if not (and $cn2.enabled (($cn2.playground | default dict).enabled)) }}{{ fail "controlPlane.agentAccess.consolePlayground needs console.enabled=true and console.playground.enabled=true" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The access block of the controller's policy file (ADR 0016) as JSON: the operator's three keys and what the chart derives from its own caller rules. */}}
+{{- define "oa.aaPolicy" -}}
+{{- $a := .Values.controlPlane.agentAccess -}}
+{{- $p := .Values.controlPlane.policy.access -}}
+{{- $rules := include "oa.a2aRules" . | fromJson -}}
+{{- $sas := list -}}
+{{- $uids := list -}}
+{{- range $r := $rules.callers -}}
+{{- $owner := printf "key:%s" $r.name -}}
+{{- if $r.serviceAccount -}}
+{{- $owner = printf "%s/%s" $r.serviceAccount.namespace $r.serviceAccount.name -}}
+{{- $sas = append $sas $owner -}}
+{{- end -}}
+{{- $u := $r.userId -}}
+{{- $e := dict "owner" $owner -}}
+{{- range $k := list "exact" "prefix" "fixed" -}}{{ if get $u $k }}{{ $_ := set $e $k (get $u $k) }}{{ end }}{{- end -}}
+{{- $uids = append $uids $e -}}
+{{- end -}}
+{{- $grantees := list -}}
+{{- if include "oa.aaConsoleOn" . -}}
+{{- range $r := $rules.callers -}}
+{{- if eq $r.name "console" -}}
+{{- $grantees = append $grantees (dict "name" "console" "serviceAccount" (dict "namespace" $r.serviceAccount.namespace "name" $r.serviceAccount.name) "userId" (dict "prefix" $r.userId.prefix) "methods" ($r.methods | default (list "SendMessage" "SendStreamingMessage"))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- dict "callerNamespaces" ($p.callerNamespaces | default list) "allowedMethods" $p.allowedMethods "maxGrants" (int $p.maxGrants) "gateNamespace" .Values.governance.a2a.namespace "grantees" $grantees "reserved" (dict "serviceAccounts" ($sas | sortAlpha) "userIds" $uids) | toJson -}}
 {{- end -}}
 
 {{/* The workload namespace of container agents. */}}
@@ -702,6 +794,8 @@ the users from the render and fails if one is missing. */ -}}
 {{- /* ADR 0029: the one budget class of definitions; the key is absent when there is none, so the file is what it was */ -}}
 {{- $def := (($p.budgetClasses | default dict).definitions | default "") -}}
 {{- if $def }}{{ $_ := set $pol "budgetClass" $def }}{{ end -}}
+{{- /* ADR 0016: the access block exists only with the switch on, so with it off the file is exactly what it was */ -}}
+{{- if include "oa.aaOn" . }}{{ $_ := set $pol "access" (include "oa.aaPolicy" . | fromJson) }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $c := $p.runtimes.container -}}
 {{- $_ := set $pol "allowedRuntimes" ($p.allowedRuntimes | default (list "builtin")) -}}

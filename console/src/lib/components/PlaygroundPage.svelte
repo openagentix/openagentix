@@ -299,7 +299,9 @@
                 The gate has no rule that lets the console call {notAllowed.join(', ')}
                 ({NOT_ALLOWED_REASON}). To allow one, add its name (a chart agent) or <code>namespace/name</code> (an
                 agent built in the console) to <code>console.playground.agents</code> in chart values, or set
-                <code>console.playground.allChartAgents=true</code> for every chart agent, then upgrade the chart.
+                <code>console.playground.allChartAgents=true</code> for every chart agent, then upgrade the chart. With
+                <code>controlPlane.agentAccess.consolePlayground</code> on, an <code>AgentAccess</code> resource for the console's
+                ServiceAccount adds an agent with no upgrade.
             </p>
         {/snippet}
         <div class="pg">

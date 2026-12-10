@@ -16,6 +16,8 @@
 #   6. runs writes as the controller's ServiceAccount (impersonated, --dry-run=server) against the guard: what the controller writes is
 #      allowed, and one refused write per rule family (C1: an EgressPolicy authentication, a Harness command, a ModelConfig header, a foreign
 #      key ConfigMap entry, a Secret that is not a key Secret, a takeover of a foreign object, any other resource).
+#   7. AgentAccess (ADR 0016): the CRD and its schema refusals, the status subresource, the namespace rule, and the guard of the access list and of the status
+#      as the controller (impersonated), including the largest list.
 # Needs: kind, kubectl, helm, docker, jq, yq (the Python jq wrapper), curl. Time: about 3-5 minutes.
 # Environment: KIND_CLUSTER (default oa-ci-test), KIND_NODE_IMAGE (default: kind's own), KAGENT_CRDS_DIR, KEEP=1.
 set -euo pipefail
@@ -692,6 +694,162 @@ YAML
 else
   bad "the ToolHive CRDs could be fetched (needs network: ghcr.io)" "fetch failed (version '$TH_VER'); the endpoint objects were not checked on an API server"
 fi
+# ---- AgentAccess (ADR 0016): the CRD, its schema refusals, the status subresource, the guard and the namespace rule, on a real API server ----
+echo "# AgentAccess: the CRD, the schema, the status subresource, the access list guard and the namespace rule (a real API server)"
+AAGATE=openagentix-gateway
+for n in "$AAGATE" ci other-team; do kubectl get namespace "$n" >/dev/null 2>&1 || kubectl create namespace "$n" >/dev/null; done
+AAARGS=("${ARGS[@]}" --set controlPlane.agentAccess.enabled=true --set controlPlane.agentAccess.consolePlayground=true --set console.enabled=true --set console.playground.enabled=true --set console.playground.allChartAgents=true --set 'controlPlane.policy.access.callerNamespaces={ci,teams}')
+helm "${AAARGS[@]}" | yq -c 'select(.!=null)' > "$TMP/aa.jsonl"
+jq -c 'select(.kind=="CustomResourceDefinition" and .metadata.name=="agentaccesses.openagentix.io")' "$TMP/aa.jsonl" > "$TMP/aa-crd.json"
+[ -s "$TMP/aa-crd.json" ] && ok "the render has the CRD of AgentAccess" || bad "the render has the CRD of AgentAccess" "missing"
+allowed "the CRD of AgentAccess is accepted (strict validation; metadata is {type: object}; the CEL rules are within the cost budget)" kubectl apply --server-side --validate=strict -f "$TMP/aa-crd.json"
+for _ in $(seq 1 90); do
+  [ "$(kubectl get crd agentaccesses.openagentix.io -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)" = True ] && break
+  sleep 1
+done
+jq -c 'select(.kind|IN("ResourceQuota","Role","RoleBinding","ConfigMap"))
+       | select(.metadata.name|test("^(openagentix-control-plane|openagentix-control-plane-access|openagentix-access-admin|openagentix-access-viewer|openagentix-agentaccesses|a2a-gate-access)$"))' "$TMP/aa.jsonl" > "$TMP/aa-objs.jsonl"
+allowed "the Roles, the ResourceQuota and the empty access list are accepted (strict validation)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/aa-objs.jsonl'"
+GOT=$(kubectl get configmap a2a-gate-access -n "$AAGATE" -o json | jq -c '.data // {}')
+[ "$GOT" = "{}" ] && ok "the access list is rendered with no key" || bad "the access list is rendered with no key" "got $GOT"
+jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding")' "$TMP/aa.jsonl" > "$TMP/aa-policies.jsonl"
+NAAPOL=$(jq -s '[.[]|select(.kind=="ValidatingAdmissionPolicy")]|length' "$TMP/aa-policies.jsonl")
+allowed "the $NAAPOL policies of the guard with AgentAccess on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/aa-policies.jsonl'"
+[ "$NAAPOL" = 11 ] && ok "eleven policies (the eight and the three of AgentAccess)" || bad "eleven policies" "got $NAAPOL"
+for p in openagentix-control-plane-guard-access-list openagentix-control-plane-guard-access-status openagentix-agentaccess-namespace; do
+  j=""
+  for _ in $(seq 1 90); do
+    j=$(kubectl get validatingadmissionpolicy "$p" -o json)
+    jq -e '(.status.observedGeneration // 0) >= .metadata.generation' >/dev/null <<<"$j" && break
+    sleep 1
+  done
+  if jq -e '(.status.observedGeneration // 0) >= .metadata.generation' >/dev/null <<<"$j"; then
+    w=$(jq -c '[.status.typeChecking.expressionWarnings[]?|{fieldRef,warning}]' <<<"$j")
+    [ "$w" = "[]" ] && ok "$p: no type-checking warning" || bad "$p: type-checking warnings" "$w"
+  else
+    bad "$p: the API server did not report typeChecking in 90 s" ""
+  fi
+done
+
+aa() { # aa <name> <jq edit of the good object>: an AgentAccess as JSON on stdout
+  jq -nc --arg n "$1" "{apiVersion:\"openagentix.io/v1alpha1\",kind:\"AgentAccess\",metadata:{name:\$n,namespace:\"kagent\"},spec:{caller:{serviceAccount:{namespace:\"ci\",name:\"smoke\"}},agents:[{name:\"helper\"}],userId:{exact:\"ci:smoke\"},methods:[\"SendMessage\"]}} | $2"
+}
+aa smoke . > "$TMP/aa-good.json"
+# The quota controller needs a while to learn the new resource: until then every create, a dry run included, is refused with "status unknown for quota".
+for _ in $(seq 1 120); do
+  kubectl -n kagent get resourcequota openagentix-agentaccesses -o jsonpath='{.status.used}' 2>/dev/null | grep -q 'count/agentaccesses' && break
+  sleep 2
+done
+dry_create() {
+  local out
+  for _ in $(seq 1 30); do
+    out=$(kubectl apply --dry-run=server -f "$TMP/aa-good.json" 2>&1) && return 0
+    printf '%s' "$out" | grep -q "status unknown for quota" || break
+    sleep 2
+  done
+  printf '%s\n' "$out" >&2; return 1
+}
+allowed "a good AgentAccess is accepted (server-side dry run)" dry_create
+bads=(
+  "two members of userId|set exactly one of exact, prefix and fixed|.spec.userId={exact:\"ci:a\",prefix:\"ci:\"}"
+  "no member of userId|set exactly one of exact, prefix and fixed|.spec.userId={}"
+  "a prefix without a colon|a prefix must end with|.spec.userId={prefix:\"ci-\"}"
+  "no caller|caller|del(.spec.caller)"
+  "an empty caller|serviceAccount|.spec.caller={}"
+  "no methods|methods|del(.spec.methods)"
+  "an empty list of methods|methods|.spec.methods=[]"
+  "ListTasks|Unsupported value|.spec.methods=[\"ListTasks\"]"
+  "a push notification method|Unsupported value|.spec.methods=[\"CreateTaskPushNotificationConfig\"]"
+  "17 agents|Too many|.spec.agents=[range(0;17)|{name:(\"a\"+tostring)}]"
+  "no agents|agents|.spec.agents=[]"
+  "an agent name with a dot|should match|.spec.agents=[{name:\"a.b\"}]"
+  "an upper case user id|should match|.spec.userId={exact:\"CI:smoke\"}"
+  "a user id of 129 characters|Too long|.spec.userId={exact:(\"a\"*129)}"
+  "a name with a dot|name must be a DNS label|.metadata.name=\"a.b\""
+  "a misspelt field|unknown field|.spec.method=[\"SendMessage\"]"
+)
+for b in "${bads[@]}"; do
+  d=${b%%|*}; rest=${b#*|}; pat=${rest%%|*}; edit=${rest#*|}
+  n=smoke; case "$d" in "a name with a dot") n="a.b";; esac
+  aa "$n" "$edit" > "$TMP/aa-bad.json"
+  refused "AgentAccess with $d is refused" "$pat" kubectl apply --dry-run=server --validate=strict -f "$TMP/aa-bad.json"
+done
+# a rule with a field the schema does not know is refused by strict validation, and without strict validation it is pruned, never widened
+aa smoke '.spec.memory=true' > "$TMP/aa-memory.json"
+refused "a rule with a memory field is refused by strict validation" "memory" kubectl apply --dry-run=server --validate=strict -f "$TMP/aa-memory.json"
+# the namespace rule, for every user (here the administrator of the test cluster)
+aa smoke '.metadata.namespace="other-team"' > "$TMP/aa-other-ns.json"
+refused "an AgentAccess outside the agents namespace is refused, even for the administrator" "only served in the namespace kagent" kubectl apply --dry-run=server -f "$TMP/aa-other-ns.json"
+# for real: the rule, and the status subresource
+create_rule() {
+  local out
+  for _ in $(seq 1 30); do
+    out=$(kubectl apply -f "$TMP/aa-good.json" 2>&1) && return 0
+    printf '%s' "$out" | grep -q "status unknown for quota" || break
+    sleep 2
+  done
+  printf '%s\n' "$out" >&2; return 1
+}
+allowed "the AgentAccess is created" create_rule
+allowed "the quota counts AgentAccess objects" kubectl -n kagent get resourcequota openagentix-agentaccesses
+allowed "kubectl get oaa works with the short name" kubectl -n kagent get oaa smoke
+STATUS_PATCH='{"status":{"observedGeneration":1,"caller":"serviceaccount:ci/smoke","agents":["kagent/helper"],"methods":["SendMessage"],"violations":[],"conditions":[{"type":"Accepted","status":"True","reason":"Accepted","lastTransitionTime":"2026-12-10T10:00:00Z"}],"controller":{"listHash":"abc"}}}'
+allowed "the status is written through the status subresource" kubectl -n kagent patch agentaccess smoke --subresource=status --type=merge -p "$STATUS_PATCH"
+[ "$(kubectl -n kagent get agentaccess smoke -o jsonpath='{.status.caller}')" = "serviceaccount:ci/smoke" ] && ok "the status is stored" || bad "the status is stored" "$(kubectl -n kagent get agentaccess smoke -o jsonpath='{.status}')"
+kubectl -n kagent patch agentaccess smoke --type=merge -p '{"status":{"caller":"changed"}}' >/dev/null 2>&1 || true
+[ "$(kubectl -n kagent get agentaccess smoke -o jsonpath='{.status.caller}')" = "serviceaccount:ci/smoke" ] && ok "a write to the main resource cannot change the status (it is a subresource)" || bad "the status is a subresource" "it changed"
+
+# the guard, as the controller (impersonated, server-side dry run)
+LIST_GOOD='caller=ci/smoke user=exact:ci:smoke methods=SendMessage'
+cm() { jq -nc --arg v "$2" --arg k "$1" '{data:{($k):$v}}'; }
+patch_list() { kubectl patch configmap a2a-gate-access -n "$AAGATE" --type=merge --dry-run=server "${AS[@]}" -p "$1"; }
+allowed "the controller may write a good entry into the access list" patch_list "$(cm smoke.helper "$LIST_GOOD")"
+allowed "the controller may write the grant of the console's ServiceAccount" patch_list "$(cm console.mine 'caller=openagentix-system/openagentix-console user=prefix:console: methods=SendMessage')"
+refused "the controller may not write a caller namespace the operator did not allow" "every key of the access list" patch_list "$(cm smoke.helper 'caller=prod/smoke user=exact:x methods=SendMessage')"
+refused "the controller may not write a chart namespace as a caller" "every key of the access list" patch_list "$(cm smoke.helper 'caller=openagentix-gateway/smoke user=exact:x methods=SendMessage')"
+refused "the controller may not write a method the operator did not allow (CancelTask)" "every key of the access list" patch_list "$(cm smoke.helper 'caller=ci/smoke user=exact:x methods=CancelTask')"
+refused "the controller may not write ListTasks" "every key of the access list" patch_list "$(cm smoke.helper 'caller=ci/smoke user=exact:x methods=ListTasks')"
+refused "the controller may not write a fourth field" "every key of the access list" patch_list "$(cm smoke.helper "$LIST_GOOD memory=true")"
+refused "the controller may not write a URL as a user id" "every key of the access list" patch_list "$(cm smoke.helper 'caller=ci/smoke user=exact:https://evil.example methods=SendMessage')"
+refused "the controller may not write a key that is not two labels" "every key of the access list" patch_list "$(cm smoke "$LIST_GOOD")"
+refused "the controller may not change the labels of the access list" "only change the data" patch_list '{"metadata":{"labels":{"app":"other"}}}'
+refused "the controller may not write another ConfigMap at the gate" "forbidden" kubectl patch configmap a2a-gate-rules -n "$AAGATE" --type=merge --dry-run=server "${AS[@]}" -p '{"data":{"x":"y"}}'
+refused "the controller may not create the access list" "forbidden" kubectl create configmap a2a-gate-access-copy -n "$AAGATE" --dry-run=server "${AS[@]}" --from-literal=a=b
+# the largest list the controller can write: 500 entries of 507 bytes (the cost of the per-value checks, on the real admission code)
+A252=$(printf 'a%.0s' $(seq 1 252)); U128=$(printf 'u%.0s' $(seq 1 128)); M8=$(printf 'SendMessage,%.0s' $(seq 1 8)); M8=${M8%,}
+BIGV="caller=ci/${A252}b user=exact:${U128} methods=${M8}"
+jq -n --arg v "$BIGV" '{data: ([range(0;500) as $i | {key: ("r" + ($i|tostring|("000"+.)[-3:]) + ".a" + ($i|tostring|("000"+.)[-3:])), value: $v}] | from_entries)}' > "$TMP/aa-big.json"
+allowed "the controller may write the largest list (500 entries of ${#BIGV} bytes): the per-value checks fit the cost budget of the real API server" kubectl patch configmap a2a-gate-access -n "$AAGATE" --type=merge --dry-run=server "${AS[@]}" --patch-file "$TMP/aa-big.json"
+jq '.data["one.more"]="caller=ci/x user=exact:x methods=SendMessage"' "$TMP/aa-big.json" > "$TMP/aa-big501.json"
+refused "the controller may not write 501 entries" "at most 500" kubectl patch configmap a2a-gate-access -n "$AAGATE" --type=merge --dry-run=server "${AS[@]}" --patch-file "$TMP/aa-big501.json"
+# the status and the rule itself
+# (a bare PATCH through kubectl proxy with the Impersonate-User header: the controller has no get on the subresource, and kubectl patch reads the object first)
+kubectl proxy --port=18099 --address=127.0.0.1 >/dev/null 2>&1 &
+PROXY_PID=$!
+for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:18099/healthz >/dev/null 2>&1 && break; sleep 1; done
+as_patch() { # as_patch <path> <json>: the HTTP status, the body in $TMP/aa-patch.out
+  curl -sS -o "$TMP/aa-patch.out" -w '%{http_code}' -X PATCH -H 'Content-Type: application/merge-patch+json' -H "Impersonate-User: $SA" "http://127.0.0.1:18099$1?dryRun=All" --data "$2"
+}
+CODE=$(as_patch /apis/openagentix.io/v1alpha1/namespaces/kagent/agentaccesses/smoke/status "$STATUS_PATCH")
+[ "$CODE" = 200 ] && ok "the controller may write the status of a rule" || bad "the controller may write the status of a rule" "HTTP $CODE: $(head -c 300 "$TMP/aa-patch.out")"
+# a status key outside the contract never reaches the guard: the schema drops it first (so the guard's key list is a second line, and the stored object cannot hold it)
+CODE=$(as_patch /apis/openagentix.io/v1alpha1/namespaces/kagent/agentaccesses/smoke/status '{"status":{"extra":"x"}}')
+if [ "$CODE" = 200 ] && jq -e '.status|has("extra")|not' "$TMP/aa-patch.out" >/dev/null; then ok "a status key outside the contract is dropped by the schema, never stored"; else bad "a status key outside the contract is dropped by the schema" "HTTP $CODE: $(head -c 300 "$TMP/aa-patch.out")"; fi
+kill "$PROXY_PID" >/dev/null 2>&1 || true
+refused "the controller may not change the spec of a rule" "forbidden" kubectl -n kagent patch agentaccess smoke --type=merge --dry-run=server "${AS[@]}" -p '{"spec":{"methods":["GetTask"]}}'
+refused "the controller may not create a rule" "forbidden" kubectl apply --dry-run=server "${AS[@]}" -f "$TMP/aa-good.json" --server-side --force-conflicts --field-manager=x
+refused "the controller may not delete a rule" "forbidden" kubectl -n kagent delete agentaccess smoke --dry-run=server "${AS[@]}"
+for q in "get agentaccesses -n kagent" "list agentaccesses -n kagent" "watch agentaccesses -n kagent" "patch agentaccesses --subresource=status -n kagent" "get configmaps/a2a-gate-access -n $AAGATE" "watch configmaps/a2a-gate-access -n $AAGATE" "patch configmaps/a2a-gate-access -n $AAGATE"; do
+  [ "$(kubectl auth can-i $q --as="$SA" 2>/dev/null || true)" = yes ] && ok "the controller may: $q" || bad "the controller may: $q" "the API server does not say yes"
+done
+for q in "create agentaccesses -n kagent" "update agentaccesses -n kagent" "patch agentaccesses -n kagent" "delete agentaccesses -n kagent" "update agentaccesses --subresource=status -n kagent" "get secrets -n kagent" "update configmaps/a2a-gate-access -n $AAGATE" "delete configmaps/a2a-gate-access -n $AAGATE" "list configmaps -n $AAGATE" "patch configmaps/a2a-gate-rules -n $AAGATE"; do
+  [ "$(kubectl auth can-i $q --as="$SA" 2>/dev/null || true)" = no ] && ok "the controller may not: $q" || bad "the controller may not: $q" "the API server does not say no"
+done
+# the Roles for people have no binding, and the agent-builder cannot write rules
+[ "$(kubectl -n kagent get rolebindings -o json | jq '[.items[]|select(.roleRef.name|test("access-(admin|viewer)"))]|length')" = 0 ] && ok "no binding gives access-admin or access-viewer to anyone" || bad "no binding gives access-admin or access-viewer" "a binding exists"
+[ "$(kubectl auth can-i create agentaccesses -n kagent --as=system:serviceaccount:openagentix-system:nobody 2>/dev/null || true)" = no ] && ok "an unbound ServiceAccount may not create a rule" || bad "an unbound ServiceAccount may not create a rule" "the API server says yes"
+kubectl -n kagent delete agentaccess smoke >/dev/null 2>&1 || true
+
 echo
 echo "apiserver-test: passed=$PASS failed=$FAIL"
 [ "$FAIL" = 0 ]

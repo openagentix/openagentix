@@ -54,9 +54,29 @@ for src, obj in docs:
     if len(spec.get("instructions", "").encode()) > 16384:
         errors.append(f"{src}: instructions are longer than 16384 bytes")
 
+# AgentAccess examples (ADR 0016): the same check against its own schema, and the two CEL rules of the kind that a schema validator does not run.
+acrd = yaml.safe_load(open(os.path.join(root, "services/control-plane/crd/agentaccess.yaml")))
+avalidator = Draft202012Validator(clean(acrd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]))
+access = []
+for f in sorted(glob.glob(os.path.join(root, "docs/diary/reference/*.md")) + glob.glob(os.path.join(root, "docs/diary/guide/*.md"))):
+    for i, block in enumerate(fence.findall(open(f).read()), 1):
+        for obj in yaml.safe_load_all(block):
+            if isinstance(obj, dict) and obj.get("kind") == "AgentAccess":
+                access.append((f"{os.path.relpath(f, root)} block {i}", obj))
+for src, obj in access:
+    for e in avalidator.iter_errors(obj):
+        errors.append(f"{src}: {'/'.join(map(str, e.path))}: {e.message}")
+    if not re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", obj.get("metadata", {}).get("name", "")):
+        errors.append(f"{src}: the name of an AgentAccess must be a DNS label")
+    u = obj.get("spec", {}).get("userId", {})
+    if sum(k in u for k in ("exact", "prefix", "fixed")) != 1:
+        errors.append(f"{src}: userId needs exactly one of exact, prefix and fixed")
+    if "prefix" in u and not u["prefix"].endswith(":"):
+        errors.append(f"{src}: a userId prefix must end with ':'")
+
 if not any(s.startswith("docs/") for s, _ in docs):
     errors.append("no AgentDefinition example found in the reference pages")
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
-print(f"{len(docs)} AgentDefinition examples match the CRD schema")
+print(f"{len(docs)} AgentDefinition examples match the CRD schema, {len(access)} AgentAccess examples match theirs")

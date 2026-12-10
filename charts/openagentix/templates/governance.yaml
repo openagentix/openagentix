@@ -11,6 +11,9 @@ renders a Secret. How the callers reach the gate is in bridge.yaml, schedules.ya
 {{- $ns := $g.namespace }}
 {{- $replicas := include "oa.replicas" (dict "v" $g.replicas "path" "governance.a2a.replicas") | int }}
 {{- $rules := include "oa.a2aRules" . }}
+{{- $aa := include "oa.aaOn" . }}
+{{- $aaCfg := "" }}
+{{- if $aa }}{{ $aaCfg = printf "%s|%s|%s" ($g.namespace) (join "," ((.Values.controlPlane.policy.access.callerNamespaces) | default list)) (ternary "console" "" (include "oa.aaConsoleOn" . | eq "true")) }}{{ end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -45,6 +48,20 @@ data:
   # Who may call which agent, and which user ids each caller may assert. Not a secret: it names callers, never a credential.
   rules.json: {{ $rules | fromJson | toPrettyJson | toJson }}
 ---
+{{- if $aa }}
+# The access list (ADR 0016): one key per grant, written ONLY by the control plane (<name>.<agent> -> "caller=<ns>/<sa> user=<kind>:<value> methods=<A,B>"), read by the gate from a
+# mounted directory. Rendered with NO keys: a re-install starts with no grants and waits for the controller. It is NOT kept on uninstall. Helm's three-way merge leaves the
+# controller's keys alone on upgrade (the chart's own value never changes). No secret: it names ServiceAccounts, agents, user id rules and methods.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: a2a-gate-access
+  namespace: {{ $ns }}
+  labels:
+    app: a2a-gate
+    {{- include "oa.labels" . | nindent 4 }}
+---
+{{- end }}
 {{- include "oa.pdb" (dict "root" $ "name" "a2a-gate" "app" "a2a-gate" "ns" $ns) }}
 # governance.a2a.replicas (ADR 0024): the gate keeps no state that a second replica breaks. Per replica: the 30 s TokenReview cache, the in-flight caps, the
 # limits of event callers and the salt of the audit user id hash. A restart drops them. RollingUpdate never goes below the wanted count of ready pods.
@@ -71,6 +88,10 @@ spec:
       annotations:
         # the gate reads the rules at start: a change of the rules replaces the pod
         checksum/rules: {{ $rules | sha256sum | quote }}
+        {{- if $aa }}
+        # the gate reads its access settings (below) at start: a change of the caller namespaces or the grantees replaces the pod. The grants themselves are reloaded every 10 s, no restart.
+        checksum/access: {{ $aaCfg | sha256sum | quote }}
+        {{- end }}
         {{- if $g.sourceHash }}
         # set by install.sh from the content of services/a2a-gate: a code change rolls the pod although the image tag stays "dev"
         openagentix.io/source-hash: {{ $g.sourceHash | quote }}
@@ -109,6 +130,14 @@ spec:
             - {name: A2A_GATE_KEYS_DIR, value: /etc/a2a-gate/keys}
             - {name: A2A_GATE_AUDIT_USER_ID, value: {{ $g.audit.userId | quote }}}
             - {name: A2A_GATE_MAX_INFLIGHT, value: {{ $g.maxInFlight | default 128 | quote }}}
+            {{- if $aa }}
+            # AgentAccess (ADR 0016): the controller-written access list (a directory, one file per grant), the one namespace whose agents a grant may name, the namespaces whose
+            # ServiceAccounts a grant may name, and the chart callers that also take grants (the console's Playground). Unset: the gate behaves as it did before.
+            - {name: A2A_GATE_ACCESS_DIR, value: /etc/a2a-gate/access}
+            - {name: A2A_GATE_ACCESS_AGENTS_NAMESPACE, value: {{ .Values.kagent.namespace | quote }}}
+            - {name: A2A_GATE_ACCESS_CALLER_NAMESPACES, value: {{ join "," (.Values.controlPlane.policy.access.callerNamespaces | default list) | quote }}}
+            - {name: A2A_GATE_ACCESS_CHART_GRANTEES, value: {{ ternary "console" "" (include "oa.aaConsoleOn" . | eq "true") | quote }}}
+            {{- end }}
             {{- if include "oa.caOn" . }}
             # bring your own agent (ADR 0015): the controller-written route list, the workload namespace and how clients reach the gate
             - {name: A2A_GATE_ROUTES_FILE, value: /etc/a2a-gate/routes/routes.json}
@@ -120,6 +149,10 @@ spec:
           volumeMounts:
             - {name: rules, mountPath: /etc/a2a-gate/rules, readOnly: true}
             - {name: keys, mountPath: /etc/a2a-gate/keys, readOnly: true}
+            {{- if $aa }}
+            # a directory mount, not subPath: the kubelet swaps the files in place when the controller changes the list
+            - {name: access, mountPath: /etc/a2a-gate/access, readOnly: true}
+            {{- end }}
             {{- if include "oa.caOn" . }}
             # a directory mount, not subPath: the kubelet refreshes it in place when the controller changes the list
             - {name: routes, mountPath: /etc/a2a-gate/routes, readOnly: true}
@@ -149,6 +182,10 @@ spec:
             secretName: {{ $g.keysSecret | quote }}
             optional: true   # no Kourier binding, no keys: the gate starts without the Secret
             defaultMode: 0440
+        {{- if $aa }}
+        - name: access
+          configMap: {name: a2a-gate-access, optional: true}   # a missing list is no grants, never a gate that cannot start
+        {{- end }}
         {{- if include "oa.caOn" . }}
         - name: routes
           configMap: {name: a2a-gate-routes}
@@ -187,7 +224,9 @@ spec:
   {{- $cnp := .Values.console | default dict }}
   {{- $cnpg := $cnp.playground | default dict }}
   {{- $consolePlay := and $cnp.enabled $cnpg.enabled }}
-  {{- if or .Values.bridge.enabled .Values.channels.kourier.enabled .Values.schedules .Values.networkPolicy.extraA2ACallers $consolePlay }}{{ $peers = true }}{{ end }}
+  {{- $aaNs := list }}
+  {{- if $aa }}{{ $aaNs = .Values.controlPlane.policy.access.callerNamespaces | default list }}{{ end }}
+  {{- if or .Values.bridge.enabled .Values.channels.kourier.enabled .Values.schedules .Values.networkPolicy.extraA2ACallers $consolePlay $aaNs }}{{ $peers = true }}{{ end }}
   {{- if not $peers }}
   ingress: []
   {{- else }}
@@ -219,6 +258,10 @@ spec:
           podSelector:
             matchLabels: {{- toYaml .podLabels | nindent 14 }}
           {{- end }}
+        {{- end }}
+        {{- range $aaNs }}
+        # AgentAccess (ADR 0016): the same list that admits a ServiceAccount at the policy admits its namespace at the network
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ . | quote }}}}
         {{- end }}
   {{- end }}
 {{- end }}

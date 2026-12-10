@@ -1,7 +1,7 @@
 ---
 title: Reference
 sidebar_position: 1
-description: Reference for the resources and APIs of OpenAgentix - AgentDefinition, platform policy and catalog, the console API, the A2A gate, the admission guard and the reserved kinds.
+description: Reference for the resources and APIs of OpenAgentix - AgentDefinition, AgentAccess, platform policy and catalog, the console API, the A2A gate, the admission guard and the reserved kinds.
 ---
 
 # Reference
@@ -11,12 +11,13 @@ Exact names, types, defaults and limits. Every item says if it is **available**,
 | Page | What it covers | Status |
 |---|---|---|
 | [AgentDefinition](./agentdefinition.md) | The resource `openagentix.io/v1alpha1`: spec, status, conditions, life cycle, roles | available but off by default |
+| [AgentAccess](./agentaccess.md) | The resource `openagentix.io/v1alpha1` that lets a caller reach some agents through the A2A gate: spec, status, conditions, the policy, the access list | available but off by default |
 | [Platform policy](./platform-policy.md) | `controlPlane.policy`: what a definition may ask for | available but off by default |
 | [Platform catalog](./platform-catalog.md) | What exists on the platform. Internal contract between chart and controller | available but off by default (internal) |
 | [Console HTTP API](./console-api.md) | Routes, errors, limits, headers and extension interfaces of the console | available but off by default |
 | [A2A gate](./a2a-gate.md) | How to call an agent, caller rules, the audit line | available but off by default |
 | [Admission guard](./admission-guard.md) | The eight policies that limit the controller | available but off by default |
-| [Reserved kinds and fields](./reserved-kinds.md) | `AgentRun`, `ApprovalRequest`, `AgentAccess`, `Schedule` and more | reserved |
+| [Reserved kinds and fields](./reserved-kinds.md) | `AgentRun`, `ApprovalRequest`, `Schedule` and more | reserved |
 | [API conventions and versioning](./api-conventions.md) | Stability levels and deprecation | available |
 
 ## Generated parts and tests

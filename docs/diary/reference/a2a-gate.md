@@ -271,6 +271,7 @@ The gate writes one JSON line to standard output for each request (not for `/hea
 | `method` | string | The HTTP method |
 | `rpc` | string | Only on POST. The A2A method, for example `SendMessage`. `unknown` when it could not be found. `invalid` when it does not look like a method name. For memory calls: `MemoryService/List` or `MemoryService/Delete` |
 | `reason` | string | Only on a refusal or failure. See the reason table |
+| `access` | string | Only when an `AgentAccess` resource allowed the request: `namespace/name` of the rule (ADR 0016). For a rule of the console's Playground the `caller` stays `console`; for any other resource caller it is `serviceaccount:<namespace>/<name>`. Never present for a chart rule |
 | `event_id` | string | Only for a caller with an `event` block (ADR 0027). The `messageId` the caller sent, once the message shape check passed; `invalid` before that. Never the message text and never the message id the gate forwards |
 
 The audit user id is a hash so that the log does not hold personal ids. The hash changes when the pod restarts.
@@ -340,6 +341,10 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | `A2A_GATE_ROUTES_FILE` | empty | Path of the routes file the controller writes. Empty: container agents are off and the gate acts as without them |
 | `A2A_GATE_WORKLOAD_NAMESPACE` | none, required with the routes file | A DNS label: the namespace the container agents run in |
 | `A2A_GATE_WORKLOAD_PORT` | `8080` | Port of the container agents. 1 to 65535 |
+| `A2A_GATE_ACCESS_DIR` | empty | Directory of the access list that the controller writes, one file per grant (ADR 0016). Empty: `AgentAccess` is off and the gate acts as without it. The gate reloads it every 10 s |
+| `A2A_GATE_ACCESS_AGENTS_NAMESPACE` | none, required with the access directory | A DNS label: the one namespace whose agents a grant may name |
+| `A2A_GATE_ACCESS_CALLER_NAMESPACES` | empty | Comma separated namespaces whose ServiceAccounts a grant may name |
+| `A2A_GATE_ACCESS_CHART_GRANTEES` | empty | Comma separated names of chart callers that also take grants for agents their chart rule does not name (the console). Each must be a chart caller with a ServiceAccount |
 | `A2A_GATE_PUBLIC_URL` | none, required with the routes file | The address clients use for the gate, an `http` or `https` URL without credentials, query or fragment. Used in rewritten agent cards |
 
 When `controlPlane.containerAgents.enabled` is true the chart also sets `A2A_GATE_ROUTES_FILE`, `A2A_GATE_WORKLOAD_NAMESPACE` (`controlPlane.containerAgents.namespace`) and `A2A_GATE_PUBLIC_URL` (`controlPlane.containerAgents.publicUrl`, default the gate's Service URL). It has no value for `A2A_GATE_WORKLOAD_PORT`.
@@ -352,6 +357,7 @@ The chart sets `A2A_GATE_ADDR`, `A2A_GATE_UPSTREAM`, `A2A_GATE_AUDIENCE`, `A2A_G
 |---|---|---|
 | The gate itself | **available but off by default** | `governance.a2a.enabled: true`. Needs `kagent.enabled: true` |
 | Caller rules for your own services | **available but off by default** | `governance.a2a.callers[]` and `networkPolicy.extraA2ACallers` |
+| Caller rules as resources | **available but off by default** | `controlPlane.agentAccess.enabled: true`, then an [`AgentAccess`](./agentaccess.md) per caller. Chart rules keep working and win |
 | Memory calls | **available but off by default** | `memory: true` in a caller rule. For the bridge: `bridge.memoryCommands: true` |
 | Raw user ids in the audit line | **available but off by default** | `governance.a2a.audit.userId: raw` |
 | Static key callers made from your own values | **reserved (designed, not built)** | The rules format has `key: true`, but the chart makes key callers only for Agent Kourier bindings |
