@@ -4,6 +4,9 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+- A new condition `ToolsAvailable` on `AgentDefinition` (issue #307, ADR 0007 Amendment 4). An agent whose profile lists no tool, or lacks a declared tool, used to look Ready with no sign (seen after a node loss, when ToolHive's StatefulSet pod stayed Terminating). The condition says `False` (`ToolsMissing`, `ToolServerNotReady`) or `Unknown` (`ToolsUnknown`) and `Ready` does not change. It may not catch the #307 case itself: the upstream object may keep its old tool list while the pod is stuck (not observed). The console shows it after the four conditions. The control plane Role gains `get` on `remotemcpservers` (read only). Only the healthy state has been read on a cluster; the False mapping is proven by unit tests until the nightly node-failure job shows it.
+
 ### Changed
 - Docs: `docs/security/review-coverage.md` lists every security-relevant path of the platform with its last independent review (date, kind, pull requests) and its state, including the paths not reviewed yet (issue #208). It holds no findings; those stay in private vulnerability reporting. `SECURITY.md` links to it.
 - Docs: public claims were checked page by page against `docs/diary/what-works.md` (issue #209, issue #7). Stale lines are fixed: the SBOM and arm64 statements in `THIRD-PARTY.md` and the verify guide now say what `v0.3.0-rc.2` proved, `hack/ci/README.md` records the nightly runs of 2026-11-26 to 2026-12-09 and the red flake sweep, and `what-works.md` has new rows for the nightly runs and the flake sweep. ADR 0007 Amendments 1 to 3, ADR 0018 Amendments 1 and 2 and ADR 0025 Amendment 2 are accepted (owner delegated the decision, 2026-12-10); each is built and merged.

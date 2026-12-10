@@ -286,6 +286,14 @@ func revision(s api.Spec, p Plan, defaultTTL int) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
+// ToolState is what a runtime reports about the tool server of a plan's profile: Status is "True", "False" or "Unknown" and
+// Reason is a documented reason of the ToolsAvailable condition (api.ReasonsFor).
+type ToolState struct {
+	Status  string
+	Reason  string
+	Message string // short, from the runtime's own status; no secret can be in it
+}
+
 // Readiness is what a runtime reports about a running agent.
 type Readiness struct {
 	Ready   bool

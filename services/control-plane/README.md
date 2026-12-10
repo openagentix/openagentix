@@ -113,7 +113,7 @@ controller keeps for itself is under `status.controller` and may change without 
 
 | Field | Meaning |
 |---|---|
-| `conditions` | `Accepted`, `KeyReady`, `Applied`, `Ready` (and `Synced`), see "Conditions" |
+| `conditions` | `Accepted`, `KeyReady`, `Applied`, `Ready` (and `Synced`, and `ToolsAvailable` when the definition declares tools), see "Conditions" |
 | `observedGeneration` | the newest generation the controller has looked at |
 | `endpoint` | `{protocol: "a2a", url, protocolVersion}`: where the agent is callable; absent while suspended or refused, and when the platform advertises no route (the A2A gate is off). A second protocol or version needs no new field |
 | `revision` | a stable hash (12 hex characters) of what was applied: the final prompt, the model, the tool profile and the effective tools, the skills with their digests, the knowledge, notify and memory settings, and the egress. Lists are sets (sorted before hashing). A change of `description`, labels, `suspend`, name or namespace does not change it. The runtime adapter's own settings (image, worker pool) are not in it |
@@ -130,7 +130,7 @@ controller keeps for itself is under `status.controller` and may change without 
 
 `Ready=True` means: **the agent is callable at `status.endpoint`, at `status.revision`.** A runtime that reports the agent ready while the
 platform advertises no endpoint (the A2A gate is off) gives `Ready=False`, reason `NoEndpoint`: the promise cannot be made. The other
-conditions (`Accepted`, `KeyReady`, `Applied`, `Synced`) are informational: say what happened, never gate on them. Every reason the controller
+conditions (`Accepted`, `KeyReady`, `Applied`, `Synced`, `ToolsAvailable`) are informational: say what happened, never gate on them. Every reason the controller
 can set is in this table, and nowhere else; a test (`internal/core/contract_test.go`) fails when the code sets a reason that is not here,
 and another (`internal/api`) fails when this table and the code differ. A reason that comes from the runtime adapter and is not in the table is
 mapped to `RuntimeNotReady` with its own word at the start of the message.
@@ -167,6 +167,10 @@ mapped to `RuntimeNotReady` with its own word at the start of the message.
 | `Ready` | `RuntimePending` | False | the runtime reports no verdict yet |
 | `Ready` | `RuntimeNotReady` | False | the runtime reports the agent not ready; its own words are in the message |
 | `Ready` | `RuntimeRejected` | False | the runtime refused the agent; its own words are in the message |
+| `ToolsAvailable` | `ToolsAvailable` | True | the runtime reports that the profile's tool server offers every tool the definition declares |
+| `ToolsAvailable` | `ToolsMissing` | False | the runtime lists no tool for the profile's tool server, or lists it without a declared tool; the message names what is missing (the agent can still be Ready and answers without those tools) |
+| `ToolsAvailable` | `ToolServerNotReady` | False | the runtime reports that it does not accept the profile's tool server; its own words are in the message |
+| `ToolsAvailable` | `ToolsUnknown` | Unknown | it could not be verified: the runtime's report on the tool server is missing, unreadable or not understood |
 | `Synced` | `Synced` | True | the last pass could read everything it needed |
 | `Synced` | `TransientError` | False | a read failed; the other conditions are the last known state, not a new verdict |
 
