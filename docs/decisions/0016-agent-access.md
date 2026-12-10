@@ -1,7 +1,7 @@
 # ADR 0016: AgentAccess, the A2A gate's caller rules as a resource
 
 Status: Accepted. Owner decision, 2026-12-10.
-Note, 2026-12-10: written on 2026-11-25; the following has changed since: the A2A gate and the console run two replicas by default (ADR 0024), and the console has a read-only Access page that lists the chart's caller rules (issue #5). No `AgentAccess` kind exists yet; nothing else here is built.
+Note, 2026-12-10: written on 2026-11-25; the following has changed since: the A2A gate and the console run two replicas by default (ADR 0024), and the console has a read-only Access page that lists the chart's caller rules (issue #5). First build, 2026-12-10: slices 2, 3a and 3b in one pull request; see "Implementation notes, 2026-12-10" at the end. Off by default, tested offline, no live proof yet.
 Date: 2026-11-25
 Issue: #3
 Replaces: none. Fills in the `AgentAccess` entry that ADR 0012 reserved for release 0.3. Changes one line of `services/control-plane/README.md` ("What it never does": write gate rules), see "Amendments".
@@ -301,3 +301,65 @@ Later, by demand: identity sources from the 0.4 identity adapter, cutting open s
 - *Unverified*: that a Helm upgrade leaves the controller's keys in `a2a-gate-access` alone (same as the route list).
 - *Unverified*: that the kubelet's `..data` link swap gives the gate one consistent version of a directory with many keys.
 - Decided with the owner's defaults: the user creates a schedule's `AgentAccess`; `callerNamespaces` stays a chart value in 0.3; chart callers get the narrower user id set as a warning in 0.3 and an error in 0.4.
+
+## Implementation notes, 2026-12-10
+
+The first build is slices 2, 3a and 3b in one pull request (issue #3). One slice alone gives nothing a person can try: the gate would read a list nobody writes, or a resource would exist that nothing enforces. It is built and tested offline, and **not proven on a cluster**; `what-works.md` says so. The migration guide and `Schedule` (slice 4) are not part of it, and neither is the "chart caller in a resource" warning of the migration section.
+
+### The mechanism, and the choice that was left open
+
+The ADR decided option A: the controller writes the list and the gate reads a mounted directory. This build checked it again against a gate that watches `AgentAccess` itself (option B) and keeps A:
+
+- The gate gets no API right and no API client, and no request ever waits for the API server.
+- Policy is applied in one place that can write status (the controller), and checked again in the gate (the parser).
+- The price is the reload delay: the kubelet refresh plus up to 10 s. This is **unverified on a cluster**; the live proof measures it. Option B is the next step if the number is too long.
+
+Numbers of the list (in code: `services/a2a-gate/internal/access` and `services/control-plane/internal/access`):
+
+| Item | Value |
+|---|---|
+| key | `<name>.<agent>`, two DNS labels, at most 127 bytes |
+| value | one line of three fields, at most 512 bytes. A typical value is 60 to 90 bytes. The controller refuses a rule whose value would pass 512 bytes (`PolicyViolation`); only a 60-character namespace, a 253-character ServiceAccount name, a 128-character user id and all five methods together reach that |
+| entries | at most 500. The chart refuses `maxGrants` above 31, because 31 rules of 16 agents are 496 entries |
+| bytes of the list | the gate stops at 512 KiB and the controller at 448 KiB. 500 entries of the longest allowed size are about 312 KiB, so the byte ceilings are a second line and never decide first. The 1 MiB limit of a ConfigMap is out of reach |
+| rules accepted | `maxGrants`, default 30. The objects are limited by a ResourceQuota, `controlPlane.agentAccess.maxObjects`, default 100 (a refused rule counts) |
+| at a limit | the rule gets `Accepted=False`, reason `LimitReached`, with a sentence. Older rules keep their place. Nothing is sharded. A newer rule is accepted later when an older one is deleted |
+| cost of the per-value admission checks | measured in `make test-guard` (`TestAccessListGuardCostOfTheLargestList`): the largest list, 500 entries of 507 bytes, is judged within 1,000,000 cost units and not within 750,000. That is inside the limit this ADR set, and one tenth of the budget the API server gives one policy (10,000,000). There is little room above it: a higher entry ceiling must be paid for with several lists |
+
+Scale, said plainly. One namespace holds at most 496 (rule, agent) pairs. A team that needs thousands of agents callable by many identities does not fit this design. It needs several lists (sharding by name), selectors (rejected above for now), or option B. None of these is built.
+
+- **Gate replicas.** Each replica mounts the same ConfigMap and reloads it alone; nothing is shared between replicas. They can differ for up to one reload period after a change. A refused list drops the resource grants on each replica that reads it.
+- **Controller replicas.** The control plane runs one replica with strategy Recreate and no leader election (ADR 0007), and this build does not change that. The list is a pure function of the objects and the policy, and the controller writes only the keys that differ, so two controllers that read the same objects write the same list. Two controllers with different views (one behind) could flip a key until the slower one has passed. Running several is not supported and not tested.
+- **Memory of the controller.** One pass lists the objects (pages of 100, at most 10,000, a hard stop in the client). The quota keeps the real number far below that.
+
+### Where it follows the ADR to the letter
+
+The kind and its fields, one caller per object, the namespace rule, the status table, the three policy keys, the ceilings, the empty list on a refused write, the gate's own checks (parse, namespaces, duplicate pair, overlap, size), fail closed on a refused list, a chart rule winning for a ServiceAccount it names, the audit field `access`, the two Roles for people that nothing binds, the three admission policies, and "`agent-builder` does not get `agentaccesses`".
+
+### Where it fills in or differs, and why
+
+1. **The console's Playground (the aim of this build).** The ADR says a ServiceAccount that a chart rule names uses that chart rule only, and `callerNamespaces` refuses every namespace the chart installs into. The console is both: a chart caller (`console`) in a chart namespace. Read to the letter, no `AgentAccess` could ever add an agent to the Playground. So there is **one narrow exception, off by default**: `controlPlane.agentAccess.consolePlayground`. With it on, the chart lists the console as a *grantee* in the policy and in the gate (`A2A_GATE_ACCESS_CHART_GRANTEES=console`). For a grantee:
+   - its chart rule decides first and is unchanged (the agents of `console.playground` keep working);
+   - for an agent that rule does not name, a grant of an `AgentAccess` may allow it;
+   - such a rule must repeat the console's own user id rule (prefix `console:`) and may use only the console's own methods (`SendMessage`, plus `SendStreamingMessage` with `console.playground.stream`). The controller refuses anything else (`PolicyViolation`), and the gate refuses the whole list when it sees it;
+   - the console's ServiceAccount is the only grantee, and no other chart namespace opens.
+   The console then reads the rules (`get` and `list` on `agentaccesses`, never a write) and adds the agents that accepted, ready rules give its caller to the Playground list. The gate decides every call.
+2. **A fourth gate setting**, `A2A_GATE_ACCESS_CHART_GRANTEES` (chart caller names). The ADR names three. Unset: no grantee. The gate refuses to start when a name is not a chart caller with a ServiceAccount, no key, no memory and no event block.
+3. **The controller's Role at the gate** is `get`, `watch` and `patch` on the one ConfigMap by name, not `list`. It watches with a field selector on `metadata.name`, which that Role allows.
+4. **`NotSynced`** is in the reason table and the CRD, and this build never sets it: status is written only after the first full list, so there is no moment when a rule could be shown earlier.
+5. **Rule names** must be DNS labels, because the name is the first half of the key. The CRD says so with a CEL rule and the controller refuses any other name.
+6. **Methods.** The five names the chart already uses for Kourier callers (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) are the only ones a rule may list. `ListTasks` and the push notification methods are in no enum, policy, chart check, gate parser or guard. The exact A2A 1.0 names for those two groups are still unverified: this build refuses them by leaving them out.
+7. **The policy file** carries three derived keys next to the three operator keys: `gateNamespace`, `grantees` and `reserved` (the chart's own ServiceAccounts and user id rules, each with its owner). They exist only with the switch on.
+8. **The Roles.** The controller's Role in the agents namespace gets `agentaccesses` `get, list, watch` and `agentaccesses/status` `patch`. `openagentix-access-admin` may also read the status.
+
+### Privilege questions for the independent review
+
+The ADR settles who may grant (the access-admin Role, in the namespace of the agents) and what a compromised controller can write. Three points it leaves open, each with the most restrictive choice made here:
+
+- **The console as a grantee (above).** Whoever may create an `AgentAccess` can make an agent callable from the Playground. Every person who signs in to the console with the console token can then send messages to it, as the one user id `console:<session>` (one token is one user id, ADR 0007). `console.viewer` still refuses the Playground. Most restrictive choice: off by default, one identity, its own user id rule and its own methods only.
+- **A grant follows a name, not an object.** Kept from the ADR. An agent or a ServiceAccount that is deleted and created again keeps the grants. The console's grant follows the agent name the same way.
+- **The access-admin Role covers every agent of the namespace.** There is no per-agent right. Kept from the ADR: the namespace is the unit of consent.
+
+### Still unverified
+
+The kubelet refresh delay and the `..data` swap on kind and k3s. That a Helm upgrade leaves the controller's keys in `a2a-gate-access` alone. That the largest list passes the real API server's own admission (the cost above comes from the Kubernetes CEL code run in a test, not from a cluster). Kagent's scoping of tasks and sessions. The A2A method names for task listing and push settings. `make test-apiserver` applies the CRD and checks its refusals and the guard on a real API server in CI; it was not run on the machine that wrote this.

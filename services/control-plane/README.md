@@ -456,6 +456,12 @@ Each is one sentence in `status.violations`, with `Accepted=False` (reason `Poli
   **Not handled here:** DNS rebinding. An allowed public name can resolve to an address inside the cluster or in a private range at connection time;
   a name-based rule cannot see that, and it needs enforcement at the egress proxy (resolve, then refuse private and link-local addresses).
 
+## AgentAccess (ADR 0016)
+
+Off unless the policy file has an `access` block, which the chart renders only for `controlPlane.agentAccess.enabled`. Then a second loop (`internal/access`) runs next to the definition loop. It lists the `AgentAccess` objects of the agents namespace in full (it writes nothing until the whole list is read), checks each against the policy and the others (older rule wins, user id spaces of different callers may not overlap, `maxGrants`, 500 entries), writes the accepted ones into the ConfigMap `a2a-gate-access` as one key per (rule, agent), and writes `Accepted`, `Ready` and `Synced` into each rule's status. `Evaluate` is a pure function of the objects and the policy. It patches only the keys that differ. When a write is refused it writes the empty list, never leaves the old one. It never reads a Secret and never creates, updates or deletes an object. It watches the rules and the one ConfigMap (by name), and resyncs every 5 minutes.
+
+The fields, the reasons, the policy and the limits are on the generated [reference page](../../docs/diary/reference/agentaccess.md). The control plane still runs one replica without leader election.
+
 ## RBAC it needs
 
 Namespaced Roles only, no ClusterRole, no wildcard (rendered by the chart):
@@ -507,7 +513,7 @@ throwaway kind cluster, checks `status.typeChecking` (no warning), applies the e
 - Touch the installer's ConfigMap `llm-api-keys`, a chart agent's objects, or any object it does not own (it stops on a name conflict).
 - Write outside the agents namespace and the one gateway ConfigMap; use a ClusterRole.
 - Accept a field that names a model config, image, tool server, egress policy, namespace, caller, gateway user or budget (the CRD has none).
-- Write gate rules: nobody may call a built agent until an operator adds a caller rule.
+- Write gate rules other than the access list derived from accepted `AgentAccess` resources, and only when `controlPlane.agentAccess.enabled` is true (see "AgentAccess" below). With it off, nobody may call a built agent until an operator adds a caller rule.
 - Copy an API error message into a log line or a condition.
 - Delete an agent just because an edit was refused: it removes one only when the previously applied spec itself no longer passes (see above).
 
