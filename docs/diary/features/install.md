@@ -59,7 +59,7 @@ TELEGRAM_ALLOWED_CHAT_IDS=<your chat id> NOTIFY_TELEGRAM_CHAT_ID=<your chat id> 
 VALUES_FILE="components/channels/demo-values.yaml components/schedules/demo-values.yaml components/notify/demo-values.yaml components/observability/demo-values.yaml" ./install.sh
 ```
 
-Default-on blocks: `networkPolicy`, `bridge`, `gateway`, `mcp`, `knowledge`, `kagent`. Default-off: `channels.kourier`, `schedules`, `notify`, `observability`. With a block off, the render is byte-identical to before it existed.
+Default-on blocks: `networkPolicy`, `bridge`, `gateway`, `mcp`, `knowledge`, `kagent`. Default-off: `channels.kourier`, `schedules`, `notify`, `observability`. With a block off, the render is byte-identical to before it existed. One recorded exception ([ADR 0024](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 
 ## How to try it
 

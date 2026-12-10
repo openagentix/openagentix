@@ -1,6 +1,7 @@
 # ADR 0018: how release artefacts are signed, described and verified
 
-Status: Proposed
+Status: Accepted. Owner delegated the decision, 2026-12-10.
+Note, 2026-12-10: the decision was checked against `main` before it was accepted. Built and proven in the release workflow on the pre-release `v0.3.0-rc.2` (2026-12-09): keyless cosign signatures for every image and the chart, SPDX SBOMs, build provenance, the signed `SHA256SUMS`, clean builds with `no-cache`, `BUILDKIT_SYNTAX` set by digest, `id-token` and `attestations` write rights only in the signing jobs, and `hack/verify-release.sh` as the gate (see the proof note at the end and the row "Release signing, SBOM and provenance" in `docs/diary/what-works.md`). Not built or not proven: no admission policy is shipped; the git tag is not signed; nobody has run the verify commands outside the workflow; SLSA build level 3 is not reached; a tag by an unauthorised person was not tried against the `release-tags` ruleset; `BUILDKIT_SYNTAX` overriding the `# syntax=` line is untested. Nothing in the decision contradicts `main`.
 Date: 2026-11-25
 Issue: https://github.com/openagentix/openagentix/issues/7
 Replaces: none

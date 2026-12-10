@@ -55,7 +55,7 @@ Call the vMCP without a token from a pod: expect 401 from inside `mcp-tools`, a 
 
 ## The A2A gate (opt-in, ADR 0006 round 1)
 
-By default anything the NetworkPolicy admits can call the kagent controller on port 8083 and name its own user with `X-User-Id`. The A2A gate closes that for the callers the chart knows. It is off by default (`governance.a2a.enabled: false`) and with it off nothing changes: every default and demo render is byte-identical to the one before.
+By default anything the NetworkPolicy admits can call the kagent controller on port 8083 and name its own user with `X-User-Id`. The A2A gate closes that for the callers the chart knows. It is off by default (`governance.a2a.enabled: false`) and with it off nothing changes: every default and demo render is byte-identical to the one before. One recorded exception ([ADR 0024](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 
 What it is: a small Go reverse proxy (`services/a2a-gate`, standard library only) in `openagentix-gateway`. With the gate on, port 8083 admits only the gate, the Substrate egress proxy and the kagent UI pods. The bridge, every schedule and every Kourier binding call the gate, and each proves who it is:
 

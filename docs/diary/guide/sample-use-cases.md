@@ -59,7 +59,7 @@ These are the demo lengths the READMEs give, after the install. The install time
 | Equipment service | about 6 minutes |
 | Pod root cause | about 5 minutes (the six broken workloads need a moment to show their faults) |
 
-A full demo install from an empty cluster took about 23 minutes on a 6 CPU / 8 GiB VM with every demo values file (see the README, "Full demo install").
+One full demo install from an empty cluster, on 2026-11-25, took about 23 minutes on a 6 CPU / 8 GiB VM with every demo values file. It was one run by hand and no log was kept (see the README, "Full demo install").
 
 ## Run all three on one cluster
 
