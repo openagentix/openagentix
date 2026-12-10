@@ -71,6 +71,9 @@ type RPCError struct {
 }
 
 func (e *RPCError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("JSON-RPC error %d", e.Code)
+	}
 	return fmt.Sprintf("JSON-RPC error %d: %s", e.Code, clip(e.Message))
 }
 
