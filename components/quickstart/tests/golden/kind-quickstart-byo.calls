@@ -97,6 +97,7 @@ kubectl apply -f -
 kubectl config use-context kind-openagentix
 kubectl config use-context kind-openagentix
 kubectl create configmap substrate-idp-ca -n mcp-tools --from-file=ca.crt=/dev/fd/63 --dry-run=client -o yaml
+kubectl create secret generic a2a-gate-audit-key -n openagentix-gateway --from-file=key=/dev/fd/63
 kubectl create secret generic console-token -n openagentix-system --from-file=token=/dev/fd/63
 kubectl get agentgatewaymodel.agentgateway.dev quickstart-model -n agentgateway-system
 kubectl get agentgatewaymodel.agentgateway.dev quickstart-model -n agentgateway-system -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
@@ -220,6 +221,8 @@ kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n o
 kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n openagentix-workloads -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
 kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane-routes -n openagentix-gateway
 kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane-routes -n openagentix-gateway -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
+kubectl get secret -n openagentix-gateway a2a-gate-audit-key
+kubectl get secret -n openagentix-gateway a2a-gate-audit-key -o json
 kubectl get secret -n openagentix-system console-token
 kubectl get service a2a-gate -n openagentix-gateway
 kubectl get service a2a-gate -n openagentix-gateway -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
