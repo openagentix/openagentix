@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openagentix/openagentix/services/a2a-gate/internal/config"
 )
 
 const auditKeyCanary = "canary-audit-key-0123456789abcdef0123456789abcdef"
@@ -140,5 +142,16 @@ func TestRawModeNeedsNoKey(t *testing.T) {
 	audit, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_USER_ID": "raw", "A2A_GATE_AUDIT_KEY_FILE": "$DIR/nope"})
 	if err != nil || !strings.Contains(audit, `"user_id":"kourier:k"`) || strings.Contains(audit, "user_key") {
 		t.Errorf("%v\n%s", err, audit)
+	}
+}
+
+// The same key file keys the conversation ids, which every replica must derive alike whatever the audit mode is.
+func TestRawAuditModeStillLoadsTheKeyFile(t *testing.T) {
+	kf := filepath.Join(t.TempDir(), "audit-key")
+	os.WriteFile(kf, []byte(auditKeyCanary), 0o600)
+	cfg := config.Config{AuditUserID: "raw", AuditKeyFile: kf}
+	k, err := loadUserKey(cfg, slog.New(slog.DiscardHandler))
+	if err != nil || k.Ephemeral() {
+		t.Fatalf("key from the file expected, got %v, %v", k, err)
 	}
 }

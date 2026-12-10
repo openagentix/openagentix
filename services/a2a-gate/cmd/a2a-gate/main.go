@@ -126,9 +126,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 // and the key id "ephemeral" in every audit line, so a reader sees that those hashes cannot be joined with another pod's.
 // Neither the key nor any part of it is logged: only the key id.
 func loadUserKey(cfg config.Config, log *slog.Logger) (*gate.UserKey, error) {
-	if cfg.AuditUserID == "raw" {
-		return gate.EphemeralUserKey(), nil // not used: raw mode writes the id itself
-	}
+	// The key also keys the conversation ids (ADR 0006, Amendment 3), so it is read in raw audit mode too.
 	if cfg.AuditKeyFile != "" {
 		k, err := gate.LoadUserKey(cfg.AuditKeyFile)
 		switch {
@@ -142,7 +140,12 @@ func loadUserKey(cfg config.Config, log *slog.Logger) (*gate.UserKey, error) {
 			return nil, fmt.Errorf("audit key file %s is unusable: %w", cfg.AuditKeyFile, err)
 		}
 	}
-	log.Warn("no audit key file: user id hashes use a random key made for this process, so they differ between replicas and after a restart (user_key is \"ephemeral\" in the audit line)",
+	if cfg.AuditUserID == "raw" {
+		log.Warn("no audit key file: conversation ids use a random key made for this process, so a conversation does not continue on another replica or after a restart",
+			"A2A_GATE_AUDIT_KEY_FILE", cfg.AuditKeyFile)
+		return gate.EphemeralUserKey(), nil
+	}
+	log.Warn("no audit key file: user id hashes and conversation ids use a random key made for this process, so the hashes differ between replicas and after a restart (user_key is \"ephemeral\" in the audit line) and a conversation does not continue on another replica or after a restart",
 		"A2A_GATE_AUDIT_KEY_FILE", cfg.AuditKeyFile)
 	return gate.EphemeralUserKey(), nil
 }

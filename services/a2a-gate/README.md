@@ -48,6 +48,7 @@ What it does for each request:
    frame, a wrong length, bytes after the frame, invalid UTF-8 are all refused with `reason: frame`), requires the agent to be one the rule allows
    (`reason: agent`), and forwards exactly the bytes it verified. The audit line has `rpc` = `MemoryService/List` or `MemoryService/Delete`, the agent, the
    hashed user id and never any content. Without `memory: true`: 403, `reason: memory`.
+   **Conversation and task ids (ADR 0006 Amendment 3).** For a plain caller the gate reads the whole body (it must fit in `A2A_GATE_SNIFF_BYTES`; on the REST routes a larger body is 413) and sends the runtime `<client contextId>.<tag>`, where the tag is 24 hex digits of an HMAC over the caller, the user id and the client's id. The key is derived from the key file of the audit hash, so every replica with that file derives the same id and a conversation continues on any replica; the gate keeps no state. The answer and every streamed event are mapped back, so the client sees its own id. A message with no `contextId` gets one from the gate. Task ids get the tag in answers and are checked and stripped in requests (`message.taskId`, `message.referenceTaskIds`, `params.id`); no tag or another caller's tag is 403 with `reason: task`. A bad id, a body that is not the expected shape, two spellings of one member or a `Content-Encoding` is 403 with `reason: context`. Event callers are not changed. Without a key file the gate uses a random key per process, so conversations do not continue on another replica or after a restart. The audit field `session_id` is the id the runtime holds. A caller's own cap is `maxInFlight` in its rule (1 to 1024); without it a plain caller may have three quarters of `A2A_GATE_MAX_INFLIGHT` requests open at once, and the next gets 429 with `reason: caller_busy`.
 4. Removes `Authorization`, `Cookie`, `X-User-Id`, `X-Agent-Name`, `X-Share-Token`, `Baggage`, the `X-Forwarded-*`
    headers and the whole query string (kagent reads `?user_id=` before `X-User-Id`), then sets `X-User-Id`
    itself from the rule. The controller stays in `insecure` mode and never sees a caller credential.
@@ -71,7 +72,7 @@ What it does for each request:
 | `A2A_GATE_KEYS_DIR` | `/etc/a2a-gate/keys` | the key hashes (one file per caller) |
 | `A2A_GATE_AUDIENCE` | `openagentix-a2a` | audience projected tokens must carry |
 | `A2A_GATE_AUDIT_USER_ID` | `hash` | `hash` or `raw` |
-| `A2A_GATE_SNIFF_BYTES` | `65536` | body bytes read to find `contextId` (at most 1 MiB) |
+| `A2A_GATE_SNIFF_BYTES` | `65536` | body bytes the gate reads whole to bind ids (at most 1 MiB); a larger body is 413 |
 | `A2A_GATE_MAX_BODY` | `8388608` | largest request body (REST routes; JSON-RPC bodies are limited by the line above) |
 | `A2A_GATE_MAX_INFLIGHT` | `128` | requests handled at once; the next gets 503 with `Retry-After` and `reason: busy` |
 | `A2A_GATE_ADDR` | `:8080` | listen address |

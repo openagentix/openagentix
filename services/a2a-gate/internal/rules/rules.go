@@ -45,6 +45,10 @@ type Caller struct {
 	// Memory lets the caller use two RPCs of kagent's MemoryService, List and Delete, for the user ids and agents its rule
 	// allows (ADR 0006, round 3). Default false: every gRPC and gRPC-Web call is refused.
 	Memory bool `json:"memory,omitempty"`
+	// MaxInFlight caps the requests of this caller that the gate handles at once (1 to 1024); the next one gets 429. Without it
+	// the gate uses three quarters of its own limit, so one caller cannot take every shared slot. Not for event callers: they
+	// have event.maxInFlight.
+	MaxInFlight int `json:"maxInFlight,omitempty"`
 	// Event, when set, makes this an event caller (ADR 0027): the gate rebuilds its message and limits its rate. See event.go.
 	Event *Event `json:"event,omitempty"`
 }
@@ -140,6 +144,9 @@ func Parse(b []byte) (*Rules, error) {
 				}
 				seen[m] = true
 			}
+		}
+		if c.MaxInFlight < 0 || c.MaxInFlight > 1024 || (c.MaxInFlight != 0 && c.Event != nil) {
+			return nil, fmt.Errorf("caller %q: maxInFlight must be 1 to 1024, and an event caller sets event.maxInFlight instead", c.Name)
 		}
 		if err := c.checkEvent(); err != nil {
 			return nil, err

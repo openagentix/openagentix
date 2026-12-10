@@ -671,3 +671,37 @@ One key per cluster is the default: `install.sh` makes a random one in each clus
 - Go (`services/a2a-gate`): two instances with one key give one hash and one key id; a different key gives a different hash; the format is `h:` and 16 hex digits; a canary key never appears in audit output, the process log or an error; a short key file stops the gate; a missing file or no setting gives the `ephemeral` fallback with a warning; `raw` needs no key.
 - Chart (`charts/openagentix/tests/run.sh`): no Secret is rendered; the gate mounts the Secret as an optional read-only directory; the key is a file path, never an env value; the name is a value and a bad name fails the render; both replica counts mount it; `raw` renders none of it.
 - Not run here: `hack/ci/rolling-restart-test.sh` was not extended. A live check needs an authenticated call to each gate pod and a read of each pod's log; it is not cheap, and it cannot be run from this session. It stays as a follow-up for the cluster proof. The offline tests above are the proof of the hash; the live proof of two real pods is **not done**.
+
+
+## Amendment 3 (2026-12-10): conversation and task ids are bound to the caller and the user
+
+Status: Accepted. Owner delegated the decision, 2026-12-10. An independent security review comes before merge. It builds on Amendment 2 (the shared gate key) and merges after it.
+
+### Problem
+
+The gate passed the `contextId` of a message to the runtime as the client wrote it. It left to the runtime the question of who may continue a conversation. The record of what was seen (`docs/diary/features/adr-0027-runtime-spike.md`, B5) shows that kagent 1.0.1 keeps a conversation per user id: a second user id that sent the first user's `contextId` was refused. That was one manual check on one version. It does not cover two callers whose rules give the same user id, and it does not cover a container agent (ADR 0015), which is foreign code with its own rules. Task ids had the same property: the gate passed them as they were. A gate test now shows the old behaviour (the same string reached the runtime from two callers and two users).
+
+### Decision
+
+1. **The runtime never sees the id the client chose.** For a plain caller, the gate sends the runtime `<client id>.<tag>` where `tag` is the first 24 hex digits of `HMAC-SHA-256(conversationKey, caller, user id, kind, client id)`. The caller is the rule name, the user id is the one the rule resolved, and each part is length-prefixed. `conversationKey` is `HMAC-SHA-256(key file, "openagentix.io/a2a-gate/conversation-id/v1")`: the file is the one of Amendment 2, with its own label (no second Secret). The same caller and user get the same id on every replica and after a restart, so a conversation continues anywhere. The gate keeps no state and looks nothing up.
+2. **The client keeps seeing its own id.** In the answer, and in every event of a stream, the gate takes the tag off a `contextId` that carries the tag for this caller and user. An id that does not verify is left as it is. Message parts and metadata are the agent's content and are not read.
+3. **A message without a `contextId` gets one from the gate**: 32 random hex digits, bound as above, so the first answer already holds an id the client can continue with. A message that continues a task (it has a `taskId`) and has no `contextId` is left without one: the runtime takes it from the task.
+4. **Task ids are bound the other way round.** The runtime makes them, so the gate adds `.<tag>` in the answer (the `id` of a task, `taskId`, `referenceTaskIds`) and checks and removes it in a request (`message.taskId`, `message.referenceTaskIds`, and `params.id` of a task method). A task id with no tag, or with the tag of another caller or user, is refused: 403, reason `task`. A task method takes only `id`, `historyLength`, `metadata` and `tenant` in its params.
+5. **Fail closed on the body.** The gate rewrites the body, so it must be read whole and in the clear. On the REST routes a body larger than `A2A_GATE_SNIFF_BYTES` is now 413 (the JSON-RPC route already needed it to fit). A body with `Content-Encoding`, a body that is not a JSON object with the expected shape, a `contextId` that is not a plain id (1 to 128 of letters, digits, `.`, `_`, `:`, `-`), and two spellings of one member (the runtime reads a key without regard to case, and `context_id` as `contextId`, so the gate treats them alike and refuses two) are each 403, reason `context`. The gate asks the runtime for an answer without compression. An answer with a `Content-Encoding` is refused with 502, because the gate cannot read it.
+6. **Event callers (ADR 0027) are unchanged**: the gate builds their message itself, they cannot send a `contextId`, and the answer holds only a task id and a state.
+7. **No key (Amendment 2, step 4).** The gate uses its random key for the process. Conversations then work on one process and do not continue on another replica or after a restart, and the gate says so in its start-up warning. The key file is now read in `raw` audit mode too, because the conversation ids need it.
+8. **Audit.** `context_id` is still the client's id. A new field `session_id` holds the id the runtime has, so a turn can be found in the runtime's traces and tables.
+9. **A cap for each plain caller.** The gate's shared pool (`A2A_GATE_MAX_INFLIGHT`) could be filled by one caller. A caller rule may now set `maxInFlight` (1 to 1024); without it a plain caller may have three quarters of the pool (rounded up) open at once. The next request gets 429, reason `caller_busy`. The default changes nothing for a caller that stays below 96 requests at once with the default pool. Event callers keep `event.maxInFlight`, and the field is refused on them.
+
+### Cost and behaviour change
+
+- Conversations that exist at upgrade do not continue: the runtime sees a new id for the same client id. Memory per user is not affected. The CHANGELOG says so.
+- A client that sent a `taskId` it had not got from the gate is refused. The clients in this repository (console, Telegram bridge, schedule caller) send only a `contextId` and read it back.
+- Larger REST bodies need a larger `A2A_GATE_SNIFF_BYTES` (at most 1 MiB).
+- Cost per request: one JSON decode and encode of the body and the answer, no network call, no lock shared between requests.
+
+### Not covered
+
+- The runtime still decides what a user may do inside a conversation.
+- A multi-line `data:` event is read line by line: an id inside a JSON value that spans several `data:` lines is not mapped.
+- Live proof on a cluster is not done.

@@ -131,10 +131,28 @@ Easier ways to call it:
 1. Reads the bearer token and finds the caller's rule. No rule: 403.
 2. Checks the path against the allowed routes, and the agent against the rule.
 3. Decides the user id (see User id rules).
-4. For POST, reads the start of the body (at most `A2A_GATE_SNIFF_BYTES`, within 10 seconds) to learn the JSON-RPC method and the `contextId`. The rest streams through untouched.
+4. For POST, reads the whole body (at most `A2A_GATE_SNIFF_BYTES`, within 10 seconds) to learn the JSON-RPC method, and binds the conversation and task ids to the caller and the user (see Conversation and task ids). A larger body is 413.
 5. Removes these headers: `Authorization`, `Proxy-Authorization`, `Cookie`, `X-User-Id`, `X-Agent-Name`, `X-Share-Token`, `X-Kagent-Insecure-Runtime-Identity`, `Baggage`, `Forwarded`, `X-Real-Ip` and every `X-Forwarded-*`. It removes the whole query string. Then it sets `X-User-Id` itself from the rule.
 6. Sends the request to `A2A_GATE_UPSTREAM`. The controller stays in `insecure` mode and never sees a caller credential.
 7. Writes one audit line.
+
+## Conversation and task ids
+
+ADR 0006 Amendment 3. For a plain caller the runtime never sees the `contextId` the client wrote. The gate sends `<client id>.<tag>`, where the tag is 24 hex digits of an HMAC over the caller, the user id and the client id, under a key derived from the key file of the audit hash (`A2A_GATE_AUDIT_KEY_FILE`). Replicas with one key derive one id, so a conversation continues on any replica, and the gate keeps no state. The answer, and every event of a stream, is mapped back, so the client sees its own id.
+
+| Part | Behaviour |
+|---|---|
+| Message without `contextId` | The gate makes one (32 random hex digits) and the first answer carries it |
+| `contextId` that is not a plain id, a second spelling of it, or a body that is not a JSON object with the expected shape | 403, reason `context` |
+| Task ids | The gate adds `.<tag>` to the task ids in answers and checks and removes it in `message.taskId`, `message.referenceTaskIds` and `params.id`. No tag or another caller's tag: 403, reason `task` |
+| Task methods | Only `id`, `historyLength`, `metadata` and `tenant` in `params`; anything else is 403, reason `task` |
+| Request with `Content-Encoding` | 403, reason `context` |
+| Answer with `Content-Encoding` | 502 (the gate cannot read it) |
+| Event callers | Not changed: they cannot send a `contextId` |
+| No key file | A random key for the process: conversations do not continue on another replica or after a restart. The start-up log says so |
+| Audit | `context_id` is the client's id, `session_id` the id the runtime holds |
+
+A conversation that existed before the upgrade does not continue. Not proven on a cluster.
 
 ## Container agents (bring your own agent)
 
@@ -264,7 +282,8 @@ The gate writes one JSON line to standard output for each request (not for `/hea
 | `caller` | string | The caller name. Empty when the caller was not identified |
 | `agent` | string | `namespace/name`. Empty when the request did not name an agent |
 | `user_id` | string | A keyed hash by default: `h:` and 16 hex digits of HMAC-SHA-256 under the key in `A2A_GATE_AUDIT_KEY_FILE` (ADR 0006 Amendment 2). The same key on every replica gives the same hash for the same user. With `A2A_GATE_AUDIT_USER_ID=raw`, the id itself. The id the caller claims is recorded only after the caller is identified, and is cut to 128 bytes. For an allowed request it is the id the gate sent on |
-| `context_id` | string | The `contextId` of the message. Empty when absent. `invalid` when it is not a plain id (1 to 128 of letters, digits, `.`, `_`, `:`, `-`) |
+| `context_id` | string | The `contextId` the client used (the gate's own for a message that had none; empty for a task method and for a refusal before the body was read). `invalid` when it is not a plain id (1 to 128 of letters, digits, `.`, `_`, `:`, `-`) |
+| `session_id` | string | The id the runtime holds for that conversation (`<context_id>.<tag>`), for joining with its traces. Only when the gate bound an id |
 | `user_key` | string | The short, non-secret id of the key that made `user_id` (8 hex digits), or `ephemeral` when the gate has no key file and uses a random key for its process. Lines with the same `user_key` can be joined. Not written in `raw` mode or when `user_id` is empty |
 | `trace_id` | string | From `Traceparent`. Empty when absent or not valid |
 | `status` | integer | The HTTP status sent |
@@ -297,7 +316,9 @@ The body of an error is `{"error":"<text>"}`, with `Content-Type: application/js
 | 413 | `request too large` | `body_too_large` | Body over `A2A_GATE_MAX_BODY`, or a memory call body over 605 bytes |
 | 431 | none (plain text from Go) | none | Header block over 16 KiB |
 | 429 | `too many requests` | `rate` | An event caller is over its token bucket (`event.rate`). Answered before the body is read. Header `Retry-After` in whole seconds |
-| 429 | `too many requests` | `caller_busy` | An event caller has `event.maxInFlight` calls open. Answered before the body is read. Header `Retry-After: 1` |
+| 429 | `too many requests` | `caller_busy` | An event caller has `event.maxInFlight` calls open, or a plain caller has its `maxInFlight` (default three quarters of `A2A_GATE_MAX_INFLIGHT`) requests open. Answered before the body is read. Header `Retry-After: 1` |
+| 403 | `forbidden` | `context` | A conversation id or the body shape cannot be bound (see Conversation and task ids) |
+| 403 | `forbidden` | `task` | A task id has no tag, or the tag of another caller or user |
 | 502 | `bad gateway` | `upstream` | The controller did not answer; or, for an event caller, its answer could not be read or was over 1 MiB |
 | 503 | `service unavailable` | `auth_unavailable` | The token check could not run (TokenReview failed, or too many checks at once) |
 | 503 | `service unavailable` | `busy` | `A2A_GATE_MAX_INFLIGHT` requests are in progress. Header `Retry-After: 1` |
@@ -313,9 +334,10 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | Body start must arrive | 10 s (408) | fixed |
 | Idle connection | 120 s | fixed |
 | Write timeout | none, so a stream can run for minutes | fixed |
-| Body read for method and `contextId` | 64 KiB, at most 1 MiB | `A2A_GATE_SNIFF_BYTES` |
+| Body read for method and ids (the whole body must fit) | 64 KiB, at most 1 MiB (413 beyond it) | `A2A_GATE_SNIFF_BYTES` |
 | Largest request body | 8 MiB (413) | `A2A_GATE_MAX_BODY` |
 | Requests at once | 128 (503 `busy`) | `A2A_GATE_MAX_INFLIGHT`, 1 to 10000. Chart: `governance.a2a.maxInFlight` |
+| Requests at once of one plain caller | three quarters of the line above, rounded up (429 `caller_busy`) | `maxInFlight` in the caller rule, 1 to 1024 |
 | Bearer value | 8 KiB | fixed |
 | TokenReview cache | 30 s for a good answer, 5 s for a refusal | fixed |
 | TokenReview calls at once | at most 8, one for each token at a time | fixed |
