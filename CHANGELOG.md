@@ -4,6 +4,9 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+- **The first AgentDefinition after an install is no longer refused with `status unknown for quota`** (issue #210). `install.sh` now waits (`hack/quota-ready.sh`, up to `QUOTA_WAIT` seconds, default 300) until the quota `openagentix-agentdefinitions` reports its count before it prints DONE, and stops with a clear error if it does not. It nudges the quota every 10 polls, as the old retry did; the retry around the quick start agent stays as a safety net. The console answers a create refused for this reason with 503, code `platform_starting` and `Retry-After: 60` (it used to say the console's ServiceAccount might lack a permission), and the builder shows "The platform is still starting. Try again in a minute." The quick start guide explains the message and how to check with `kubectl describe resourcequota`. Not proven on a cluster yet: offline tests only.
+
 ### Changed
 - Docs: public claims were checked page by page against `docs/diary/what-works.md` (issue #209, issue #7). Stale lines are fixed: the SBOM and arm64 statements in `THIRD-PARTY.md` and the verify guide now say what `v0.3.0-rc.2` proved, `hack/ci/README.md` records the nightly runs of 2026-11-26 to 2026-12-09 and the red flake sweep, and `what-works.md` has new rows for the nightly runs and the flake sweep. ADR 0007 Amendments 1 to 3, ADR 0018 Amendments 1 and 2 and ADR 0025 Amendment 2 are accepted (owner delegated the decision, 2026-12-10); each is built and merged.
 - Docs: ADR 0032 is accepted as a design (owner decision 2026-12-10); the build is not scheduled and not on the roadmap. It designs a coding workspace: a template kind, one workspace per conversation on a pod and a volume, key and git credentials outside the workspace, quotas and refusal with a clear reason, and the spikes for AX and Agent Substrate as engines.

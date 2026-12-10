@@ -79,6 +79,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/netpol-check-test.sh
 	hack/ci/compose-values-test.sh
 	hack/ci/default-storageclass-test.sh
+	hack/ci/quota-ready-test.sh
 	hack/ci/sa-issuer-test.sh
 	hack/ci/gateway-service-type-test.sh
 	hack/ci/uninstall-test.sh
