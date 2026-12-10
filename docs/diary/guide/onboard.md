@@ -129,7 +129,7 @@ Look for `agent`, `status`, `rpc` and a hashed `user_id`. Proven: the demo, step
 - Any existing cluster: `CLUSTER_TYPE=remote KUBE_CONTEXT=<context>`, with your own registry in `IMAGE_REGISTRY` for images you build. Run `KUBE_CONTEXT=<context> hack/preflight.sh` first; it reads the cluster and changes nothing. The installer's registry mode is tested with fakes only.
 - OpenShift: [OpenShift](./openshift.md).
 
-Not proven: EKS, AKS, more than one node, load, high availability, and a network plugin that enforces egress (run `CHECK_NETPOL=1 ./install.sh` to test yours). Check [what works](../what-works.md) before you promise anything to your own users.
+Not proven: EKS, AKS, load, high availability (a drain, a rolling restart and a node loss ran on a three-node kind cluster in CI; a request still running when its pod stops was not tested), and a network plugin that enforces egress (run `CHECK_NETPOL=1 ./install.sh` to test yours). Check [what works](../what-works.md) before you promise anything to your own users.
 
 ## 11. Upgrade, uninstall, help
 

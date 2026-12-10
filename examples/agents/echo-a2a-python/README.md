@@ -49,7 +49,7 @@ make test-python-samples        # from the repository root
 It creates a throwaway virtual environment, installs `requirements-dev.txt` with `--require-hashes`, and runs `pytest`:
 20 tests with a fake model (settings, card, `SendMessage`, errors, the model call against a fake HTTP transport) and one
 contract test that builds `services/stub-model` with Go and sends a message through the whole path. That test skips
-itself when Go is not installed. Needs Python 3.10 or newer and access to PyPI. No paid model call is made.
+itself when Go is not installed. Needs Python 3.11 or newer and access to PyPI. No paid model call is made.
 
 ## Build, load and deploy (kind, quick start)
 
@@ -141,8 +141,8 @@ spec:
 
 ```sh
 # the packages (needs uv; any pip-compile that writes hashes works)
-uv pip compile --generate-hashes --universal --python-version 3.10 requirements.in -o requirements.txt
-uv pip compile --generate-hashes --universal --python-version 3.10 requirements-dev.in -o requirements-dev.txt
+uv pip compile --generate-hashes --universal --python-version 3.11 requirements.in -o requirements.txt
+uv pip compile --generate-hashes --universal --python-version 3.11 requirements-dev.in -o requirements-dev.txt
 # the base image: the index digest of the tag
 TOK=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/python:pull" | jq -r .token)
 curl -sI -H "Authorization: Bearer $TOK" -H "Accept: application/vnd.oci.image.index.v1+json" \
