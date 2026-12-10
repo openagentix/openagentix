@@ -2,11 +2,12 @@ package core
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
-	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/plan"
 )
 
@@ -111,13 +112,36 @@ func TestARuntimeWithoutAToolReportHasNoCondition(t *testing.T) {
 	}
 }
 
-func TestAnAgentThatLostItsToolsGetsAnEarlierLookThanTheResync(t *testing.T) {
+// M3: no early retry. At thousands of agents on one failing tool server an early retry multiplies the load of every pass; the resync
+// is the cadence, and a Ready agent with ToolsAvailable=False is not a failure.
+func TestAReadyAgentWithToolsMissingIsNotRetriedEarlyAndIsNotAFailure(t *testing.T) {
 	e, tr := toolEnv(t)
 	tr.state = plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: "m"}
 	e.seed("a", nil)
 	e.pass(t)
-	if _, ok := e.c.nextRetry(); !ok {
-		t.Fatal("a Ready agent with tools missing is looked at again before the next resync")
+	if at, ok := e.c.nextRetry(); ok {
+		t.Fatalf("no retry is scheduled for a Ready agent whose tools are missing: %v", at)
 	}
-	_ = kube.Object{}
+	if len(e.c.fails) != 0 {
+		t.Fatalf("not a failure: %+v", e.c.fails)
+	}
+}
+
+// L2: the status holds a fixed message for a failed read; the error text goes to the log, so a changing error text does not
+// rewrite the status on every pass.
+func TestAChangingReadErrorDoesNotRewriteTheStatus(t *testing.T) {
+	e, tr := toolEnv(t)
+	tr.err = errors.New("first error text 111")
+	e.seed("a", nil)
+	e.pass(t)
+	c := e.status("a").Condition("ToolsAvailable")
+	if c.Status != "Unknown" || strings.Contains(c.Message, "111") || c.Message == "" {
+		t.Fatalf("%+v", c)
+	}
+	n := len(e.srv.Matching("PATCH", "/agentdefinitions/a/status"))
+	tr.err = errors.New("second, different error text 222")
+	e.pass(t)
+	if got := len(e.srv.Matching("PATCH", "/agentdefinitions/a/status")); got != n {
+		t.Fatalf("status written again: %d then %d", n, got)
+	}
 }

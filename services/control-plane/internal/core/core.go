@@ -1107,7 +1107,7 @@ func (a *attempt) apply() error {
 	}
 
 	// 6. readiness. ToolsAvailable is informational: it never changes Ready (ADR 0007, Amendment 4).
-	toolsFalse := a.toolsCondition(rt, p)
+	a.toolsCondition(rt, p)
 	rd, err := rt.Readiness(ctx, p)
 	switch {
 	case err != nil:
@@ -1125,10 +1125,6 @@ func (a *attempt) apply() error {
 	case rd.Ready:
 		a.set(api.CondReady, "True", "Ready", "")
 		a.synced()
-		if toolsFalse {
-			// the agent runs without a tool its profile should give it: look again soon, not only at the next resync
-			return a.finish("ready_tools_missing", retryFlat, "objects", names, "key", string(res.Outcome))
-		}
 		return a.finish("ready", retryNone, "objects", names, "key", string(res.Outcome))
 	default:
 		a.setReadyFromRuntime(rd, a.gen)
@@ -1137,26 +1133,30 @@ func (a *attempt) apply() error {
 	}
 }
 
-// toolsCondition sets ToolsAvailable from what the runtime reports about the profile's tool server and says whether it is False.
+// toolsCondition sets ToolsAvailable from what the runtime reports about the profile's tool server. It schedules no retry: the
+// resync is the cadence, and a missing tool is not a failure of the pass.
 // No tools or a runtime without the report: no condition. A failed read, a state that is not True, False or Unknown and a
 // reason outside the table are all Unknown (ToolsUnknown); the status is never a guess.
-func (a *attempt) toolsCondition(rt Runtime, p plan.Plan) (isFalse bool) {
+func (a *attempt) toolsCondition(rt Runtime, p plan.Plan) {
 	tr, ok := rt.(toolsRuntime)
 	if !ok || len(p.Tools) == 0 || p.ToolBackend == "" {
 		a.st.RemoveCondition(api.CondToolsAvailable)
-		return false
+		return
 	}
 	ts, err := tr.ToolsAvailability(a.ctx, p)
 	if err != nil {
-		a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", "the runtime's report on the tool server could not be read: "+err.Error())
-		return false
+		// a fixed message: the error text goes to the log only, so the status is not rewritten when the text changes
+		c := a.c
+		c.cfg.Log.Warn("could not read the tool server report", "agent", a.name, "outcome", "tools_unknown", "err", err)
+		a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", "the runtime's report on the tool server could not be read")
+		return
 	}
 	if (ts.Status != "True" && ts.Status != "False" && ts.Status != "Unknown") || !api.ValidReason(api.CondToolsAvailable, ts.Reason) {
-		a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", strings.TrimSpace("the runtime's report on the tool server was not understood: "+ts.Reason+" "+ts.Message))
-		return false
+		a.c.cfg.Log.Warn("the tool server report was not understood", "agent", a.name, "outcome", "tools_unknown", "reason", ts.Reason, "status", ts.Status)
+		a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", "the runtime's report on the tool server was not understood")
+		return
 	}
 	a.setGen(api.CondToolsAvailable, ts.Status, ts.Reason, ts.Message, a.gen)
-	return ts.Status == "False"
 }
 
 // setFacts records what this plan applied: the public facts and the controller's own bookkeeping.

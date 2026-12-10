@@ -3,6 +3,9 @@ package kagent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -103,5 +106,107 @@ func TestToolsAvailabilityReadsOneServerOncePerShortWindow(t *testing.T) {
 	_, _ = a.ToolsAvailability(context.Background(), p)
 	if g.n.Load() != 2 {
 		t.Fatalf("the cache must expire: %d reads", g.n.Load())
+	}
+}
+
+// L1: nothing the upstream wrote (reason or message) is copied into the state.
+func TestToolsAvailabilityCopiesNoUpstreamText(t *testing.T) {
+	c := loadCat(t)
+	p := must(build(profileDemo(), c))
+	o := remote("False", "UpstreamReasonWord", p.Tools...)
+	o["status"].(kube.Object)["conditions"].([]any)[0].(kube.Object)["message"] = "UPSTREAM-MESSAGE-TEXT"
+	s, _ := New(c, getter{"remotemcpservers/toolhive-vmcp-lookup": o}).ToolsAvailability(context.Background(), p)
+	if s.Reason != "ToolServerNotReady" || strings.Contains(s.Message, "UPSTREAM") || strings.Contains(s.Message, "UpstreamReasonWord") || s.Message == "" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// Missing tool names come from our catalog; they are capped in count and in length.
+func TestMissingToolNamesAreCapped(t *testing.T) {
+	c := loadCat(t)
+	p := must(build(profileDemo(), c))
+	p.Tools = nil
+	for i := 0; i < 30; i++ {
+		p.Tools = append(p.Tools, fmt.Sprintf("tool_%02d_%s", i, strings.Repeat("x", 100)))
+	}
+	o := remote("True", "DiscoverySucceeded", "other")
+	s, _ := New(c, getter{"remotemcpservers/toolhive-vmcp-lookup": o}).ToolsAvailability(context.Background(), p)
+	if s.Reason != "ToolsMissing" || len(s.Message) > 400 || !strings.Contains(s.Message, "and 25 more") {
+		t.Fatalf("%d %q", len(s.Message), s.Message)
+	}
+}
+
+type slowGetter struct {
+	n       atomic.Int32
+	release chan struct{}
+	o       kube.Object
+	err     error
+}
+
+func (g *slowGetter) Get(context.Context, kube.Resource, string, string) (kube.Object, error) {
+	g.n.Add(1)
+	<-g.release
+	return g.o, g.err
+}
+
+// M2: N agents asking at the same moment cause one read (a cache miss is shared).
+func TestConcurrentMissesShareOneRead(t *testing.T) {
+	c := loadCat(t)
+	p := must(build(profileDemo(), c))
+	g := &slowGetter{release: make(chan struct{}), o: remote("True", "DiscoverySucceeded", p.Tools...)}
+	a := New(c, g)
+	var wg sync.WaitGroup
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := a.ToolsAvailability(context.Background(), p); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	for g.n.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // let the others queue behind the first read
+	close(g.release)
+	wg.Wait()
+	if g.n.Load() != 1 {
+		t.Fatalf("100 concurrent agents, %d reads", g.n.Load())
+	}
+}
+
+// M2: a failed read (Forbidden, missing CRD, timeout) is remembered for the same short time, so a broken read is not repeated per agent.
+func TestAFailedReadIsCachedToo(t *testing.T) {
+	c := loadCat(t)
+	p := must(build(profileDemo(), c))
+	g := &slowGetter{release: make(chan struct{}), err: errors.New("forbidden")}
+	close(g.release)
+	a := New(c, g)
+	for i := 0; i < 20; i++ {
+		if _, err := a.ToolsAvailability(context.Background(), p); err == nil {
+			t.Fatal("the error is returned every time")
+		}
+	}
+	if g.n.Load() != 1 {
+		t.Fatalf("%d reads", g.n.Load())
+	}
+}
+
+func TestTheCacheIsBounded(t *testing.T) {
+	c := loadCat(t)
+	g := &slowGetter{release: make(chan struct{}), o: kube.Object{}}
+	close(g.release)
+	a := New(c, g)
+	for i := 0; i < 5000; i++ {
+		p := must(build(profileDemo(), c))
+		p.ToolBackend = fmt.Sprintf("srv-%d", i)
+		_, _ = a.ToolsAvailability(context.Background(), p)
+	}
+	a.mu.Lock()
+	n := len(a.cache)
+	a.mu.Unlock()
+	if n > 256 {
+		t.Fatalf("%d cached objects", n)
 	}
 }

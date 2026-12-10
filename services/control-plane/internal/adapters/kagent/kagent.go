@@ -59,13 +59,22 @@ type Adapter struct {
 	get Getter
 	now func() time.Time
 
-	mu    sync.Mutex
-	cache map[string]cachedServer // "namespace/name" of a RemoteMCPServer
+	mu       sync.Mutex
+	cache    map[string]cachedServer // "namespace/name" of a RemoteMCPServer
+	inflight map[string]*flight
 }
 
 type cachedServer struct {
 	at  time.Time
 	obj kube.Object // nil: not found
+	err error
+}
+
+// flight is one read in progress; those who ask for the same object meanwhile wait for it.
+type flight struct {
+	done chan struct{}
+	obj  kube.Object
+	err  error
 }
 
 // KeyDataKey is the data key the core puts the key under in the key Secret.
@@ -98,7 +107,7 @@ func (a *Adapter) Capabilities() api.Capabilities {
 
 // New builds the adapter. get may be nil when only Desired is used.
 func New(c *catalog.Catalog, get Getter) *Adapter {
-	a := &Adapter{cat: c, get: get, k: c.Runtime.Kagent, now: time.Now, cache: map[string]cachedServer{}}
+	a := &Adapter{cat: c, get: get, k: c.Runtime.Kagent, now: time.Now, cache: map[string]cachedServer{}, inflight: map[string]*flight{}}
 	if a.k == nil {
 		a.k = &catalog.KagentSettings{}
 	}
@@ -301,11 +310,28 @@ func truncateRunes(s string, n int) string {
 	return string([]rune(s)[:n])
 }
 
+// maxCachedServers bounds the cache of server reads (one entry per profile in practice).
+const maxCachedServers = 256
+
+// Fixed messages: nothing the upstream wrote (a reason or a message) is copied into the state.
+const (
+	msgNoObject      = "the runtime has no tool server object for the profile"
+	msgNoAccepted    = "the runtime reports no Accepted condition for the tool server"
+	msgBadAccepted   = "the runtime's Accepted condition of the tool server is not True or False"
+	msgNoList        = "the runtime reports no list of discovered tools for the tool server"
+	msgBadList       = "the runtime's list of discovered tools is not a list"
+	msgNotAccepted   = "the runtime does not accept the profile's tool server"
+	msgNoTools       = "the runtime lists no tool for the profile's tool server"
+	maxMissingNames  = 5
+	maxMissingNameLn = 64
+)
+
 // ToolsAvailability says whether the runtime reports that the profile's tool server offers every tool the plan declares. It
 // reads the RemoteMCPServer that the Agent's tools point at (status.conditions[type=Accepted] and status.discoveredTools[].name,
-// as read from kagent 1.0.1 in the healthy state). What those fields hold when a backend of the server is gone has not been
-// observed, so anything this code cannot interpret is Unknown, never a guess. The state is as fresh as kagent's own discovery.
-// A failed read is an error; the core turns it into Unknown.
+// as read from kagent 1.0.1 in the healthy state). What those fields hold when a backend of the tool server is gone has not been
+// observed, so anything this code cannot interpret is Unknown, never a guess. In the case of issue 307 the object may keep
+// reporting Accepted with the old list while the tool server pod is stuck, so True can stay then (not observed). The state is as
+// fresh as kagent's own discovery. A failed read is an error (the core turns it into Unknown); it is remembered like a read.
 func (a *Adapter) ToolsAvailability(ctx context.Context, p plan.Plan) (plan.ToolState, error) {
 	unknown := func(msg string) (plan.ToolState, error) {
 		return plan.ToolState{Status: "Unknown", Reason: "ToolsUnknown", Message: msg}, nil
@@ -315,7 +341,7 @@ func (a *Adapter) ToolsAvailability(ctx context.Context, p plan.Plan) (plan.Tool
 		return plan.ToolState{}, err
 	}
 	if o == nil {
-		return unknown("the runtime has no tool server object for the profile yet")
+		return unknown(msgNoObject)
 	}
 	st, _ := o["status"].(map[string]any)
 	var acc map[string]any
@@ -326,27 +352,22 @@ func (a *Adapter) ToolsAvailability(ctx context.Context, p plan.Plan) (plan.Tool
 		}
 	}
 	if acc == nil {
-		return unknown("the runtime reports no Accepted condition for the tool server")
+		return unknown(msgNoAccepted)
 	}
 	switch acc["status"] {
 	case "False":
-		reason, _ := acc["reason"].(string)
-		m, _ := acc["message"].(string)
-		w := reason
-		if w == "" {
-			w = "NotAccepted"
-		}
-		if m != "" {
-			w += ": " + m
-		}
-		return plan.ToolState{Status: "False", Reason: "ToolServerNotReady", Message: truncateRunes(w, 200)}, nil
+		return plan.ToolState{Status: "False", Reason: "ToolServerNotReady", Message: msgNotAccepted}, nil
 	case "True":
 	default:
-		return unknown("the runtime's Accepted condition of the tool server is not True or False")
+		return unknown(msgBadAccepted)
 	}
-	list, ok := st["discoveredTools"].([]any)
-	if !ok && st["discoveredTools"] != nil {
-		return unknown("the runtime's list of discovered tools is not a list")
+	raw, present := st["discoveredTools"]
+	if !present || raw == nil {
+		return unknown(msgNoList) // an absent field is not an empty list
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return unknown(msgBadList)
 	}
 	offered := map[string]bool{}
 	for _, t := range list {
@@ -357,39 +378,71 @@ func (a *Adapter) ToolsAvailability(ctx context.Context, p plan.Plan) (plan.Tool
 		}
 	}
 	if len(offered) == 0 {
-		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: "the runtime lists no tool for the profile's tool server"}, nil
+		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: msgNoTools}, nil
 	}
 	var missing []string
 	for _, t := range p.Tools {
 		if !offered[t] {
-			missing = append(missing, t)
+			missing = append(missing, t) // our own catalog's names
 		}
 	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: truncateRunes("not offered by the tool server: "+strings.Join(missing, ", "), 200)}, nil
+		var names []string
+		for _, m := range missing[:min(len(missing), maxMissingNames)] {
+			names = append(names, truncateRunes(m, maxMissingNameLn))
+		}
+		msg := "not offered by the tool server: " + strings.Join(names, ", ")
+		if len(missing) > maxMissingNames {
+			msg += fmt.Sprintf(" and %d more", len(missing)-maxMissingNames)
+		}
+		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: msg}, nil
 	}
 	return plan.ToolState{Status: "True", Reason: "ToolsAvailable"}, nil
 }
 
-// remoteServer reads one RemoteMCPServer (nil when it does not exist), reusing a read younger than toolsCacheTTL.
+// remoteServer reads one RemoteMCPServer (nil when it does not exist). A result, an error too, is reused for toolsCacheTTL, and
+// concurrent misses for one object share one read. The cache holds at most maxCachedServers entries.
 func (a *Adapter) remoteServer(ctx context.Context, ns, name string) (kube.Object, error) {
 	key := ns + "/" + name
 	a.mu.Lock()
 	if c, ok := a.cache[key]; ok && a.now().Sub(c.at) < toolsCacheTTL {
 		a.mu.Unlock()
-		return c.obj, nil
+		return c.obj, c.err
 	}
+	if f, ok := a.inflight[key]; ok {
+		a.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.obj, f.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	f := &flight{done: make(chan struct{})}
+	a.inflight[key] = f
 	a.mu.Unlock()
+
 	o, err := a.get.Get(ctx, remoteServers, ns, name)
 	if kube.IsNotFound(err) {
 		o, err = nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
+	f.obj, f.err = o, err
+
 	a.mu.Lock()
-	a.cache[key] = cachedServer{at: a.now(), obj: o}
+	delete(a.inflight, key)
+	if len(a.cache) >= maxCachedServers {
+		for k, c := range a.cache { // drop expired entries first, then anything
+			if a.now().Sub(c.at) >= toolsCacheTTL || len(a.cache) >= maxCachedServers {
+				delete(a.cache, k)
+			}
+			if len(a.cache) < maxCachedServers {
+				break
+			}
+		}
+	}
+	a.cache[key] = cachedServer{at: a.now(), obj: o, err: err}
 	a.mu.Unlock()
-	return o, nil
+	close(f.done)
+	return o, err
 }
