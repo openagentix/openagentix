@@ -5,6 +5,7 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 ## [Unreleased]
 
 ### Changed
+- Docs: ADR 0032 is accepted as a design (owner decision 2026-12-10); the build is not scheduled and not on the roadmap. It designs a coding workspace: a template kind, one workspace per conversation on a pod and a volume, key and git credentials outside the workspace, quotas and refusal with a clear reason, and the spikes for AX and Agent Substrate as engines.
 - Docs: ADR 0021 (tools that act on infrastructure, behind MCP, with a scoped identity per target) is accepted (owner decision 2026-12-10). The target gate is not built yet.
 - Docs: ADR 0020 (outbound access for container agents through a platform egress proxy) is accepted (owner decision 2026-12-10). The proxy is not built yet.
 - Docs: ADR 0017 (Schedule, scheduled agent runs as a resource) is accepted (owner decision 2026-12-10). The kind is not built yet.
