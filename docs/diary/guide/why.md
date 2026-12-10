@@ -48,7 +48,7 @@ OpenAgentix is an early project and not production ready. Everything here was pr
 
 **Proof.** [Security](../features/security.md): no token gave 401, a caller claiming another caller's user id gave 403, schedule and webhook calls completed through the gate. [Observability](../features/observability.md): tool audit lines.
 
-**Not yet.** The audit lines are pod logs, not a tamper-evident store. The gate runs as one replica. Identity per agent and human approval are planned for 0.4.
+**Not yet.** The audit lines are pod logs, not a tamper-evident store. The gate runs as two replicas by default (one in the quick start). Identity per agent and a platform hold for human approval are planned for 0.4. A result convention for approval at the system of record is built and tested offline.
 
 ## 5. Every team wires its own stack
 
