@@ -73,6 +73,10 @@ What it does for each request:
 | `A2A_GATE_ADDR` | `:8080` | listen address |
 | `A2A_GATE_LOG_LEVEL` | `info` | level of the process log (not the audit line) |
 | `A2A_GATE_ROUTES_FILE` | empty | path of the controller-written routes file; empty switches "bring your own agent" off and the gate behaves exactly as before |
+| `A2A_GATE_ACCESS_DIR` | empty | directory of the controller-written access list of `AgentAccess` resources (ADR 0016), one file per grant, checked every 10 s. Empty: resource grants are off and the gate behaves exactly as before. The list is read strictly and checked again here (key and value shapes, caller and agent namespaces, a repeated identity and agent, overlapping user id rules, at most 500 entries and 512 KiB); a list that is refused, or a missing directory, means **no** resource grants (never the old list), and the chart callers keep working. A chart rule that names a ServiceAccount always wins. The audit line gets `access` (`namespace/name` of the rule) for such a request. Package `internal/access` |
+| `A2A_GATE_ACCESS_AGENTS_NAMESPACE` | required with the access directory | DNS label of the one namespace whose agents a grant may name |
+| `A2A_GATE_ACCESS_CALLER_NAMESPACES` | empty | comma separated namespaces whose ServiceAccounts a grant may name |
+| `A2A_GATE_ACCESS_CHART_GRANTEES` | empty | comma separated names of chart callers that also take grants for agents their chart rule does not name (the console's Playground); each must be a chart caller with a ServiceAccount, no key, no memory, no event block. A grant for one must repeat its user id rule and stay within its methods |
 | `A2A_GATE_WORKLOAD_NAMESPACE` | required with the routes file | DNS label of the namespace container agents run in |
 | `A2A_GATE_WORKLOAD_PORT` | `8080` | port of those agents |
 | `A2A_GATE_PUBLIC_URL` | required with the routes file | address clients use for the gate (`https://a2a.example.com`); used in rewritten agent cards |
