@@ -119,6 +119,12 @@ rules:
   - apiGroups: [api.kagent.dev]
     resources: [agents, agenttemplates, harnesses, modelconfigs]
     verbs: [list]
+  {{- if include "oa.aaOn" . }}
+  # AgentAccess (ADR 0016): the Access page and the Playground's list read the rules. Read only, whatever console.viewer says: the console never writes a rule.
+  - apiGroups: [openagentix.io]
+    resources: [agentaccesses]
+    verbs: [get, list]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -261,6 +267,14 @@ spec:
             {{- end }}
             {{- if include "oa.a2aGateOn" . }}
             - {name: CONSOLE_GATE_NAMESPACE, value: {{ .Values.governance.a2a.namespace | quote }}}
+            {{- end }}
+            {{- if include "oa.aaOn" . }}
+            # AgentAccess (ADR 0016): the Access page also lists the AgentAccess resources of the agents namespace
+            - {name: CONSOLE_ACCESS_RESOURCES, value: "1"}
+            {{- end }}
+            {{- if include "oa.aaConsoleOn" . }}
+            # the console's own identity: what accepted, ready rules give it is offered in the Playground next to console.playground.agents
+            - {name: CONSOLE_PLAYGROUND_GRANT_CALLER, value: {{ printf "serviceaccount:%s/%s" $ns $sa | quote }}}
             {{- end }}
             {{- if $c.viewer }}
             - {name: CONSOLE_VIEWER, value: "1"}

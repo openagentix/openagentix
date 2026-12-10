@@ -1205,7 +1205,7 @@
                         Send it a message through the A2A gate and see the answer and the tools it used. The agent has
                         to be Ready, and the gate needs a rule that lets the console call it (<code
                             >console.playground.agents</code
-                        >).
+                        >, or an <code>AgentAccess</code> resource for the console).
                     </p>
                     {#snippet action()}
                         {#if name}<a class="btn" href="/agents/playground?agent={encodeURIComponent(name)}"

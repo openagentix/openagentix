@@ -41,6 +41,18 @@ export function ruleWords(rule: string): string {
     }
 }
 
+/** Where an AgentAccess resource stands, in plain words. */
+export function stateWords(state: string | undefined, reason: string | undefined): string {
+    switch (state) {
+        case 'ready':
+            return 'In force';
+        case 'refused':
+            return reason ? `Refused (${reason})` : 'Refused';
+        default:
+            return reason ? `Waiting for the controller (${reason})` : 'Waiting for the controller';
+    }
+}
+
 /** A short phrase for a caller's methods; the detail view lists them all. */
 export function methodWords(methods: string[]): string {
     const has = (m: string) => methods.includes(m);

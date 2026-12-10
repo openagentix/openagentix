@@ -30,6 +30,8 @@ func (Access) Access(context.Context) (govern.AccessList, error) {
 			UserIDRule: "prefix", Methods: []string{"SendMessage"}, Memory: true},
 		{Name: "ci-checker", Source: "values", ServiceAccount: "ci/checker", Agents: []string{"kagent/researcher", "kagent/assistant"},
 			UserIDRule: "exact", Methods: []string{"SendMessage", "SendStreamingMessage"}},
+		{Name: "team-smoke", Source: "resource", ServiceAccount: "ci/smoke", Agents: []string{"kagent/researcher"}, UserIDRule: "exact",
+			Methods: []string{"SendMessage"}, Resource: "team-smoke", State: "ready", Reason: "Ready"},
 		{Name: "schedule-daily-digest", Source: "chart", ServiceAccount: "openagentix-schedules/schedule-daily-digest", Agents: []string{"kagent/assistant"},
 			UserIDRule: "exact", Methods: []string{"SendMessage"}},
 	}}, nil

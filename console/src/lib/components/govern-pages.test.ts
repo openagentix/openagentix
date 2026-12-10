@@ -177,6 +177,41 @@ describe('Access rules', () => {
         expect(dlg).toHaveTextContent('CancelTask');
         expect(dlg).toHaveTextContent('one exact user id');
     });
+    it('lists AgentAccess resources with where each stands, and says how to change one', async () => {
+        const mk = (name: string, state: 'ready' | 'pending' | 'refused', reason: string) => ({
+            name,
+            source: 'resource' as const,
+            serviceAccount: 'ci/smoke',
+            key: false,
+            agents: ['kagent/helper'],
+            userIdRule: 'exact' as const,
+            methods: ['SendMessage'],
+            memory: false,
+            resource: name,
+            state,
+            reason,
+        });
+        serve({
+            '/api/v1/access': () =>
+                json({
+                    configured: true,
+                    namespace: 'openagentix-governance',
+                    items: [mk('smoke', 'ready', 'Ready'), mk('later', 'pending', ''), mk('bad', 'refused', 'PolicyViolation')],
+                }),
+        });
+        render(AccessPage);
+        const rows = await screen.findByRole('region', { name: 'Who may call which agent' });
+        const ok = within(rows).getByRole('row', { name: /smoke/ });
+        expect(ok).toHaveTextContent('AgentAccess');
+        expect(ok).toHaveTextContent('In force');
+        expect(within(rows).getByRole('row', { name: /later/ })).toHaveTextContent('Waiting for the controller');
+        expect(within(rows).getByRole('row', { name: /bad/ })).toHaveTextContent('Refused (PolicyViolation)');
+        await userEvent.click(within(rows).getByRole('button', { name: 'bad' }));
+        const dlg = screen.getByRole('dialog');
+        expect(dlg).toHaveTextContent('An AgentAccess resource');
+        expect(dlg).toHaveTextContent('kubectl edit agentaccess bad');
+        expect(dlg).not.toHaveTextContent('governance.a2a.callers in chart values');
+    });
     it('says in plain words that the gate is off', async () => {
         serve({ '/api/v1/access': () => json({ configured: false, namespace: '', items: [] }) });
         render(AccessPage);
