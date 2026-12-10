@@ -11,6 +11,7 @@ renders a Secret. How the callers reach the gate is in bridge.yaml, schedules.ya
 {{- /* ADR 0006 Amendment 2 (issue #335): the key of the audit user id hash, a Secret made by install.sh (never rendered here), mounted as a file only in hash mode */}}
 {{- $ak := $g.audit.keySecret | default "" }}
 {{- $akOn := eq (toString $g.audit.userId) "hash" }}
+{{- $akReq := false }}{{ if hasKey $g.audit "requireKey" }}{{ if not (kindIs "bool" $g.audit.requireKey) }}{{ fail "governance.a2a.audit.requireKey must be true or false" }}{{ end }}{{ $akReq = $g.audit.requireKey }}{{ end }}
 {{- if and $akOn (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $ak)) }}{{ fail "governance.a2a.audit.keySecret must be a Secret name" }}{{ end }}
 {{- $ns := $g.namespace }}
 {{- $replicas := include "oa.replicas" (dict "v" $g.replicas "path" "governance.a2a.replicas") | int }}
@@ -114,6 +115,9 @@ spec:
             - {name: A2A_GATE_AUDIT_USER_ID, value: {{ $g.audit.userId | quote }}}
             {{- if $akOn }}
             - {name: A2A_GATE_AUDIT_KEY_FILE, value: /etc/a2a-gate/audit-key/key}
+            {{- if $akReq }}
+            - {name: A2A_GATE_AUDIT_KEY_REQUIRED, value: "true"}   # no Secret, no start (governance.a2a.audit.requireKey)
+            {{- end }}
             {{- end }}
             - {name: A2A_GATE_MAX_INFLIGHT, value: {{ $g.maxInFlight | default 128 | quote }}}
             {{- if include "oa.caOn" . }}

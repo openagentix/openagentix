@@ -51,3 +51,8 @@ tool servers yourself with Helm alone. See docs/decisions/0031-tool-server-secre
 WARNING: mcp.serversNamespace is set and networkPolicy.enabled is false. The proxies of the MCP servers in {{ include "oa.serversNs" . }} ask for no credential and nothing limits who calls them,
 so every pod in the cluster can use them. Set networkPolicy.enabled=true, on a cluster whose network plugin enforces NetworkPolicy.
 {{- end }}
+
+{{- /* ADR 0006 Amendment 2: printed by helm install and helm upgrade, never by helm template. */ -}}
+{{- if and (include "oa.a2aGateOn" .) (eq (toString .Values.governance.a2a.audit.userId) "hash") (gt (int (include "oa.replicas" (dict "v" .Values.governance.a2a.replicas "path" "governance.a2a.replicas"))) 1) (not (default false .Values.governance.a2a.audit.requireKey)) }}
+WARNING: the A2A gate runs more than one replica and governance.a2a.audit.requireKey is false. If the Secret {{ .Values.governance.a2a.audit.keySecret }} (key "key", in {{ .Values.governance.a2a.namespace }}) does not exist, each gate pod uses its own random audit key and the same user gets a different user_id on each pod (user_key is "ephemeral"). install.sh makes the Secret; with Helm alone create it first, or set governance.a2a.audit.requireKey=true so the gate refuses to start without it. A Secret created after the pods started needs: kubectl rollout restart deploy/a2a-gate -n {{ .Values.governance.a2a.namespace }}. See docs/decisions/0006-governance.md, Amendment 2.
+{{- end }}

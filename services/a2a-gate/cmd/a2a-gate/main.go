@@ -142,6 +142,9 @@ func loadUserKey(cfg config.Config, log *slog.Logger) (*gate.UserKey, error) {
 			return nil, fmt.Errorf("audit key file %s is unusable: %w", cfg.AuditKeyFile, err)
 		}
 	}
+	if cfg.AuditKeyRequired {
+		return nil, errors.New("no audit key file and A2A_GATE_AUDIT_KEY_REQUIRED is set: create the Secret (governance.a2a.audit.keySecret) and restart the gate")
+	}
 	log.Warn("no audit key file: user id hashes use a random key made for this process, so they differ between replicas and after a restart (user_key is \"ephemeral\" in the audit line)",
 		"A2A_GATE_AUDIT_KEY_FILE", cfg.AuditKeyFile)
 	return gate.EphemeralUserKey(), nil

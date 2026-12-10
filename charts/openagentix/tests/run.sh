@@ -1170,6 +1170,12 @@ eq "audit key: a bad Secret name fails the render"               "$(render_err "
 eq "audit key: replicas=2 and replicas=1 both mount it"          "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1)" "$GD|[.spec.replicas,([.spec.template.spec.volumes[]|select(.name==\"audit-key\")]|length)]|tostring")" "[1,1]"
 RAWD=$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)
 eq "audit key: raw mode has no key env, volume or mount"         "$(q "$RAWD" "$GD|[($GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")),(.spec.template.spec.volumes[]|select(.name==\"audit-key\")),($GC.volumeMounts[]|select(.name==\"audit-key\"))]|length")" 0
+eq "audit key: requireKey is off by default (no env value, render unchanged)" "$(q "$DG" "$GD|[$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")]|length")" 0
+eq "audit key: requireKey=true sets A2A_GATE_AUDIT_KEY_REQUIRED"  "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.requireKey=true)" "$GD|$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")|.value")" true
+eq "audit key: requireKey is false in values.yaml"                "$(yq -c .governance.a2a.audit.requireKey "$CHART/values.yaml")" false
+eq "audit key: requireKey must be a boolean"                      "$(render_err "${GON[@]}" --set-string governance.a2a.audit.requireKey=yes | command grep -c 'audit.requireKey must be true or false')" 1
+eq "audit key: requireKey with raw renders no key env"            "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw --set governance.a2a.audit.requireKey=true)" "$GD|[$GC.env[]|select(.name|test(\"AUDIT_KEY\"))]|length")" 0
+eq "audit key: NOTES.txt warns for several replicas without requireKey" "$(command grep -c 'audit.requireKey is false' "$CHART/templates/NOTES.txt")" 1
 eq "source hash lands on the pod template"             "$(q "$(docs "${GON[@]}" --set-string governance.a2a.sourceHash=abc123)" "$GD|.spec.template.metadata.annotations[\"openagentix.io/source-hash\"]")" abc123
 
 echo "# governance: network policies"

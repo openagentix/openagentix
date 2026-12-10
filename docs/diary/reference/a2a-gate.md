@@ -313,7 +313,8 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | Body start must arrive | 10 s (408) | fixed |
 | Idle connection | 120 s | fixed |
 | Write timeout | none, so a stream can run for minutes | fixed |
-| Body read for method and `contextId` | 64 KiB, at most 1 MiB | `A2A_GATE_SNIFF_BYTES` |
+| Body read for method and `contextId` | 64 KiB, at most 1 MiB | `A2A_GATE_AUDIT_KEY_REQUIRED` | `false` | `true` or `false`. With `true` the gate refuses to start when the key file is missing or not set (hash mode). The chart sets it from `governance.a2a.audit.requireKey` |
+| `A2A_GATE_SNIFF_BYTES` |
 | Largest request body | 8 MiB (413) | `A2A_GATE_MAX_BODY` |
 | Requests at once | 128 (503 `busy`) | `A2A_GATE_MAX_INFLIGHT`, 1 to 10000. Chart: `governance.a2a.maxInFlight` |
 | Bearer value | 8 KiB | fixed |

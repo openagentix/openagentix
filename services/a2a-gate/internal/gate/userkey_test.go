@@ -1,7 +1,10 @@
 package gate
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -58,12 +61,31 @@ func TestHashFormatIsLongerAndKeyIDIsShort(t *testing.T) {
 	}
 }
 
-func TestKeyIDAndHashDoNotContainTheKey(t *testing.T) {
+func TestKeyIDAndHashAreNotPlainDigestsOfTheKey(t *testing.T) {
 	k := mustKey(t, keyA)
-	for _, s := range []string{k.ID(), k.Hash("u"), k.String(), k.GoString()} {
-		if strings.Contains(s, keyA[:8]) {
-			t.Errorf("%q contains key material", s)
+	plain := sha256.Sum256([]byte(keyA))
+	if k.ID() == hex.EncodeToString(plain[:])[:8] {
+		t.Error("the key id must not be a plain SHA-256 of the key")
+	}
+	both := sha256.Sum256([]byte(keyA + "u"))
+	if k.Hash("u") == "h:"+hex.EncodeToString(both[:])[:16] {
+		t.Error("the hash must be keyed (HMAC), not a SHA-256 of key and id")
+	}
+}
+
+func TestPrintingAKeyNeverShowsTheSubkey(t *testing.T) {
+	k := mustKey(t, keyA)
+	sub := hex.EncodeToString(k.sub)
+	for name, v := range map[string]any{"pointer": k, "value": *k} {
+		for _, f := range []string{"%v", "%+v", "%#v", "%s", "%x", "%d", "%q"} {
+			out := fmt.Sprintf(f, v)
+			if strings.Contains(out, sub) || strings.Contains(out, keyA) || strings.Contains(strings.ToLower(out), "sub:") {
+				t.Errorf("%s %s printed key material: %s", name, f, out)
+			}
 		}
+	}
+	if got := fmt.Sprint(*k); got != "UserKey("+k.ID()+")" {
+		t.Errorf("value print = %q", got)
 	}
 }
 

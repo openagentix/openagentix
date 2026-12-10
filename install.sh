@@ -865,7 +865,12 @@ if [ -n "$A2A_GATE_DEP" ]; then
   # The key of the audit user id hash (ADR 0006, Amendment 2): one random value, only when absent, so a re-run keeps it and every replica and
   # restart gives one hash per user. Rotating it on purpose is in the gate guide. The chart mounts it only in hash mode.
   GATE_AUDIT_S=$(jq -r '.spec.template.spec.volumes[]|select(.name=="audit-key")|.secret.secretName' <<<"$A2A_GATE_DEP")
-  [ -z "$GATE_AUDIT_S" ] || mk_random_secret "$GATE_NS" "$GATE_AUDIT_S" key 32
+  if [ -n "$GATE_AUDIT_S" ]; then
+    mk_random_secret "$GATE_NS" "$GATE_AUDIT_S" key 32
+    # a Secret that exists without the data key `key` (made by hand) is not replaced; the gate would then fall back to a key per pod. Only the key names are read, never a value.
+    $K get secret -n "$GATE_NS" "$GATE_AUDIT_S" -o json | jq -e '(.data // {}) | has("key")' >/dev/null \
+      || echo "WARN: Secret $GATE_NS/$GATE_AUDIT_S has no data key \"key\": each gate pod will use its own random audit key (user_key ephemeral). Add the key (kubectl create secret ... --from-file=key=<(openssl rand -hex 32)) and run: $K rollout restart deployment/a2a-gate -n $GATE_NS"
+  fi
 fi
 
 # --- 4e. console login token (only when the chart renders the console) ----------------------------------------------------
