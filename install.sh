@@ -201,6 +201,15 @@ log(){ printf '\n=== %s (+%ss)\n' "$*" "$(( $(date +%s) - t0 ))"; }
 . hack/gateway-service-type.sh
 GW_CHECK_ON_DIE=0   # set to 1 just before the chart is applied: from then on a failed remote install also reports LoadBalancer and NodePort Services
 die(){ printf '\nERROR: %s\n' "$*" >&2; [ "$GW_CHECK_ON_DIE" != 1 ] || { GW_CHECK_ON_DIE=0; gw_exposure_check "$K" "$CTX" || true; }; exit 1; }
+gate_audit_key_check(){  # ns secret required(true|false): a Secret without the data key `key` stops the install when the gate requires the key
+  local ns=$1 sec=$2 req=$3
+  $K get secret -n "$ns" "$sec" -o json | jq -e '(.data // {}) | has("key")' >/dev/null && return 0
+  if [ "$req" = true ]; then
+    die "Secret $ns/$sec has no data key \"key\", and the gate refuses to start without the key (more than one replica, or governance.a2a.audit.requireKey=true). Add it before the install: $K create secret generic $sec -n $ns --from-file=key=<(openssl rand -hex 32) --dry-run=client -o yaml | $K apply -f -   (or set governance.a2a.audit.requireKey=false on a single replica)"
+  fi
+  echo "WARN: Secret $ns/$sec has no data key \"key\": the gate will use its own random key in each pod, so a conversation that lands on another pod starts again. Add the key ($K create secret generic $sec -n $ns --from-file=key=<(openssl rand -hex 32) --dry-run=client -o yaml | $K apply -f -) and run: $K rollout restart deploy/a2a-gate -n $ns"
+}
+
 
 # --- 0. preflight: tools and env, before anything is changed ----------------------------------------------
 need=(docker "$CLUSTER_TYPE" kubectl helm jq yq openssl shasum)
@@ -867,9 +876,9 @@ if [ -n "$A2A_GATE_DEP" ]; then
   GATE_AUDIT_S=$(jq -r '.spec.template.spec.volumes[]|select(.name=="audit-key")|.secret.secretName' <<<"$A2A_GATE_DEP")
   if [ -n "$GATE_AUDIT_S" ]; then
     mk_random_secret "$GATE_NS" "$GATE_AUDIT_S" key 32
-    # a Secret that exists without the data key `key` (made by hand) is not replaced; the gate would then fall back to a key per pod. Only the key names are read, never a value.
-    $K get secret -n "$GATE_NS" "$GATE_AUDIT_S" -o json | jq -e '(.data // {}) | has("key")' >/dev/null \
-      || echo "WARN: Secret $GATE_NS/$GATE_AUDIT_S has no data key \"key\": each gate pod will use its own random audit key (user_key ephemeral). Add the key (kubectl create secret ... --from-file=key=<(openssl rand -hex 32)) and run: $K rollout restart deployment/a2a-gate -n $GATE_NS"
+    # a Secret that exists without the data key `key` (made by hand) is not replaced. Only the key names are read, never a value.
+    GATE_KEY_REQ=$(jq -r '[.spec.template.spec.containers[0].env[]|select(.name=="A2A_GATE_AUDIT_KEY_REQUIRED")|.value]|first // "false"' <<<"$A2A_GATE_DEP")
+    gate_audit_key_check "$GATE_NS" "$GATE_AUDIT_S" "$GATE_KEY_REQ"
   fi
 fi
 

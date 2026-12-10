@@ -21,10 +21,13 @@ type Config struct {
 	AuditUserID      string // hash | raw
 	AuditKeyRequired bool   // A2A_GATE_AUDIT_KEY_REQUIRED: refuse to start when there is no key file (hash mode)
 	AuditKeyFile     string // A2A_GATE_AUDIT_KEY_FILE: the key of the user id hash (ADR 0006 Amendment 2); empty: a random key per process
-	SniffBytes       int
-	MaxBody          int64
-	MaxInFlight      int // requests handled at once; the next gets 503
-	LogLevel         string
+	// AuditKeySecret and Namespace only name the Secret in the message of a refusal to start; the gate never reads a Secret.
+	AuditKeySecret string // A2A_GATE_AUDIT_KEY_SECRET, set by the chart (default a2a-gate-audit-key)
+	Namespace      string // A2A_GATE_NAMESPACE, set by the chart: the namespace of the gate
+	SniffBytes     int
+	MaxBody        int64
+	MaxInFlight    int // requests handled at once; the next gets 503
+	LogLevel       string
 
 	// Bring your own A2A agent: all empty/zero (feature off) unless RoutesFile is set.
 	RoutesFile        string // A2A_GATE_ROUTES_FILE, written by the controller
@@ -74,6 +77,8 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.AuditUserID != "hash" && c.AuditUserID != "raw" {
 		return c, fmt.Errorf("A2A_GATE_AUDIT_USER_ID must be hash or raw, got %q", c.AuditUserID)
 	}
+	c.AuditKeySecret = or(getenv("A2A_GATE_AUDIT_KEY_SECRET"), "a2a-gate-audit-key")
+	c.Namespace = or(getenv("A2A_GATE_NAMESPACE"), "<gate namespace>")
 	switch v := getenv("A2A_GATE_AUDIT_KEY_REQUIRED"); v {
 	case "", "false", "0":
 	case "true", "1":

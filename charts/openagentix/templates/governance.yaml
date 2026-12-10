@@ -119,6 +119,8 @@ spec:
             - {name: A2A_GATE_AUDIT_USER_ID, value: {{ $g.audit.userId | quote }}}
             {{- if $akOn }}
             - {name: A2A_GATE_AUDIT_KEY_FILE, value: /etc/a2a-gate/audit-key/key}
+            - {name: A2A_GATE_AUDIT_KEY_SECRET, value: {{ $ak | quote }}}   # names the Secret in the message of a refusal to start
+            - {name: A2A_GATE_NAMESPACE, value: {{ $ns | quote }}}
             {{- if $akReq }}
             - {name: A2A_GATE_AUDIT_KEY_REQUIRED, value: "true"}   # no Secret, no start (governance.a2a.audit.requireKey)
             {{- end }}

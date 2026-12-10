@@ -636,6 +636,7 @@ governance:
       keySecret: a2a-gate-audit-key   # ADR 0006 Amendment 2: Secret with key `key` (at least 32 bytes) in the gate namespace; install.sh creates it only when absent, never rendered here.
       requireKey: auto                # auto: the gate refuses to start without the key Secret when replicas is more than 1 (every replica must derive the same conversation ids and audit hashes);
                                       # true: always; false: never (the gate then warns and uses a random key per process: conversations do not continue on another replica or after a restart).
+                                      # auto follows the rendered replicas value: a later `kubectl scale` or an autoscaler is not covered, so set true there.
                                       # One replica without the Secret keeps working. install.sh makes the Secret; with Helm, Argo CD or Flux create it first:
                                       #   kubectl create secret generic a2a-gate-audit-key -n openagentix-gateway --from-file=key=<(openssl rand -hex 32)
     # Rules for the chart's own callers are derived: the bridge (user id prefix bridge.userIdPrefix), each schedule (exactly

@@ -141,10 +141,11 @@ func loadUserKey(cfg config.Config, log *slog.Logger) (*gate.UserKey, error) {
 		}
 	}
 	if cfg.AuditKeyRequired {
-		return nil, errors.New("no audit key file, and the key is required (A2A_GATE_AUDIT_KEY_REQUIRED=true: the chart sets it when the gate has more than one replica, because every replica must derive the same conversation ids). " +
-			"Create the Secret a2a-gate-audit-key in the gate's namespace, then restart the gate: " +
-			"kubectl create secret generic a2a-gate-audit-key -n <gate namespace> --from-file=key=<(openssl rand -hex 32). " +
-			"A single replica can opt out with governance.a2a.audit.requireKey=false")
+		return nil, fmt.Errorf("no audit key file, and the key is required (A2A_GATE_AUDIT_KEY_REQUIRED=true: the chart sets it when the gate has more than one replica, because every replica must derive the same conversation ids). "+
+			"Create the Secret %s in the namespace %s, then restart the gate: "+
+			"kubectl create secret generic %s -n %s --from-file=key=<(openssl rand -hex 32). "+
+			"A single replica can opt out with governance.a2a.audit.requireKey=false",
+			cfg.AuditKeySecret, cfg.Namespace, cfg.AuditKeySecret, cfg.Namespace)
 	}
 	if cfg.AuditUserID == "raw" {
 		log.Warn("no audit key file: conversation ids use a random key made for this process, so a conversation does not continue on another replica or after a restart",

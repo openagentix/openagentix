@@ -143,14 +143,17 @@ ADR 0006 Amendment 3. For a plain caller the runtime does not get the `contextId
 | Case | Behaviour |
 |---|---|
 | Message without `contextId` | The gate makes one (32 random hex digits), already bound; the first answer carries it |
+| Id with a tag from another key (after a key change) | The tag-shaped suffix that does not verify is taken off and the rest is bound, so the id does not grow (at most 153 characters) |
+| Message with `taskId` or `referenceTaskIds` | 403, reason `task`, unless the caller's rule sets `taskIds: true` |
 | Client id | 1 to 128 of letters, digits, `.`, `_`, `:`, `-`; the bound id has at most 153. The console accepts 153 |
-| Id that is not a plain id, a second spelling of the member (`contextId`, `context_id`, other case), a member name that is not ASCII (top, `params`, `message`), a body that is not the expected shape, or a `Content-Encoding` | 403, reason `context` |
+| Id that is not a plain id, a batch array, a second spelling of the member (`contextId`, `context_id`, other case), a member name that is not ASCII (top, `params`, `message`), a body that is not the expected shape, or a `Content-Encoding` | 403, reason `context` |
 | REST message larger than `A2A_GATE_SNIFF_BYTES`, or a REST body that is not a message | 413, or 403 `context` |
-| Methods other than the two that carry a message | Passed as they are. Task ids are not bound; see ADR 0006 Amendment 3, step 7 |
+| Methods other than the two that carry a message | Passed as they are. Task ids are not bound: for a caller allowed a task method or `taskIds`, isolation between callers rests on the runtime (ADR 0006 Amendment 3, step 7) |
 | Rule that lists a method name outside the supported list | The rules do not parse (`SendMessage`, `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask`, the four `...TaskPushNotificationConfig` names, `GetExtendedAgentCard`) |
 | Event callers | Not changed |
 | No key file | One replica: a random key for the process (conversations do not continue after a restart). More than one replica (chart default `requireKey: auto`): the gate refuses to start and names the Secret |
 | Audit | `context_id` is the id the client sent, `session_id` the id the runtime holds |
+| `requireKey: auto` | Follows the rendered replica count; a later `kubectl scale` or an autoscaler is not covered: set `requireKey: true` there |
 
 Callers with a fixed user id share one conversation space per caller. Rotating the key ends conversations in progress, and two keys are live during a rolling restart. A conversation that existed before the upgrade does not continue. Not proven on a cluster.
 
@@ -310,6 +313,7 @@ The body of an error is `{"error":"<text>"}`, with `Content-Type: application/js
 | 403 | `forbidden` | `user_id` | The user id rule refuses the `X-User-Id` |
 | 403 | `forbidden` | `method` | The A2A method is not in the caller's list, or the method cannot be found |
 | 403 | `forbidden` | `context` | A message whose conversation id or shape cannot be bound (see Conversation ids) |
+| 403 | `forbidden` | `task` | A message carries `taskId` or `referenceTaskIds` and the caller's rule has no `taskIds: true` |
 | 403 | `forbidden` | `memory` | A memory call from a caller without `memory: true` |
 | 403 | `forbidden` | `frame` | A memory call whose frame is not exactly one valid `agent_name` |
 | 403 | `forbidden` | `message_shape` | An event caller's message is not exactly the allowed shape (a key that is not allowed, a repeated key, a case variant, a text that does not match the rule's pattern, more than one part, a `configuration`, a `contextId`), the body does not fit in `A2A_GATE_SNIFF_BYTES`, or the request has a `Content-Encoding` header. The answer names no part of the body |
@@ -317,7 +321,7 @@ The body of an error is `{"error":"<text>"}`, with `Content-Type: application/js
 | 413 | `request too large` | `body_too_large` | Body over `A2A_GATE_MAX_BODY`, or a memory call body over 605 bytes |
 | 431 | none (plain text from Go) | none | Header block over 16 KiB |
 | 429 | `too many requests` | `rate` | An event caller is over its token bucket (`event.rate`). Answered before the body is read. Header `Retry-After` in whole seconds |
-| 429 | `too many requests` | `caller_busy` | An event caller has `event.maxInFlight` calls open. Answered before the body is read. Header `Retry-After: 1` |
+| 429 | `too many requests` | `caller_busy` | An event caller has `event.maxInFlight` calls open, or a plain caller has its `maxInFlight` (default: three quarters of `A2A_GATE_MAX_INFLIGHT`, rounded up) requests open in this replica. Answered before the body is read. Header `Retry-After: 1` |
 | 502 | `bad gateway` | `upstream` | The controller did not answer; or, for an event caller, its answer could not be read or was over 1 MiB |
 | 503 | `service unavailable` | `auth_unavailable` | The token check could not run (TokenReview failed, or too many checks at once) |
 | 503 | `service unavailable` | `busy` | `A2A_GATE_MAX_INFLIGHT` requests are in progress. Header `Retry-After: 1` |
@@ -336,6 +340,7 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | Body read for method and conversation id (a message must fit whole) | 64 KiB, at most 1 MiB (413 beyond it for a message) | `A2A_GATE_SNIFF_BYTES` |
 | Largest request body | 8 MiB (413) | `A2A_GATE_MAX_BODY` |
 | Requests at once | 128 (503 `busy`) | `A2A_GATE_MAX_INFLIGHT`, 1 to 10000. Chart: `governance.a2a.maxInFlight` |
+| Requests at once of one plain caller, per replica | three quarters of the line above, rounded up (429 `caller_busy`) | `maxInFlight` in the caller rule, 1 to 1024; in the chart, `maxInFlight` of an entry of `governance.a2a.callers`. Two callers together can still fill the shared pool, and the cap is per replica |
 | Bearer value | 8 KiB | fixed |
 | TokenReview cache | 30 s for a good answer, 5 s for a refusal | fixed |
 | TokenReview calls at once | at most 8, one for each token at a time | fixed |
@@ -355,6 +360,7 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | `A2A_GATE_AUDIT_USER_ID` | `hash` | `hash` or `raw` |
 | `A2A_GATE_AUDIT_KEY_FILE` | empty | Path of the key of the user id hash, at least 32 bytes (a trailing newline is cut). A file that is there but too short stops the gate. Missing file or empty setting: a warning and a random key for this process (`user_key` is `ephemeral`). The chart sets it to `/etc/a2a-gate/audit-key/key` in hash mode |
 | `A2A_GATE_SNIFF_BYTES` | `65536` | Body bytes the gate reads whole, to find the method and to bind the conversation id of a message (larger: 413). 1 to 1048576 |
+| `A2A_GATE_AUDIT_KEY_SECRET`, `A2A_GATE_NAMESPACE` | `a2a-gate-audit-key`, empty | Only name the Secret and its namespace in the message of a refusal to start. The chart sets both |
 | `A2A_GATE_AUDIT_KEY_REQUIRED` | `false` | `true` or `false`. With `true` the gate refuses to start when the key file is missing or not set, in `hash` and in `raw` mode. The chart sets it from `governance.a2a.audit.requireKey` (`auto`: true when the gate has more than one replica) |
 | `A2A_GATE_MAX_BODY` | `8388608` | Largest request body in bytes |
 | `A2A_GATE_MAX_INFLIGHT` | `128` | Requests handled at once |

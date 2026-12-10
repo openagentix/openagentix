@@ -1163,13 +1163,14 @@ eq "audit raw switch is passed on"                     "$(q "$(docs "${GON[@]}" 
 GC='.spec.template.spec.containers[0]'
 eq "audit key: the Secret is never rendered by the chart"        "$(count "$DG" '.kind=="Secret"')" 0
 eq "audit key: the gate reads the key from a file, not an env value" "$(q "$DG" "$GD|$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")|.value")" /etc/a2a-gate/audit-key/key
-eq "audit key: no env value holds the key (only names and paths)" "$(q "$DG" "$GD|[$GC.env[]|select(.name|test(\"KEY\"))|.name]|join(\",\")")" A2A_GATE_KEYS_DIR,A2A_GATE_AUDIT_KEY_FILE,A2A_GATE_AUDIT_KEY_REQUIRED
+eq "audit key: no env value holds the key (only names and paths)" "$(q "$DG" "$GD|[$GC.env[]|select(.name|test(\"KEY\"))|.name]|join(\",\")")" A2A_GATE_KEYS_DIR,A2A_GATE_AUDIT_KEY_FILE,A2A_GATE_AUDIT_KEY_SECRET,A2A_GATE_AUDIT_KEY_REQUIRED
 eq "audit key: mounted read-only from the named Secret, optional, mode 0440" "$(q "$DG" "$GD|(.spec.template.spec.volumes[]|select(.name==\"audit-key\")|[.secret.secretName,.secret.optional,.secret.defaultMode]|tostring), ($GC.volumeMounts[]|select(.name==\"audit-key\")|[.mountPath,.readOnly,.subPath]|tostring)")" $'["a2a-gate-audit-key",true,288]\n["/etc/a2a-gate/audit-key",true,null]'
 eq "audit key: the Secret name is a value"                       "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.keySecret=my-audit-key)" "$GD|.spec.template.spec.volumes[]|select(.name==\"audit-key\")|.secret.secretName")" my-audit-key
 eq "audit key: a bad Secret name fails the render"               "$(render_err "${GON[@]}" --set governance.a2a.audit.keySecret='Bad Name' | command grep -c 'audit.keySecret must be a Secret name')" 1
 eq "audit key: replicas=2 and replicas=1 both mount it"          "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1)" "$GD|[.spec.replicas,([.spec.template.spec.volumes[]|select(.name==\"audit-key\")]|length)]|tostring")" "[1,1]"
 RAWD=$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)
 eq "audit key: raw mode mounts the key too (it keys the conversation ids)" "$(q "$RAWD" "$GD|[($GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")),(.spec.template.spec.volumes[]|select(.name==\"audit-key\")),($GC.volumeMounts[]|select(.name==\"audit-key\"))]|length")" 3
+eq "audit key: the gate is told the Secret name and its namespace (for the refusal message)" "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.keySecret=my-audit-key)" "$GD|[$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_SECRET\" or .name==\"A2A_GATE_NAMESPACE\")|.value]|join(\",\")")" my-audit-key,openagentix-gateway
 REQ="$GD|[$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")|.value]|join(\",\")"
 eq "audit key: requireKey is auto in values.yaml"                 "$(yq -r .governance.a2a.audit.requireKey "$CHART/values.yaml")" auto
 eq "audit key: two replicas (the default) render the requirement" "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=2)" "$REQ")" true
@@ -1260,6 +1261,28 @@ governance:
       - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, methods: [SendMessage, GetTask]}
 YAML
 eq "an extra caller's own methods are kept"            "$(q "$(docs "${GON[@]}" -f "$GX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|.methods|join(",")')" SendMessage,GetTask
+cat > "$GX" <<'YAML'
+governance:
+  a2a:
+    callers:
+      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, maxInFlight: 7}
+YAML
+eq "an extra caller's own maxInFlight is kept in its rule" "$(q "$(docs "${GON[@]}" -f "$GX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|.maxInFlight|tostring')" 7
+eq "a caller without maxInFlight has none in its rule (the gate default applies)" "$(q "$DX" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|has("maxInFlight")|tostring')" false
+cat > "$GX" <<'YAML'
+governance:
+  a2a:
+    callers:
+      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, taskIds: true}
+YAML
+eq "an extra caller's taskIds is kept in its rule"     "$(q "$(docs "${GON[@]}" -f "$GX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|.taskIds|tostring')" true
+eq "no chart caller has taskIds by default"           "$(q "$DX" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|[.callers[]|has("taskIds")]|any|tostring')" false
+printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, taskIds: "yes"}\n' > "$GX"
+eq "taskIds must be a boolean"                         "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
+for bad in 0 -1 1025 1.5 '"3"' true; do
+  printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, maxInFlight: %s}\n' "$bad" > "$GX"
+  eq "invalid maxInFlight $bad fails the render"       "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
+done
 for bad in '[]' '[""]' '["Send Message"]' '[SendMessage, SendMessage]' 'SendMessage'; do
   printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, methods: %s}\n' "$bad" > "$GX"
   eq "invalid methods $bad fail the render"            "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed

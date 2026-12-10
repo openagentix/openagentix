@@ -48,6 +48,10 @@ type Caller struct {
 	// TaskIDs lets a message of this caller carry taskId or referenceTaskIds (a message that continues a task). Default false: such a
 	// message is refused, because the gate does not bind task ids (ADR 0006 Amendment 3). Not for event callers.
 	TaskIDs bool `json:"taskIds,omitempty"`
+	// MaxInFlight caps the requests of this caller that one gate replica handles at once (1 to 1024); the next one gets 429. Without it
+	// the replica uses three quarters of its own limit, so one caller cannot take every shared slot. The cap is per replica. Not for
+	// event callers: they have event.maxInFlight.
+	MaxInFlight int `json:"maxInFlight,omitempty"`
 	// Event, when set, makes this an event caller (ADR 0027): the gate rebuilds its message and limits its rate. See event.go.
 	Event *Event `json:"event,omitempty"`
 }
@@ -155,6 +159,9 @@ func Parse(b []byte) (*Rules, error) {
 				}
 				seen[m] = true
 			}
+		}
+		if c.MaxInFlight < 0 || c.MaxInFlight > 1024 || (c.MaxInFlight != 0 && c.Event != nil) || (c.TaskIDs && c.Event != nil) {
+			return nil, fmt.Errorf("caller %q: maxInFlight must be 1 to 1024, and an event caller sets event.maxInFlight instead and sends no task id", c.Name)
 		}
 		if err := c.checkEvent(); err != nil {
 			return nil, err

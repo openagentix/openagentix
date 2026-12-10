@@ -206,3 +206,18 @@ func TestRefusalNamesTheSecretAndTheCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestRefusalNamesTheSecretFromTheConfiguration(t *testing.T) {
+	_, _, err := startGate(t, map[string]string{"A2A_GATE_AUDIT_KEY_REQUIRED": "true", "A2A_GATE_AUDIT_KEY_SECRET": "my-key-secret", "A2A_GATE_NAMESPACE": "my-gate-ns"})
+	if err == nil {
+		t.Fatal("must refuse")
+	}
+	for _, want := range []string{"kubectl create secret generic my-key-secret -n my-gate-ns --from-file=key=<(openssl rand -hex 32)"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the message lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "a2a-gate-audit-key") {
+		t.Errorf("the default name is hard-coded: %v", err)
+	}
+}

@@ -19,8 +19,6 @@ func keyOf(c byte) *UserKey {
 	return k
 }
 
-func userHdr(u string) map[string]string { return map[string]string{"X-User-Id": u} }
-
 // echo answers a message with a task that carries the contextId the runtime received, the way the runtime does.
 func (r *rig) echo(w http.ResponseWriter, req *http.Request) {
 	c := r.upstreamCalls()
@@ -120,15 +118,18 @@ func TestTheIDInTheAnswerIsTheBoundOneAndComesBackAsItIs(t *testing.T) {
 	if sentContext(t, c[1]) != bound || sentContext(t, c[0]) != bound {
 		t.Fatalf("the bound id does not come back as it is: %q then %q", sentContext(t, c[0]), sentContext(t, c[1]))
 	}
-	// another user, or another caller, who sends that bound id gets a conversation of their own
+	// another user, or another caller, who sends that bound id gets a conversation of their own, and never the first one's
 	r.do("POST", agentPath, tokBridge, userHdr("telegram:2"), msg(bound))
 	r.do("POST", agentPath, tokBridgeMem, userHdr("telegram:1"), msg(bound))
 	c = r.upstreamCalls()
 	for i := 2; i < 4; i++ {
 		got := sentContext(t, c[i])
-		if got == bound || !strings.HasPrefix(got, bound+".") {
-			t.Errorf("a bound id of another caller or user is continued: %q", got)
+		if got == bound || !strings.HasPrefix(got, "chat-9.") || len(got) != len(bound) {
+			t.Errorf("a bound id of another caller or user: the runtime got %q, the owner's id is %q", got, bound)
 		}
+	}
+	if sentContext(t, c[2]) == sentContext(t, c[3]) {
+		t.Errorf("two other pairs share one conversation")
 	}
 }
 
@@ -188,7 +189,6 @@ func TestOddMessagesAreRefused(t *testing.T) {
 		"a space":                 `a b`,
 		"a quote":                 `a\"b`,
 		"longer than a client id": strings.Repeat("a", 129),
-		"a bound-length bad tag":  strings.Repeat("a", 110) + "." + strings.Repeat("0", 24),
 		"a slash":                 `a/b`,
 		"a non-ascii character":   `é`,
 	} {
@@ -275,9 +275,9 @@ func TestLargeAnswerNeedsNoMemoryInTheGate(t *testing.T) {
 	var base runtime.MemStats
 	runtime.ReadMemStats(&base)
 	var peak atomic.Uint64
-	done := make(chan struct{})
+	stop, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(stopped)
 		var m runtime.MemStats
 		for {
 			runtime.ReadMemStats(&m)
@@ -286,11 +286,19 @@ func TestLargeAnswerNeedsNoMemoryInTheGate(t *testing.T) {
 			}
 			select {
 			case <-time.After(5 * time.Millisecond):
-			case <-done:
+			case <-stop:
 				return
 			}
 		}
 	}()
+	t.Cleanup(func() {
+		select {
+		case <-stop:
+		default:
+			close(stop)
+		}
+		<-stopped
+	})
 	req, _ := http.NewRequest("POST", r.srv.URL+agentPath, strings.NewReader(msg("c")))
 	req.Header.Set("Authorization", "Bearer "+tokBridge)
 	req.Header.Set("X-User-Id", "telegram:1")
@@ -300,6 +308,8 @@ func TestLargeAnswerNeedsNoMemoryInTheGate(t *testing.T) {
 	}
 	n, _ := io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
+	close(stop)
+	<-stopped
 	if n < size {
 		t.Fatalf("answer was %d bytes", n)
 	}
@@ -357,5 +367,188 @@ func TestAuditLineNamesBothIDs(t *testing.T) {
 	}
 	if strings.Contains(r.audit.String(), canary) {
 		t.Fatal("message text in the audit line")
+	}
+}
+
+// ---- ids that came from another key: the id does not grow ----
+
+func TestAnIdFromAnotherKeyDoesNotGrow(t *testing.T) {
+	a := &binder{key: keyOf('a'), caller: "bridge", user: "telegram:1"}
+	b := &binder{key: keyOf('b'), caller: "bridge", user: "telegram:1"}
+	id := "chat-9"
+	var lens []int
+	for hop := 0; hop < 10; hop++ {
+		who := a
+		if hop%2 == 1 {
+			who = b
+		}
+		next, err := who.boundForm(id)
+		if err != nil {
+			t.Fatalf("hop %d: %v", hop, err)
+		}
+		id = next
+		lens = append(lens, len(id))
+		if !strings.HasPrefix(id, "chat-9.") || len(id) != len("chat-9.")+24 {
+			t.Fatalf("hop %d: %q", hop, id)
+		}
+	}
+	// the sender that holds the key the id carries gets it back as it is
+	if again, _ := b.boundForm(id); again != id {
+		t.Errorf("an id with the sender's own tag changed: %q -> %q", id, again)
+	}
+}
+
+func TestAlternatingKeysOnTheWireStayContinuable(t *testing.T) {
+	ra := newRig(t, func(o *Options) { o.UserKey = keyOf('a') })
+	rb := newRig(t, func(o *Options) { o.UserKey = keyOf('b') })
+	ctx := "chat-9"
+	for hop := 0; hop < 10; hop++ {
+		r := ra
+		if hop%2 == 1 {
+			r = rb
+		}
+		r.handle = r.echo
+		resp, body := r.do("POST", agentPath, tokBridge, userHdr("telegram:1"), msg(ctx))
+		if resp.StatusCode != 200 {
+			t.Fatalf("hop %d: status %d", hop, resp.StatusCode)
+		}
+		ctx = answerContext(t, body)
+		if len(ctx) != len("chat-9.")+24 {
+			t.Fatalf("hop %d: id %q", hop, ctx)
+		}
+	}
+	// once the keys agree again, the conversation goes on with the id in hand
+	rc := newRig(t, func(o *Options) { o.UserKey = keyOf('a') })
+	rd := newRig(t, func(o *Options) { o.UserKey = keyOf('a') })
+	rc.handle = rc.echo
+	_, body := rc.do("POST", agentPath, tokBridge, userHdr("telegram:1"), msg("chat-9"))
+	held := answerContext(t, body)
+	rd.do("POST", agentPath, tokBridge, userHdr("telegram:1"), msg(held))
+	if sentContext(t, rd.upstreamCalls()[0]) != held {
+		t.Errorf("a replica with the same key does not continue: %q vs %q", sentContext(t, rd.upstreamCalls()[0]), held)
+	}
+}
+
+func TestAnotherSendersBoundIDNeverProducesTheOwnersID(t *testing.T) {
+	owner := &binder{key: keyOf('a'), caller: "bridge", user: "telegram:1"}
+	ownerID := owner.bind(kindContext, "chat-9")
+	for name, other := range map[string]*binder{
+		"another user":   {key: keyOf('a'), caller: "bridge", user: "telegram:2"},
+		"another caller": {key: keyOf('a'), caller: "bridge-mem", user: "telegram:1"},
+		"another key":    {key: keyOf('b'), caller: "bridge", user: "telegram:1"},
+	} {
+		got, err := other.boundForm(ownerID)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got == ownerID {
+			t.Errorf("%s: the owner's id is reachable", name)
+		}
+		if _, ok := owner.unbind(kindContext, got); ok {
+			t.Errorf("%s: the result verifies for the owner", name)
+		}
+	}
+}
+
+// ---- task ids inside a message ----
+
+func TestAMessageThatCarriesATaskIDIsRefusedUnlessTheRuleAllowsIt(t *testing.T) {
+	r := newRig(t, nil)
+	for name, extra := range map[string]string{
+		"taskId":           `"taskId":"t-1"`,
+		"referenceTaskIds": `"referenceTaskIds":["t-1"]`,
+		"snake case":       `"task_id":"t-1"`,
+		"other case":       `"TaskID":"t-1"`,
+	} {
+		body := `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","contextId":"c",` + extra + `,"parts":[]}}}`
+		if resp, _ := r.do("POST", agentPath, tokBridge, userHdr("telegram:1"), body); resp.StatusCode != 403 {
+			t.Errorf("%s: status %d, want 403", name, resp.StatusCode)
+		}
+	}
+	if len(r.upstreamCalls()) != 0 {
+		t.Fatal("a message with a task id reached the runtime")
+	}
+	l := r.auditLines()
+	if l[0]["reason"] != "task" {
+		t.Errorf("audit reason = %v", l[0]["reason"])
+	}
+	// a rule with taskIds: true lets it through
+	body := `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","contextId":"c","taskId":"t-1","parts":[]}}}`
+	if resp, _ := r.do("POST", agentPath, tokTasks, userHdr("telegram:1"), body); resp.StatusCode != 200 {
+		t.Fatalf("a caller whose rule allows task ids: %d", resp.StatusCode)
+	}
+	if !strings.Contains(string(r.upstreamCalls()[0].Body), `"taskId":"t-1"`) {
+		t.Errorf("the task id is forwarded as it is: %s", r.upstreamCalls()[0].Body)
+	}
+}
+
+// ---- shapes ----
+
+func TestABatchIsRefused(t *testing.T) {
+	r := newRig(t, nil)
+	if resp, _ := r.do("POST", agentPath, tokBridge, userHdr("telegram:1"), "["+msg("c")+","+msg("d")+"]"); resp.StatusCode != 403 {
+		t.Fatalf("a batch: %d", resp.StatusCode)
+	}
+	if len(r.upstreamCalls()) != 0 {
+		t.Fatal("a batch reached the runtime")
+	}
+}
+
+func TestAChunkedRESTBodyOverTheWindowIsRefused(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.SniffBytes = 64 })
+	body := `{"message":{"parts":[{"text":"` + strings.Repeat("y", 500) + `"}],"contextId":"late"}}`
+	req, _ := http.NewRequest("POST", r.srv.URL+agentPath+"/message:send", io.NopCloser(strings.NewReader(body))) // unknown length: chunked
+	req.Header.Set("Authorization", "Bearer "+tokBridge)
+	req.Header.Set("X-User-Id", "telegram:1")
+	resp, err := testClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 413 || len(r.upstreamCalls()) != 0 {
+		t.Fatalf("status %d, upstream calls %d", resp.StatusCode, len(r.upstreamCalls()))
+	}
+}
+
+func TestAnExactDuplicateContextIDMemberReachesTheRuntimeOnce(t *testing.T) {
+	r := newRig(t, nil)
+	body := `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"contextId":"first","contextId":"second","parts":[]}}}`
+	if resp, _ := r.do("POST", agentPath, tokBridge, userHdr("telegram:1"), body); resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	got := string(r.upstreamCalls()[0].Body)
+	if strings.Count(got, "contextId") != 1 || strings.Contains(got, "first") || !strings.Contains(got, `"second.`) {
+		t.Fatalf("the runtime must see one member, bound: %s", got)
+	}
+}
+
+// ---- cost of the rewrite ----
+
+// worstBody is a JSON-RPC message of about n bytes whose bulk is a shape that is costly to decode into generic values.
+func worstBody(n int, filler string) string {
+	return `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"contextId":"c","messageId":"m","parts":[],"metadata":{"x":[` +
+		strings.Repeat(filler+",", n/(len(filler)+1)) + filler + `]}}}}`
+}
+
+func TestTheRewriteAllocatesASmallMultipleOfTheBody(t *testing.T) {
+	b := &binder{key: keyOf('a'), caller: "bridge", user: "telegram:1"}
+	for _, window := range []int{64 << 10, 1 << 20} {
+		for _, filler := range []string{"0", "{}", "[]", `"a"`} {
+			body := []byte(worstBody(window-200, filler))
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			out, _, err := b.rewriteRequest(body, routeRPC, "SendMessage")
+			runtime.ReadMemStats(&after)
+			if err != nil {
+				t.Fatalf("%d %s: %v", window, filler, err)
+			}
+			if len(out) < len(body)-64 {
+				t.Fatalf("the metadata is kept as it is: %d -> %d bytes", len(body), len(out))
+			}
+			if grew := after.TotalAlloc - before.TotalAlloc; grew > uint64(16*len(body)) {
+				t.Errorf("window %d, filler %s: allocated %d bytes for a body of %d (more than 16 times; measured about 11 to 14 times)", window, filler, grew, len(body))
+			}
+		}
 	}
 }
