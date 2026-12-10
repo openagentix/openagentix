@@ -17,6 +17,7 @@
 {{- if not (and (kindIs "string" $rt.host) (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?$" $rt.host)) }}{{ fail "console.route.host must be a host name (no scheme, port or path): the console answers only the hosts on its list" }}{{ end }}
 {{- $routeOn = true }}
 {{- end }}
+{{- $drain := include "oa.drainSeconds" (dict "v" $c.drainSeconds "path" "console.drainSeconds" "def" 120) | int }}
 {{- $hosts := $c.allowedHosts }}
 {{- if $routeOn }}{{ $hosts = append $hosts $rt.host }}{{ end }}
 {{- $replicas := include "oa.replicas" (dict "v" $c.replicas "path" "console.replicas") | int }}
@@ -231,8 +232,8 @@ spec:
       {{- end }}
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: true   # its own token talks to the API server
-      # the preStop sleep (5 s) plus the 10 s drain of the server on SIGTERM (services/console/cmd/console/main.go)
-      terminationGracePeriodSeconds: 30
+      # the preStop sleep (5 s), the drain (console.drainSeconds: new turns are refused, the turns in flight run on, then they end with server_shutdown) and 10 s of margin
+      terminationGracePeriodSeconds: {{ add $drain 15 }}
       {{- with include "oa.spread" (dict "root" $ "app" "console" "replicas" $replicas) }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -287,6 +288,7 @@ spec:
             {{- if $mURL }}
             - {name: CONSOLE_METRICS_URL, value: {{ $mURL | quote }}}
             {{- end }}
+            - {name: CONSOLE_DRAIN_SECONDS, value: {{ $drain | quote }}}
             {{- if $hosts }}
             - {name: CONSOLE_ALLOWED_HOSTS, value: {{ join "," $hosts | quote }}}
             {{- end }}

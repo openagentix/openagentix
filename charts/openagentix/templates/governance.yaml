@@ -10,6 +10,11 @@ renders a Secret. How the callers reach the gate is in bridge.yaml, schedules.ya
 {{- if not (has (toString $g.audit.userId) (list "hash" "raw")) }}{{ fail (printf "governance.a2a.audit.userId must be hash or raw, got %q" (toString $g.audit.userId)) }}{{ end }}
 {{- $ns := $g.namespace }}
 {{- $replicas := include "oa.replicas" (dict "v" $g.replicas "path" "governance.a2a.replicas") | int }}
+{{- $drain := include "oa.drainSeconds" (dict "v" $g.drainSeconds "path" "governance.a2a.drainSeconds" "def" 150) | int }}
+{{- if and .Values.console.enabled .Values.console.playground.enabled }}
+{{- $cdrain := include "oa.drainSeconds" (dict "v" .Values.console.drainSeconds "path" "console.drainSeconds" "def" 120) | int }}
+{{- if lt $drain (add $cdrain 10) }}{{ fail (printf "governance.a2a.drainSeconds (%d) must be at least console.drainSeconds (%d) plus 10: the Playground turns of the console run through the gate, so the gate must outlast the console's drain" $drain $cdrain) }}{{ end }}
+{{- end }}
 {{- $rules := include "oa.a2aRules" . }}
 ---
 apiVersion: v1
@@ -81,8 +86,8 @@ spec:
       {{- end }}
       serviceAccountName: a2a-gate
       automountServiceAccountToken: true   # its own token calls TokenReview
-      # the preStop sleep (5 s) plus the 25 s drain of the server on SIGTERM (services/a2a-gate/cmd/a2a-gate/main.go)
-      terminationGracePeriodSeconds: 35
+      # the preStop sleep (5 s), the drain (governance.a2a.drainSeconds: the requests and streams in flight run on) and 10 s of margin
+      terminationGracePeriodSeconds: {{ add $drain 15 }}
       {{- with include "oa.spread" (dict "root" $ "app" "a2a-gate" "replicas" $replicas) }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -108,6 +113,7 @@ spec:
             - {name: A2A_GATE_RULES, value: /etc/a2a-gate/rules/rules.json}
             - {name: A2A_GATE_KEYS_DIR, value: /etc/a2a-gate/keys}
             - {name: A2A_GATE_AUDIT_USER_ID, value: {{ $g.audit.userId | quote }}}
+            - {name: A2A_GATE_DRAIN_SECONDS, value: {{ $drain | quote }}}
             - {name: A2A_GATE_MAX_INFLIGHT, value: {{ $g.maxInFlight | default 128 | quote }}}
             {{- if include "oa.caOn" . }}
             # bring your own agent (ADR 0015): the controller-written route list, the workload namespace and how clients reach the gate

@@ -17,6 +17,7 @@ availability:
                            # two budgets cannot be evicted at all. The account that runs Helm needs create, update and
                            # delete on poddisruptionbudgets (group policy) in each platform namespace. Needs Kubernetes 1.30 or newer.
   topologySpread:
+    whenUnsatisfiable: ScheduleAnyway   # ScheduleAnyway (soft, the default) or DoNotSchedule (hard: a replica that cannot go on another node or zone stays Pending; on a ONE-node cluster the second replica never starts)
     enabled: true          # a soft spread (ScheduleAnyway) over nodes and zones, only for a workload with more than one replica (the gate, the console, the kb when
                            # you raise its count). It is a score, never a filter: on one node every replica still schedules.
   priorityClassName: ""    # an existing PriorityClass for the pods of every Deployment and StatefulSet of this chart; empty: none.
@@ -630,6 +631,8 @@ governance:
     sourceHash: ""                    # install.sh sets it to a hash of services/a2a-gate (the tag stays "dev")
     audience: openagentix-a2a         # projected ServiceAccount tokens must carry this audience
     keysSecret: a2a-gate-keys         # SHA-256 hashes of the static keys, one key per caller (install.sh creates it; never rendered here)
+    drainSeconds: 150                 # ADR 0024 amendment of 2026-12-10: after SIGTERM the gate lets the requests and streams in flight run on for up to this long (1 to 600). It must be at least
+                                      # console.drainSeconds + 10 when the console has the Playground (its turns run through the gate); the render fails otherwise. terminationGracePeriodSeconds is this + 15.
     maxInFlight: 128                  # requests the gate handles at once; the next gets 503 (a memory cap: the pod limit is small)
     audit:
       userId: hash                    # hash | raw: the user id in the gate's audit line is a salted hash, or the id itself with raw
@@ -785,6 +788,10 @@ console:
   image: {repository: openagentix/console, tag: dev, digest: "", pullPolicy: IfNotPresent}   # built from services/console (context: the repository root) by install.sh
   sourceHash: ""                      # install.sh sets it to a hash of services/console and console (the tag stays "dev")
   namespace: ""                       # empty = the release namespace. It must be the control plane's namespace: the console mounts the two ConfigMaps that live there
+  # ADR 0024 amendment of 2026-12-10: after SIGTERM (a rollout, a node drain) the console takes no new turn (503 shutting_down, Retry-After) and lets the Playground turns in flight run on for
+  # up to this many seconds (1 to 600); a turn still open then ends with the event server_shutdown (a plain one with 503) and is sent again. The Playground timeout is 2 minutes, so 120 covers
+  # every turn the console allows. A rollout waits at most this long for each pod, and only while a turn is open. terminationGracePeriodSeconds is this + 15.
+  drainSeconds: 120
   tokenSecret: {name: console-token, key: token}   # the login token (at least 32 characters, the console refuses a weaker one); created by install.sh, mounted as a file
   viewer: false                       # true: every write is refused and the Role has no write verb
   # platform: openshift only. A Route to the console (edge TLS, plain HTTP redirected). host is required; it is added to the allowed hosts
