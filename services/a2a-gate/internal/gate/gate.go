@@ -428,10 +428,15 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 				refuse(http.StatusRequestEntityTooLarge, "body_too_large", "request too large")
 				return
 			}
-			bnd := &binder{key: h.o.UserKey, caller: caller.Name, user: uv.id}
+			bnd := &binder{key: h.o.UserKey, caller: caller.Name, user: uv.id, allowTaskIDs: caller.TaskIDs}
 			out, clientCtx, err := bnd.rewriteRequest(head, route, method)
 			if err != nil {
-				refuse(http.StatusForbidden, reasonContext, "forbidden")
+				reason := reasonContext
+				var be bindError
+				if errors.As(err, &be) {
+					reason = be.reason
+				}
+				refuse(http.StatusForbidden, reason, "forbidden")
 				return
 			}
 			a.contextID = clientCtx

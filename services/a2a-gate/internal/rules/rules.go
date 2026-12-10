@@ -45,6 +45,9 @@ type Caller struct {
 	// Memory lets the caller use two RPCs of kagent's MemoryService, List and Delete, for the user ids and agents its rule
 	// allows (ADR 0006, round 3). Default false: every gRPC and gRPC-Web call is refused.
 	Memory bool `json:"memory,omitempty"`
+	// TaskIDs lets a message of this caller carry taskId or referenceTaskIds (a message that continues a task). Default false: such a
+	// message is refused, because the gate does not bind task ids (ADR 0006 Amendment 3). Not for event callers.
+	TaskIDs bool `json:"taskIds,omitempty"`
 	// Event, when set, makes this an event caller (ADR 0027): the gate rebuilds its message and limits its rate. See event.go.
 	Event *Event `json:"event,omitempty"`
 }
