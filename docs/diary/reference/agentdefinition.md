@@ -142,7 +142,7 @@ Availability of each part of `spec`:
 | `knowledge.enabled`, `notify.enabled` | available but off by default (the policy `allowKnowledge` is true, `allowNotify` is false; each also needs its service installed) |
 | `memory` | available but off by default (policy `memory.allowed` is false; it needs the memory stack) |
 | `instructionsFrom`, `knowledge.collections`, `notify.destinations` | reserved (designed, not built): a value is refused with the words "not available yet" |
-| `spec.runtime` (bring your own agent) | reserved (designed, not built): not part of the schema on `main`; see [Reserved kinds and fields](./reserved-kinds.md) |
+| `spec.runtime` (bring your own agent) | built, off by default (`controlPlane.containerAgents.enabled`); see the field table above |
 
 ### Rules on the whole object
 

@@ -272,7 +272,7 @@ Each slice: tests first, chart render assertions (default render unchanged), Go 
 
 ## Amendment 1 (2026-12-08, issue #1): the Playground
 
-Status: Proposed. The maintainer accepts it at merge.
+Status: Accepted. Owner delegated the decision, 2026-12-10.
 
 The decision above says the Playground goes through the A2A gate as caller `console` with user id `console:<session>`. It leaves four points open. This amendment fixes them, and changes nothing else.
 
@@ -285,7 +285,7 @@ Not decided here: per-user identity in the console (still the enterprise line), 
 
 ## Amendment 2 (2026-12-09, issue #1): the Knowledge page
 
-Status: Proposed. The maintainer accepts it at merge.
+Status: Accepted. Owner delegated the decision, 2026-12-10.
 
 The Knowledge page shows what the knowledge base holds, read only. The table above says "collections, sources, graph". Sources and sync schedules, and the graph path view, have no resource behind them (ADR 0013), so the page says it does not show them. This amendment fixes how the console reads the knowledge base, and changes nothing else.
 
@@ -299,7 +299,7 @@ Not decided here: per-collection ownership of what the page shows (every console
 
 ## Amendment 3 (2026-12-09, issue #1): live progress of a running turn in the Playground
 
-Status: Proposed. The maintainer accepts it at merge.
+Status: Accepted. Owner delegated the decision, 2026-12-10.
 
 Corrected on 2026-12-09 to match the implementation (#330, #339): the order of the checks and the open stream, the heartbeat from the first byte, no `CancelTask` in this amendment, the `maxTurns` default and the checks of the chart, the memory formula, the session cap, the fallback inside the turn's time, the exact fallback rules, the measured range (one process, not a cluster), `traceId` in `started`, and the slices delivered.
 
