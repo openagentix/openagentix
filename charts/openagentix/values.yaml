@@ -624,7 +624,7 @@ governance:
     enabled: false
     namespace: openagentix-gateway
     replicas: 2                       # ADR 0024. The gate keeps no state that a second replica breaks, but limits held in the process (the in-flight caps, the TokenReview concurrency
-                                      # and cache, the limits of event callers) apply PER replica, and the audit user id hash has a salt per replica. The quick start and minimal profiles
+                                      # and cache, the limits of event callers) apply PER replica, and, only without the audit key Secret (audit.keySecret), the audit user id hash has a key per replica. The quick start and minimal profiles
                                       # set 1. On a ONE-NODE cluster set 1 as well: with two replicas a drain of that node does not finish. A whole number of at least 1.
     image: {repository: openagentix/a2a-gate, tag: dev, digest: "", pullPolicy: IfNotPresent}   # built from services/a2a-gate and loaded into kind by install.sh
     sourceHash: ""                    # install.sh sets it to a hash of services/a2a-gate (the tag stays "dev")
@@ -632,7 +632,10 @@ governance:
     keysSecret: a2a-gate-keys         # SHA-256 hashes of the static keys, one key per caller (install.sh creates it; never rendered here)
     maxInFlight: 128                  # requests the gate handles at once; the next gets 503 (a memory cap: the pod limit is small)
     audit:
-      userId: hash                    # hash | raw: the user id in the gate's audit line is a salted hash, or the id itself with raw
+      userId: hash                    # hash | raw: the user id in the gate's audit line is a keyed hash (HMAC-SHA-256, "h:" and 16 hex digits), or the id itself with raw
+      keySecret: a2a-gate-audit-key   # ADR 0006 Amendment 2: Secret with key `key` (at least 32 bytes) in the gate namespace; install.sh creates it only when absent, never rendered here.
+      requireKey: false               # true: the gate refuses to start when the key Secret is absent (no quiet per-pod fallback). Recommended for GitOps and chart-only installs with more than one replica.
+                                      # One key on every replica and over restarts gives one hash per user. Without the Secret the gate warns and uses a random key per process (user_key "ephemeral").
     # Rules for the chart's own callers are derived: the bridge (user id prefix bridge.userIdPrefix), each schedule (exactly
     # its user id) and each Kourier binding (its user id, fixed by the gate). Extra callers, for example a service of your own
     # in networkPolicy.extraA2ACallers (the render fails when an extra caller has no matching rule here):

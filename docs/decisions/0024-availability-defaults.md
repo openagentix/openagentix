@@ -271,7 +271,7 @@ On a cluster (each result goes into `docs/diary/what-works.md` with its limits; 
 ### Decisions (owner, 2026-11-27)
 
 1. Should the quick start on a remote cluster (`CLUSTER_TYPE=remote PROFILE=quickstart`) run two gate replicas? Decided: yes, only when the installer's preflight sees two or more Ready, schedulable nodes; otherwise one, so a drain is never blocked by our default.
-2. Should the gate replicas share one audit hash salt (a Secret made by install.sh)? Decided: not in this ADR. It changes what the audit record lets a reader link over time, so it needs its own security ADR.
+2. Should the gate replicas share one audit hash salt (a Secret made by install.sh)? Decided: not in this ADR. It changes what the audit record lets a reader link over time, so it needs its own security ADR. **Done in [ADR 0006 Amendment 2](0006-governance.md) (2026-12-10, issue #335):** a shared key from a Secret made by `install.sh`, with the per-process key kept only as a marked fallback.
 3. Should the kb run two replicas in the full demo? Decided: no. The extraction budget is per process, and its database and embedding server stay single.
 4. Should stateless single replicas get shorter not-ready tolerations than 300 s? Decided: decide after #204 gives numbers, and never for a workload on a ReadWriteOnce volume.
 5. Should the embedding model caches become `emptyDir`, so the embedding servers can move on a node failure at the cost of a download (about 120 MB for the memory model)? Decided: decide in #206 (volume keep policy), and only as an opt-in value.

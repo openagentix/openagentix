@@ -119,7 +119,7 @@ func newRig(t *testing.T, mut func(*Options)) *rig {
 		Auth:        auth.New(auth.Options{Rules: rl, Audience: "aud", Keys: fakeKeys{"kourier-b": sum(keyKourier)}, Reviewer: fakeReviewer{}}),
 		Audit:       slog.New(slog.NewJSONHandler(r.audit, nil)),
 		AuditUserID: "hash",
-		Salt:        []byte("test-salt"),
+		UserKey:     func() *UserKey { k, _ := NewUserKey([]byte(strings.Repeat("t", 32))); return k }(),
 		SniffBytes:  1024,
 		MaxBody:     1 << 20,
 	}
@@ -458,8 +458,8 @@ func TestAuditLine(t *testing.T) {
 			t.Errorf("%s = %v, want %v", k, a[k], v)
 		}
 	}
-	h := sha256.Sum256(append([]byte("test-salt"), []byte("telegram:424242")...))
-	if a["user_id"] != "h:"+hex.EncodeToString(h[:])[:8] {
+	tk, _ := NewUserKey([]byte(strings.Repeat("t", 32)))
+	if a["user_id"] != tk.Hash("telegram:424242") || a["user_key"] != tk.ID() {
 		t.Errorf("user_id = %v", a["user_id"])
 	}
 	for _, k := range []string{"time", "duration_ms", "method"} {

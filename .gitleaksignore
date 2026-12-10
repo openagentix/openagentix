@@ -27,3 +27,6 @@ examples/use-cases/software-org/manifests/rca-demo.yaml:generic-api-key:100
 ac0bb518dc10fdef9fb330c3e6fb8a44267f9391:services/console/internal/server/sessionkey_test.go:generic-api-key:23
 # A made-up marker string of the sanitiser test (it looked like a key to the scanner in one commit). Not a credential.
 9da2ec366510e5e83d92ee45dfceaac58172cb02:services/console/internal/playground/stream_hardening_test.go:generic-api-key:311
+# Two fixed test keys (a run of hex digits) in the first version of the audit key tests (issue #335). Not credentials. The file now builds them at run time; this entry is only for that one commit.
+021c1b7e646e288e113b31a78d38e92896ff8df3:services/a2a-gate/internal/gate/userkey_test.go:generic-api-key:13
+021c1b7e646e288e113b31a78d38e92896ff8df3:services/a2a-gate/internal/gate/userkey_test.go:generic-api-key:14
