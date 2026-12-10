@@ -710,9 +710,24 @@ put_secret $GW_NS quickstart-model-key Authorization MODEL_API_KEY
 put_secret $BRIDGE_NS $BRIDGE_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_BOT_TOKEN
 put_secret $BRIDGE_NS $BRIDGE_SECRET TELEGRAM_ALLOWED_CHAT_IDS TELEGRAM_ALLOWED_CHAT_IDS
 
-mk_random_secret(){  # ns name key [bytes]: created only if absent, value from openssl, never printed
-  $K get secret -n "$1" "$2" >/dev/null 2>&1 && { echo "secret $1/$2: kept"; return 0; }
-  $K create secret generic "$2" -n "$1" --from-file="$3"=<(printf '%s' "$(openssl rand -hex "${4:-24}")") >/dev/null && echo "secret $1/$2 key $3: generated"
+mk_random_secret(){  # ns name key [bytes]: created only if absent, value from openssl (hex, 2 digits per byte), never printed, never traced. A missing or odd value is refused
+  local val="" rc=0 xt=0 n="${4:-24}"
+  case $- in *x*) xt=1; set +x ;; esac   # the value must not reach a `bash -x` trace
+  if $K get secret -n "$1" "$2" >/dev/null 2>&1; then
+    echo "secret $1/$2: kept"
+  else
+    val=$(openssl rand -hex "$n") || val=""
+    if [[ ! "$val" =~ ^[0-9a-f]+$ ]] || [ "${#val}" -ne $((2 * n)) ]; then
+      echo "ERROR: openssl gave no usable value for the secret $1/$2" >&2; rc=1
+    elif $K create secret generic "$2" -n "$1" --from-file="$3"=<(printf '%s' "$val") >/dev/null; then
+      echo "secret $1/$2 key $3: generated"
+    else
+      rc=1
+    fi
+  fi
+  val=""
+  [ "$xt" = 0 ] || set -x
+  return $rc
 }
 
 # Knowledge base Secrets: each is created only if absent (so re-runs never rotate a password or token), values come

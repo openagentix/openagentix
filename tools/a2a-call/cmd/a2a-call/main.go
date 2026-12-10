@@ -53,6 +53,15 @@ func run(getenv func(string) string, stdout, stderr io.Writer) int {
 		"answerChars": len([]rune(res.Answer)),
 	}
 	if err != nil {
+		// What the agent said about a failed task is model or runtime text: shown only when the answer may be shown.
+		var nc *call.NotCompletedError
+		if errors.As(err, &nc) && !printAnswer {
+			err = &call.NotCompletedError{State: nc.State}
+		}
+		var re *call.RPCError
+		if errors.As(err, &re) && !printAnswer {
+			err = &call.RPCError{Code: re.Code} // the agent's message is its own text: code only
+		}
 		sum["error"] = err.Error()
 		if errors.Is(err, call.ErrTimeout) {
 			err = fmt.Errorf("%w (limit %s)", err, cfg.Timeout)

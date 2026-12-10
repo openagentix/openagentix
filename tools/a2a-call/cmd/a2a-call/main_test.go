@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func agent(t *testing.T, state, answer string) *httptest.Server {
@@ -210,5 +211,56 @@ func TestRun_TokenFileFromEnvAndMissingFile(t *testing.T) {
 	}
 	if strings.Contains(out, "tok-123") || strings.Contains(errs, "tok-123") {
 		t.Fatal("the token leaked")
+	}
+}
+
+func failedWithText(t *testing.T, text string) *httptest.Server {
+	t.Helper()
+	b, _ := json.Marshal(text)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t-9","status":{"state":"TASK_STATE_FAILED","message":{"parts":[{"text":` + string(b) + `}]}}}}}`))
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestRun_FailedTaskTextIsPrintedOnlyWithPrintAnswer(t *testing.T) {
+	s := failedWithText(t, "SENTINEL-TEXT")
+	code, out, errs := do(t, map[string]string{"A2A_URL": s.URL, "A2A_USER_ID": "u", "PROMPT": "hi"})
+	if code != 1 || !strings.Contains(errs, "TASK_STATE_FAILED") {
+		t.Fatalf("code = %d stderr = %q", code, errs)
+	}
+	if strings.Contains(out+errs, "SENTINEL-TEXT") {
+		t.Fatalf("the task's text is in the output by default:\nstdout %q\nstderr %q", out, errs)
+	}
+	code, out, errs = do(t, map[string]string{"A2A_URL": s.URL, "A2A_USER_ID": "u", "PROMPT": "hi", "PRINT_ANSWER": "true"})
+	if code != 1 || !strings.Contains(out, "SENTINEL-TEXT") || !strings.Contains(errs, "SENTINEL-TEXT") {
+		t.Fatalf("with PRINT_ANSWER=true the text is shown:\nstdout %q\nstderr %q", out, errs)
+	}
+}
+
+func TestRun_ClippedFailureTextIsValidUTF8(t *testing.T) {
+	s := failedWithText(t, "a"+strings.Repeat("\U0001F600", 100)) // 4 bytes each after one byte: a cut at 300 bytes would split a rune
+	_, out, errs := do(t, map[string]string{"A2A_URL": s.URL, "A2A_USER_ID": "u", "PROMPT": "hi", "PRINT_ANSWER": "true"})
+	if !utf8.ValidString(out) || !utf8.ValidString(errs) {
+		t.Fatalf("output is not valid UTF-8: %q / %q", out, errs)
+	}
+}
+
+func TestRun_RPCErrorMessageIsPrintedOnlyWithPrintAnswer(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","error":{"code":-32000,"message":"SENTINEL-TEXT"}}`))
+	}))
+	t.Cleanup(s.Close)
+	code, out, errs := do(t, map[string]string{"A2A_URL": s.URL, "A2A_USER_ID": "u", "PROMPT": "hi"})
+	if code != 1 || !strings.Contains(errs, "-32000") {
+		t.Fatalf("code = %d stderr = %q", code, errs)
+	}
+	if strings.Contains(out+errs, "SENTINEL-TEXT") || strings.Contains(errs, ": \n") {
+		t.Fatalf("the agent's error text is in the output by default:\nstdout %q\nstderr %q", out, errs)
+	}
+	code, out, errs = do(t, map[string]string{"A2A_URL": s.URL, "A2A_USER_ID": "u", "PROMPT": "hi", "PRINT_ANSWER": "true"})
+	if code != 1 || !strings.Contains(out, "SENTINEL-TEXT") || !strings.Contains(errs, "SENTINEL-TEXT") {
+		t.Fatalf("with PRINT_ANSWER=true the text is shown:\nstdout %q\nstderr %q", out, errs)
 	}
 }
