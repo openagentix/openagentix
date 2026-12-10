@@ -54,7 +54,7 @@ Follow the style of the existing records:
 | [0004](0004-knowledge-graph.md) | Knowledge graph in the knowledge base | Implemented and tested | 2026-11-23 |
 | [0005](0005-runtime-speed-kagent-vs-ax.md) | Runtime speed, kagent versus AX, and whether to build on AX | Accepted: continue with kagent | 2026-11-23 |
 | [0006](0006-governance.md) | Governance: who may call an agent, which tools, where it may connect, what it remembers, what is recorded | Rounds 1 to 3 implemented, opt-in | 2026-11-24 |
-| [0007](0007-control-plane-and-agent-builder.md) | Control plane and agent builder (Amendments 1 to 3 are in the file; Amendment 3, live progress of a turn in the Playground: proposed) | Accepted | 2026-11-25 |
+| [0007](0007-control-plane-and-agent-builder.md) | Control plane and agent builder (Amendments 1 to 3 are in the file and accepted; Amendment 3 is live progress of a turn in the Playground) | Accepted | 2026-11-25 |
 | [0008](0008-model-routing-and-gateways.md) | Model routing, and one gateway or two | Accepted as direction | 2026-11-25 |
 | [0009](0009-finops-and-agent-tracing.md) | Cost, FinOps and agent tracing | Accepted as direction | 2026-11-25 |
 | [0010](0010-community-and-enterprise-editions.md) | Community and enterprise editions | Accepted as direction (changed by 0011) | 2026-11-25 |
@@ -79,5 +79,6 @@ Follow the style of the existing records:
 | [0029](0029-per-agent-token-budgets.md) | Per-agent token budgets in the one gateway policy, by budget class | Accepted | 2026-11-28 |
 | [0030](0030-knowledge-base-isolation-and-graph-schema.md) | Knowledge base isolation per tool group, and an optional graph schema per collection | Accepted | 2026-11-28 |
 | [0031](0031-tool-server-secret-reach.md) | Credentials of tool endpoints, and tool servers that cannot read the Secrets of the tools namespace (Amendment 1, the proxies of `mcp.servers[]` in a namespace of their own: accepted 2026-11-29, **not built**) | Accepted | 2026-11-28 |
+| [0032](0032-coding-workspace.md) | A coding workspace that an agent reuses across turns of one conversation | Accepted as a design (not scheduled) | 2026-12-09 |
 
 Dates and statuses are copied from the first lines of each file. If they differ, the file is right; fix this table.

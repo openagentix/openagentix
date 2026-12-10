@@ -6,7 +6,7 @@ description: Dated diary of OpenAgentix milestones, oldest first, with commit id
 
 # Timeline
 
-Dates are commit dates from `git log --date=short`. The whole history is about 230 commits on `main` over eight days (to 2026-11-29). Commit ids are short hashes. Where a lesson comes from a spike note or a decision record rather than a commit message, the source is named.
+Dates are commit dates from `git log --date=short`. The history to 2026-11-29 is about 230 commits on `main` over eight days. It has grown since, and later entries run to 2026-12-09. Commit ids are short hashes. Where a lesson comes from a spike note or a decision record rather than a commit message, the source is named.
 
 ## 2026-11-22
 
@@ -237,7 +237,7 @@ Two flaky Go tests (control plane, knowledge base) were fixed.
 ## 2026-11-27: evaluation harness, sample use cases and diagnostic tools
 
 - Availability defaults (ADR 0024): a PodDisruptionBudget for every Deployment and StatefulSet, on by default. A drain of one of two kind workers finished in CI with the budgets in place. A second replica, a one-node drain and a node failure are not proven.
-- Two replicas of the A2A gate and the console by default (issue #199, ADR 0024): soft spread, rolling update, a preStop sleep, and a shared key so the Playground user id is the same on both console replicas. Rendered and unit tested; the live rolling-restart check ran in CI (job `rolling`: no request failed, none was in flight when a pod stopped).
+- Two replicas of the A2A gate and the console by default (issue #199, ADR 0024): soft spread, rolling update, a preStop sleep, and a shared key so the Playground user id is the same on both console replicas. Rendered and unit tested; the rolling-restart check ran in CI on 2026-12-09 (job `rolling`): no new request failed under light load. A request still running when its pod stops was not tested.
 - `tools/oa-eval` (evaluation and replay of a set of cases through the A2A gate) and stub model scenario files (a scripted multi-step run). A scripted run is not the behaviour of a model, and the docs say so wherever it appears.
 - Sample use cases: `examples/use-cases/records`, a small system of record with a bank domain and then an equipment domain, and the bank dispute agent in offline mode.
 - ADR 0025: read-only cluster tools for diagnostic agents. `services/diagnostics` (`cluster-read`) and then its chart block. The live run on kind found that the server never became Ready because its rights check refused a default read of `clustertrustbundles`; the check was fixed the same day.

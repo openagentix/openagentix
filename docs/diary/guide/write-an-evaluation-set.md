@@ -8,7 +8,7 @@ description: How to write the cases that test an agent, what the machine checks 
 
 An evaluation set is a file of cases. Each case sends one input to an agent and says what must be true afterwards. The tool `oa-eval` runs the cases through the A2A gate and checks the results with plain code. No model judges the answer. A check either passes or it does not.
 
-Status: the tool and its tests are in the repository (`tools/oa-eval`). It has been tested against a fake agent, not yet against a live cluster. See [what works](../what-works.md) for what is proven.
+Status: the tool and its tests are in the repository (`tools/oa-eval`). It is tested against fake agents. It also ran live on kind in CI with the stub model, and on a real model (three runs per case, a small sample). See [what works](../what-works.md) for what is proven.
 
 ## What a case can check
 
