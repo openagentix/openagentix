@@ -1145,8 +1145,8 @@ eq "ServiceAccount a2a-gate"                           "$(count "$DG" '.kind=="S
 eq "ClusterRoleBinding to system:auth-delegator"       "$(q "$DG" '.[]|select(.kind=="ClusterRoleBinding" and .metadata.name=="a2a-gate-auth-delegator")|[.roleRef.kind,.roleRef.name,.subjects[0].name,.subjects[0].namespace]|join(" ")')" "ClusterRole system:auth-delegator a2a-gate openagentix-gateway"
 eq "the gate defines no ClusterRole of its own"        "$(count "$DG" '.kind=="ClusterRole"')" 0
 eq "gate Service on 8080"                              "$(q "$DG" '.[]|select(.kind=="Service" and .metadata.name=="a2a-gate")|.spec.ports[0].port')" 8080
-eq "gate mounts the rules ConfigMap and the key hashes Secret" "$(q "$DG" "$GD|[.spec.template.spec.volumes[]|(.configMap.name // .secret.secretName)]|sort|join(\",\")")" a2a-gate-keys,a2a-gate-rules
-eq "key hashes Secret is optional (the gate starts without it)" "$(q "$DG" "$GD|.spec.template.spec.volumes[]|select(.secret!=null)|.secret.optional")" true
+eq "gate mounts the rules ConfigMap and the key hashes Secret" "$(q "$DG" "$GD|[.spec.template.spec.volumes[]|(.configMap.name // .secret.secretName)]|sort|join(\",\")")" a2a-gate-audit-key,a2a-gate-keys,a2a-gate-rules
+eq "key hashes Secret is optional (the gate starts without it)" "$(q "$DG" "$GD|.spec.template.spec.volumes[]|select(.name==\"keys\")|.secret.optional")" true
 eq "the pod template carries a checksum of the rules"  "$(q "$DG" "$GD|.spec.template.metadata.annotations[\"checksum/rules\"]|test(\"^[0-9a-f]{64}\$\")")" true
 R=$(q "$DG" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]')
 eq "rules: callers are the bridge, the schedule and the bindings" "$(jq -r '[.callers[].name]|sort|join(",")' <<<"$R")" bridge,kourier-demo-assistant,kourier-demo-assistant-notify,schedule-demo-brief
@@ -1159,6 +1159,17 @@ eq "gate in-flight cap defaults to 128"                "$(q "$DG" "$GD|.spec.tem
 eq "gate in-flight cap is a value"                     "$(q "$(docs "${GON[@]}" --set governance.a2a.maxInFlight=32)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_MAX_INFLIGHT\")|.value")" 32
 eq "rules hold no secret value"                        "$(jq -r 'tostring|test("vk-|sk-|ak-|Bearer|password")' <<<"$R")" false
 eq "audit raw switch is passed on"                     "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_AUDIT_USER_ID\")|.value")" raw
+# ADR 0006 Amendment 2 (issue #335): one audit hash key on every gate replica, a Secret install.sh makes, mounted as a file
+GC='.spec.template.spec.containers[0]'
+eq "audit key: the Secret is never rendered by the chart"        "$(count "$DG" '.kind=="Secret"')" 0
+eq "audit key: the gate reads the key from a file, not an env value" "$(q "$DG" "$GD|$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")|.value")" /etc/a2a-gate/audit-key/key
+eq "audit key: no env value holds the key (only names and paths)" "$(q "$DG" "$GD|[$GC.env[]|select(.name|test(\"KEY\"))|.name]|join(\",\")")" A2A_GATE_KEYS_DIR,A2A_GATE_AUDIT_KEY_FILE
+eq "audit key: mounted read-only from the named Secret, optional, mode 0440" "$(q "$DG" "$GD|(.spec.template.spec.volumes[]|select(.name==\"audit-key\")|[.secret.secretName,.secret.optional,.secret.defaultMode]|tostring), ($GC.volumeMounts[]|select(.name==\"audit-key\")|[.mountPath,.readOnly,.subPath]|tostring)")" $'["a2a-gate-audit-key",true,288]\n["/etc/a2a-gate/audit-key",true,null]'
+eq "audit key: the Secret name is a value"                       "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.keySecret=my-audit-key)" "$GD|.spec.template.spec.volumes[]|select(.name==\"audit-key\")|.secret.secretName")" my-audit-key
+eq "audit key: a bad Secret name fails the render"               "$(render_err "${GON[@]}" --set governance.a2a.audit.keySecret='Bad Name' | command grep -c 'audit.keySecret must be a Secret name')" 1
+eq "audit key: replicas=2 and replicas=1 both mount it"          "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1)" "$GD|[.spec.replicas,([.spec.template.spec.volumes[]|select(.name==\"audit-key\")]|length)]|tostring")" "[1,1]"
+RAWD=$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)
+eq "audit key: raw mode has no key env, volume or mount"         "$(q "$RAWD" "$GD|[($GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")),(.spec.template.spec.volumes[]|select(.name==\"audit-key\")),($GC.volumeMounts[]|select(.name==\"audit-key\"))]|length")" 0
 eq "source hash lands on the pod template"             "$(q "$(docs "${GON[@]}" --set-string governance.a2a.sourceHash=abc123)" "$GD|.spec.template.metadata.annotations[\"openagentix.io/source-hash\"]")" abc123
 
 echo "# governance: network policies"

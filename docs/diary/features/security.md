@@ -81,7 +81,7 @@ What the gate does for each request:
 3. Only `POST /agents/<namespace>/<name>` (and `message:send` and `message:stream` below it) and the agent card `GET` pass. gRPC, gRPC-Web and the REST API get 403, so the controller's memory and session APIs are not reachable through it.
 4. `Authorization`, the whole query string (kagent reads `?user_id=` before the header), `Cookie`, `Baggage` and a few identity headers are removed, and `X-User-Id` is set by the gate.
 5. SSE passes through with an immediate flush.
-6. One JSON audit line goes to stdout: time, caller, agent, user id, `contextId`, trace id, status, duration. The user id is a salted hash by default (`governance.a2a.audit.userId: raw` shows it). The message text is never read beyond a bounded look for `contextId`, and never logged.
+6. One JSON audit line goes to stdout: time, caller, agent, user id, `contextId`, trace id, status, duration. The user id is a keyed hash by default (one key on every gate replica, ADR 0006 Amendment 2; `governance.a2a.audit.userId: raw` shows it). The message text is never read beyond a bounded look for `contextId`, and never logged.
 
 Limits, stated plainly:
 

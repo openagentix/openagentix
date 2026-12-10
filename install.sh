@@ -142,7 +142,7 @@
 # only waits for the extra vMCP of each profile; there is nothing else to create, and no Secret.
 # The A2A gate (ADR 0006, round 1) is opt-in too: the ONE switch is the chart value governance.a2a.enabled (components/governance/demo-values.yaml).
 # When the chart renders the gate, this script builds and loads its image, creates one static key per Kourier binding (Secret a2a-key-<binding> in the
-# channels namespace, only when absent, random, never printed) and writes the SHA-256 of each key into the gate's hash Secret (a2a-gate-keys), all
+# channels namespace, only when absent, random, never printed) and writes the SHA-256 of each key into the gate's hash Secret (a2a-gate-keys) and makes the key of the audit user id hash (Secret a2a-gate-audit-key, only when absent), all
 # BEFORE the single helm upgrade that also moves the callers to the gate, so no caller is ever cut off.
 # The control plane (ADR 0007, slice 1) is opt-in too: the ONE switch is the chart value controlPlane.enabled (components/control-plane/demo-values.yaml,
 # which needs components/governance/profiles-demo-values.yaml). When the chart renders the controller, this script builds and loads its image, passes
@@ -862,6 +862,10 @@ if [ -n "$A2A_GATE_DEP" ]; then
     unset gh; GATE_KEYS_N=$((GATE_KEYS_N+1))
   done < <(jq -r 'select(.kind=="Binding" and .spec.identity.tokenSecretRef!=null)|[.metadata.annotations["openagentix.io/a2a-caller"],.metadata.namespace,.spec.identity.tokenSecretRef.name,(.spec.identity.tokenSecretRef.key//"token")]|@tsv' <<<"$RENDERED")
   echo "Secret $GATE_NS/$GATE_KEYS_S: $GATE_KEYS_N key hash(es) (one per Kourier binding)"
+  # The key of the audit user id hash (ADR 0006, Amendment 2): one random value, only when absent, so a re-run keeps it and every replica and
+  # restart gives one hash per user. Rotating it on purpose is in the gate guide. The chart mounts it only in hash mode.
+  GATE_AUDIT_S=$(jq -r '.spec.template.spec.volumes[]|select(.name=="audit-key")|.secret.secretName' <<<"$A2A_GATE_DEP")
+  [ -z "$GATE_AUDIT_S" ] || mk_random_secret "$GATE_NS" "$GATE_AUDIT_S" key 32
 fi
 
 # --- 4e. console login token (only when the chart renders the console) ----------------------------------------------------

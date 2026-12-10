@@ -12,8 +12,6 @@ package gate
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,7 +40,7 @@ type Options struct {
 	Auth        Authenticator
 	Audit       *slog.Logger // one record per request, message "audit"
 	AuditUserID string       // "hash" (default) or "raw"
-	Salt        []byte       // for the hash; random per process by default (set in main)
+	UserKey     *UserKey     // keys the user id hash (ADR 0006 Amendment 2); nil: a random key for this process (hashes cannot be joined across processes)
 	SniffBytes  int          // how much of a request body is read to find the contextId (default 64 KiB)
 	MaxBody     int64        // largest request body accepted (default 8 MiB)
 	// MaxInFlight caps the requests handled at once (default 128); the next one gets 503. Health probes do not count.
@@ -113,6 +111,9 @@ func New(o Options) (http.Handler, error) {
 	up, err := url.Parse(o.UpstreamURL)
 	if err != nil || (up.Scheme != "http" && up.Scheme != "https") || up.Host == "" {
 		return nil, errors.New("upstream must be an http or https URL")
+	}
+	if o.UserKey == nil {
+		o.UserKey = EphemeralUserKey()
 	}
 	if o.SniffBytes <= 0 {
 		o.SniffBytes = defaultSniff
@@ -724,8 +725,7 @@ func (h *handler) hashUser(id string) string {
 	if h.o.AuditUserID == "raw" {
 		return id
 	}
-	s := sha256.Sum256(append(append([]byte{}, h.o.Salt...), id...))
-	return "h:" + hex.EncodeToString(s[:])[:8]
+	return h.o.UserKey.Hash(id)
 }
 
 func (h *handler) writeAudit(r *http.Request, a *auditRec, status int, d time.Duration) {
@@ -735,6 +735,9 @@ func (h *handler) writeAudit(r *http.Request, a *auditRec, status int, d time.Du
 	}
 	if a.rpc != "" {
 		attrs = append(attrs, "rpc", a.rpc) // the JSON-RPC (A2A) method, e.g. SendMessage
+	}
+	if a.userID != "" && h.o.AuditUserID != "raw" {
+		attrs = append(attrs, "user_key", h.o.UserKey.ID()) // which key made user_id: lines with one user_key can be joined
 	}
 	if a.reason != "" {
 		attrs = append(attrs, "reason", a.reason)

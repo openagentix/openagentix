@@ -4,10 +4,10 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -68,8 +68,10 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		}
 		rv = c
 	}
-	salt := make([]byte, 16)
-	_, _ = rand.Read(salt) // per process, like the bridge's chat hash
+	uk, err := loadUserKey(cfg, d.Log)
+	if err != nil {
+		return err
+	}
 	h, err := gate.New(gate.Options{
 		UpstreamURL: cfg.Upstream,
 		Auth: auth.New(auth.Options{
@@ -79,7 +81,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 			}},
 		}),
 		Audit:       slog.New(slog.NewJSONHandler(d.Stdout, nil)),
-		AuditUserID: cfg.AuditUserID, Salt: salt, SniffBytes: cfg.SniffBytes, MaxBody: cfg.MaxBody, MaxInFlight: cfg.MaxInFlight,
+		AuditUserID: cfg.AuditUserID, UserKey: uk, SniffBytes: cfg.SniffBytes, MaxBody: cfg.MaxBody, MaxInFlight: cfg.MaxInFlight,
 		RoutesFile: cfg.RoutesFile, WorkloadNamespace: cfg.WorkloadNamespace, WorkloadPort: cfg.WorkloadPort,
 		PublicURL: cfg.PublicURL, Ctx: ctx, Log: d.Log,
 		WorkloadHeaderTimeout: time.Duration(cfg.WorkloadHeaderTimeoutSeconds) * time.Second, WorkloadMaxInFlight: cfg.WorkloadMaxInFlight,
@@ -96,7 +98,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		callers = append(callers, c.Name)
 	}
 	d.Log.Info("a2a-gate starting", "version", version, "listen", ln.Addr().String(), "upstream", cfg.Upstream,
-		"audience", cfg.Audience, "audit_user_id", cfg.AuditUserID, "callers", callers,
+		"audience", cfg.Audience, "audit_user_id", cfg.AuditUserID, "audit_key_id", uk.ID(), "callers", callers,
 		"container_agents", cfg.RoutesFile != "")
 	if d.OnListen != nil {
 		d.OnListen(ln.Addr().String())
@@ -116,4 +118,31 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		_ = srv.Shutdown(sctx)
 		return ctx.Err()
 	}
+}
+
+// loadUserKey reads the key of the audit user id hash (ADR 0006, Amendment 2). A file that is there and unusable stops the
+// gate: an operator who set it wants one key on every replica, and a short key is a mistake to fix, not to hide. A file that is
+// not there (the Secret is optional in the chart) or no setting at all gives a random key for this process, with a warning
+// and the key id "ephemeral" in every audit line, so a reader sees that those hashes cannot be joined with another pod's.
+// Neither the key nor any part of it is logged: only the key id.
+func loadUserKey(cfg config.Config, log *slog.Logger) (*gate.UserKey, error) {
+	if cfg.AuditUserID == "raw" {
+		return gate.EphemeralUserKey(), nil // not used: raw mode writes the id itself
+	}
+	if cfg.AuditKeyFile != "" {
+		k, err := gate.LoadUserKey(cfg.AuditKeyFile)
+		switch {
+		case err == nil:
+			return k, nil
+		case !errors.Is(err, fs.ErrNotExist):
+			var pe *fs.PathError
+			if errors.As(err, &pe) {
+				err = pe.Err // the path, not the content; keep it short
+			}
+			return nil, fmt.Errorf("audit key file %s is unusable: %w", cfg.AuditKeyFile, err)
+		}
+	}
+	log.Warn("no audit key file: user id hashes use a random key made for this process, so they differ between replicas and after a restart (user_key is \"ephemeral\" in the audit line)",
+		"A2A_GATE_AUDIT_KEY_FILE", cfg.AuditKeyFile)
+	return gate.EphemeralUserKey(), nil
 }

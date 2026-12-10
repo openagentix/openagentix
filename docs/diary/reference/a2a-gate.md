@@ -263,8 +263,9 @@ The gate writes one JSON line to standard output for each request (not for `/hea
 | `time`, `level`, `msg` | string | Standard log fields. `msg` is `audit` |
 | `caller` | string | The caller name. Empty when the caller was not identified |
 | `agent` | string | `namespace/name`. Empty when the request did not name an agent |
-| `user_id` | string | A salted hash by default: `h:` and 8 hex digits. The salt is random for each process. With `A2A_GATE_AUDIT_USER_ID=raw`, the id itself. The id the caller claims is recorded only after the caller is identified, and is cut to 128 bytes. For an allowed request it is the id the gate sent on |
+| `user_id` | string | A keyed hash by default: `h:` and 16 hex digits of HMAC-SHA-256 under the key in `A2A_GATE_AUDIT_KEY_FILE` (ADR 0006 Amendment 2). The same key on every replica gives the same hash for the same user. With `A2A_GATE_AUDIT_USER_ID=raw`, the id itself. The id the caller claims is recorded only after the caller is identified, and is cut to 128 bytes. For an allowed request it is the id the gate sent on |
 | `context_id` | string | The `contextId` of the message. Empty when absent. `invalid` when it is not a plain id (1 to 128 of letters, digits, `.`, `_`, `:`, `-`) |
+| `user_key` | string | The short, non-secret id of the key that made `user_id` (8 hex digits), or `ephemeral` when the gate has no key file and uses a random key for its process. Lines with the same `user_key` can be joined. Not written in `raw` mode or when `user_id` is empty |
 | `trace_id` | string | From `Traceparent`. Empty when absent or not valid |
 | `status` | integer | The HTTP status sent |
 | `duration_ms` | integer | Time taken, in milliseconds |
@@ -332,6 +333,7 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | `A2A_GATE_KEYS_DIR` | `/etc/a2a-gate/keys` | The key hashes, one file for each caller. Each file holds a SHA-256 as 64 hex characters |
 | `A2A_GATE_AUDIENCE` | `openagentix-a2a` | The audience a projected token must carry |
 | `A2A_GATE_AUDIT_USER_ID` | `hash` | `hash` or `raw` |
+| `A2A_GATE_AUDIT_KEY_FILE` | empty | Path of the key of the user id hash, at least 32 bytes (a trailing newline is cut). A file that is there but too short stops the gate. Missing file or empty setting: a warning and a random key for this process (`user_key` is `ephemeral`). The chart sets it to `/etc/a2a-gate/audit-key/key` in hash mode |
 | `A2A_GATE_SNIFF_BYTES` | `65536` | Body bytes read to find the method and `contextId`. 1 to 1048576 |
 | `A2A_GATE_MAX_BODY` | `8388608` | Largest request body in bytes |
 | `A2A_GATE_MAX_INFLIGHT` | `128` | Requests handled at once |
@@ -344,7 +346,7 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 
 When `controlPlane.containerAgents.enabled` is true the chart also sets `A2A_GATE_ROUTES_FILE`, `A2A_GATE_WORKLOAD_NAMESPACE` (`controlPlane.containerAgents.namespace`) and `A2A_GATE_PUBLIC_URL` (`controlPlane.containerAgents.publicUrl`, default the gate's Service URL). It has no value for `A2A_GATE_WORKLOAD_PORT`.
 
-The chart sets `A2A_GATE_ADDR`, `A2A_GATE_UPSTREAM`, `A2A_GATE_AUDIENCE`, `A2A_GATE_RULES`, `A2A_GATE_KEYS_DIR`, `A2A_GATE_AUDIT_USER_ID` and `A2A_GATE_MAX_INFLIGHT`. It has no value for `A2A_GATE_SNIFF_BYTES`, `A2A_GATE_MAX_BODY` or `A2A_GATE_LOG_LEVEL`.
+The chart sets `A2A_GATE_ADDR`, `A2A_GATE_UPSTREAM`, `A2A_GATE_AUDIENCE`, `A2A_GATE_RULES`, `A2A_GATE_KEYS_DIR`, `A2A_GATE_AUDIT_USER_ID`, `A2A_GATE_AUDIT_KEY_FILE` (hash mode) and `A2A_GATE_MAX_INFLIGHT`. It has no value for `A2A_GATE_SNIFF_BYTES`, `A2A_GATE_MAX_BODY` or `A2A_GATE_LOG_LEVEL`.
 
 ## What is off by default
 
