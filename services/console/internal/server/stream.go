@@ -69,9 +69,19 @@ func wantsStream(r *http.Request) bool {
 // OpenStreams is the number of streamed turns open on this replica now.
 func (s *Server) OpenStreams() int { return int(s.open.Load()) }
 
-// BeginDrain tells every open stream to end with a server_shutdown error event, and makes new streamed turns answer 503. The binary calls it when it
-// gets SIGTERM, before http.Server.Shutdown, so the streams end inside the drain time (ADR 0024: 10 s). It is safe to call more than once.
+// BeginDrain makes every new turn, streamed or plain, answer 503 shutting_down with a Retry-After. The turns that are already open are NOT touched: they run
+// on until they end, and the binary waits for them up to the drain time (console.drainSeconds, ADR 0024 amendment of 2026-12-10). It is safe to call more than once.
 func (s *Server) BeginDrain() { s.drainOnce.Do(func() { close(s.drain) }) }
+
+// CutStreams ends the turns that are still open when the drain time is over: a stream ends with a server_shutdown error event, a plain turn with 503
+// shutting_down. The binary calls it at the end of the drain, before the connections are closed. It is safe to call more than once.
+func (s *Server) CutStreams() { s.cutOnce.Do(func() { close(s.cut) }) }
+
+// shuttingDown answers a new turn while the console drains.
+func shuttingDown(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	writeErr(w, http.StatusServiceUnavailable, "shutting_down", "The console is restarting. Send the message again in a moment.")
+}
 
 func (s *Server) draining() bool {
 	select {
@@ -204,7 +214,7 @@ const shutdownMessage = "The console is restarting. The agent may still be worki
 func (s *Server) streamTurn(w http.ResponseWriter, r *http.Request, c *call, st playground.Streamer, req playground.Request, name, user string) {
 	start := time.Now()
 	if s.draining() {
-		writeErr(w, http.StatusServiceUnavailable, "shutting_down", "The console is restarting. Send the message again in a moment.")
+		shuttingDown(w)
 		return
 	}
 	release, ok := s.sessionSlot(user)
@@ -239,7 +249,7 @@ func (s *Server) streamTurn(w http.ResponseWriter, r *http.Request, c *call, st 
 			select {
 			case <-tick.C:
 				sw.heartbeat()
-			case <-s.drain:
+			case <-s.cut:
 				cancel(errDraining)
 				return
 			case <-stopHelper:

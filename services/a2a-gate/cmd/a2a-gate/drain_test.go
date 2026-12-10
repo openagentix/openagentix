@@ -71,3 +71,53 @@ func TestRunDrainsInFlightRequestOnStop(t *testing.T) {
 		t.Fatal("did not stop after the request ended")
 	}
 }
+
+// A request that is longer than the drain (1 s here) is not cut at SIGTERM: the gate waits for it until the drain is over, then stops.
+func TestRunStopsAtTheEndOfTheDrainWhenARequestIsLonger(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer up.Close()
+	defer close(release)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "rules.json"), []byte(`{"callers":[{"name":"k","key":true,"agents":["kagent/assistant"],"userId":{"fixed":"kourier:k"}}]}`), 0o600)
+	os.Mkdir(filepath.Join(dir, "keys"), 0o700)
+	h := sha256.Sum256([]byte("the-key"))
+	os.WriteFile(filepath.Join(dir, "keys", "k"), []byte(hex.EncodeToString(h[:])), 0o600)
+	env := map[string]string{
+		"A2A_GATE_UPSTREAM": up.URL, "A2A_GATE_RULES": filepath.Join(dir, "rules.json"), "A2A_GATE_KEYS_DIR": filepath.Join(dir, "keys"),
+		"A2A_GATE_ADDR": "127.0.0.1:0", "A2A_GATE_DRAIN_SECONDS": "1",
+	}
+	var out syncBuf
+	ctx, cancel := context.WithCancel(context.Background())
+	addr := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, func(k string) string { return env[k] }, deps{Stdout: &out, Log: slog.New(slog.NewJSONHandler(io.Discard, nil)), OnListen: func(a string) { addr <- a }, Reviewer: noReviewer{}})
+	}()
+	a := <-addr
+	go func() {
+		req, _ := http.NewRequest("POST", "http://"+a+"/agents/kagent/assistant", strings.NewReader(`{"method":"SendMessage","params":{"message":{"contextId":"c1"}}}`))
+		req.Header.Set("Authorization", "Bearer the-key")
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-started
+	t0 := time.Now()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not stop at the end of the drain")
+	}
+	if d := time.Since(t0); d < 800*time.Millisecond || d > 3*time.Second {
+		t.Fatalf("stopped after %s: it should wait for the request until the 1 s drain is over", d)
+	}
+}

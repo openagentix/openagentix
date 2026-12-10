@@ -111,9 +111,13 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		// ADR 0024, amendment of 2026-12-10: the requests and streams in flight run on for up to the drain time (A2A_GATE_DRAIN_SECONDS)
+		sctx, cancel := context.WithTimeout(context.Background(), cfg.DrainTimeout)
 		defer cancel()
-		_ = srv.Shutdown(sctx)
+		if err := srv.Shutdown(sctx); err != nil {
+			d.Log.Info("a2a-gate drain time is over, closing the open connections")
+			_ = srv.Close()
+		}
 		return ctx.Err()
 	}
 }

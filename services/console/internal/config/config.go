@@ -64,6 +64,9 @@ type Config struct {
 	// (ADR 0007 Amendment 3). PlaygroundMaxTurns (CONSOLE_PLAYGROUND_MAX_TURNS, 1 to 1000) is the most open turns of this process; 0: the code's 4.
 	PlaygroundStream   bool
 	PlaygroundMaxTurns int
+	// DrainTimeout is how long the console lets the turns in flight run on after SIGTERM before it ends them (CONSOLE_DRAIN_SECONDS, 1 to 600, default 10).
+	// New turns are refused from the first moment of the drain.
+	DrainTimeout time.Duration
 
 	// The Knowledge page (ADR 0007, Amendment 2): both empty means off. KBURL is the knowledge base's base URL; KBTokenFile is the console's
 	// own reader value for GET /v1/stats, read again on every call. It reads counts and times only.
@@ -190,6 +193,11 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.PlaygroundTimeout = d
 	}
+	drain, err := intEnv(getenv, "CONSOLE_DRAIN_SECONDS", 10, 1, 600)
+	if err != nil {
+		return c, err
+	}
+	c.DrainTimeout = time.Duration(drain) * time.Second
 	c.PlaygroundStream = truthy(getenv("CONSOLE_PLAYGROUND_STREAM"))
 	if c.PlaygroundMaxTurns, err = intEnv(getenv, "CONSOLE_PLAYGROUND_MAX_TURNS", 0, 1, 1000); err != nil {
 		return c, err

@@ -172,11 +172,24 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
-		// open streamed turns end with a server_shutdown error event now, so they are done well inside the drain (ADR 0024: 10 s)
+		// ADR 0024, amendment of 2026-12-10: no new turn from now on (BeginDrain), the turns in flight run on for up to the drain time
+		// (CONSOLE_DRAIN_SECONDS), then the ones still open end with server_shutdown (CutStreams) and the connections are closed.
 		h.BeginDrain()
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
+		done := make(chan struct{})
+		go func() { _ = srv.Shutdown(context.Background()); close(done) }() // closes the listener at once, returns when no request is active
+		timer := time.NewTimer(cfg.DrainTimeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			d.Log.Info("console drain time is over, ending the open turns", "open_streams", h.OpenStreams())
+			h.CutStreams()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second): // the events of the cut turns are written within milliseconds
+				_ = srv.Close()
+			}
+		}
 		return ctx.Err()
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds all settings.
@@ -22,7 +23,9 @@ type Config struct {
 	SniffBytes  int
 	MaxBody     int64
 	MaxInFlight int // requests handled at once; the next gets 503
-	LogLevel    string
+	// DrainTimeout is how long the gate lets the requests and streams in flight run on after SIGTERM (A2A_GATE_DRAIN_SECONDS, 1 to 600, default 25).
+	DrainTimeout time.Duration
+	LogLevel     string
 
 	// Bring your own A2A agent: all empty/zero (feature off) unless RoutesFile is set.
 	RoutesFile        string // A2A_GATE_ROUTES_FILE, written by the controller
@@ -84,6 +87,14 @@ func Load(getenv func(string) string) (Config, error) {
 			return c, errors.New("A2A_GATE_MAX_INFLIGHT must be 1..10000")
 		}
 		c.MaxInFlight = n
+	}
+	c.DrainTimeout = 25 * time.Second
+	if v := getenv("A2A_GATE_DRAIN_SECONDS"); v != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n < 1 || n > 600 {
+			return c, errors.New("A2A_GATE_DRAIN_SECONDS must be 1..600")
+		}
+		c.DrainTimeout = time.Duration(n) * time.Second
 	}
 	if v := getenv("A2A_GATE_MAX_BODY"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)

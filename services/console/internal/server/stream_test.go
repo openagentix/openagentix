@@ -642,6 +642,7 @@ func TestShutdownEndsOpenStreamsWithAnError(t *testing.T) {
 	waitFor(t, "an open stream that reached the gate", 2*time.Second, func() bool { return r.srv.OpenStreams() == 1 && g.seen() != "" })
 	t0 := time.Now()
 	r.srv.BeginDrain()
+	r.srv.CutStreams() // the end of the drain
 	evs, _ := readAll(t, resp.Body)
 	if time.Since(t0) > 2*time.Second {
 		t.Fatalf("the stream took %s to end", time.Since(t0))

@@ -35,9 +35,7 @@ func TestDrainLetsAnOpenStreamFinishAndRefusesNewTurns(t *testing.T) {
 			t.Fatalf("an error event in a stream that the drain should not cut: %s", names(evs))
 		}
 	}
-	if a := r.auditOutcome(t); a["outcome"] != "completed" {
-		t.Fatalf("audit = %v", a)
-	}
+	waitFor(t, "the audit line of the finished turn", 3*time.Second, func() bool { return strings.Contains(r.aud.String(), `"outcome":"completed"`) })
 }
 
 // A plain JSON turn is refused while draining too, with a Retry-After.

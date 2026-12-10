@@ -141,8 +141,10 @@ type Server struct {
 	sidKey   []byte        // key of the playground user ids when o.SessionKey gives none, made at start
 
 	open      atomic.Int64  // open streamed turns
-	drain     chan struct{} // closed by BeginDrain
+	drain     chan struct{} // closed by BeginDrain: no new turn is taken
 	drainOnce sync.Once
+	cut       chan struct{} // closed by CutStreams: the turns still open end now
+	cutOnce   sync.Once
 	sessMu    sync.Mutex
 	sess      map[string]int // open streamed turns per session
 }
@@ -169,6 +171,7 @@ func New(o Options) *Server {
 	}
 	s.turns = make(chan struct{}, turns)
 	s.drain = make(chan struct{})
+	s.cut = make(chan struct{})
 	s.sess = map[string]int{}
 	s.sidKey = make([]byte, 32)
 	if _, err := rand.Read(s.sidKey); err != nil {
