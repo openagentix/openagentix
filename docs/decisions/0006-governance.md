@@ -660,6 +660,7 @@ One key per cluster is the default: `install.sh` makes a random one in each clus
 - **During the rollout** old and new pods write different `user_key` values for a short time. That is visible, not silent.
 - **Losing the key** (the Secret deleted, then a restart) behaves like a rotation, or, if no new Secret exists, like the fallback above (`ephemeral`).
 - Re-running `install.sh` never rotates it.
+- **Every profile creates it, the quick start included.** One replica does not need a shared key, but a restart would still change the hashes, and the quick start on a remote cluster with two or more nodes runs two gate replicas (ADR 0024 decision 1). The quick start's recorded installer commands (ADR 0022, `components/quickstart/tests/golden/`) therefore gain exactly three calls: `create secret` (only when absent), `get secret`, and a `get secret -o json` that reads key names only. The golden lists were regenerated and the diff reviewed.
 
 ### What this does not change or protect
 
