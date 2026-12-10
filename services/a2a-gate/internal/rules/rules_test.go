@@ -146,3 +146,26 @@ func TestMemoryFlag(t *testing.T) {
 		t.Fatal("memory must be a boolean")
 	}
 }
+
+func TestCallerMaxInFlight(t *testing.T) {
+	ok := `{"callers":[{"name":"a","key":true,"agents":["k/a"],"userId":{"fixed":"u"},"maxInFlight":5}]}`
+	if r, err := Parse([]byte(ok)); err != nil || r.Callers[0].MaxInFlight != 5 {
+		t.Fatalf("%v", err)
+	}
+	for name, v := range map[string]string{"zero is no cap": "0", "negative": "-1", "too big": "1025", "text": `"3"`} {
+		_, err := Parse([]byte(strings.Replace(ok, `"maxInFlight":5`, `"maxInFlight":`+v, 1)))
+		if name == "zero is no cap" {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	ev := `{"callers":[{"name":"a","key":true,"agents":["k/a"],"userId":{"fixed":"u"},"maxInFlight":5,"event":{"text":"abc","rate":{"perMinute":6,"burst":3},"maxInFlight":2}}]}`
+	if _, err := Parse([]byte(ev)); err == nil {
+		t.Error("an event caller with a caller-level cap was accepted")
+	}
+}

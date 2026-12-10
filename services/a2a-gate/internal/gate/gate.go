@@ -104,6 +104,9 @@ type handler struct {
 	agentMu    sync.Mutex
 	agentSlots map[string]chan struct{} // per container agent, created on first use
 
+	callerMu    sync.Mutex
+	callerSlots map[string]chan struct{} // per plain caller, created on first use
+
 	evMu   sync.Mutex
 	events map[string]*eventState // per event caller (ADR 0027): rate bucket and open calls, in this process
 }
@@ -310,6 +313,19 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 		return
 	}
 	a.caller = caller.Name
+	if caller.Event == nil {
+		// A plain caller holds at most its own share of this replica's slots, so it cannot take every one. The slot is held from
+		// here on, a stalled body included (it ends at the sniff timeout).
+		slot := h.callerSlot(caller)
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			refuse(http.StatusTooManyRequests, "caller_busy", "too many requests")
+			return
+		}
+	}
 	var evState *eventState
 	var evRateOK bool
 	var evRetry int
@@ -444,6 +460,25 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 		}
 	}
 	h.proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// callerSlot is the pool of one plain caller in this replica: its own maxInFlight, else three quarters of the limit (rounded up).
+func (h *handler) callerSlot(c *rules.Caller) chan struct{} {
+	h.callerMu.Lock()
+	defer h.callerMu.Unlock()
+	if h.callerSlots == nil {
+		h.callerSlots = map[string]chan struct{}{}
+	}
+	ch, ok := h.callerSlots[c.Name]
+	if !ok {
+		n := c.MaxInFlight
+		if n <= 0 {
+			n = (3*h.o.MaxInFlight + 3) / 4
+		}
+		ch = make(chan struct{}, n)
+		h.callerSlots[c.Name] = ch
+	}
+	return ch
 }
 
 func (h *handler) agentSlot(ns, name string) chan struct{} {
