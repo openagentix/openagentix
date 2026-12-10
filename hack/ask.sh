@@ -22,16 +22,24 @@ $K get svc a2a-gate -n "$GATE_NS" >/dev/null 2>&1 || { echo "ask.sh: the A2A gat
 $K get serviceaccount "$SA_NAME" -n "$SA_NS" >/dev/null 2>&1 || $K create serviceaccount "$SA_NAME" -n "$SA_NS" >/dev/null
 TOKEN=$($K create token "$SA_NAME" -n "$SA_NS" --audience openagentix-a2a --duration 10m)
 
-$K port-forward -n "$GATE_NS" svc/a2a-gate "$PORT:8080" >/dev/null 2>&1 &
+$K port-forward -n "$GATE_NS" "${ASK_TARGET:-svc/a2a-gate}" "$PORT:8080" >/dev/null 2>&1 &
 PF=$!; trap 'kill $PF 2>/dev/null || true' EXIT
 for _ in $(seq 1 50); do curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null && break; sleep 0.2; done
 
-BODY=$(jq -nc --arg q "$Q" --arg id "ask-$(date +%s)-$$" '{jsonrpc:"2.0",id:1,method:"SendMessage",params:{message:{messageId:$id,role:"ROLE_USER",parts:[{text:$q}]}}}')
+BODY=$(jq -nc --arg q "$Q" --arg id "ask-$(date +%s)-$$" --argjson hist "${ASK_HISTORY:-0}" '{jsonrpc:"2.0",id:1,method:"SendMessage",params:({message:{messageId:$id,role:"ROLE_USER",parts:[{text:$q}]}} + (if $hist > 0 then {configuration:{historyLength:$hist}} else {} end))}')
 t0=$(date +%s)
 RESP=$(curl -sS --max-time "$TIMEOUT" -w '\n%{http_code}' -X POST "http://127.0.0.1:$PORT/agents/$NS/$AGENT" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H "X-User-Id: $USER_ID" -d "$BODY") || { echo "ask.sh: the request failed" >&2; exit 1; }
 CODE=${RESP##*$'\n'}; RESP=${RESP%$'\n'*}
 if [ "$CODE" != 200 ]; then echo "ask.sh: HTTP $CODE from the gate: $RESP" >&2; exit 1; fi
+# ASK_SHAPE=1 (a debugging aid for the console Playground, issue #1): print the field names of the answer and the values of a few
+# harmless keys (state, role, tool names, part types), never the text, to see where an agent runtime puts its tool calls.
+if [ "${ASK_SHAPE:-0}" = 1 ]; then
+  echo "shape (ASK_HISTORY=${ASK_HISTORY:-0}):" >&2
+  jq -r '[paths(scalars) | map(if type == "number" then "[]" else . end) | join(".")] | unique | .[]' <<<"$RESP" 2>&1 | sed 's/^/  field /' >&2
+  jq -r '[.. | objects | to_entries[] | select(.key | IN("kagent_type", "adk_type", "state", "role", "name", "kind", "type", "mediaType")) | select(.value | type == "string") | "\(.key)=\(.value[0:60])"] | unique | .[]' <<<"$RESP" 2>&1 | sed 's/^/  value /' >&2
+  echo "  history entries: $(jq -r '(.result.task.history // []) | length' <<<"$RESP" 2>&1)" >&2
+fi
 # A2A 1.0: the result is {"message": ...} (a direct answer, as a container agent may give) or {"task": ...} (kagent agents)
 if jq -e '.result.message' >/dev/null 2>&1 <<<"$RESP"; then
   jq -r '[.result.message.parts[]?.text] | join("\n")' <<<"$RESP"

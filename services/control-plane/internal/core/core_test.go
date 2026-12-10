@@ -97,12 +97,13 @@ type fakeGateway struct {
 	mu       sync.Mutex
 	entries  map[string]string
 	labels   map[string]map[string]string
+	classes  map[string]string
 	failReg  error
 	regCalls int
 }
 
 func (g *fakeGateway) Name() string { return "fake" }
-func (g *fakeGateway) Register(_ context.Context, user, hash string, labels map[string]string) error {
+func (g *fakeGateway) Register(_ context.Context, user, hash string, labels map[string]string, class string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.regCalls++
@@ -110,6 +111,10 @@ func (g *fakeGateway) Register(_ context.Context, user, hash string, labels map[
 		return g.failReg
 	}
 	g.entries[user] = hash
+	if g.classes == nil {
+		g.classes = map[string]string{}
+	}
+	g.classes[user] = class
 	if g.labels == nil {
 		g.labels = map[string]map[string]string{}
 	}
@@ -134,7 +139,7 @@ func (g *fakeGateway) Entries(context.Context) (map[string]keys.Entry, error) {
 	defer g.mu.Unlock()
 	out := map[string]keys.Entry{}
 	for k, v := range g.entries {
-		out[k] = keys.Entry{Hash: v, Labels: g.labels[k]}
+		out[k] = keys.Entry{Hash: v, Labels: g.labels[k], Class: g.classes[k]}
 	}
 	return out, nil
 }
@@ -618,9 +623,9 @@ func TestRunReconcilesNewDefinitionsAndRelistsOnGone(t *testing.T) {
 				d, _ := api.FromObject(o)
 				return d.Status.Condition("Ready").Status == "True"
 			})
-			if !e.c.Ready() {
-				t.Fatal("the controller must report ready after its first pass")
-			}
+			// The status is written during the first pass; Ready turns true when the pass returns,
+			// a moment later. Wait for it instead of reading it at once.
+			waitFor(t, "the controller to report ready after its first pass", e.c.Ready)
 			lists := len(e.srv.Matching("GET", "/agentdefinitions"))
 			e.srv.GoneNextWatch("agentdefinitions", "kagent", mode)
 			// the next watch (opened after the next event ends the current one) answers 410; a new definition must still be found

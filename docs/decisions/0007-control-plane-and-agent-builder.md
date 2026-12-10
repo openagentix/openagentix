@@ -269,3 +269,145 @@ Each slice: tests first, chart render assertions (default render unchanged), Go 
 | Snapshot CPU on the 6 CPU / 8 GB node | `maxAgents: 5`, serialized reconciles |
 | Disabling the switch must not delete agents | CRD kept on uninstall of the switch; the uninstaller deletes definitions first, on purpose |
 | Open core | Open: CRD, controller, policy, console as described. Enterprise later: team policy and tenancy, single sign-on and per-user writes, approvals, audit history, key rotation, as new kinds, without changing `AgentDefinition` fields |
+
+## Amendment 1 (2026-12-08, issue #1): the Playground
+
+Status: Proposed. The maintainer accepts it at merge.
+
+The decision above says the Playground goes through the A2A gate as caller `console` with user id `console:<session>`. It leaves four points open. This amendment fixes them, and changes nothing else.
+
+- **Which agents the console may reach.** Only the agents the operator names in chart values (`console.playground.agents`, an `agents[]` name or `namespace/name`). The chart derives one gate rule for the caller `console` from that list: the console's own ServiceAccount, user ids with the prefix `console:`, the method `SendMessage` only, no memory service, no event block. With no agent named the render fails (deny by default). `console.playground.allChartAgents: true` adds every name in `agents[]`; built agents are never covered by it. There is no wildcard: the gate matches names exactly, so a new built agent needs its line and a `helm upgrade`, like any other caller.
+- **The credential.** A projected ServiceAccount token of the console pod with the gate's audience (`governance.a2a.audience`), 10 minutes, renewed by the kubelet. The console reads the file on every call and keeps nothing. No Secret, no key, no long-lived token. The console's network policy gets one egress rule to the gate pod on 8080, and the gate's ingress policy admits the console pod.
+- **The user id.** `console:<id>`, where `<id>` is the first 16 hex characters of an HMAC-SHA-256 of the trimmed console token, under a key of 32 random bytes made when the console starts (never logged or sent). The browser cannot choose it, and the id cannot be used to check a guess of the token (it is written to the gate's audit line). **One console token is one user id: everyone who signs in with it is the same user to the agent, shares its conversations (a context id continues the same conversation for any of them) and its memory.** It is not a per-person session. The id changes when the console restarts, so a conversation or per-user memory does not carry over a restart. Per-person ids need per-user sign-in, which is the enterprise line. The gate does not bind a context id to a user id; that binding is the runtime's. **Changed on 2026-12-09 (issue #199, two console replicas):** the key is no longer random per process. It is an HMAC-SHA-256 of the fixed text `openagentix.io/console/playground-user-id/v1` under the trimmed console token, made when the token file is loaded. So every replica gives the same id for the same token, the id stays the same over a restart, and it changes when the token is rotated. The key and the token are still never logged or sent. A random key per process remains only in demo mode or when the token file cannot be read.
+- **Viewer mode and audit.** Sending a message makes an agent act. A viewer console refuses it (the new action `message` counts as a write for the Authorizer and the audit sink), and the chart refuses `console.playground.enabled` with `console.viewer`. The console writes one audit line per message (who, agent, outcome, status, request id). It never logs or stores the message, the answer, tool names or the token, and nothing from the gate's body is copied into an error.
+
+Not decided here: per-user identity in the console (still the enterprise line), and tokens, cost and model calls in the turn footer (the gate's answer does not carry them; they come with the tracing work, ADR 0009).
+
+## Amendment 2 (2026-12-09, issue #1): the Knowledge page
+
+Status: Proposed. The maintainer accepts it at merge.
+
+The Knowledge page shows what the knowledge base holds, read only. The table above says "collections, sources, graph". Sources and sync schedules, and the graph path view, have no resource behind them (ADR 0013), so the page says it does not show them. This amendment fixes how the console reads the knowledge base, and changes nothing else.
+
+- **What the console may read.** Names, counts, times and labels: per collection the name, document count, chunk count and time of the last write; where the graph is on, entity and relation counts and extraction job counts, and, only for a collection that has a declared graph schema (ADR 0030), the labels of that schema with their counts (any other label is added up under `other`). Without a schema the entity types and predicates are free text that a model chose and can be a person's name, so only totals are shown. Never a document, a chunk, a title, a source address, an entity name, evidence or a search result. The knowledge base does not put them in the answer, and the console copies only listed fields, checks each name and label by shape, clamps numbers and cuts the lists, so a wrong or newer answer cannot carry text through.
+- **The route and the network path.** `GET /v1/stats` of the knowledge base, new, read only, served on its own listener and port (`KB_STATS_ADDR`, default 8081, started only when `KB_STATS_READER_FILE` is set) with no other route on it: every other path there is 404, `/mcp` included, and port 8080 does not serve it. It is not an MCP tool, so no agent can call it. The admin token is refused on it, and its value is refused on every admin route. **The console pod is on a network path to the knowledge base for the stats port only.** It cannot reach 8080 (`/mcp`, which has no check when `knowledge.access.mode` is off or `report`, ADR 0030, and the admin API). With `enforce` the value is also refused on `/mcp`, because it is no tool group's value.
+- **The identity.** The console's own bearer value, a file mounted from a Secret (`kb-stats-reader` in the knowledge namespace, `console-kb-reader` in the console namespace, one random value, made by `install.sh` only when absent, never printed). The knowledge base reads the file on every request and compares SHA-256 digests in constant time, so a new value needs no restart. The start is refused if the value is too short, is the admin token or is a tool group's value (ADR 0030); the error names the problem, never a value. A missing or empty file only logs a warning (at most once a minute): both Secret volumes are `optional`, so a missing Secret never stops the knowledge base or the console, the route refuses everyone, and the page says the knowledge base is not ready. This is not a tool group, so it has no collection list and works with `knowledge.access.mode` set to `enforce` without giving the console access to any collection's content. A ServiceAccount token with TokenReview was not used: it would give the knowledge base a cluster-wide permission and a Kubernetes API path, the knowledge base's own check is enough for one route, and the value file is the pattern ADR 0030 already uses. It shares ADR 0031's limit: whoever can read the Secret in either namespace can read the counts, and nothing more.
+- **The switch.** `console.knowledge.enabled`, off by default, needs `knowledge.enabled`; with the console off it changes nothing. On: the two mounts and variables, the stats port on the knowledge base Service, one NetworkPolicy from the console pod to port 8081, one egress rule to 8081. The default render is byte-identical. It is on in `components/console/demo-values.yaml`.
+- **The console API.** `GET /api/v1/knowledge`, allowed in viewer mode (it reads counts only). Without the switch it answers `configured: false`. Errors have one sentence and the request id; the upstream text goes to the log only. Demo mode answers invented data and says so.
+
+Not decided here: per-collection ownership of what the page shows (every console role, viewers included, sees the names, counts and last write times of all collections, whichever tool group owns them), `KnowledgeCollection` and `KnowledgeSource` kinds, and a page that reads documents.
+
+## Amendment 3 (2026-12-09, issue #1): live progress of a running turn in the Playground
+
+Status: Proposed. The maintainer accepts it at merge.
+
+Corrected on 2026-12-09 to match the implementation (#330, #339): the order of the checks and the open stream, the heartbeat from the first byte, no `CancelTask` in this amendment, the `maxTurns` default and the checks of the chart, the memory formula, the session cap, the fallback inside the turn's time, the exact fallback rules, the measured range (one process, not a cluster), `traceId` in `started`, and the slices delivered.
+
+A turn with 20 tool calls takes 30 to 60 seconds. Today the console calls the gate with `SendMessage` and waits. The page shows only "the agent is working: N s", and the tool names and outcomes arrive with the answer. This amendment lets the page show what the agent does while it runs. It changes public contracts (a chart value, the methods of the console's gate caller, a response type of an API route), so it is recorded before code. It changes nothing else in Amendment 1.
+
+### What the code does today
+
+| Fact | Where |
+|---|---|
+| The console sends `SendMessage` as JSON-RPC, reads at most 1 MiB, reports tools by name and outcome only, never copies arguments or results | `services/console/internal/playground/playground.go` |
+| One turn may take `PlaygroundTimeout` (default 2 minutes). The message route moves the connection's write deadline to that plus 15 s; every other route keeps the server's 60 s `WriteTimeout` | `services/console/internal/server/server.go` (`HTTPServer`, the `isMessage` branch), `internal/config/config.go` |
+| At most 4 open turns per console process (`maxTurns`); the next one gets 429 | `services/console/internal/server/message.go` |
+| The gate proxies with `FlushInterval: -1`, so SSE passes through chunk by chunk. No cap on the response size, no write timeout on its server, a header timeout only for container agents (300 s). One audit line per request, written when the handler returns, so at the end of a stream | `services/a2a-gate/internal/gate/gate.go`, `services/a2a-gate/cmd/a2a-gate/main.go` |
+| `SendStreamingMessage` is in the gate's `DefaultMethods`, **but the chart gives the `console` caller `methods: [SendMessage]` only**. Today the gate would refuse a streamed call from the console with 403 | `services/a2a-gate/internal/rules/rules.go`, `charts/openagentix/templates/_helpers.tpl` (the `console` caller) |
+| The gate allows 128 requests in flight per process. A stream holds its slot for its whole life, as a long `SendMessage` does today | `gate.go` (`MaxInFlight`) |
+| The console and the gate Deployments run two replicas by default (`console.replicas` and `governance.a2a.replicas`, both 2; ADR 0024, issue #199, delivered in #332). On a one-node cluster set 1 | `charts/openagentix/values.yaml`, `templates/console.yaml`, `templates/governance.yaml` |
+| The console is reached with `kubectl port-forward` (one pod), an OpenShift Route, or an operator's own Ingress with `console.allowedHosts`. There is one console per cluster and it sees one namespace. No ADR describes a console over several clusters | `templates/console.yaml`, `templates/networkpolicy.yaml` |
+| The runtime's agent card says `streaming: true`, and a streamed turn was seen once by hand. **No recorded kagent SSE stream is in the repository** (`components/runtime/NOTES.md` names `a2a-sample-stream.txt`, which is not checked in). Only non-streamed fixtures exist. `tools/a2a-conform` checks only that each `data:` line is a JSON-RPC object | `bridges/telegram/internal/a2a/testdata/`, `tools/a2a-conform/internal/conform/conform.go` |
+
+### Decisions
+
+**1. Transport: the same `POST`, answered as a stream.** The browser sends `POST /api/v1/agents/{name}/messages` with `Accept: text/event-stream` and reads the body with `fetch` and a `ReadableStream`. Without that header the route answers the same JSON as today, byte for byte. The checks of the JSON route (auth, Origin, Host, size, viewer, agent Ready), the turn limit, the drain check and the per-session cap run first and answer as plain JSON errors with status codes. Once they pass, the stream is open (headers and a first comment line are sent) before the gate is called. Every later failure is an `error` event after `started`, including the gate's refusals.
+
+| Option | Why not |
+|---|---|
+| `GET` with `EventSource` | Cannot send the `Authorization` header; the token is in memory only, and a token in the URL ends up in logs. A second request must find the turn, which needs state shared between replicas |
+| WebSocket | A second protocol through every ingress and load balancer; the gate already refuses `Upgrade`; no gain for a one-way flow |
+| Poll a store | Needs a store shared by all replicas, a write per event, and keeps turn data at rest. Against "no state" and "never keep the answer" |
+| NDJSON instead of SSE | The same on the wire. SSE was chosen because proxies know `text/event-stream` (with `X-Accel-Buffering: no` they do not buffer it) and its comment line is a standard heartbeat |
+
+The stream starts with a comment line, and the console sends one (`: hb`) every 15 s, also while the gate has not answered and while a fallback call runs, so an ingress or load balancer with an idle timeout above 15 s keeps the connection open. Under HTTP/1.1 a browser opens at most 6 connections per host; a turn uses one. HTTP/2 to the ingress removes that limit.
+
+Settings an operator needs in front of the console:
+
+| Where | Setting | Proven by us |
+|---|---|---|
+| Any proxy | Response buffering off for the message route (NGINX: `proxy_buffering off`; the console also sends `X-Accel-Buffering: no`) | not yet |
+| Ingress or cloud load balancer | Idle (read) timeout above 15 s, and a total request timeout above `PlaygroundTimeout` (2 minutes) | not yet |
+| Browser to ingress | HTTP/2, or enough HTTP/1.1 connections per host for the turns a person watches at once (6 per host in browsers) | not yet |
+| Port-forward and OpenShift Route | Nothing extra expected | port-forward in slice 3; Route not yet |
+
+**Stop and a dropped connection.** This amendment does not send `CancelTask`, and the chart does not give the `console` caller that method. Stop, like a dropped connection, closes the stream only; the console lets the gate call run to its end, because the agent may already have acted, and the audit line records the turn with `client_gone`. The page says the agent may still finish. Whether kagent stops when its caller goes away, or on `CancelTask`, is **not measured**. `CancelTask` needs its own amendment after the runtime's behaviour is measured: it widens the `console` caller by one method, so it is a security review point there.
+
+A broken stream is **not resumed** in this amendment. The page says "the connection broke; the agent may still be working" and keeps the conversation id, so the next message continues the conversation. Resume with `SubscribeToTask` is planned for 0.4 together with console login (OpenID Connect). It needs the gate to bind a task to the user who started it first; today the gate does not (Amendment 1), so any console user could subscribe to any task id they learn.
+
+**2. The event set is the console's own, small and closed.** The console maps runtime events to these and to nothing else. It drops unknown runtime events. No upstream word reaches the browser.
+
+| Event | Fields | Limits |
+|---|---|---|
+| `started` | `traceId`, `contextId` (when known) | once, first. `traceId` is empty when the console ends a turn before the gate answered |
+| `model` | `n`: the number of the model call in the turn | |
+| `tool` | `n`, `name`, `phase` (`called` or `done`), `outcome` (`ok`, `error` or `unknown`; only with `done`) | name cut at 100 bytes and at most 50 distinct tools, as today |
+| `text` | `delta`: a part of the answer | optional: only if the runtime sends partial text; at most 1 MiB in sum per turn, as today. Step events (`model`, `tool`) are the required part |
+| `final` | exactly the JSON body of today's answer (`messageOut`) | once, last |
+| `error` | `code`, `message`: the same code and sentence as today's error answers | once, last |
+
+Never in an event: tool arguments, tool results, the status text of a working task, any runtime field not listed above. At most 2,000 events per turn; past that the console sends no more `model`, `tool` or `text` events and still sends `final`. Each `started`, `model`, `tool`, `text` and `error` event is at most 64 KiB. `final` carries the whole answer, so it has its own bound of 2 MiB. Example:
+
+```
+event: tool
+data: {"n":3,"name":"get_pods","phase":"done","outcome":"ok"}
+```
+
+The page ends in the same state as with the JSON route, because `final` carries the same object.
+
+**3. No state, and the cost at scale.** The stream lives only on its one request path: browser, one console replica, one gate replica, the runtime's controller, the agent pod. No broker, no shared memory, no fan-out, no sticky sessions. Any replica serves any turn, because the request carries all it needs. The cost is per watched turn, never per agent: a thousand idle agents cost nothing here.
+
+- Per open stream in the console: about three goroutines (handler, gate reader, heartbeat), a 64 KiB read buffer, and the answer it collects for `final` (at most 1 MiB, as today). Measured in slice 1 with a final frame of 1 MiB (the largest allowed): about 3 MiB allocated for the whole stream, and a peak of 2.1 to 3 MiB held at once. The first figure of this amendment, "under 2 MiB", was an estimate and was too low.
+- Caps: `maxTurns` stays the cap on open turns per process, streamed or not, and becomes the chart value `console.playground.maxTurns`, a whole number from 1 to 128. Unset, it is **32 per console replica** when the stream is on and the code's 4 when it is off. At up to 3 MiB per stream, 32 turns bound the stream memory of one replica at about 100 MiB (most turns need far less: a typical final frame is tens of KiB). With the stream on, the console's memory limit is 128Mi + 3Mi x `maxTurns`, rounded up to the next 64Mi (32 turns: 256Mi), and never below the limit in `console.resources`. A `console.playground.streamMemoryLimit` below that need fails the render. The chart also refuses console replicas x `maxTurns` above the gate's in-flight limit (`governance.a2a.maxInFlight`, 128 per replica) x gate replicas. A turn ends at `PlaygroundTimeout`, streamed or not.
+- Fairness: one session may hold a quarter of `maxTurns` streamed turns, at least 1. Until console login a session is the console token (Amendment 1), so the cap is per replica and per token, not per person. A per-person cap comes with console login (OpenID Connect, 0.4). A fallback runs inside what is left of the turn's time (`PlaygroundTimeout`); it does not start a new timeout.
+- A slow browser: each write has a 10 s deadline. A browser that reads nothing for 10 s loses the stream and its slot; the gate call then runs to its end, as for any dropped connection. The console never queues events without a bound.
+- The gate holds no per-stream state: a stream is one request in flight for its whole life, counted in `MaxInFlight` (128 per gate replica). Nothing new.
+- Rollout or drain: the console stops within 10 s, the gate within 25 s. An open stream on that replica ends with `error` or a cut connection, and the page says so. New turns go to the other replicas.
+
+**Watched turns per cluster = console replicas x `maxTurns`.** With the default of 2 replicas (slice 0) that is 64. An operator who needs more raises the replicas, `maxTurns` and the memory limit; the gate's `MaxInFlight` and replicas must cover the same number. Tested range: up to 200 streams in one process (Go tests with a fake gate: 32 open streams +7 MiB, 200 open streams +36 MiB, 32 streams ending together with a 1 MiB answer peak +90 MiB; these are upper bounds, because the clients and the fake gate share the process). **Not proven on a cluster yet:** two replicas, a rolling restart with open streams, an ingress or a cloud load balancer. Also untested: more than 200 streams and real models. This is a path for people watching agents, not for application load; applications call the gate directly.
+
+**More than one cluster.** True today: one console per cluster, and a stream never crosses clusters. A fleet console over several clusters is not designed here. If one is built, it must not hold streams centrally: each cluster's console serves its own streams, and the fleet view links to it or uses the observability path (decision 4).
+
+**4. "What are all my agents doing right now" is another feature.** A view over thousands of agents must not open one stream per agent. It belongs to the observability path (ADR 0003, ADR 0009): spans and metrics go through the collector into the trace and metrics stores, sampled, and the console queries them. This amendment does not design it.
+
+**5. The gate.** No new rule kind. The chart's `console` caller gets `methods: [SendMessage, SendStreamingMessage]` when `console.playground.stream` is true, and keeps `[SendMessage]` otherwise, so the default render does not change. Audit stays one line per turn at the end, in the gate and in the console, with status, duration and outcome. No line per event.
+
+**6. Fallback.** The console falls back to the non-streamed `SendMessage` only when the gate answers 403 for the method, the runtime answers a JSON-RPC error that says the method is not supported (for example `-32004`) as a plain JSON answer, or the first frame of the stream is a JSON-RPC error that says the method is not supported (the same test: code `-32004` or `-32601`, or those words; any other JSON-RPC error as the first frame ends the turn with `started` and `error` and is not sent again, because the runtime may have started work), or the stream ends before a single byte of it was read. A 200 answer that is plain JSON is read as the answer of the turn and never sent again; one that cannot be read ends in `error`. If bytes were read (even only comment lines) and the stream then ends before its first event, the console does not fall back and does not send the message again: the agent may already have acted, and a second send could run its tools twice. The page shows an error for that turn. While a turn runs the page shows the steps first and the seconds ("the agent is working: N s") as before. A stream that fails after its first event is not retried, because the agent may already have acted; it ends with `error`. The JSON route stays byte-compatible for other clients.
+
+**7. What the security review must test.**
+
+- Tool arguments, tool results and message text never appear in an event other than `text` and `final`, and never in a log line. A canary in a tool argument and in a tool result is absent from the stream and from the logs.
+- Event injection: an answer that contains `\n\nevent: final\ndata: {...}` arrives as one `text` event. Every `data:` line is one line of JSON from the encoder; the console never writes runtime bytes as frames.
+- Caps: 2,000 events, 64 KiB per event, 1 MiB of text, 50 tools, `maxTurns`, `PlaygroundTimeout`.
+- `CancelTask` is not part of this amendment (decision 1). When it gets its own amendment, the review must check that it is sent only for a task id from the console's own stream, and that a console user cannot cancel another caller's task.
+- Auth on the stream is the same as on the JSON route: bearer token, Host and Origin checks, viewer refused, the user id from the HMAC.
+- A slow reader is cut when a write takes more than 10 s (each write has that deadline) and frees its slot. A reader that never reads holds no memory beyond the caps.
+- The header and read timeouts of the console server do not change; only the message route's write deadline moves, as today.
+- No text from a gate or runtime error body is copied into an event, as today for errors.
+
+**8. Test plan.**
+
+- Unit: mapping recorded runtime events to the event set. Slice 1 records a real kagent stream with the stub model and checks it in as a fixture. Caps, dropped unknown events, the injection case.
+- Console API: a fake gate that streams; heartbeats; the slow reader; fallback on 403, on a JSON answer and on `-32004`; the JSON route answers byte for byte as before.
+- Playwright: demo mode streams invented events, marked as demo; the page shows the steps and ends in the same state as the JSON route.
+- Live on kind with the stub model (no paid calls): a turn with several tool calls shows steps before the answer; Stop and a dropped connection, and whether the runtime stopped and whether the turn finished; one audit line per turn in the console and in the gate.
+- Scale check: 2 console replicas behind the Service. A rolling restart while streams are open: those streams end with `error` or a cut connection and the page says so; new turns work. Then 32 and 200 concurrent streams with the stub agent (with `maxTurns` set to cover them); record memory and goroutines per replica, and the 429s. It proves the cost per stream, the caps and that any replica serves a turn. It does not prove behaviour through a cloud load balancer, beyond 200 streams, or with real models.
+
+**9. Rollout.** Chart value `console.playground.stream`, off by default, needs `console.playground.enabled`. The default render is byte-identical. Slices, each one shippable:
+
+0. Prerequisite: issue #199, two replicas for the gate and the console (ADR 0024). Delivered in #332. The claim "any replica serves a turn" is proven only with two replicas and a rollout during an open stream. On 2026-12-09 both replicas served a streamed turn and one pod was deleted during a stream; a full rolling restart with open streams is not done yet.
+1. Record a kagent stream fixture. The event mapping in `playground` with unit tests. The console calls `SendStreamingMessage` and builds the same `final`, so the JSON route is unchanged while the stream path is proven. The chart values and the gate method. Delivered in #330.
+2. The streamed answer of the route (`Accept: text/event-stream`): heartbeat, caps, fallback, API tests.
+3. The page: the list of steps, Stop, the broken-connection message; vitest and Playwright; live proof and the scale check; diary and `what-works.md`. Slices 2 and 3 are delivered in #339, tested offline and in demo mode. Live proof on a cluster, 2026-12-09: kind, one node, two console and two gate replicas, a real model (claude-haiku), through a port-forward. A raw stream on each console replica, a browser turn in Chromium with the step list growing, and a console pod deleted during a streamed turn (the stream ended with an `error` event, code `server_shutdown`, about 5 s after the delete; the other replica stayed up). The detail and the limits are in `docs/diary/what-works.md`. Still open: the proof through an ingress or a load balancer, a rolling restart with open streams, a load figure on a cluster, `CancelTask` (its own amendment), resume with `SubscribeToTask` (0.4), and a clean end of streams when the gate shuts down (#336).
+
+Not decided here: resuming a broken stream with `SubscribeToTask` (0.4, with console login), a view of all running agents, and showing tool arguments to a person with more rights (that needs per-user identity, the enterprise line).

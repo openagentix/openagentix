@@ -1160,6 +1160,10 @@
                                             {detail.status.agentRef.name}</code
                                         >{:else}<span class="t3">None</span>{/if}
                                 </dd>
+                                {#if detail.status.budget}
+                                    <dt>Budget class</dt>
+                                    <dd data-testid="budget-class"><code>{detail.status.budget.class}</code></dd>
+                                {/if}
                                 {#if detail.status.capabilities}
                                     <dt>Capabilities</dt>
                                     <dd><code>{JSON.stringify(detail.status.capabilities)}</code></dd>
@@ -1196,11 +1200,18 @@
             </div>
         {:else if tab === 'playground'}
             <div id="b-panel-playground" role="tabpanel" aria-labelledby="b-tab-playground" class="stack">
-                <Notice kind="ro" title="The playground is not available yet">
+                <Notice kind="info" title="Try this agent in the Playground">
                     <p class="sm">
-                        Sending a message goes through the A2A gate as caller <code>console</code>, which a later slice
-                        of ADR 0007 adds. Until then, call the agent through the gate with a caller rule.
+                        Send it a message through the A2A gate and see the answer and the tools it used. The agent has
+                        to be Ready, and the gate needs a rule that lets the console call it (<code
+                            >console.playground.agents</code
+                        >).
                     </p>
+                    {#snippet action()}
+                        {#if name}<a class="btn" href="/agents/playground?agent={encodeURIComponent(name)}"
+                                >Open the Playground</a
+                            >{/if}
+                    {/snippet}
                 </Notice>
             </div>
         {:else}

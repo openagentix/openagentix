@@ -3,7 +3,7 @@ module github.com/openagentix/openagentix/services/notify
 go 1.25.0
 
 require (
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 

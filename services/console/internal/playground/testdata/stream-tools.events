@@ -1,0 +1,51 @@
+started {"traceId":"0123456789abcdef0123456789abcdef","contextId":"ctx-0001"}
+model {"n":1}
+tool {"n":1,"name":"records_get_case","phase":"called"}
+tool {"n":1,"name":"records_get_case","phase":"done","outcome":"ok"}
+model {"n":2}
+tool {"n":2,"name":"records_list_transactions","phase":"called"}
+tool {"n":3,"name":"records_get_merchant_history","phase":"called"}
+tool {"n":4,"name":"knowledge-disputes_kb_search","phase":"called"}
+tool {"n":2,"name":"records_list_transactions","phase":"done","outcome":"ok"}
+tool {"n":3,"name":"records_get_merchant_history","phase":"done","outcome":"ok"}
+tool {"n":4,"name":"knowledge-disputes_kb_search","phase":"done","outcome":"ok"}
+model {"n":3}
+tool {"n":5,"name":"records_get_card_status","phase":"called"}
+tool {"n":6,"name":"records_find_linked_cases","phase":"called"}
+tool {"n":7,"name":"knowledge-disputes_kb_get_document","phase":"called"}
+tool {"n":8,"name":"knowledge-disputes_kb_get_document","phase":"called"}
+tool {"n":9,"name":"knowledge-disputes_kb_graph_search","phase":"called"}
+tool {"n":5,"name":"records_get_card_status","phase":"done","outcome":"ok"}
+tool {"n":6,"name":"records_find_linked_cases","phase":"done","outcome":"ok"}
+tool {"n":7,"name":"knowledge-disputes_kb_get_document","phase":"done","outcome":"ok"}
+tool {"n":8,"name":"knowledge-disputes_kb_get_document","phase":"done","outcome":"ok"}
+tool {"n":9,"name":"knowledge-disputes_kb_graph_search","phase":"done","outcome":"ok"}
+model {"n":4}
+text {"delta":"Placeholder text 2."}
+tool {"n":10,"name":"records_attach_evidence","phase":"called"}
+tool {"n":11,"name":"records_attach_evidence","phase":"called"}
+tool {"n":12,"name":"records_attach_evidence","phase":"called"}
+tool {"n":13,"name":"records_attach_evidence","phase":"called"}
+tool {"n":14,"name":"records_attach_evidence","phase":"called"}
+tool {"n":15,"name":"records_attach_evidence","phase":"called"}
+tool {"n":16,"name":"records_attach_evidence","phase":"called"}
+tool {"n":17,"name":"records_attach_evidence","phase":"called"}
+tool {"n":10,"name":"records_attach_evidence","phase":"done","outcome":"ok"}
+tool {"n":11,"name":"records_attach_evidence","phase":"done","outcome":"ok"}
+tool {"n":12,"name":"records_attach_evidence","phase":"done","outcome":"ok"}
+tool {"n":13,"name":"records_attach_evidence","phase":"done","outcome":"ok"}
+tool {"n":14,"name":"records_attach_evidence","phase":"done","outcome":"ok"}
+tool {"n":15,"name":"records_attach_evidence","phase":"done","outcome":"ok"}
+tool {"n":16,"name":"records_attach_evidence","phase":"done","outcome":"ok"}
+tool {"n":17,"name":"records_attach_evidence","phase":"done","outcome":"ok"}
+model {"n":5}
+text {"delta":"Placeholder text 3."}
+tool {"n":18,"name":"records_set_route","phase":"called"}
+tool {"n":19,"name":"records_set_timer","phase":"called"}
+tool {"n":20,"name":"records_set_case_status","phase":"called"}
+tool {"n":18,"name":"records_set_route","phase":"done","outcome":"ok"}
+tool {"n":19,"name":"records_set_timer","phase":"done","outcome":"ok"}
+tool {"n":20,"name":"records_set_case_status","phase":"done","outcome":"ok"}
+model {"n":6}
+text {"delta":"Placeholder text 4."}
+final {"state":"completed","answer":"Placeholder text 2.\nPlaceholder text 3.\nPlaceholder text 4.","contextId":"ctx-0001","traceId":"0123456789abcdef0123456789abcdef","tools":[{"name":"records_get_case","outcome":"ok"},{"name":"records_list_transactions","outcome":"ok"},{"name":"records_get_merchant_history","outcome":"ok"},{"name":"knowledge-disputes_kb_search","outcome":"ok"},{"name":"records_get_card_status","outcome":"ok"},{"name":"records_find_linked_cases","outcome":"ok"},{"name":"knowledge-disputes_kb_get_document","outcome":"ok"},{"name":"knowledge-disputes_kb_get_document","outcome":"ok"},{"name":"knowledge-disputes_kb_graph_search","outcome":"ok"},{"name":"records_attach_evidence","outcome":"ok"},{"name":"records_attach_evidence","outcome":"ok"},{"name":"records_attach_evidence","outcome":"ok"},{"name":"records_attach_evidence","outcome":"ok"},{"name":"records_attach_evidence","outcome":"ok"},{"name":"records_attach_evidence","outcome":"ok"},{"name":"records_attach_evidence","outcome":"ok"},{"name":"records_attach_evidence","outcome":"ok"},{"name":"records_set_route","outcome":"ok"},{"name":"records_set_timer","outcome":"ok"},{"name":"records_set_case_status","outcome":"ok"}],"tokens":{"input":103963,"output":6351,"cachedInput":0,"reasoning":0,"total":110314},"durationMs":1500}

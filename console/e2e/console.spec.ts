@@ -59,11 +59,14 @@ test('sign in, see the registry with the demo data, and the token is never store
     await expect(page.getByText('Demo data')).toBeVisible();
     await goTo(page, '/agents');
     const rows = page.locator('#agentTable tbody tr');
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(6);
     await expect(page.locator('tr[data-agent="researcher"]')).toContainText('Ready');
     await expect(page.locator('tr[data-agent="release-notes"]')).toContainText('Pending');
     await expect(page.locator('tr[data-agent="cve-triage"]')).toContainText('Refused');
     await expect(page.locator('tr[data-agent="assistant"]')).toContainText('Chart');
+    // a chart agent on a tool profile of a tool group of its own shows that profile, not "None (shared vMCP)"
+    await expect(page.locator('tr[data-agent="dispute-agent"]')).toContainText('disputes');
+    await expect(page.locator('tr[data-agent="dispute-agent"]')).not.toContainText('None');
     await expect(page.getByTestId('used')).toContainText('3 of 5 definitions used');
     expect(
         await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.cookie),
@@ -83,14 +86,51 @@ test('sign in, see the registry with the demo data, and the token is never store
 test('the pages with no data source say so, and show nothing invented', async ({ page }) => {
     const done = await watch(page);
     await signIn(page);
-    for (const [href, title] of [
-        ['/knowledge', 'Knowledge'],
-        ['/channels', 'Channels and triggers'],
-    ]) {
+    for (const [href, title] of [['/channels', 'Channels and triggers']]) {
         await goTo(page, href!);
         await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
         await expect(page.getByText('Why it is not available yet')).toBeVisible();
     }
+    await done();
+});
+
+test('Knowledge shows the demo collections and graph counts, read-only, and says what it does not show', async ({
+    page,
+}) => {
+    const done = await watch(page);
+    await signIn(page);
+    await goTo(page, '/knowledge');
+    await expect(page.getByRole('heading', { level: 1, name: 'Knowledge' })).toBeVisible();
+    await expect(page.getByText('Read-only in this release').first()).toBeVisible();
+    await expect(page.getByText('Demo data').first()).toBeVisible();
+    const table = page.getByRole('region', { name: 'Collections in the knowledge base' });
+    await expect(table.getByRole('row', { name: /demo-runbooks/ })).toContainText('148');
+    await expect(table.getByRole('row', { name: /demo-runbooks/ })).toContainText('12');
+    await expect(table.getByRole('row', { name: /demo-empty/ })).toContainText('Never');
+    const graph = page.getByRole('region', { name: 'Graph statistics' });
+    await expect(graph).toContainText('57');
+    await expect(graph).toContainText('depends_on');
+    await expect(page.getByText('sources and their sync schedules')).toBeVisible();
+    await expect(page.getByText('Why it is not available yet')).toHaveCount(0);
+    // the page has no control that changes anything
+    await expect(page.getByRole('main').getByRole('button')).toHaveCount(0);
+    await done();
+});
+
+test('Knowledge fits a 390 px screen and its page is reached with the keyboard', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    const done = await watch(page);
+    await signIn(page);
+    await goTo(page, '/knowledge');
+    await expect(page.getByRole('heading', { level: 1, name: 'Knowledge' })).toBeVisible();
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(wide, 'the page scrolls sideways').toBe(false);
+    await page.keyboard.press('g');
+    await page.keyboard.press('t');
+    await expect(page.getByRole('heading', { level: 1, name: 'Tools' })).toBeVisible();
+    await page.keyboard.press('g');
+    await page.keyboard.press('k');
+    await expect(page.getByRole('heading', { level: 1, name: 'Knowledge' })).toBeVisible();
     await done();
 });
 
@@ -127,8 +167,10 @@ test('Overview shows real tiles and what needs attention', async ({ page }) => {
     const tiles = page.getByRole('group', { name: 'Totals' });
     await expect(tiles).toContainText('1 pending');
     await expect(tiles).toContainText('1 refused');
-    await expect(tiles).toContainText('2 chart-managed');
+    await expect(tiles).toContainText('3 chart-managed');
     await expect(tiles.locator('.tile', { hasText: 'Definitions used' })).toContainText('3of 5');
+    // the profile of a chart agent with a tool group of its own counts: lookup and disputes, of the three the catalog and the chart name
+    await expect(page.getByText('Tool profiles in use').locator('..')).toContainText('2of 3');
     const att = page.getByRole('region', { name: 'Needs attention' });
     await expect(att.getByRole('link', { name: 'cve-triage' })).toBeVisible();
     await expect(att).toContainText('which is not in profile "lookup"');
@@ -151,6 +193,12 @@ test('Tools: choose a profile and read its tools and who uses it', async ({ page
     await goTo(page, '/tools');
     await expect(page.getByRole('heading', { level: 1, name: 'Tools' })).toBeVisible();
     await expect(page.getByRole('button', { name: /browse/ })).toContainText('Not allowed');
+    // a profile only chart agents use is listed, read-only, and says so
+    await expect(page.getByRole('button', { name: /disputes/ })).toContainText('Chart agents only');
+    await page.getByRole('button', { name: /disputes/ }).click();
+    await expect(page.getByRole('complementary')).toContainText('not selectable by a built agent');
+    await expect(page.getByRole('complementary')).toContainText('dispute-agent');
+    await expect(page.getByRole('complementary')).toContainText('records_get_case');
     await page.getByRole('button', { name: /lookup/ }).click();
     const detail = page.getByRole('complementary');
     await expect(detail).toContainText('toolhive-vmcp-lookup');
@@ -435,6 +483,69 @@ test('the theme toggle persists', async ({ page }) => {
     await done();
 });
 
+test('Playground: send a message, see the answer and the tool rows, and see the error states', async ({ page }) => {
+    const done = await watch(page, [/status of 429/]); // the refusal itself is logged by the browser
+    await signIn(page);
+    await goTo(page, '/agents');
+    await goTo(page, '/agents/playground');
+    await expect(page.getByRole('heading', { level: 1, name: 'Playground' })).toBeVisible();
+    await expect(page.getByText('Not available yet')).toHaveCount(0);
+    // the caller and the user id the agent sees are shown
+    await expect(page.getByTestId('pg-user')).toHaveText(/^console:[0-9a-f]{16}$/);
+    await expect(page.locator('#pg-agent')).toHaveValue('assistant');
+    await expect(page.getByRole('option', { name: /release-notes/ })).toBeDisabled();
+    await expect(page.getByRole('option', { name: /cve-triage/ })).toBeDisabled();
+    // Ready but not in console.playground.agents: not selectable, with the reason and how to add it
+    await expect(page.getByRole('option', { name: /dispute-agent/ })).toBeDisabled();
+    await expect(page.getByRole('option', { name: /dispute-agent/ })).toContainText('not in console.playground.agents');
+    await expect(page.getByTestId('pg-not-allowed')).toContainText('console.playground.agents');
+    await expect(page.getByTestId('pg-not-allowed')).toContainText('dispute-agent');
+    await page.locator('#pg-agent').selectOption('researcher');
+    await expect(page.getByText('This agent remembers')).toBeVisible();
+
+    const box = page.getByLabel('Message');
+    const log = page.getByTestId('pg-log');
+    // Shift+Enter writes a new line and sends nothing
+    await box.fill('check lodash');
+    await box.press('Shift+Enter');
+    await expect(box).toHaveValue('check lodash\n');
+    await expect(log).toContainText('No messages yet');
+    // Enter sends
+    await box.press('Enter');
+    await expect(log).toContainText('check lodash');
+    await expect(log).toContainText('Demo data');
+    await expect(log).toContainText('lodash 4.17.20 has 3 known vulnerabilities');
+    await expect(box).toHaveValue('');
+    // the tool calls are collapsed rows, opened on demand
+    const tools = log.locator('details.pg-tools');
+    await expect(tools).not.toHaveAttribute('open', '');
+    await expect(log.locator('[data-tool="osv_query_vulnerability"]')).toBeHidden();
+    await tools.getByText('2 tool calls').click();
+    await expect(log.locator('[data-tool="osv_query_vulnerability"]')).toBeVisible();
+    await expect(log.locator('[data-tool="knowledge_kb_search"]')).toBeVisible();
+    await expect(log.locator('.foot').first()).toContainText(/\d+ ms|\d\.\d+ s/);
+    // the token counts are shown (demo numbers, marked as demo data), and no cost: the console has no price
+    await expect(log).toContainText('tokens in');
+    await expect(log).not.toContainText(/cost/i);
+
+    // a refusal keeps the text and says why
+    await box.fill('demo:budget');
+    await box.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('over its budget or its rate limit');
+    await expect(box).toHaveValue('demo:budget');
+    // a task that failed shows its reason
+    await box.fill('demo:failed');
+    await box.press('Enter');
+    await expect(log).toContainText('did not finish (failed)');
+    // a new conversation clears the page
+    await page.getByRole('button', { name: 'New conversation' }).click();
+    await expect(log).toContainText('No messages yet');
+    expect(
+        await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.cookie),
+    ).not.toContain('lodash');
+    await done();
+});
+
 test.describe('390 px wide', () => {
     test.use({ viewport: { width: 390, height: 844 } });
     test('no page scrolls sideways, and the drawer works', async ({ page }) => {
@@ -463,6 +574,12 @@ test.describe('390 px wide', () => {
         await noScroll('models');
         await goTo(page, '/governance');
         await noScroll('governance');
+        await goTo(page, '/agents');
+        await goTo(page, '/agents/playground');
+        await page.getByLabel('Message').fill('check lodash');
+        await page.getByRole('button', { name: 'Send' }).click();
+        await expect(page.getByTestId('pg-log')).toContainText('lodash 4.17.20');
+        await noScroll('playground');
         await goTo(page, '/');
         await noScroll('overview with data');
         await done();

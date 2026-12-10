@@ -25,3 +25,8 @@ governance:
         serviceAccount: {namespace: openagentix-system, name: quickstart-ask}
         agents: ["kagent/quickstart", "kagent/echo-go"]
         userId: {exact: "quickstart:ask"}
+
+console:
+  playground:
+    # the quick start agent of values.yaml, restated (a list replaces) with the sample agent added
+    agents: ["kagent/quickstart", "kagent/echo-go"]

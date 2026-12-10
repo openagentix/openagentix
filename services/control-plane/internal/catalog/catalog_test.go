@@ -95,6 +95,10 @@ func TestLoadPolicyRefusals(t *testing.T) {
 		"in-cluster entry, not namespaced":   {`{"maxAgents": 1, "egress": {"inClusterDestinations": ["registry:5000"]}}`, "inClusterDestinations"},
 		"in-cluster entry listed twice":      {`{"maxAgents": 1, "egress": {"inClusterDestinations": ["registry.ci.svc:5000", "registry.ci.svc:5000"]}}`, "twice"},
 		"reserved name with a bad namespace": {`{"maxAgents": 1, "reservedNames": ["Bad/x"]}`, "reservedNames"},
+		"class in upper case":                {`{"maxAgents": 1, "budgetClass": "Bank"}`, "budgetClass"},
+		"class with a quote":                 {`{"maxAgents": 1, "budgetClass": "a\"b"}`, "budgetClass"},
+		"class default is reserved":          {`{"maxAgents": 1, "budgetClass": "default"}`, "budgetClass"},
+		"class of 41 characters":             {`{"maxAgents": 1, "budgetClass": "a2345678901234567890123456789012345678901"}`, "budgetClass"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadPolicy(write(t, c.in))
@@ -440,6 +444,93 @@ func TestPolicyRefusesPlatformNamespacesAndTheKubernetesAPIInClusterDestinations
 	for _, d := range []string{"registry.ci.svc:5000", "db.data.svc.cluster.local:5432", "docs.kagent.dev:443", "x.mcp-tools.dev:443"} {
 		if err := CheckPolicy(c, &Policy{Egress: PolicyEgress{InClusterDestinations: []string{d}}}); err != nil {
 			t.Errorf("%s is fine to list: %v", d, err)
+		}
+	}
+}
+
+// The namespaces of the endpoints of mcp.endpoints are never listable as an egress host, in every form, whatever the shape of the namespace name: a namespace of
+// letters only (billing) has the shape of a top level domain, so the shape rule cannot see it (ADR 0026 review of slice 2).
+func TestForbiddenEgressHostRefusesTheNamespacesOfEndpoints(t *testing.T) {
+	ns := Namespaces{Agents: "kagent", Gateway: "gw", Tools: "mcp-tools", Endpoints: []string{"billing", "records-ns"}}
+	for _, h := range []string{"records.billing", "records.billing.svc", "records.billing.svc.cluster.local", "x.records-ns", "a.records-ns.svc.cluster.local"} {
+		if _, bad := ForbiddenEgressHost(h, ns); !bad {
+			t.Errorf("%s is inside the namespace of an endpoint and must be forbidden", h)
+		}
+	}
+	for _, h := range []string{"billing.example.com", "docs.billing.dev", "api.osv.dev", "x.records-ns.dev", "billing"} {
+		if why, bad := ForbiddenEgressHost(h, ns); bad {
+			t.Errorf("%s is not inside an endpoint namespace but was forbidden: %s", h, why)
+		}
+	}
+	if _, bad := ForbiddenEgressHost("records.billing", Namespaces{Agents: "kagent", Gateway: "gw", Tools: "mcp-tools"}); bad {
+		t.Errorf("with no endpoint namespace the letters-only short form is not caught (the known limit of the shape rule)")
+	}
+}
+
+// The short form of a cluster name, <service>.<namespace>, is told from a public name by its last label (ADR 0026, slice 2): a namespace with a dash
+// or a digit cannot be a top level domain. All three forms of one in-cluster host are internal, and public names stay public.
+func TestInternalEgressHostShortFormOfAClusterName(t *testing.T) {
+	for host, want := range map[string]bool{
+		"records.fernvale-records":                   true,
+		"records.fernvale-records.svc":               true,
+		"records.fernvale-records.svc.cluster.local": true,
+		"records.team1":                              true,
+		"a.b.fernvale-records":                       true,
+		"x.a":                                        true,
+		"api.osv.dev":                                false,
+		"x.mcp-tools.dev":                            false,
+		"example.org":                                false,
+		"example.xn--p1ai":                           false,
+		"shop.example.co":                            false,
+		"kagent":                                     true,
+		"10.0.0.5":                                   true,
+	} {
+		if got := InternalEgressHost(host); got != want {
+			t.Errorf("InternalEgressHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+// The namespace of the MCP servers (mcp.serversNamespace, ADR 0031 Amendment 1) holds unauthenticated proxies: an egress host inside it is never listable, in every form.
+func TestForbiddenEgressHostRefusesTheServersNamespace(t *testing.T) {
+	ns := Namespaces{Agents: "kagent", Gateway: "gw", Tools: "mcp-tools", Servers: "oa-servers"}
+	for _, h := range []string{"mcp-osv-proxy.oa-servers", "mcp-osv-proxy.oa-servers.svc", "mcp-osv-proxy.oa-servers.svc.cluster.local"} {
+		if _, bad := ForbiddenEgressHost(h, ns); !bad {
+			t.Errorf("%s is inside the servers namespace and must be forbidden", h)
+		}
+	}
+	if _, bad := ForbiddenEgressHost("mcp-osv-proxy.oa-servers", Namespaces{Agents: "kagent", Gateway: "gw", Tools: "mcp-tools"}); bad {
+		t.Errorf("with no servers namespace the name is not forbidden by this rule")
+	}
+}
+
+// chartProfiles are tool profiles only chart agents use (a profile with an endpoint tool, a diagnostics profile). They are
+// listed for display and never resolved: a definition naming one is refused as an unknown profile.
+func TestChartProfilesAreListedButNeverResolved(t *testing.T) {
+	base, _ := os.ReadFile("../../testdata/catalog.json")
+	s := strings.Replace(string(base), `"profiles": [`,
+		`"chartProfiles": [{"name": "disputes", "toolServer": "toolhive-vmcp-disputes", "codeMode": false, "tools": ["records_get_case"]}], "profiles": [`, 1)
+	if s == string(base) {
+		t.Fatal("test input not changed")
+	}
+	c, err := LoadCatalog(write(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Tools.Toolhive.ChartProfiles) != 1 || c.Tools.Toolhive.ChartProfiles[0].Name != "disputes" {
+		t.Fatalf("chartProfiles: %+v", c.Tools.Toolhive.ChartProfiles)
+	}
+	if _, ok := c.Tools.Toolhive.Profile("disputes"); ok {
+		t.Fatal("a chart-only profile must not resolve: that would let a definition use it")
+	}
+	bad := map[string]string{
+		"same name as a profile": strings.Replace(s, `"name": "disputes"`, `"name": "lookup"`, 1),
+		"no tool server":         strings.Replace(s, `"toolServer": "toolhive-vmcp-disputes"`, `"toolServer": ""`, 1),
+		"no tools":               strings.Replace(s, `"tools": ["records_get_case"]`, `"tools": []`, 1),
+	}
+	for name, in := range bad {
+		if _, err := LoadCatalog(write(t, in)); err == nil || !strings.Contains(err.Error(), "chartProfiles") {
+			t.Fatalf("%s: want a chartProfiles error, got %v", name, err)
 		}
 	}
 }

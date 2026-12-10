@@ -4,5 +4,7 @@ bin/
 .DS_Store
 __pycache__/
 *.pyc
-spikes/
+/spikes/
 WHAT.txt
+*.bak
+*-e

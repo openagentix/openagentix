@@ -61,11 +61,12 @@ export function posture(p: Platform): PostureItem[] {
     return out;
 }
 
-/** Tool profiles and models the agents really name, against what the catalog offers. */
+/** Tool profiles and models the agents really name, against what the catalog offers (the profiles of chart agents included). */
 export function inUse(agents: Agent[], p: Platform) {
-    const profiles = new Set(agents.map((a) => a.toolProfile).filter((x) => p.profiles.some((pr) => pr.name === x)));
+    const all = [...p.profiles, ...(p.chartProfiles ?? [])];
+    const profiles = new Set(agents.map((a) => a.toolProfile).filter((x) => all.some((pr) => pr.name === x)));
     const models = new Set(agents.map((a) => a.model).filter((m) => p.models.includes(m)));
-    return { profiles: profiles.size, profilesOf: p.profiles.length, models: models.size, modelsOf: p.models.length };
+    return { profiles: profiles.size, profilesOf: all.length, models: models.size, modelsOf: p.models.length };
 }
 
 /** The most recently updated agents. */

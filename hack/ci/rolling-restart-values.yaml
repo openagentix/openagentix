@@ -1,0 +1,8 @@
+# Values for hack/ci/rolling-restart-test.sh (ADR 0024, issue #199): the quick start runs one gate and one console, this file asks for two of each,
+# so a rolling restart has a second pod to serve while the first is replaced.
+#   PROFILE=quickstart VALUES_FILE=hack/ci/rolling-restart-values.yaml ./install.sh
+governance:
+  a2a:
+    replicas: 2
+console:
+  replicas: 2

@@ -81,7 +81,7 @@ export interface Endpoint {
 
 /**
  * The public status contract (ADR 0012): conditions (Accepted and Ready are the contract, the rest informational),
- * observedGeneration, endpoint, revision, effectiveTools, effectiveEgress, violations, capabilities, agentRef.
+ * observedGeneration, endpoint, revision, effectiveTools, effectiveEgress, violations, capabilities, agentRef, budget.
  * `controller` is internal and may change without notice: shown collapsed, never relied on.
  */
 export interface Status {
@@ -94,6 +94,8 @@ export interface Status {
     violations: string[];
     capabilities?: Record<string, unknown>;
     agentRef?: ObjectRef;
+    /** status.budget (ADR 0029): the budget class written to the agent's gateway key entry; "default" and "unknown" are not class names. Read only. */
+    budget?: { class: string };
     controller?: Record<string, unknown>;
 }
 
@@ -182,6 +184,47 @@ export interface Session {
     edition: string;
     namespace: string;
     context: string;
+    /** Whether this sign-in can send messages to agents (the Playground), and as whom. */
+    playground?: {
+        enabled: boolean;
+        caller?: string;
+        userId?: string;
+        /** The agents (namespace/name) the gate lets the console call. Absent: the console does not know, so every Ready agent is offered. */
+        agents?: string[];
+        /** Set only when the console streams a turn (ADR 0007 Amendment 3): the page then shows the steps while the agent works. */
+        stream?: boolean;
+    };
+}
+
+/** POST /api/v1/agents/{name}/messages (the Playground). Tool calls are names and outcomes only. */
+export interface ToolCall {
+    name: string;
+    outcome: 'ok' | 'error' | 'unknown';
+}
+
+export interface Tokens {
+    input: number;
+    output: number;
+    cachedInput: number;
+    reasoning: number;
+    total: number;
+}
+
+export interface MessageReply {
+    agent: string;
+    caller: string;
+    userId: string;
+    /** completed, failed, rejected, canceled, input_required or auth_required. */
+    state: string;
+    answer: string;
+    error?: string;
+    contextId?: string;
+    traceId?: string;
+    tools: ToolCall[];
+    /** What the agent runtime reported for the turn. Absent when it reported none. There is no cost: the console has no price. */
+    tokens?: Tokens;
+    durationMs: number;
+    demo?: boolean;
 }
 
 export interface Profile {
@@ -250,6 +293,8 @@ export interface Platform {
     gateEnabled: boolean;
     models: string[];
     profiles: Profile[];
+    /** Profiles only chart agents use (a tool group of their own, or diagnostics). Read-only: never a choice of the builder. */
+    chartProfiles: Profile[];
     knowledge: Feature;
     notify: Feature;
     memory: { available: boolean; expiryEnabled: boolean; defaultTtlDays: number; prompt: string };
@@ -277,6 +322,38 @@ export interface ScheduleList {
     configured: boolean;
     namespace: string;
     items: Schedule[];
+}
+
+/** GET /api/v1/knowledge. Names, counts, times and type labels only: no document, chunk, title, source address, entity name or search result. */
+export interface KnowledgeCollection {
+    name: string;
+    documents: number;
+    chunks: number;
+    /** RFC 3339, or '' when the collection holds no document. */
+    lastIngest: string;
+}
+export interface KnowledgeTypeCount {
+    name: string;
+    count: number;
+}
+export interface KnowledgeGraphCollection {
+    name: string;
+    entities: number;
+    relations: number;
+    jobs: { pending: number; done: number; failed: number };
+    /** The collection has a declared graph schema. Labels are listed only then. */
+    schema: boolean;
+    entityTypes: KnowledgeTypeCount[];
+    relationTypes: KnowledgeTypeCount[];
+}
+export interface KnowledgeOverview {
+    /** false: the console was not told where the knowledge base is (console.knowledge.enabled is off). */
+    configured: boolean;
+    demo: boolean;
+    /** More collections than the console lists. */
+    truncated: boolean;
+    collections: KnowledgeCollection[];
+    graph: { enabled: boolean; collections: KnowledgeGraphCollection[] };
 }
 
 /** GET /api/v1/access. The user id value, keys and hashes are never in it. */
