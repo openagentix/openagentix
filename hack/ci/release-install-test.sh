@@ -32,7 +32,7 @@ echo "# install.sh with RELEASE_VERSION: fake tools record every call"
 cat > "$RT/bin/kubectl" <<EOS
 #!/usr/bin/env bash
 echo "kubectl \$*" >> "$RT/calls"
-case "\$*" in *"get --raw /version"*) echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*) exit 1;; *"get validatingadmissionpolicy"*) echo '{"metadata":{"annotations":{"meta.helm.sh/release-name":"openagentix","meta.helm.sh/release-namespace":"openagentix-system"}}}';; *"get clustertrustbundle"*) echo FAKE-PUBLIC-CA;; esac
+case "\$*" in *"get --raw /version"*) echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*"-o json") echo '{"data":{"key":"ZmFrZQ=="}}';; *"get secret"*) exit 1;; *"get validatingadmissionpolicy"*) echo '{"metadata":{"annotations":{"meta.helm.sh/release-name":"openagentix","meta.helm.sh/release-namespace":"openagentix-system"}}}';; *"get clustertrustbundle"*) echo FAKE-PUBLIC-CA;; esac
 exit 0
 EOS
 cat > "$RT/bin/docker" <<EOS
