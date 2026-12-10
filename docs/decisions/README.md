@@ -79,5 +79,6 @@ Follow the style of the existing records:
 | [0029](0029-per-agent-token-budgets.md) | Per-agent token budgets in the one gateway policy, by budget class | Accepted | 2026-11-28 |
 | [0030](0030-knowledge-base-isolation-and-graph-schema.md) | Knowledge base isolation per tool group, and an optional graph schema per collection | Accepted | 2026-11-28 |
 | [0031](0031-tool-server-secret-reach.md) | Credentials of tool endpoints, and tool servers that cannot read the Secrets of the tools namespace (Amendment 1, the proxies of `mcp.servers[]` in a namespace of their own: accepted 2026-11-29, **not built**) | Accepted | 2026-11-28 |
+| [0032](0032-coding-workspace.md) | A coding workspace that an agent reuses across turns of one conversation | Accepted as a design (not scheduled) | 2026-12-09 |
 
 Dates and statuses are copied from the first lines of each file. If they differ, the file is right; fix this table.

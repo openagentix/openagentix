@@ -6,6 +6,7 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ### Changed
 - Docs: public claims were checked page by page against `docs/diary/what-works.md` (issue #209, issue #7). Stale lines are fixed: the SBOM and arm64 statements in `THIRD-PARTY.md` and the verify guide now say what `v0.3.0-rc.2` proved, `hack/ci/README.md` records the nightly runs of 2026-11-26 to 2026-12-09 and the red flake sweep, and `what-works.md` has new rows for the nightly runs and the flake sweep. ADR 0007 Amendments 1 to 3, ADR 0018 Amendments 1 and 2 and ADR 0025 Amendment 2 are accepted (owner delegated the decision, 2026-12-10); each is built and merged.
+- Docs: ADR 0032 is accepted as a design (owner decision 2026-12-10); the build is not scheduled and not on the roadmap. It designs a coding workspace: a template kind, one workspace per conversation on a pod and a volume, key and git credentials outside the workspace, quotas and refusal with a clear reason, and the spikes for AX and Agent Substrate as engines.
 - Docs: ADR 0021 (tools that act on infrastructure, behind MCP, with a scoped identity per target) is accepted (owner decision 2026-12-10). The target gate is not built yet.
 - Docs: ADR 0020 (outbound access for container agents through a platform egress proxy) is accepted (owner decision 2026-12-10). The proxy is not built yet.
 - Docs: ADR 0017 (Schedule, scheduled agent runs as a resource) is accepted (owner decision 2026-12-10). The kind is not built yet.
