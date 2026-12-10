@@ -203,6 +203,12 @@ Issue #1, 2026-12-10. By default nothing can reach the console in the cluster (i
 2. Name the host. Add the host of the Ingress to `console.allowedHosts`. Any other `Host` header is answered `421`.
 3. Make an Ingress that points at the Service `openagentix-console`, port 8080. The console still asks for its token on every request.
 
+**What you must add yourself.** The chart and the CI proof do not do these, and a console behind an ingress is not safe without them:
+
+- **TLS at the ingress.** The CI proof used plain HTTP. Without TLS the bearer token travels in clear text on every request. When the ingress serves TLS the console should send HSTS (`CONSOLE_HSTS=1`; the chart has no value for it yet).
+- **Name only a namespace that the ingress controller uses alone** in `console.ingressNamespaces`. Every pod in that namespace can reach port 8080 of the console. Never name a shared namespace such as `default`.
+- **A rate limit and an IP allowlist at the ingress.** Behind a proxy every client has the proxy's address as seen by the console, so the failed-login limit (10 failures per address, back-off up to 15 minutes) is shared by everyone who comes through the ingress. One client that sends wrong tokens can lock every person out until the back-off ends. Limit the request rate and restrict the source addresses at the ingress so a stranger cannot do this. A setting that makes the console read the client address from `X-Forwarded-For` from a trusted proxy is planned and does not exist yet.
+
 ```yaml
 apiVersion: networking.k8s.io/v1
 kind: Ingress

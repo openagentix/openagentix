@@ -57,3 +57,7 @@ eq "the console policy egress does not change" "$(q "$IN_ON" '.[]|select(.kind==
 psfail "a namespace name with a slash is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={a/b}'
 psfail "an upper case namespace name is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={Ingress}'
 psfail "a string instead of a list is refused" "console.ingressNamespaces must be a list" --set-string console.ingressNamespaces=ingress-nginx
+psfail "a 64 character namespace name is refused" "console.ingressNamespaces entry" --set "console.ingressNamespaces={$(printf 'a%.0s' $(seq 1 64))}"
+eq "a 63 character namespace name is accepted" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set "console.ingressNamespaces={$(printf 'a%.0s' $(seq 1 63))}")" ] && echo rendered || echo failed)" rendered
+psfail "an empty namespace name is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={""}'
+psfail "a star (every namespace) is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={*}'

@@ -20,7 +20,7 @@
 {{- $ingNS := $c.ingressNamespaces | default list }}
 {{- if not (kindIs "slice" $ingNS) }}{{ fail "console.ingressNamespaces must be a list of namespace names" }}{{ end }}
 {{- range $x := $ingNS }}
-{{- if not (and (kindIs "string" $x) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $x)) }}{{ fail (printf "console.ingressNamespaces entry %v is not a namespace name (lower case letters, digits and dashes)" $x) }}{{ end }}
+{{- if not (and (kindIs "string" $x) (le (len $x) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $x)) }}{{ fail (printf "console.ingressNamespaces entry %v is not a namespace name (lower case letters, digits and dashes)" $x) }}{{ end }}
 {{- end }}
 {{- $hosts := $c.allowedHosts }}
 {{- if $routeOn }}{{ $hosts = append $hosts $rt.host }}{{ end }}
