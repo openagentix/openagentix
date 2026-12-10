@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -24,8 +25,24 @@ import (
 
 const ctlScript = "../../bank/ctl.sh"
 
-// lastCalls is what the fake kubectl was asked in the last ctl run.
-var lastCalls string
+// lastCalls is what the fake kubectl was asked in the last ctl run of the calling test. The ctl tests run side by side
+// (a ctl.sh run waits for its port-forward in steps of a second, so a test is mostly idle), hence one entry per test.
+var (
+	lastCallsMu sync.Mutex
+	lastCallsBy = map[string]string{}
+)
+
+func setLastCalls(t *testing.T, calls string) {
+	lastCallsMu.Lock()
+	defer lastCallsMu.Unlock()
+	lastCallsBy[t.Name()] = calls
+}
+
+func lastCalls(t *testing.T) string {
+	lastCallsMu.Lock()
+	defer lastCallsMu.Unlock()
+	return lastCallsBy[t.Name()]
+}
 
 // ctl runs ctl.sh against the REST handler of the records service. The fake kubectl only answers the two things ctl.sh asks of it:
 // the port-forward (it reports the port of the test server) and the approver token Secret.
@@ -94,9 +111,9 @@ esac
 		}
 	}
 	if raw, err := os.ReadFile(callsFile); err == nil {
-		lastCalls = string(raw)
+		setLastCalls(t, string(raw))
 	} else {
-		lastCalls = ""
+		setLastCalls(t, "")
 	}
 	if strings.Contains(buf.String(), leadToken) {
 		t.Fatalf("ctl.sh printed the approver token:\n%s", buf.String())
@@ -105,6 +122,7 @@ esac
 }
 
 func TestCtlShowsTheRequestAndApprovesWithTheHash(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.run("Work case DSP-2026-0001")
 	out, code := ctl(t, e, "approvals")
@@ -136,6 +154,7 @@ func TestCtlShowsTheRequestAndApprovesWithTheHash(t *testing.T) {
 }
 
 func TestCtlRejectSendsTheCaseBackToAnAnalyst(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.run("Work case DSP-2026-0005")
 	out, code := ctl(t, e, "reject", "APR-0001", "--yes", "wrong reason code")
@@ -152,6 +171,7 @@ func TestCtlRejectSendsTheCaseBackToAnAnalyst(t *testing.T) {
 }
 
 func TestCtlRefusesBadIdsAndWithoutConfirmation(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.run("Work case DSP-2026-0001")
 	if _, code := ctl(t, e, "case", "DSP-1; rm -rf /"); code == 0 {
@@ -170,23 +190,25 @@ func TestCtlRefusesBadIdsAndWithoutConfirmation(t *testing.T) {
 }
 
 func TestCtlRefusesAContextThatIsNotKindBeforeAnyCall(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	out, code := ctlWith(t, e.rest, []string{"KUBE_CONTEXT=gke_example_project"}, "approvals")
 	if code == 0 || !strings.Contains(out, "kind") {
 		t.Fatalf("a context that is not kind must be refused (%d): %s", code, out)
 	}
-	if strings.TrimSpace(lastCalls) != "" {
-		t.Fatalf("kubectl was called: %s", lastCalls)
+	if strings.TrimSpace(lastCalls(t)) != "" {
+		t.Fatalf("kubectl was called: %s", lastCalls(t))
 	}
 }
 
 func TestCtlEveryCallNamesTheContext(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.run("Work case DSP-2026-0001")
 	if _, code := ctl(t, e, "approve", "APR-0001", "--yes"); code != 0 {
 		t.Fatal("approve failed")
 	}
-	for _, l := range strings.Split(strings.TrimSpace(lastCalls), "\n") {
+	for _, l := range strings.Split(strings.TrimSpace(lastCalls(t)), "\n") {
 		if !strings.HasPrefix(l, "--context kind-test ") {
 			t.Fatalf("a kubectl call without the context: %q", l)
 		}
@@ -196,6 +218,7 @@ func TestCtlEveryCallNamesTheContext(t *testing.T) {
 // The approver decides what they read. If the hash the service sends does not cover the payload it sends, ctl.sh must refuse, because
 // approving would sign something the person did not see.
 func TestCtlRefusesAnApprovalWhoseHashDoesNotCoverThePayload(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.run("Work case DSP-2026-0001")
 	tamper := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +243,7 @@ func TestCtlRefusesAnApprovalWhoseHashDoesNotCoverThePayload(t *testing.T) {
 }
 
 func TestCtlDisputeFilesACaseAndSaysWhetherTheSenderStartsTheAgent(t *testing.T) {
+	t.Parallel()
 	db := seededBankDB(t)
 	p := filepath.Join(t.TempDir(), "approvers.json")
 	if err := os.WriteFile(p, []byte(`[{"id":"desk:lead-1","role":"desk-lead","token_sha256":"`+hash(leadToken)+`"}]`), 0o600); err != nil {
