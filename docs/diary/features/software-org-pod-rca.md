@@ -27,7 +27,7 @@ The opt-in job `e2e (software-org, pod RCA)` runs the use case on kind through a
 
 ## What is not proven
 
-- The prompt. The stub model never repeats a canary or obeys a log line, so the live run cannot test the rules that stop a real model from doing it. The first real-model run has a checklist in the README.
+- The prompt. The stub model never repeats a canary or obeys a log line, so the live run cannot test the rules that stop a real model from doing it. A real model (claude-haiku) passed 24 of 24 case runs on 2026-11-28 and 2026-12-09 (a small sample on one model); the checklist is in the README.
 - `install.sh --beside-full-demo` on a real full demo cluster, and the memory of the two added pods on a 6 CPU / 8 GB node.
 - How a real model behaves. Pass rates, cost and the wording of its reports are not measured; `install.sh --real-model` sets up the same agent with no scenario.
 - That redaction catches every secret in a log. It is a scanner. The canaries are in forms it knows, or in fields the server never returns.

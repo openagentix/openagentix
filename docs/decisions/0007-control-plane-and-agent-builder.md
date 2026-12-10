@@ -272,7 +272,7 @@ Each slice: tests first, chart render assertions (default render unchanged), Go 
 
 ## Amendment 1 (2026-12-08, issue #1): the Playground
 
-Status: Proposed. The maintainer accepts it at merge.
+Status: Accepted. Owner delegated the decision, 2026-12-10.
 
 The decision above says the Playground goes through the A2A gate as caller `console` with user id `console:<session>`. It leaves four points open. This amendment fixes them, and changes nothing else.
 
@@ -285,7 +285,7 @@ Not decided here: per-user identity in the console (still the enterprise line), 
 
 ## Amendment 2 (2026-12-09, issue #1): the Knowledge page
 
-Status: Proposed. The maintainer accepts it at merge.
+Status: Accepted. Owner delegated the decision, 2026-12-10.
 
 The Knowledge page shows what the knowledge base holds, read only. The table above says "collections, sources, graph". Sources and sync schedules, and the graph path view, have no resource behind them (ADR 0013), so the page says it does not show them. This amendment fixes how the console reads the knowledge base, and changes nothing else.
 
@@ -299,7 +299,7 @@ Not decided here: per-collection ownership of what the page shows (every console
 
 ## Amendment 3 (2026-12-09, issue #1): live progress of a running turn in the Playground
 
-Status: Proposed. The maintainer accepts it at merge.
+Status: Accepted. Owner delegated the decision, 2026-12-10.
 
 Note of 2026-12-10, issue #1. Accepted. Owner delegated the decision, 2026-12-10. New chart value `console.ingressNamespaces` (a list of namespace names, default empty). The console NetworkPolicy admits no ingress by default. An operator who puts an ingress controller in front of the console had no supported way to let it in, so the value adds one rule: TCP 8080 of the console from the pods of the named namespaces (a `kubernetes.io/metadata.name` selector), next to the OpenShift router rule of `console.route`. Empty, the default render is byte-identical to before. This is a public contract change (a chart value) and a change of a NetworkPolicy, so it needs an independent review. It is used by the live proof `hack/ci/stream-proxy-test.sh`, which also uses a new option of the stub model (`delay_ms` and `answer_delay_ms` in a scenario; test component, off by default).
 
