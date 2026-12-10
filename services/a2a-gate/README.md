@@ -31,7 +31,7 @@ What it does for each request:
    schedule `SendMessage`; a Kourier binding `SendMessage`, `SendStreamingMessage`, `GetTask`, `SubscribeToTask` and
    `CancelTask`. A method outside the list gets 403 with `reason: method`. The two REST routes count as
    `SendMessage` and `SendStreamingMessage`. The method is read from the body, so on the JSON-RPC route the **whole
-   body must fit in `A2A_GATE_SNIFF_BYTES`** (64 KiB by default, at most 1 MiB) and must be one JSON object with
+   body must fit in `A2A_GATE_SNIFF_BYTES`** (64 KiB by default, at most 256 KiB) and must be one JSON object with
    exactly one `method` string (names compared without case, as the agent side does, so duplicates cannot hide one).
    If the method cannot be determined (a larger body, a batch, no or two `method` members, text that is not JSON,
    data after the object) the gate **fails closed**: 403, `reason: method`, and nothing reaches the agent.
@@ -72,7 +72,7 @@ What it does for each request:
 | `A2A_GATE_KEYS_DIR` | `/etc/a2a-gate/keys` | the key hashes (one file per caller) |
 | `A2A_GATE_AUDIENCE` | `openagentix-a2a` | audience projected tokens must carry |
 | `A2A_GATE_AUDIT_USER_ID` | `hash` | `hash` or `raw` |
-| `A2A_GATE_SNIFF_BYTES` | `65536` | body bytes the gate reads whole to bind ids (at most 1 MiB); a larger body is 413 |
+| `A2A_GATE_SNIFF_BYTES` | `65536` | body bytes the gate reads whole to bind ids (at most 256 KiB); a larger body is 413 |
 | `A2A_GATE_MAX_BODY` | `8388608` | largest request body (REST routes; JSON-RPC bodies are limited by the line above) |
 | `A2A_GATE_MAX_INFLIGHT` | `128` | requests handled at once; the next gets 503 with `Retry-After` and `reason: busy` |
 | `A2A_GATE_ADDR` | `:8080` | listen address |

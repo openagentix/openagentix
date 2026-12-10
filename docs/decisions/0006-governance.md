@@ -706,10 +706,10 @@ From this release, the conversation id that the runtime holds for a plain caller
 
 - Conversations that exist at the upgrade do not continue: the runtime sees a new id for the same client id. Memory per user is not affected.
 - Clients see a longer `contextId` in answers (up to 153 characters).
-- A REST message larger than `A2A_GATE_SNIFF_BYTES` (64 KiB by default, at most 1 MiB) is refused, and so is a REST body that is not a message.
+- A REST message larger than `A2A_GATE_SNIFF_BYTES` (64 KiB by default, at most 256 KiB) is refused, and so is a REST body that is not a message.
 - A message that carries `taskId` or `referenceTaskIds` is refused unless the caller's rule sets `taskIds: true`.
 - With two or more replicas and no key Secret, the gate no longer starts. See step 9.
-- Cost per message: the body is decoded one level at a time at the top, in `params` and in `message`; every other value is kept as the bytes it came in. Measured on a worst-shape body (the bulk is a long array of numbers, objects or strings), the gate allocates about 11 to 14 times the body: about 0.7 to 1 MiB for a 64 KiB body (the default window) and 11 to 14 MiB for a 1 MiB body (the largest window). A test bounds it at 16 times. Raising `A2A_GATE_SNIFF_BYTES` towards 1 MiB, with many large messages at once, needs a larger memory limit than the chart default of 64Mi. Answers have no added cost: a 15 MiB answer passes with a small, fixed amount of memory.
+- Cost per message: the body is decoded one level at a time at the top, in `params` and in `message`; every other value is kept as the bytes it came in. Measured on a worst-shape body (the bulk is a long array of numbers, objects or strings), the gate allocates about 11 to 14 times the body: about 0.7 to 1 MiB for a 64 KiB body (the default window) and about 3 MiB for a 256 KiB body (the largest window the gate accepts, lowered from 1 MiB). A test bounds it at 16 times. The window times about 16 times the number of requests in flight must fit the pod memory limit of the gate (the chart default is 64Mi with 128 requests in flight). Answers have no added cost: a 15 MiB answer passes with a small, fixed amount of memory.
 
 ### Scope and limits
 

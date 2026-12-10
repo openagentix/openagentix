@@ -43,7 +43,7 @@ type Config struct {
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // MaxSniffBytes is the ceiling of A2A_GATE_SNIFF_BYTES: the gate must never buffer a large part of a request.
-const MaxSniffBytes = 1 << 20
+const MaxSniffBytes = 256 << 10
 
 // Load reads configuration using getenv (e.g. os.Getenv).
 func Load(getenv func(string) string) (Config, error) {

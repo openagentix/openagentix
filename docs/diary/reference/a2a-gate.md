@@ -87,7 +87,7 @@ Any other method is refused with 403 and reason `method` unless the rule lists i
 
 How the method is found on the JSON-RPC route:
 
-- The whole body must fit in `A2A_GATE_SNIFF_BYTES` (64 KiB by default, at most 1 MiB).
+- The whole body must fit in `A2A_GATE_SNIFF_BYTES` (64 KiB by default, at most 256 KiB).
 - The body must be one JSON object with exactly one `method` string. Names are compared without case, so `method` and `Method` together are refused.
 - If the method cannot be found, the gate **fails closed**: 403, reason `method`, and nothing goes to the agent. This happens for a larger body, a batch (a JSON array), no `method`, two `method` members, text that is not JSON, or data after the object.
 
@@ -337,7 +337,7 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | Body start must arrive | 10 s (408) | fixed |
 | Idle connection | 120 s | fixed |
 | Write timeout | none, so a stream can run for minutes | fixed |
-| Body read for method and conversation id (a message must fit whole) | 64 KiB, at most 1 MiB (413 beyond it for a message) | `A2A_GATE_SNIFF_BYTES` |
+| Body read for method and conversation id (a message must fit whole) | 64 KiB, at most 256 KiB (413 beyond it for a message) | `A2A_GATE_SNIFF_BYTES` |
 | Largest request body | 8 MiB (413) | `A2A_GATE_MAX_BODY` |
 | Requests at once | 128 (503 `busy`) | `A2A_GATE_MAX_INFLIGHT`, 1 to 10000. Chart: `governance.a2a.maxInFlight` |
 | Requests at once of one plain caller, per replica | three quarters of the line above, rounded up (429 `caller_busy`) | `maxInFlight` in the caller rule, 1 to 1024; in the chart, `maxInFlight` of an entry of `governance.a2a.callers`. Two callers together can still fill the shared pool, and the cap is per replica |
@@ -359,7 +359,7 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | `A2A_GATE_AUDIENCE` | `openagentix-a2a` | The audience a projected token must carry |
 | `A2A_GATE_AUDIT_USER_ID` | `hash` | `hash` or `raw` |
 | `A2A_GATE_AUDIT_KEY_FILE` | empty | Path of the key of the user id hash, at least 32 bytes (a trailing newline is cut). A file that is there but too short stops the gate. Missing file or empty setting: a warning and a random key for this process (`user_key` is `ephemeral`). The chart sets it to `/etc/a2a-gate/audit-key/key` in hash mode |
-| `A2A_GATE_SNIFF_BYTES` | `65536` | Body bytes the gate reads whole, to find the method and to bind the conversation id of a message (larger: 413). 1 to 1048576 |
+| `A2A_GATE_SNIFF_BYTES` | `65536` | Body bytes the gate reads whole, to find the method and to bind the conversation id of a message (larger: 413). The largest request window the gate accepts is 256 KiB (262144); the default stays 64 KiB. 1 to 262144 |
 | `A2A_GATE_AUDIT_KEY_SECRET`, `A2A_GATE_NAMESPACE` | `a2a-gate-audit-key`, empty | Only name the Secret and its namespace in the message of a refusal to start. The chart sets both |
 | `A2A_GATE_AUDIT_KEY_REQUIRED` | `false` | `true` or `false`. With `true` the gate refuses to start when the key file is missing or not set, in `hash` and in `raw` mode. The chart sets it from `governance.a2a.audit.requireKey` (`auto`: true when the gate has more than one replica) |
 | `A2A_GATE_MAX_BODY` | `8388608` | Largest request body in bytes |

@@ -532,7 +532,7 @@ func worstBody(n int, filler string) string {
 
 func TestTheRewriteAllocatesASmallMultipleOfTheBody(t *testing.T) {
 	b := &binder{key: keyOf('a'), caller: "bridge", user: "telegram:1"}
-	for _, window := range []int{64 << 10, 1 << 20} {
+	for _, window := range []int{64 << 10, 256 << 10} {
 		for _, filler := range []string{"0", "{}", "[]", `"a"`} {
 			body := []byte(worstBody(window-200, filler))
 			var before, after runtime.MemStats
