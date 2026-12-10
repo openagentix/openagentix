@@ -64,6 +64,7 @@ Follow the style of the existing records:
 | [0014](0014-quick-start-profile.md) | A quick start profile that needs no paid key and no chat token | Accepted | 2026-11-25 |
 | [0015](0015-bring-your-own-agent.md) | Bring your own agent: run a user's A2A container under platform control | Accepted | 2026-11-25 |
 | [0016](0016-agent-access.md) | AgentAccess, the A2A gate's caller rules as a resource | Accepted | 2026-11-25 |
+| [0017](0017-schedule.md) | Schedule: scheduled agent runs as a resource | Accepted | 2026-11-25 |
 | [0018](0018-release-signing-and-sbom.md) | How release artefacts are signed, described and verified | Proposed | 2026-11-25 |
 | [0019](0019-container-agent-tools.md) | Tools for container agents through a workload tool server | Proposed | 2026-11-26 |
 | [0022](0022-image-registry-and-platform.md) | Build images for a remote cluster and push them to a registry | Accepted | 2026-11-26 |
@@ -77,6 +78,6 @@ Follow the style of the existing records:
 | [0030](0030-knowledge-base-isolation-and-graph-schema.md) | Knowledge base isolation per tool group, and an optional graph schema per collection | Accepted | 2026-11-28 |
 | [0031](0031-tool-server-secret-reach.md) | Credentials of tool endpoints, and tool servers that cannot read the Secrets of the tools namespace (Amendment 1, the proxies of `mcp.servers[]` in a namespace of their own: accepted 2026-11-29, **not built**) | Accepted | 2026-11-28 |
 
-The numbers 0017, 0020 and 0021 have no file here. Other records name 0020 and 0021 as proposed in pull requests that are not merged. Do not reuse a number for another subject without checking the pull request.
+The numbers 0020 and 0021 have no file here. Other records name 0020 and 0021 as proposed in pull requests that are not merged. Do not reuse a number for another subject without checking the pull request.
 
 Dates and statuses are copied from the first lines of each file. If they differ, the file is right; fix this table.
