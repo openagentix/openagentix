@@ -53,9 +53,15 @@ type Bridge struct {
 	Memory             Memories         // nil: /memories and /forget are ordinary text for the agent (ADR 0006, round 3)
 	RetryOnWakeup      bool             // send the same message once more when the agent answers -32004 (input not accepted)
 	WakeupDelay        time.Duration    // wait before that retry; it counts against AgentTimeout
+	MaxChatBacklog     int              // updates that may wait behind a running turn of one chat; more are dropped (<=0: 20)
+	MaxActiveChats     int              // chats that may hold a worker at once; a message from a further chat is dropped (<=0: 1000)
 	UserIDPrefix       string           // prepended to the chat id to form the agent-side user id (X-User-Id); empty sends no user id
 	saltOnce           sync.Once
-	salt               []byte // per process: chat ids appear in logs only as a short hash salted with this
+	dropped            atomic.Int64 // updates dropped because a chat's backlog was full
+	dropMu             sync.Mutex
+	dropLogged         time.Time // when the last "dropping" line was written
+	dropSinceLog       int64     // dropped since that line
+	salt               []byte    // per process: chat ids appear in logs only as a short hash salted with this
 }
 
 // chatHash is a short stable alias of a chat id for log lines: 8 hex digits of SHA-256(salt || id), the salt random
@@ -68,6 +74,60 @@ func (b *Bridge) chatHash(chat int64) string {
 }
 
 const defaultMaxTurns = 8
+
+// defaultMaxChatBacklog is how many updates of one chat may wait behind its running turn.
+const defaultMaxChatBacklog = 20
+
+// dropLogWindow is the shortest time between two "dropping" log lines.
+// defaultMaxActiveChats is how many chats may hold a worker (a running turn or a backlog) at once.
+const defaultMaxActiveChats = 1000
+
+const dropLogWindow = time.Minute
+
+// Dropped is the number of updates dropped so far because a chat already had a full backlog.
+func (b *Bridge) Dropped() int64 { return b.dropped.Load() }
+
+// noteDrop counts a dropped update and writes at most one log line per dropLogWindow, with the count since the last line.
+func (b *Bridge) noteDrop(ch string) {
+	b.dropped.Add(1)
+	b.dropMu.Lock()
+	b.dropSinceLog++
+	now := b.now()
+	if !b.dropLogged.IsZero() && now.Sub(b.dropLogged) < dropLogWindow {
+		b.dropMu.Unlock()
+		return
+	}
+	n := b.dropSinceLog
+	b.dropLogged, b.dropSinceLog = now, 0
+	b.dropMu.Unlock()
+	b.Log.Warn("dropping messages: too many waiting behind running turns", "chat_hash", ch, "dropped_since_last_line", n, "dropped_total", b.dropped.Load())
+}
+
+// contextHash is a short alias of a conversation id for log lines, made like chatHash. The id itself is never logged.
+func (b *Bridge) contextHash(ctxID string) string {
+	if ctxID == "" {
+		return ""
+	}
+	b.saltOnce.Do(func() { b.salt = make([]byte, 16); _, _ = rand.Read(b.salt) })
+	h := sha256.Sum256(append(append([]byte("ctx:"), b.salt...), ctxID...))
+	return hex.EncodeToString(h[:4])
+}
+
+// chatAllowed says whether a chat may talk to the agent: an explicit AllowAll, or a chat on the list.
+func (b *Bridge) chatAllowed(chat int64) bool { return b.AllowAll || b.Allowed[chat] }
+
+// route hands an update to its chat's queue. A chat that is not allowed never gets a queue, a goroutine or a turn slot.
+func (b *Bridge) route(d *dispatcher, u telegram.Update) {
+	if u.Message == nil || u.Message.Text == "" {
+		return
+	}
+	chat := u.Message.Chat.ID
+	if !b.chatAllowed(chat) {
+		b.Log.Debug("ignoring message from chat not in allowlist", "chat_hash", b.chatHash(chat))
+		return
+	}
+	d.dispatch(u)
+}
 
 // dispatcher runs turns concurrently across chats, strictly in order within a
 // chat, with at most cap(sem) turns in flight.
@@ -86,7 +146,23 @@ func (d *dispatcher) dispatch(u telegram.Update) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if q, busy := d.queues[chat]; busy {
+		limit := d.b.MaxChatBacklog
+		if limit <= 0 {
+			limit = defaultMaxChatBacklog
+		}
+		if len(q) >= limit {
+			d.b.noteDrop(d.b.chatHash(chat))
+			return
+		}
 		d.queues[chat] = append(q, u)
+		return
+	}
+	limit := d.b.MaxActiveChats
+	if limit <= 0 {
+		limit = defaultMaxActiveChats
+	}
+	if len(d.queues) >= limit {
+		d.b.noteDrop(d.b.chatHash(chat))
 		return
 	}
 	d.queues[chat] = nil
@@ -167,10 +243,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			// delivery is at-least-once; updates still queued at shutdown may be
 			// dropped. A persisted offset would be needed to change either.
 			offset = u.UpdateID + 1
-			if u.Message == nil || u.Message.Text == "" {
-				continue
-			}
-			d.dispatch(u)
+			b.route(d, u)
 		}
 	}
 	return ctx.Err()
@@ -195,7 +268,7 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update) {
 	}
 	chat := u.Message.Chat.ID
 	ch := b.chatHash(chat)
-	if !b.AllowAll && !b.Allowed[chat] {
+	if !b.chatAllowed(chat) {
 		b.Log.Debug("ignoring message from chat not in allowlist", "chat_hash", ch)
 		return
 	}
@@ -261,7 +334,7 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update) {
 		}
 	}
 	// One line per handled message: ids, durations, outcome. Never the message or the reply, never the chat id.
-	b.Log.Info("turn", "trace_id", tc.TraceID, "chat_hash", ch, "context_id", b.Store.Get(chat), "outcome", outcome,
+	b.Log.Info("turn", "trace_id", tc.TraceID, "chat_hash", ch, "context_hash", b.contextHash(b.Store.Get(chat)), "outcome", outcome,
 		"agent_ms", agentMs, "total_ms", time.Since(started).Milliseconds(), "reply_chars", len([]rune(reply)))
 }
 

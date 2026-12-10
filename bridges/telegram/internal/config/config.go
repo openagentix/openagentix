@@ -116,10 +116,10 @@ func Load(getenv func(string) string) (Config, error) {
 		c.ShutdownGrace = d
 	}
 	if v := getenv("TELEGRAM_ALLOWED_CHAT_IDS"); strings.TrimSpace(v) != "" {
-		for _, part := range strings.Split(v, ",") {
+		for i, part := range strings.Split(v, ",") {
 			id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
 			if err != nil {
-				return c, fmt.Errorf("TELEGRAM_ALLOWED_CHAT_IDS: invalid chat id %q", part)
+				return c, fmt.Errorf("TELEGRAM_ALLOWED_CHAT_IDS: the entry at position %d is not a chat id", i+1)
 			}
 			c.AllowedChatIDs[id] = true
 		}

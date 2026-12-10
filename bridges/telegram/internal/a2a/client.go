@@ -140,12 +140,9 @@ func (c *Client) Send(ctx context.Context, contextID, text string) (string, stri
 			// FAILED, CANCELED, REJECTED and every non-terminal or unknown state
 			// (SUBMITTED, WORKING, UNSPECIFIED, ...) is an error. Never relay
 			// status text: it is provider/internal detail or a half-done answer.
-			// The caller logs this error and shows the user a generic reply.
-			var detail []string
-			if t.Status.Message != nil {
-				detail = partTexts(detail, t.Status.Message.Parts)
-			}
-			return "", ctxID, fmt.Errorf("a2a: task ended in %q: %s", t.Status.State, strings.Join(detail, " "))
+			// The error holds the state only, never the agent's words: the caller
+			// logs it and shows the user a generic reply.
+			return "", ctxID, fmt.Errorf("a2a: task ended in %q", t.Status.State)
 		}
 		for _, a := range t.Artifacts {
 			texts = partTexts(texts, a.Parts)
@@ -171,7 +168,9 @@ type RPCError struct {
 	Message string
 }
 
-func (e *RPCError) Error() string { return fmt.Sprintf("a2a: agent error %d: %s", e.Code, e.Message) }
+// Error holds the code only. Message is the agent's own text and may echo what the user wrote, so it stays out of
+// anything that is logged; it is kept in the struct for the callers that read it.
+func (e *RPCError) Error() string { return fmt.Sprintf("a2a: agent error %d", e.Code) }
 
 // IsWaking reports whether err is the agent's "input not accepted, retry later" answer (-32004), and nothing else.
 func IsWaking(err error) bool {

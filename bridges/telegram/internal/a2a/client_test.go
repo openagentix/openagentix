@@ -157,7 +157,7 @@ func TestSend_JSONRPCError(t *testing.T) {
 	srv := fakeAgent(t, 200, `{"jsonrpc":"2.0","id":"1","error":{"code":-32001,"message":"Task not found"}}`, nil)
 	defer srv.Close()
 	_, _, err := NewClient(srv.URL, "", srv.Client()).Send(context.Background(), "", "hi")
-	if err == nil || !strings.Contains(err.Error(), "-32001") || !strings.Contains(err.Error(), "Task not found") {
+	if err == nil || !strings.Contains(err.Error(), "-32001") || strings.Contains(err.Error(), "Task not found") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -211,8 +211,8 @@ func TestSend_RealFailedTaskIsError(t *testing.T) {
 	if reply != "" {
 		t.Fatalf("reply must be empty on failure, got %q", reply)
 	}
-	if !strings.Contains(err.Error(), "TASK_STATE_FAILED") || !strings.Contains(err.Error(), "402") {
-		t.Fatalf("error should carry state and provider detail for logging: %v", err)
+	if !strings.Contains(err.Error(), "TASK_STATE_FAILED") || strings.Contains(err.Error(), "402") {
+		t.Fatalf("error should carry the state and no provider text: %v", err)
 	}
 }
 
