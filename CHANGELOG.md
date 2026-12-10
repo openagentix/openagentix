@@ -5,6 +5,7 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 ## [Unreleased]
 
 ### Changed
+- Docs: ADR 0020 (outbound access for container agents through a platform egress proxy) is accepted (owner decision 2026-12-10). The proxy is not built yet.
 - Docs: ADR 0017 (Schedule, scheduled agent runs as a resource) is accepted (owner decision 2026-12-10). The kind is not built yet.
 - Docs: ADR 0016 (AgentAccess, the A2A gate's caller rules as a resource) is accepted (owner decision 2026-12-10). The kind is not built yet.
 - Docs: the live proof of the streamed Playground turn is recorded (issue #1, ADR 0007 Amendment 3): on kind with two console and two gate replicas and a real model, a streamed turn answered on both console pods, the step list grew in the browser while the agent worked, and a console pod deleted during a turn ended its stream with a `server_shutdown` event. The limits are named: a port-forward only, no ingress or load balancer, one stream at a time, no `CancelTask`.

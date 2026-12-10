@@ -67,6 +67,7 @@ Follow the style of the existing records:
 | [0017](0017-schedule.md) | Schedule: scheduled agent runs as a resource | Accepted | 2026-11-25 |
 | [0018](0018-release-signing-and-sbom.md) | How release artefacts are signed, described and verified | Proposed | 2026-11-25 |
 | [0019](0019-container-agent-tools.md) | Tools for container agents through a workload tool server | Proposed | 2026-11-26 |
+| [0020](0020-container-agent-egress-proxy.md) | Outbound access for container agents through a platform egress proxy | Accepted | 2026-11-26 |
 | [0022](0022-image-registry-and-platform.md) | Build images for a remote cluster and push them to a registry | Accepted | 2026-11-26 |
 | [0023](0023-model-gateway-service-type.md) | The model gateway Service type | Accepted | 2026-11-26 |
 | [0024](0024-availability-defaults.md) | Availability defaults for platform workloads | Accepted | 2026-11-27 |
@@ -78,6 +79,6 @@ Follow the style of the existing records:
 | [0030](0030-knowledge-base-isolation-and-graph-schema.md) | Knowledge base isolation per tool group, and an optional graph schema per collection | Accepted | 2026-11-28 |
 | [0031](0031-tool-server-secret-reach.md) | Credentials of tool endpoints, and tool servers that cannot read the Secrets of the tools namespace (Amendment 1, the proxies of `mcp.servers[]` in a namespace of their own: accepted 2026-11-29, **not built**) | Accepted | 2026-11-28 |
 
-The numbers 0020 and 0021 have no file here. Other records name 0020 and 0021 as proposed in pull requests that are not merged. Do not reuse a number for another subject without checking the pull request.
+The number 0021 has no file here. Another record names 0021 as proposed in a pull request that is not merged. Do not reuse a number for another subject without checking the pull request.
 
 Dates and statuses are copied from the first lines of each file. If they differ, the file is right; fix this table.
