@@ -52,6 +52,12 @@ type workloadRuntime interface {
 	WorkloadNamespace() string
 }
 
+// toolsRuntime is optional on a Runtime: a runtime that can say whether the profile's tool server offers the declared tools. The
+// core then reports the informational condition ToolsAvailable; a runtime without it has no such condition.
+type toolsRuntime interface {
+	ToolsAvailability(ctx context.Context, p plan.Plan) (plan.ToolState, error)
+}
+
 // Routes is the list of agents the A2A gate sends to the container runtime. nil in Config means the feature is off.
 type Routes interface {
 	// Ensure lists the agent ("namespace/name"); Remove drops it; Sync makes the list exactly keep.
@@ -1100,7 +1106,8 @@ func (a *attempt) apply() error {
 		}
 	}
 
-	// 6. readiness
+	// 6. readiness. ToolsAvailable is informational: it never changes Ready (ADR 0007, Amendment 4).
+	toolsFalse := a.toolsCondition(rt, p)
 	rd, err := rt.Readiness(ctx, p)
 	switch {
 	case err != nil:
@@ -1118,12 +1125,38 @@ func (a *attempt) apply() error {
 	case rd.Ready:
 		a.set(api.CondReady, "True", "Ready", "")
 		a.synced()
+		if toolsFalse {
+			// the agent runs without a tool its profile should give it: look again soon, not only at the next resync
+			return a.finish("ready_tools_missing", retryFlat, "objects", names, "key", string(res.Outcome))
+		}
 		return a.finish("ready", retryNone, "objects", names, "key", string(res.Outcome))
 	default:
 		a.setReadyFromRuntime(rd, a.gen)
 		a.synced()
 		return a.finish("not_ready", retryFlat, "reason", rd.Reason, "objects", names)
 	}
+}
+
+// toolsCondition sets ToolsAvailable from what the runtime reports about the profile's tool server and says whether it is False.
+// No tools or a runtime without the report: no condition. A failed read, a state that is not True, False or Unknown and a
+// reason outside the table are all Unknown (ToolsUnknown); the status is never a guess.
+func (a *attempt) toolsCondition(rt Runtime, p plan.Plan) (isFalse bool) {
+	tr, ok := rt.(toolsRuntime)
+	if !ok || len(p.Tools) == 0 || p.ToolBackend == "" {
+		a.st.RemoveCondition(api.CondToolsAvailable)
+		return false
+	}
+	ts, err := tr.ToolsAvailability(a.ctx, p)
+	if err != nil {
+		a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", "the runtime's report on the tool server could not be read: "+err.Error())
+		return false
+	}
+	if (ts.Status != "True" && ts.Status != "False" && ts.Status != "Unknown") || !api.ValidReason(api.CondToolsAvailable, ts.Reason) {
+		a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", strings.TrimSpace("the runtime's report on the tool server was not understood: "+ts.Reason+" "+ts.Message))
+		return false
+	}
+	a.setGen(api.CondToolsAvailable, ts.Status, ts.Reason, ts.Message, a.gen)
+	return ts.Status == "False"
 }
 
 // setFacts records what this plan applied: the public facts and the controller's own bookkeeping.

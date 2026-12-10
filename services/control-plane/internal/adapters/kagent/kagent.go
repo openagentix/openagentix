@@ -9,6 +9,10 @@ package kagent
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
@@ -36,7 +40,13 @@ var (
 	agentTemplates = kube.Resource{Group: "api.kagent.dev", Version: "v1alpha3", Plural: "agenttemplates", Kind: "AgentTemplate", Namespaced: true}
 	egressPolicies = kube.Resource{Group: "api.kagent.dev", Version: "v1alpha3", Plural: "egresspolicies", Kind: "EgressPolicy", Namespaced: true}
 	agents         = kube.Resource{Group: "api.kagent.dev", Version: "v1alpha3", Plural: "agents", Kind: "Agent", Namespaced: true}
+	// remoteServers is read only (get): kagent writes its status, the adapter never writes it.
+	remoteServers = kube.Resource{Group: "api.kagent.dev", Version: "v1alpha3", Plural: "remotemcpservers", Kind: "RemoteMCPServer", Namespaced: true}
 )
+
+// toolsCacheTTL is how long a read of one RemoteMCPServer is reused: many agents share one profile, so a pass over
+// thousands of definitions reads each server object about once.
+const toolsCacheTTL = 10 * time.Second
 
 // Getter reads one object, for readiness.
 type Getter interface {
@@ -47,6 +57,15 @@ type Adapter struct {
 	cat *catalog.Catalog
 	k   *catalog.KagentSettings // runtime.kagent
 	get Getter
+	now func() time.Time
+
+	mu    sync.Mutex
+	cache map[string]cachedServer // "namespace/name" of a RemoteMCPServer
+}
+
+type cachedServer struct {
+	at  time.Time
+	obj kube.Object // nil: not found
 }
 
 // KeyDataKey is the data key the core puts the key under in the key Secret.
@@ -79,7 +98,7 @@ func (a *Adapter) Capabilities() api.Capabilities {
 
 // New builds the adapter. get may be nil when only Desired is used.
 func New(c *catalog.Catalog, get Getter) *Adapter {
-	a := &Adapter{cat: c, get: get, k: c.Runtime.Kagent}
+	a := &Adapter{cat: c, get: get, k: c.Runtime.Kagent, now: time.Now, cache: map[string]cachedServer{}}
 	if a.k == nil {
 		a.k = &catalog.KagentSettings{}
 	}
@@ -280,4 +299,97 @@ func truncateRunes(s string, n int) string {
 		return s
 	}
 	return string([]rune(s)[:n])
+}
+
+// ToolsAvailability says whether the runtime reports that the profile's tool server offers every tool the plan declares. It
+// reads the RemoteMCPServer that the Agent's tools point at (status.conditions[type=Accepted] and status.discoveredTools[].name,
+// as read from kagent 1.0.1 in the healthy state). What those fields hold when a backend of the server is gone has not been
+// observed, so anything this code cannot interpret is Unknown, never a guess. The state is as fresh as kagent's own discovery.
+// A failed read is an error; the core turns it into Unknown.
+func (a *Adapter) ToolsAvailability(ctx context.Context, p plan.Plan) (plan.ToolState, error) {
+	unknown := func(msg string) (plan.ToolState, error) {
+		return plan.ToolState{Status: "Unknown", Reason: "ToolsUnknown", Message: msg}, nil
+	}
+	o, err := a.remoteServer(ctx, p.Namespace, p.ToolBackend)
+	if err != nil {
+		return plan.ToolState{}, err
+	}
+	if o == nil {
+		return unknown("the runtime has no tool server object for the profile yet")
+	}
+	st, _ := o["status"].(map[string]any)
+	var acc map[string]any
+	conds, _ := st["conditions"].([]any)
+	for _, c := range conds {
+		if m, ok := c.(map[string]any); ok && m["type"] == "Accepted" {
+			acc = m
+		}
+	}
+	if acc == nil {
+		return unknown("the runtime reports no Accepted condition for the tool server")
+	}
+	switch acc["status"] {
+	case "False":
+		reason, _ := acc["reason"].(string)
+		m, _ := acc["message"].(string)
+		w := reason
+		if w == "" {
+			w = "NotAccepted"
+		}
+		if m != "" {
+			w += ": " + m
+		}
+		return plan.ToolState{Status: "False", Reason: "ToolServerNotReady", Message: truncateRunes(w, 200)}, nil
+	case "True":
+	default:
+		return unknown("the runtime's Accepted condition of the tool server is not True or False")
+	}
+	list, ok := st["discoveredTools"].([]any)
+	if !ok && st["discoveredTools"] != nil {
+		return unknown("the runtime's list of discovered tools is not a list")
+	}
+	offered := map[string]bool{}
+	for _, t := range list {
+		if m, ok := t.(map[string]any); ok {
+			if n, _ := m["name"].(string); n != "" {
+				offered[n] = true
+			}
+		}
+	}
+	if len(offered) == 0 {
+		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: "the runtime lists no tool for the profile's tool server"}, nil
+	}
+	var missing []string
+	for _, t := range p.Tools {
+		if !offered[t] {
+			missing = append(missing, t)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: truncateRunes("not offered by the tool server: "+strings.Join(missing, ", "), 200)}, nil
+	}
+	return plan.ToolState{Status: "True", Reason: "ToolsAvailable"}, nil
+}
+
+// remoteServer reads one RemoteMCPServer (nil when it does not exist), reusing a read younger than toolsCacheTTL.
+func (a *Adapter) remoteServer(ctx context.Context, ns, name string) (kube.Object, error) {
+	key := ns + "/" + name
+	a.mu.Lock()
+	if c, ok := a.cache[key]; ok && a.now().Sub(c.at) < toolsCacheTTL {
+		a.mu.Unlock()
+		return c.obj, nil
+	}
+	a.mu.Unlock()
+	o, err := a.get.Get(ctx, remoteServers, ns, name)
+	if kube.IsNotFound(err) {
+		o, err = nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	a.cache[key] = cachedServer{at: a.now(), obj: o}
+	a.mu.Unlock()
+	return o, nil
 }

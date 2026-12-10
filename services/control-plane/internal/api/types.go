@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 const (
@@ -47,6 +48,9 @@ const (
 	// CondSynced is present only after a pass could not read something it needed (the API server hiccuped). False with
 	// reason TransientError means: the other conditions are the last known state, not a new verdict.
 	CondSynced = "Synced"
+	// CondToolsAvailable is informational and present only on a definition that declares tools. It does not change Ready
+	// (ADR 0007, Amendment 4): True means the runtime reports the profile's tool server offers every declared tool.
+	CondToolsAvailable = "ToolsAvailable"
 )
 
 // Condition types in the order status shows them.
@@ -328,6 +332,11 @@ func (s *Status) SetCondition(c Condition, now string, generation int64) {
 	}
 	c.LastTransitionTime = now
 	s.Conditions = append(s.Conditions, c)
+}
+
+// RemoveCondition drops the condition of type t, when present.
+func (s *Status) RemoveCondition(t string) {
+	s.Conditions = slices.DeleteFunc(s.Conditions, func(c Condition) bool { return c.Type == t })
 }
 
 // Patch returns the merge patch body for the status subresource. Lists are always present (empty, never null), so

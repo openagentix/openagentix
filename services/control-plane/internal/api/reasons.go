@@ -49,6 +49,12 @@ var reasons = map[string][]Reason{
 		{"RuntimeNotReady", "False", "the runtime reports the agent not ready; its own words are in the message"},
 		{"RuntimeRejected", "False", "the runtime refused the agent; its own words are in the message"},
 	},
+	CondToolsAvailable: {
+		{"ToolsAvailable", "True", "the runtime reports that the profile's tool server offers every tool the definition declares"},
+		{"ToolsMissing", "False", "the runtime lists no tool for the profile's tool server, or lists it without a declared tool; the message names what is missing (the agent can still be Ready and answers without those tools)"},
+		{"ToolServerNotReady", "False", "the runtime reports that it does not accept the profile's tool server; its own words are in the message"},
+		{"ToolsUnknown", "Unknown", "it could not be verified: the runtime's report on the tool server is missing, unreadable or not understood"},
+	},
 	CondSynced: {
 		{"Synced", "True", "the last pass could read everything it needed"},
 		{"TransientError", "False", "a read failed; the other conditions are the last known state, not a new verdict"},

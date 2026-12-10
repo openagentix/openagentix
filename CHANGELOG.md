@@ -4,6 +4,9 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+- A new condition `ToolsAvailable` on `AgentDefinition` (issue #307, ADR 0007 Amendment 4). An agent whose profile lists no tool, or lacks a declared tool, used to look Ready with no sign (seen after a node loss, when ToolHive's StatefulSet pod stayed Terminating). The condition says `False` (`ToolsMissing`, `ToolServerNotReady`) or `Unknown` (`ToolsUnknown`) and `Ready` does not change. The control plane Role gains `get` on `remotemcpservers` (read only). Only the healthy state has been read on a cluster; the False mapping is proven by unit tests until the nightly node-failure job shows it.
+
 ### Changed
 - Docs: the live proof of the streamed Playground turn is recorded (issue #1, ADR 0007 Amendment 3): on kind with two console and two gate replicas and a real model, a streamed turn answered on both console pods, the step list grew in the browser while the agent worked, and a console pod deleted during a turn ended its stream with a `server_shutdown` event. The limits are named: a port-forward only, no ingress or load balancer, one stream at a time, no `CancelTask`.
 - Docs: the real-model measurement of 2026-12-09 is recorded for the software organisation use case (24 of 24 case runs) and the bank use case (16 of 18, and why the two runs failed) next to the first numbers (issue #207). The records README says the sample store is lost when the pod is replaced, and ADR 0007 Amendment 3 now says the console and the gate run two replicas by default.
