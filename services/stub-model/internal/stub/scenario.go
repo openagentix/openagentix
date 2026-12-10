@@ -8,6 +8,7 @@ package stub
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,16 +17,42 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
+// MaxDelayMS is the longest wait a scenario may script for one model call (ADR 0007 Amendment 3 live proofs need a turn of tens of seconds).
+const MaxDelayMS = 120000
+
 // Set is a loaded list of scenarios. A nil Set has none.
-type Set struct{ list []*scenario }
+type Set struct {
+	list  []*scenario
+	sleep func(context.Context, time.Duration) // replaced in tests; nil means a real, cancellable wait
+}
+
+// wait pauses for d, or until ctx ends (the client went away).
+func (s *Set) wait(ctx context.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	if s != nil && s.sleep != nil {
+		s.sleep(ctx, d)
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
 
 type scenario struct {
 	Name    string `json:"name"`
 	Match   match  `json:"match"`
 	Steps   []step `json:"steps"`
 	Answers []answ `json:"answers"`
+	// AnswerDelayMS waits this long before the final answer. Off (0) by default; at most MaxDelayMS.
+	AnswerDelayMS int `json:"answer_delay_ms"`
 
 	system, user *regexp.Regexp
 }
@@ -38,6 +65,8 @@ type match struct {
 type step struct {
 	Tool string         `json:"tool"` // matched by suffix among the tools the request offers
 	Args map[string]any `json:"args"` // strings may hold {{...}} placeholders
+	// DelayMS waits this long before the tool call is returned, so a turn can last for a while. Off (0) by default; at most MaxDelayMS.
+	DelayMS int `json:"delay_ms"`
 }
 
 type answ struct {
@@ -115,12 +144,18 @@ func (sc *scenario) compile() (err error) {
 			return fmt.Errorf("match.system: %w", err)
 		}
 	}
+	if sc.AnswerDelayMS < 0 || sc.AnswerDelayMS > MaxDelayMS {
+		return fmt.Errorf("answer_delay_ms %d is out of range 0..%d", sc.AnswerDelayMS, MaxDelayMS)
+	}
 	if len(sc.Answers) == 0 {
 		return fmt.Errorf("answers is empty: a scenario ends with an answer")
 	}
 	for i, s := range sc.Steps {
 		if strings.TrimSpace(s.Tool) == "" {
 			return fmt.Errorf("step %d: tool is empty", i)
+		}
+		if s.DelayMS < 0 || s.DelayMS > MaxDelayMS {
+			return fmt.Errorf("step %d: delay_ms %d is out of range 0..%d", i, s.DelayMS, MaxDelayMS)
 		}
 		if err := checkRefs(s.Args, i, sc.user); err != nil {
 			return fmt.Errorf("step %d: %w", i, err)
@@ -176,9 +211,9 @@ func checkRefs(v any, limit int, user *regexp.Regexp) error {
 }
 
 // decide returns handled=false when no scenario matches (or the set is nil): the caller then uses the built-in rules.
-func (s *Set) decide(req request) (string, *toolCall, bool) {
+func (s *Set) decide(req request) (string, *toolCall, time.Duration, bool) {
 	if s == nil || len(s.list) == 0 {
-		return "", nil, false
+		return "", nil, 0, false
 	}
 	system, user := "", ""
 	lastUser := -1
@@ -192,7 +227,7 @@ func (s *Set) decide(req request) (string, *toolCall, bool) {
 		}
 	}
 	if lastUser < 0 {
-		return "", nil, false
+		return "", nil, 0, false
 	}
 	var results []any // parsed JSON when the tool result is JSON, else the text
 	for _, m := range req.Messages[lastUser+1:] {
@@ -217,19 +252,19 @@ func (s *Set) decide(req request) (string, *toolCall, bool) {
 			st := sc.Steps[n]
 			t := find(req.Tools, st.Tool)
 			if t == nil {
-				return label + "Scenario " + sc.Name + " needs the tool " + st.Tool + " (step " + strconv.Itoa(n+1) + "), and it is not offered to this agent, so I stop here." + footer, nil, true
+				return label + "Scenario " + sc.Name + " needs the tool " + st.Tool + " (step " + strconv.Itoa(n+1) + "), and it is not offered to this agent, so I stop here." + footer, nil, 0, true
 			}
 			args, _ := json.Marshal(c.value(st.Args))
-			return "", &toolCall{name: t.Function.Name, args: string(args), id: "call_stub_" + strconv.Itoa(n+1)}, true
+			return "", &toolCall{name: t.Function.Name, args: string(args), id: "call_stub_" + strconv.Itoa(n+1)}, time.Duration(st.DelayMS) * time.Millisecond, true
 		}
 		for _, a := range sc.Answers {
 			if a.holds(c) {
-				return label + c.text(a.Text) + footer, nil, true
+				return label + c.text(a.Text) + footer, nil, time.Duration(sc.AnswerDelayMS) * time.Millisecond, true
 			}
 		}
-		return label + "Scenario " + sc.Name + " has no answer for these results." + footer, nil, true
+		return label + "Scenario " + sc.Name + " has no answer for these results." + footer, nil, 0, true
 	}
-	return "", nil, false
+	return "", nil, 0, false
 }
 
 func (a answ) holds(c *render) bool {

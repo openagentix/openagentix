@@ -48,6 +48,8 @@ How it works:
 - **Order of rules.** A loaded scenario is tried before the two built-in rules. A scenario can therefore also replace a built-in prompt. Without a scenario file the built-in rules are the only ones.
 - **Call ids.** Step N uses the id `call_stub_N`. The built-in call keeps `call_stub_1`.
 
+- **Delays (off by default).** A step may carry `delay_ms`, which waits before the tool call is returned, and a scenario may carry `answer_delay_ms`, which waits before the final answer. Each is a whole number from 0 to 120000 (120 s); anything else is refused when the file loads. Absent or 0 means no wait, and a scenario without them behaves as before. The wait ends at once when the caller goes away. The server's write timeout is 150 s so that a 120 s wait fits. The delays let a CI job make a turn last tens of seconds with a tool call in the middle, for example `{"tool": "query_vulnerability", "delay_ms": 25000, ...}` and `"answer_delay_ms": 25000` give a turn of about 50 s (see `hack/ci/stream-proxy-scenarios.json`). The model gateway and the agent runtime may have their own timeouts; the delays here do not change them.
+
 Run it:
 
 ```sh
