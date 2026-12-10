@@ -151,7 +151,7 @@ At most 2,000 events per turn; past that the console sends no more `model`, `too
 
 Tested: up to 200 streams in one process. Not tested: a cluster, more than 2 replicas, a cloud load balancer.
 
-**What an operator needs in front of the console.** None of this is proven on a cluster yet.
+**What an operator needs in front of the console.** Proven in CI with ingress-nginx on kind (job `stream`, `hack/ci/stream-proxy-test.sh`): a slow streamed turn is not held back and is not cut by a proxy read timeout of 20 s, also with `proxy-buffering: "on"` on the Ingress. A cloud load balancer, other controllers, TLS and HTTP/2 are not proven. To let an ingress controller reach the console set `console.ingressNamespaces` (see the console guide, "Console behind an ingress"). A console restart ends an open stream with an `error` event `server_shutdown`; the turn is not resumed and the person sends it again.
 
 | Where | Setting |
 |---|---|
