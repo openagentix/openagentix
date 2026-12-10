@@ -16,7 +16,9 @@ func TestWatchNamedSendsTheNameAsAFieldSelector(t *testing.T) {
 	cms := kube.Resource{Version: "v1", Plural: "configmaps", Namespaced: true}
 	s.Seed("configmaps", kubetest.Object{"metadata": kubetest.Object{"name": "a2a-gate-access", "namespace": "gate"}})
 	c := newClient(t, s)
-	st, err := c.WatchNamed(context.Background(), cms, "gate", "a2a-gate-access", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st, err := c.WatchNamed(ctx, cms, "gate", "a2a-gate-access", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +32,9 @@ func TestWatchNamedSendsTheNameAsAFieldSelector(t *testing.T) {
 	if !found {
 		t.Fatalf("%v", s.Requests())
 	}
-	if _, err := c.Watch(context.Background(), cms, "gate", ""); err != nil {
+	st2, err := c.Watch(ctx, cms, "gate", "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer st2.Close()
 }
