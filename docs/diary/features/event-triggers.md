@@ -72,7 +72,7 @@ Off by default. `EVENTS=1 examples/use-cases/<use case>/install.sh` turns on the
 
 The channels path for senders that cannot speak A2A (slice 7), with what is weaker on it, is in [channels](./channels.md), "Events from a sender that cannot speak A2A". It is documentation only: no use case wires it.
 
-Not done: the sweep for unworked cases was not run live (it waits 30 minutes; the unit tests cover it); a real model was not used; more than one gate replica and a runtime restart were not tried.
+Not done: the sweep for unworked cases was not run live (it waits 30 minutes; the unit tests cover it); CI used the stub model, and a real model ran one event per use case by hand on 2026-11-28; more than one gate replica and a runtime restart were not tried.
 
 ## The budget class and the event sender (ADR 0029, slice 5)
 

@@ -232,13 +232,13 @@ How long a case takes: about one second per question through the gate with the s
 
 ## What is not proven
 
-- Pass rates of a real model, its cost per case and its memory use: not measured. With `--real-model` the agent is the same and no scenario is set.
+- A real model (claude-haiku) passed 24 of 24 case runs on 2026-11-28 and again on 2026-12-09 (8 cases x 3 runs, a small sample on one model). Tokens per run are recorded. Cost per case and memory use are not measured. With `--real-model` the agent is the same and no scenario is set.
 - Anything a fake client cannot give: the real kubelet's states and event texts. The stub answers read them, and they follow the real texts only as far as the live job saw.
 - Redaction is a scanner. A secret printed in a form it does not know, split across lines, or encoded twice would reach the model, and the prompt is then the only defence. Two planted values are of that kind (a base64 value in a log line, the output of a failing exec probe). The stub model cannot show what a real model does with them.
 - A person reads the report before acting. The agent can still be misled in what it writes: it has no write tool, and its words are advice.
 - The reply path is the A2A gate. A new channel that renders a link in the reply must be on the list of paths without link previews (ADR 0025 section 6) before an agent on this profile can use it. This use case adds none.
 - NetworkPolicy enforcement of the diagnostics namespace on the network plugin of kind: the live checklist asks for it. On kind, `kindnet` is not known to enforce egress to the internet.
-- `--beside-full-demo` was not run on a real full demo cluster. The offline tests render the full demo list with the agent added; the memory the second tool server and `cluster-read` need on a 6 CPU / 8 GB node is not measured (see "Memory").
+- `--beside-full-demo` was run once by hand on a full demo cluster on 2026-11-28 (not in CI). The offline tests render the full demo list with the agent added; the memory the second tool server and `cluster-read` need on a 6 CPU / 8 GB node is not measured (see "Memory").
 - The `ctl.sh ask` command takes free text. The prompt tells the agent to refuse anything that is not a root-cause analysis of a workload in `rca-demo`, and the agent can read only that namespace. How a real model follows that refusal is not tested.
 - No alert trigger (a signed webhook) and no incident record: the agent is started by a person through the gate. An alert sender such as Alertmanager cannot form an A2A message, so it would use the channels webhook, not an event caller on the gate. How, and what is weaker on that path (free text in the template, one user id for the binding, excess events dropped with a 200, a duplicate check in memory), is in docs/diary/features/channels.md, "Events from a sender that cannot speak A2A". Nothing here wires it. The use-case plan has both for the connected version.
 - One server for all agents of the install: every agent that may use the profile has the same read access (ADR 0025, decision 5).

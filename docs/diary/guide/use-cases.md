@@ -106,7 +106,7 @@ kubectl port-forward -n agent-kourier svc/agent-kourier-chat 8081:8081
 These are not built. They are in the [roadmap](https://github.com/openagentix/openagentix/blob/main/docs/roadmap.md) and [ADR 0013](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0013-focus-and-runtime-neutrality.md).
 
 - Bring your own agent beyond CI: on a long-running cluster, from a registry, with egress allowlists (slice 5). Slices 1 and 3 are proven in CI on kind ([Bring your own agent](./bring-your-own-agent.md)).
-- Install on a managed cloud, and on OpenShift. Today the k3s install is proven in CI, and the remote-cluster installer and OpenShift manifests are tested offline only (0.3).
+- Install on a managed cloud beyond one run on GKE, and on OpenShift. Today the k3s install is proven in CI, the quick start ran once on GKE by hand, and the OpenShift manifests are tested offline only (0.3).
 - Slack proven on a real workspace (0.4).
 - Runs and human approval (`AgentRun`, `ApprovalRequest`), identity per agent with token exchange, console login with OpenID Connect (0.4).
 - Workspaces, budgets per run, queueing and delegation (0.5).

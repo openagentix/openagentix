@@ -112,7 +112,7 @@ What is proven, from [what works](../what-works.md):
 What is not proven:
 
 - **A scripted run shows the platform, not a model.** The CI runs and the install in the quickest mode use the stub model, which plays a fixed chain of tool calls for each case. A report that uses it must say so.
-- Real-model results are small samples on one model (`claude-haiku`): the root-cause agent passed 24 of 24 case runs over 3 runs; the bank passed 15 of 15 over 3 runs; the equipment agent passed 18 of 21 in a first set and 19 of the 20 case runs that ran in a second set, after wording fixes (one run was cut by the token budget). These are rates of 3 and not measured probabilities.
+- Real-model results are small samples on one model (`claude-haiku`): the root-cause agent passed 24 of 24 case runs over 3 runs; the bank passed 15 of 15 over 3 runs in a first set and 16 of 18 in a second set (2026-12-09); the equipment agent passed 18 of 21 in a first set and 19 of the 20 case runs that ran in a second set, after wording fixes (one run was cut by the token budget). These are rates of 3 and not measured probabilities.
 - Nothing here is a real bank, dealer or company. The approver is whoever holds an approver token. Nothing shows that a person decided.
 - The platform has no approval gate of its own. The approval lives in the example system of record.
 - The example data lives in an `emptyDir`. A restart of a records pod resets it.

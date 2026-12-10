@@ -57,15 +57,15 @@ The guide for users is `docs/diary/guide/verify-release.md`.
 - *Unverified*: `gh attestation verify oci://...` for an OCI Helm chart.
 - New ghcr.io packages may be private at first. The gate logs in read only, so it works, but users cannot pull or verify until a maintainer makes the packages public.
 - The tag ruleset described above exists since 2026-11-26. Signing is still unproven until a real tag runs, so the ruleset has not been tested by a real release. The trust boundary is now "repository admins", plus anyone who can change `release.yml` on a tagged commit.
-- Still floating in the signed build: the `golang:1.25` and `distroless/static:nonroot` images of most Dockerfiles are pinned by tag only (the console's by digest). Pull request #145 pins them by digest and is not merged yet. This must be fixed before the first real tag.
+- Still floating in the signed build when this was written: the `golang:1.25` and `distroless/static:nonroot` images of most Dockerfiles were pinned by tag only. Checked on 2026-12-10: the service Dockerfiles now pin their Go, Node and distroless base images by digest.
 - *Unverified*: `BUILDKIT_SYNTAX` overriding the `# syntax=` line was read in the BuildKit documentation, not run here.
 - The git tag is not signed. A signed tag (`git tag -s`) is a separate step.
 - The SBOM lists what syft finds. It is not a licence review; `THIRD-PARTY.md` stays the licence record.
 - SLSA build level 3 (an isolated builder, for example the SLSA GitHub generator) is not reached and not planned for 0.3.
 
-## Amendment 1: install from the release images (proposed)
+## Amendment 1: install from the release images
 
-Status: Proposed (the maintainer accepts at merge). Issue: #207, step 4.
+Status: Accepted. Owner delegated the decision, 2026-12-10. Issue: #207, step 4.
 
 The release is of little use if installing still needs a Go and Node toolchain and a local image build. `install.sh` gets one option, `RELEASE_VERSION=vX.Y.Z` (or `vX.Y.Z-rc.1`). Not set, nothing changes and the default chart render is the same.
 
@@ -77,7 +77,7 @@ The release is of little use if installing still needs a Go and Node toolchain a
 
 ## Amendment 2 (2026-12-09), images for linux/amd64 and linux/arm64
 
-Status: Proposed. Issue #7. Before this, release images were linux/amd64 only, so `RELEASE_VERSION=vX.Y.Z ./install.sh` could not run on arm64 nodes (Apple silicon with kind or k3d, arm64 cloud nodes).
+Status: Accepted. Owner delegated the decision, 2026-12-10. Issue #7. Before this, release images were linux/amd64 only, so `RELEASE_VERSION=vX.Y.Z ./install.sh` could not run on arm64 nodes (Apple silicon with kind or k3d, arm64 cloud nodes).
 
 - **Image index.** Each release image is an OCI image index with `linux/amd64` and `linux/arm64` under the one tag `X.Y.Z`. The digest that is recorded, listed in the release body and in `image-digests-<version>.txt` is the index digest. The Go stages cross-compile on the amd64 runner (`--platform=$BUILDPLATFORM`, `GOOS` and `GOARCH` from the target), so there is no emulation. Base images were already pinned by index digest.
 - **Signature.** `cosign sign --recursive` on the index digest signs the index and every platform image in it. Why both: a user or policy that checks the digest it pulls by name finds a signature on the index, and a tool that resolves to one platform digest (a node's runtime, a policy on the resolved digest) finds one on that digest too.

@@ -122,9 +122,9 @@ Reserved. `AgentDefinition.spec.delegates` will list the agents this one may cal
 
 ## Bring your own agent: `spec.runtime`
 
-Reserved on `main`. ADR 0013 plans that an `AgentDefinition` can describe an agent that is not built by the platform: a container that speaks A2A, built with any framework. The same policy, tool profile, egress rules, gateway key and status contract would apply. kagent stays the default runtime.
+Not reserved any more: this is built, off by default, and proven in CI on kind (see the [AgentDefinition reference](./agentdefinition.md) and the [bring your own agent guide](../guide/bring-your-own-agent.md)). ADR 0013 planned that an `AgentDefinition` can describe an agent that is not built by the platform: a container that speaks A2A, built with any framework. The same policy, tool profile, egress rules, gateway key and status contract would apply. kagent stays the default runtime.
 
-The work is on a branch (`byo-agent-slice1`) and has not been merged. The field is **not** in the schema on `main`, so a definition that sets it is refused by the API server as an unknown field. The design record for it, ADR 0015, is not on `main` yet, so the tracking issues are the reference: [#43](https://github.com/openagentix/openagentix/issues/43) and [#106](https://github.com/openagentix/openagentix/issues/106). When it is merged, this page and the [AgentDefinition reference](./agentdefinition.md) will change.
+The design record is ADR 0015, and the tracking issues are [#43](https://github.com/openagentix/openagentix/issues/43) and [#106](https://github.com/openagentix/openagentix/issues/106).
 
 ## Console plugins
 
