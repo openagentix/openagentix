@@ -145,11 +145,11 @@ secrets: ## gitleaks over the whole git history, honouring .gitleaksignore
 	$(call need,gitleaks)
 	gitleaks git --no-banner --redact $(GITLEAKS_ARGS) .
 
-test-console: ## Console: pnpm install --frozen-lockfile, lint, svelte-check, vitest (needs Node 22 and pnpm); not the browser tests
+test-console: ## Console: pnpm install --frozen-lockfile, lint, svelte-check, vitest (needs Node 26 and pnpm); not the browser tests
 	$(call need,pnpm)
 	cd console && pnpm install --frozen-lockfile && pnpm lint && pnpm check && pnpm test
 
-test-console-e2e: ## Console end-to-end in Chromium against the Go binary in demo mode (needs Node 22, pnpm, Go; installs Chromium)
+test-console-e2e: ## Console end-to-end in Chromium against the Go binary in demo mode (needs Node 26, pnpm, Go; installs Chromium)
 	$(call need,pnpm)
 	$(call need,go)
 	services/console/build-web.sh
