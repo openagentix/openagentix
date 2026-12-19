@@ -19,6 +19,7 @@ Workflows are in `.github/workflows/`. Every check also runs locally through the
 | `console` | `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm check`, `pnpm test` (vitest), `pnpm build` | `make test-console` | 2-3 min |
 | `console-audit` | `pnpm audit --prod` (blocking), full `pnpm audit` (report only) | `cd console && pnpm audit --prod` | under 1 min |
 | `console-e2e` | builds the web app, installs Chromium with its libraries, runs Playwright against the Go binary in demo mode; uploads the report on failure | `make test-console-e2e` | 4-6 min |
+| `changelog` | `hack/changelog.sh check`: fragments in `changelog.d/` are valid, and a change to a user-visible path has a fragment (or `No changelog: <reason>` in the description, or the label `no-changelog`). Pull requests only, not Dependabot. Test: `hack/ci/changelog-test.sh` (in `make test-shell`) | `hack/changelog.sh check origin/main HEAD` | under 1 min |
 | `docs` | builds the Docusaurus site (`npm ci && npm run build` in `website/`, Node 22) so a broken link or broken markdown link fails the pull request; nothing is deployed (`docs.yml` deploys from `main`). Runs when `docs/`, `website/`, `CHANGELOG.md`, `ci.yml` or `docs.yml` changed (the `docs` output of `changes`), docs-only changes included | `cd website && npm ci && npm run build` | 2-3 min |
 | `ci-ok` | passes when every job above passed or was skipped | | seconds |
 
