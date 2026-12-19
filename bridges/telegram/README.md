@@ -64,11 +64,13 @@ connection from the internet. Go, standard library only.
 
 ## Logging and tracing
 
-One structured line per handled message (`msg":"turn"`): `trace_id`, `chat_hash`, `context_id`, `outcome` (`ok`, `agent_error`, `agent_waking`,
+One structured line per handled message (`msg":"turn"`): `trace_id`, `chat_hash`, `context_hash` (8 hex digits made like `chat_hash`; the conversation id itself is never logged), `outcome` (`ok`, `agent_error`, `agent_waking`,
 `send_error`, `new_conversation`, and for the memory commands `memories`, `forget`, `forget_ask`, `memory_error`; they add `memories`, a count), `agent_ms`, `total_ms`, `reply_chars`. Never the message or the reply, and the chat id appears
 only as `chat_hash`: 8 hex digits of SHA-256 over a random per-process salt and the id (stable inside one process, not matchable
 against a list of ids, different after a restart). Every turn starts a W3C trace: the bridge sends `traceparent` to the agent (no
 `baggage`) and logs the same trace id, so a log line leads to the trace. It exports no spans of its own (standard library only).
+
+A failed turn logs the task state or the JSON-RPC error code and nothing the agent said (`a2a: task ended in "TASK_STATE_FAILED"`, `a2a: agent error -32000`). A message from a chat that is not on the allowlist is dropped before it is queued. A chat keeps at most 20 messages waiting behind its running turn; and at most 1000 chats hold a worker at once; more are dropped, counted, and logged as one line per minute (`dropping messages`, with `chat_hash` and the count).
 
 ## Health
 

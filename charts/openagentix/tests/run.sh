@@ -1807,8 +1807,10 @@ eq "Secrets: exactly create and delete, one rule"      "$(q "$D" "$RA|[.rules[]|
 eq "Secrets rule has no resourceNames (create cannot have them)" "$(q "$D" "$RA|[.rules[]|select(.resources|index(\"secrets\"))|has(\"resourceNames\")]|any")" false
 eq "definitions: get, list, watch, update"             "$(q "$D" "$RA|.rules[]|select(.resources==[\"agentdefinitions\"])|.verbs|sort|join(\",\")")" get,list,update,watch
 eq "definitions/status: patch"                         "$(q "$D" "$RA|.rules[]|select(.resources==[\"agentdefinitions/status\"])|.verbs|join(\",\")")" patch
-eq "kagent kinds: get, list, create, patch, delete (no watch: the controller never watches them)" "$(q "$D" "$RA|.rules[]|select(.apiGroups==[\"api.kagent.dev\"])|[(.resources|sort|join(\",\")),(.verbs|sort|join(\",\"))]|join(\" \")")" "agents,agenttemplates,egresspolicies,harnesses,modelconfigs create,delete,get,list,patch"
-eq "the kagent Role has exactly four rules"            "$(q "$D" "$RA|.rules|length")" 4
+eq "kagent kinds it writes: get, list, create, patch, delete (no watch: the controller never watches them)" "$(q "$D" "$RA|.rules[]|select(.apiGroups==[\"api.kagent.dev\"] and (.resources|index(\"agents\")))|[(.resources|sort|join(\",\")),(.verbs|sort|join(\",\"))]|join(\" \")")" "agents,agenttemplates,egresspolicies,harnesses,modelconfigs create,delete,get,list,patch"
+eq "the tool server object is read only: get on remotemcpservers, nothing else (issue 307)" "$(q "$D" "$RA|.rules[]|select(.apiGroups==[\"api.kagent.dev\"] and (.resources|index(\"remotemcpservers\")))|[(.resources|join(\",\")),(.verbs|join(\",\"))]|join(\" \")")" "remotemcpservers get"
+eq "the control plane role names exactly two kagent rules" "$(q "$D" "[$RA|.rules[]|select(.apiGroups==[\"api.kagent.dev\"])]|length")" "2"
+eq "the kagent Role has exactly five rules (the fifth: get on remotemcpservers, issue 307)"           "$(q "$D" "$RA|.rules|length")" 5
 eq "gateway Role: one rule, ConfigMaps"                "$(q "$D" "$RG|.rules|length")" 1
 eq "gateway Role: only llm-api-keys-control-plane"     "$(q "$D" "$RG|.rules[0]|[(.resources|join(\",\")),(.resourceNames|join(\",\")),(.verbs|sort|join(\",\"))]|join(\" \")")" "configmaps llm-api-keys-control-plane get,patch"
 eq "no wildcard in any rule of the block"              "$(q "$D" '[.[]|select((.kind=="Role" or .kind=="ClusterRole") and (.metadata.name|test("control-plane|agent-builder|agent-viewer")))|.rules[]|(.verbs+.resources+.apiGroups+(.resourceNames//[]))[]|select(.=="*")]|length')" 0
@@ -1934,7 +1936,7 @@ DOFF=$(docs --set controlPlane.enabled=true)
 CATOFF=$(q "$DOFF" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]')
 eq "catalog without the other demos: no profiles, no gate, no notify; knowledge and memory follow the chart defaults" "$(jq -c '[.tools.toolhive.profiles,.gateUrl,.knowledge.available,.notify.available,.memory.available]' <<<"$CATOFF")" '[[],"",true,false,true]'
 eq "catalog: the chart's default agent has memory, so the memory stack is present" "$(jq -r .memory.available <<<"$CATOFF")" true
-CPM="$(dirname "$0")/.cp-nomem.yaml"
+CPM="$(mktemp "${TMPDIR:-/tmp}/oa-cp-nomem.XXXXXX")"
 yq -y '{agents: (.agents|map(del(.memory)))}' "$CHART/values.yaml" > "$CPM"
 DNM=$(docs --set controlPlane.enabled=true -f "$CPM")
 eq "catalog: memory.available follows the chart's own memory switch" "$(q "$DNM" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.memory.available')" false

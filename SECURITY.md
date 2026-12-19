@@ -63,6 +63,8 @@ In scope: the code and configuration in this repository.
 - The installer and uninstaller scripts and the scripts under `components/` and `hack/`.
 - Documentation that tells people to do something unsafe.
 
+Which paths had an independent security review, and when: [docs/security/review-coverage.md](docs/security/review-coverage.md).
+
 Out of scope here, report it to the upstream project:
 
 | Component | Where to report |
