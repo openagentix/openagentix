@@ -8,38 +8,47 @@ steps:
   - id: a2a-gate
     name: gcr.io/cloud-builders/docker
     waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
     args: ['build', '-t', '${_REPO}/a2a-gate:${_TAG}', 'services/a2a-gate']
   - id: stub-model
     name: gcr.io/cloud-builders/docker
     waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
     args: ['build', '-t', '${_REPO}/stub-model:${_TAG}', 'services/stub-model']
   - id: control-plane
     name: gcr.io/cloud-builders/docker
     waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
     args: ['build', '-t', '${_REPO}/control-plane:${_TAG}', 'services/control-plane']
   - id: console
     name: gcr.io/cloud-builders/docker
     waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
     args: ['build', '-t', '${_REPO}/console:${_TAG}', '-f', 'services/console/Dockerfile', '.']
   - id: telegram
     name: gcr.io/cloud-builders/docker
     waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
     args: ['build', '-t', '${_REPO}/telegram:${_TAG}', 'bridges/telegram']
   - id: a2a-call
     name: gcr.io/cloud-builders/docker
     waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
     args: ['build', '-t', '${_REPO}/a2a-call:${_TAG}', 'tools/a2a-call']
   - id: kb
     name: gcr.io/cloud-builders/docker
     waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
     args: ['build', '-t', '${_REPO}/kb:${_TAG}', 'services/kb']
   - id: notify
     name: gcr.io/cloud-builders/docker
     waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
     args: ['build', '-t', '${_REPO}/notify:${_TAG}', 'services/notify']
   - id: diagnostics
     name: gcr.io/cloud-builders/docker
     waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
     args: ['build', '-t', '${_REPO}/diagnostics:${_TAG}', 'services/diagnostics']
 images:
   - '${_REPO}/a2a-gate:${_TAG}'
