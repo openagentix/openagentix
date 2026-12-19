@@ -1,4 +1,4 @@
-# Console. `make test` needs nothing but Go; `make web` needs Node 22 and pnpm.
+# Console. `make test` needs nothing but Go; `make web` needs Node 26 and pnpm.
 
 IMAGE ?= openagentix/console:dev
 

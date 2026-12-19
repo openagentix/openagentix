@@ -32,7 +32,7 @@ Current focus ([ADR 0013](docs/decisions/0013-focus-and-runtime-neutrality.md)):
 | `services/notify/` | Go MCP server that delivers to named destinations | same |
 | `services/stub-model/` | Go scripted model for tests and the quick start (no paid calls) | same |
 | `services/diagnostics/` | Go MCP server `cluster-read`: ten read-only cluster tools for diagnostic agents (ADR 0025) | same |
-| `console/` | Svelte single-page app (pnpm, Node 22) | vitest and Playwright in `console/` |
+| `console/` | Svelte single-page app (pnpm, Node 26) | vitest and Playwright in `console/` |
 | `bridges/telegram/` | Go Telegram bridge (optional) | `go test` in the module |
 | `bridges/ax-adapter/` | AX adapter experiment; needs a local AX checkout, skipped by CI | none in CI |
 | `tools/a2a-call/` | Go caller image used by schedules | `make -C tools/a2a-call test` |
@@ -51,7 +51,7 @@ Every Go service is its own module (Go 1.25 or newer). `hack/ci/go-modules.sh` d
 Run `make help` for the targets. Prerequisites that trip people up:
 
 - `yq` must be the Python jq wrapper (`pip install yq==3.4.3`), not mikefarah's Go `yq`. `make test-chart` checks this.
-- Go 1.25 or newer (each `go.mod` says). `pnpm` and Node 22 for `console/`. Docker for integration tests and installs (4 CPU, 8 GB for the full install).
+- Go 1.25 or newer (each `go.mod` says). `pnpm` and Node 26 for `console/`. Docker for integration tests and installs (4 CPU, 8 GB for the full install).
 - `helm`, `jq`, `shellcheck`, `gitleaks`, `kind` and `kubectl` for the targets that name them.
 
 ```sh

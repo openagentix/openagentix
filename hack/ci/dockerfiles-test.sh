@@ -22,7 +22,7 @@ for d in $list; do
   t "$d: the final stage has no RUN" "$(awk '/^FROM /{c=0} /^RUN /{c++} END{print c+0}' "$f")" 0
 done
 # the console web app is built once on the build platform: its output is the same for both targets
-t "console: web stage on the build platform" "$(grep -cE '^FROM --platform=\$BUILDPLATFORM node:22@sha256:[0-9a-f]{64} AS web$' services/console/Dockerfile)" 1
+t "console: web stage on the build platform" "$(grep -cE '^FROM --platform=\$BUILDPLATFORM node:26@sha256:[0-9a-f]{64} AS web$' services/console/Dockerfile)" 1
 # every FROM is pinned by digest (the Python sample takes its image from an ARG that is pinned)
 bad=$(for d in $list; do grep -hE '^FROM ' "$d/Dockerfile" | grep -v '@sha256:' | grep -v '\${PYTHON_IMAGE}'; done)
 t "every base image is pinned by digest" "$bad" ""
