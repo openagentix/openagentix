@@ -19,7 +19,7 @@ COPY console/ ./
 RUN pnpm build
 
 # golang:1.25
-FROM --platform=$BUILDPLATFORM golang:1.25@sha256:699337d620559a59b4a2bb298ad59611e535d2ee755a34cf2d2a98f37578dc80 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY services/console/ ./
