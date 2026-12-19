@@ -231,6 +231,18 @@ kubectl get svc -A -o json | jq -r '.items[]|select(.spec.type=="LoadBalancer")|
 | `hack/demo.sh` | "every step showed what it should" |
 | LoadBalancer Services | the model gateway Service had a public IP: the known gap ([issue 165](https://github.com/openagentix/openagentix/issues/165)) |
 
+## Live proof run (planned, not run)
+
+The helper scripts can carry a longer run that proves more than the quick start, in one time-boxed project. **None of this has run on Google Cloud yet**; the scripts are tested offline with a fake `gcloud` only.
+
+- Three nodes: `NODES=3 hack/gke/up.sh` (1 to 5; Spot stays the default).
+- Images without a build: `RELEASE_VERSION=v0.3.0 hack/gke/up.sh` installs the signed public release images from `ghcr.io/openagentix` (the installer's own `RELEASE_VERSION` path). Images of the current commit: leave it out (four images in Cloud Build) or add `IMAGES=all` (all nine the installer can build, for profiles and values files that turn on the bridge, schedules, the knowledge base, notify or diagnostics).
+- Two replicas of the gate and the console: `VALUES_FILE=hack/gke/values-two-replicas.yaml hack/gke/install.sh <state file>` (it also sets `governance.a2a.audit.requireKey: true`, `console.playground.stream: true` and turns the spread rule off). Add more values files to the same space-separated list; give the same list on every run.
+- A real model, optional: `ANTHROPIC_API_KEY_FILE=<path>` with a file of mode 600 or stricter. The script puts the key into the installer's environment only, never in an argument, the state file or the terminal. Without it the stub model answers.
+- The end: `hack/gke/down.sh <state file>` deletes the project and prints `verified: project <id> is DELETE_REQUESTED` after a fresh read.
+
+Limits: two replicas on three small nodes were not measured; a Spot node can be reclaimed during the run; a real model adds the provider's charges; `what-works.md` keeps the wording "tested offline only" for these parts until a run is recorded there. The recipe with every command is in the [hack/gke README](https://github.com/openagentix/openagentix/blob/main/hack/gke/README.md).
+
 ## Teardown
 
 The run deleted the **whole project**. That removes the cluster, the node, its disks, the load balancer, the images and the grants in one step, and disables billing for the project.
@@ -247,7 +259,7 @@ If you must keep the project, delete the LoadBalancer Services and the PVCs befo
 
 ## Helper scripts
 
-[`hack/gke/`](https://github.com/openagentix/openagentix/tree/main/hack/gke) has `up.sh` (steps 1 to 5), `install.sh` (steps 6 and 7; it sets `SET_DEFAULT_STORAGECLASS=standard-rwo` when the cluster has no default) and `down.sh` (the teardown). `up.sh` always makes a new project, refuses to run without `PROJECT_PREFIX`, `ORG_ID`, `BILLING_ACCOUNT`, `MAX_HOURS` and `AUTHORIZED_CIDR`, prints the teardown command before it creates anything, and prints no credential or billing id. `down.sh` deletes only a project with the label that `up.sh` sets. They are tested offline with a fake `gcloud` (`hack/gke/tests/run.sh`) and have **not** been run against a real project. See the [README](https://github.com/openagentix/openagentix/blob/main/hack/gke/README.md).
+[`hack/gke/`](https://github.com/openagentix/openagentix/tree/main/hack/gke) has `up.sh` (steps 1 to 5), `install.sh` (steps 6 and 7; it sets `SET_DEFAULT_STORAGECLASS=standard-rwo` when the cluster has no default) and `down.sh` (the teardown). `up.sh` takes `NODES` (1 to 5) and an image mode (four images from this commit, `IMAGES=all` for nine, or `RELEASE_VERSION` for the signed release images and no build); `install.sh` takes `PROFILE`, a `VALUES_FILE` list and an optional `ANTHROPIC_API_KEY_FILE`. `up.sh` always makes a new project, refuses to run without `PROJECT_PREFIX`, `ORG_ID`, `BILLING_ACCOUNT`, `MAX_HOURS` and `AUTHORIZED_CIDR`, prints the teardown command before it creates anything, and prints no credential or billing id. `down.sh` deletes only a project with the label that `up.sh` sets. They are tested offline with a fake `gcloud` (`hack/gke/tests/run.sh`) and have **not** been run against a real project. See the [README](https://github.com/openagentix/openagentix/blob/main/hack/gke/README.md).
 
 ## What was proven
 

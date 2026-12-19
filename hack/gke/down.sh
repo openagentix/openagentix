@@ -32,3 +32,7 @@ rm -f "$KUBECONFIG_FILE" "$STATE_DIR/source.tgz"
 grep -q '^DELETED_AT=' "$STATE" || echo "DELETED_AT=$(date -u +%s)" >> "$STATE"
 echo "removed the separate kubeconfig ($KUBECONFIG_FILE). If you merged it into another kubeconfig, remove the context gke_${PROJECT}_${ZONE}_${CLUSTER} there."
 echo "budget: delete it after the billing report shows no new charge: gcloud billing budgets list --billing-account=<billing account> --filter=displayName=$PROJECT"
+# the last word is a fresh read of the project, not the answer of the delete call
+LIFE=$(gcloud projects describe "$PROJECT" --format='value(lifecycleState)' 2>/dev/null || true)
+[ "$LIFE" = DELETE_REQUESTED ] || die "final check: project $PROJECT is '$LIFE', not DELETE_REQUESTED. It may still cost money; check it in the console."
+echo "verified: project $PROJECT is DELETE_REQUESTED"
