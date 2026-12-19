@@ -4,6 +4,8 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+- **The first AgentDefinition after an install is no longer refused with `status unknown for quota`** (issue #210). `install.sh` now waits (`hack/quota-ready.sh`, up to `QUOTA_WAIT` seconds, default 300) until the quota `openagentix-agentdefinitions` reports its count before it prints DONE, and stops with a clear error if it does not. It nudges the quota every 10 polls, as the old retry did; the retry around the quick start agent stays as a safety net. The console answers a create refused for this reason with 503, code `platform_starting` and `Retry-After: 60` (it used to say the console's ServiceAccount might lack a permission), and the builder shows "The platform is still starting. Try again in a minute." The quick start guide explains the message and how to check with `kubectl describe resourcequota`. Not proven on a cluster yet: offline tests only.
 ### Added
 - A new condition `ToolsAvailable` on `AgentDefinition` (issue #307, ADR 0007 Amendment 4). An agent whose profile lists no tool, or lacks a declared tool, used to look Ready with no sign (seen after a node loss, when ToolHive's StatefulSet pod stayed Terminating). The condition says `False` (`ToolsMissing`, `ToolServerNotReady`) or `Unknown` (`ToolsUnknown`) and `Ready` does not change. It may not catch the #307 case itself: the upstream object may keep its old tool list while the pod is stuck (not observed). The console shows it after the four conditions. The control plane Role gains `get` on `remotemcpservers` (read only). Only the healthy state has been read on a cluster; the False mapping is proven by unit tests until the nightly node-failure job shows it.
 
