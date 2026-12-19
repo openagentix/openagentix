@@ -1,0 +1,175 @@
+{{- /*
+The admission guard of AgentAccess (ADR 0016): what even a compromised controller can write to the gate's access list, and who may create a rule where.
+Renders nothing unless controlPlane.enabled and controlPlane.agentAccess.enabled are true.
+  guard-access-list     the one ConfigMap a2a-gate-access at the gate: an UPDATE of the key data only, at most 500 keys; every key is <name>.<agent> (two DNS labels); every value is
+                        at most 512 bytes and is split at single spaces into exactly three fields, each checked on its own: caller=<namespace>/<serviceaccount> (the namespace is one of
+                        the operator's callerNamespaces, written here literally, or a grantee's own ServiceAccount), user=<exact|prefix|fixed>:<value> of a-z 0-9 . _ : @ + -, and
+                        methods=<a list of the methods the operator allows>. No pattern runs over the whole ConfigMap, because the cost of matches() grows with the string times
+                        the pattern. A key is never a URL, a host, a header or a secret, and a value can never name memory or a push notification setting.
+  guard-access-status   AgentAccess for the controller: the status subresource only. No create, update of the spec, delete or finalizer.
+  agentaccess-namespace AgentAccess for EVERY user: only in the agents namespace (an object elsewhere would do nothing, so it cannot be created).
+What the guard cannot check: that a grant matches an existing AgentAccess (it sees one object), or the overlap of user ids across entries. The gate checks both again.
+A compromised controller can still grant any ServiceAccount of an allowed caller namespace any agent of the agents namespace with an allowed method: that is the blast radius,
+and it is bounded by the operator's own lists. Executed in hack/ci/guardtest (make test-guard) and, against a real API server, hack/ci/apiserver-test.sh.
+*/ -}}
+{{- if include "oa.aaOn" . }}
+{{- $ns := include "oa.cpNamespace" . }}
+{{- $kns := .Values.kagent.namespace }}
+{{- $gate := .Values.governance.a2a.namespace }}
+{{- $sa := "openagentix-control-plane" }}
+{{- $pol := include "oa.aaPolicy" . | fromJson }}
+{{- /* the caller field: one alternative per allowed namespace (any ServiceAccount name), and one per grantee (its exact ServiceAccount) */ -}}
+{{- $saName := "[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?" }}
+{{- $alts := list }}
+{{- range $n := $pol.callerNamespaces }}{{ $alts = append $alts (printf "%s/%s" $n $saName) }}{{ end }}
+{{- range $g := $pol.grantees }}{{ $alts = append $alts (printf "%s/%s" $g.serviceAccount.namespace $g.serviceAccount.name) }}{{ end }}
+{{- $callerRE := printf "^caller=(%s)$" (join "|" $alts) }}
+{{- $methods := $pol.allowedMethods }}
+{{- range $g := $pol.grantees }}{{ range $m := $g.methods }}{{ if not (has $m $methods) }}{{ $methods = append $methods $m }}{{ end }}{{ end }}{{ end }}
+{{- $m1 := printf "(%s)" (join "|" $methods) }}
+{{- $methodsRE := printf "^methods=%s(,%s){0,7}$" $m1 $m1 }}
+{{- $keyRE := "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }}
+{{- $userRE := "^user=(exact|prefix|fixed):[a-z0-9._:@+-]{1,128}$" }}
+{{- $metaKeys := "['name', 'namespace', 'labels', 'annotations', 'ownerReferences', 'uid', 'resourceVersion', 'generation', 'creationTimestamp', 'deletionTimestamp', 'deletionGracePeriodSeconds', 'finalizers', 'managedFields']" }}
+{{- $same := "(has(variables.cur.metadata.%[1]s) ? (has(variables.prev.metadata.%[1]s) && variables.cur.metadata.%[1]s == variables.prev.metadata.%[1]s) : !has(variables.prev.metadata.%[1]s))" }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-control-plane-guard-access-list
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps]
+  {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
+    # only the access list: the other ConfigMaps keep their own policies (guard-configmaps, guard-workload-routes)
+    - name: only-the-access-list
+      expression: {{ printf "request.namespace == %s && request.name == 'a2a-gate-access'" ($gate | toJson) | toJson }}
+  variables:
+    - name: cur
+      expression: "dyn(object)"
+    - name: prev
+      expression: "dyn(oldObject)"
+  validations:
+    - message: {{ printf "the control plane may only update the ConfigMap %s/a2a-gate-access (the chart renders it, the controller never creates or deletes it)" $gate | quote }}
+      expression: "request.operation == 'UPDATE'"
+    # Nothing but the data changes: the labels, annotations, owner references and finalizers are the ones it already has; no binaryData, and it does not become immutable.
+    - message: "the control plane may only change the data of the access list, not its labels, annotations, owner references, finalizers, binaryData or immutable flag"
+      expression: |-
+        request.operation != 'UPDATE' || (
+          variables.cur.all(k, k in ['apiVersion', 'kind', 'metadata', 'data']) &&
+          variables.cur.metadata.all(k, k in {{ $metaKeys }}) &&
+          {{ printf $same "labels" }} && {{ printf $same "annotations" }} && {{ printf $same "ownerReferences" }} && {{ printf $same "finalizers" }})
+    - message: "the access list holds at most 500 entries"
+      expression: "request.operation != 'UPDATE' || !has(variables.cur.data) || size(variables.cur.data) <= 500"
+    # Every key is <rule name>.<agent name>, two DNS labels. Every value is at most 512 bytes and has exactly three fields; each field is checked by its own short pattern.
+    - message: "every key of the access list must be <name>.<agent>, two lower case DNS labels, and every value at most 512 bytes of exactly three fields: caller=<namespace>/<serviceaccount>, user=<exact|prefix|fixed>:<value>, methods=<list>"
+      {{- if $alts }}
+      expression: |-
+        request.operation != 'UPDATE' || !has(variables.cur.data) || variables.cur.data.all(k,
+          k.matches({{ $keyRE | toJson }}) && type(variables.cur.data[k]) == string && size(variables.cur.data[k]) <= 512 &&
+          variables.cur.data[k].split(' ').size() == 3 &&
+          variables.cur.data[k].split(' ')[0].matches({{ $callerRE | toJson }}) &&
+          variables.cur.data[k].split(' ')[1].matches({{ $userRE | toJson }}) &&
+          variables.cur.data[k].split(' ')[2].matches({{ $methodsRE | toJson }}))
+      {{- else }}
+      # no caller namespace and no grantee: the list may only be empty
+      expression: "request.operation != 'UPDATE' || !has(variables.cur.data) || size(variables.cur.data) == 0"
+      {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-control-plane-guard-access-list
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  policyName: openagentix-control-plane-guard-access-list
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-control-plane-guard-access-status
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [openagentix.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [agentaccesses, agentaccesses/status]
+  {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
+  variables:
+    - name: cur
+      expression: "dyn(object)"
+    - name: prev
+      expression: "dyn(oldObject)"
+  validations:
+    # The status subresource of a rule in the agents namespace, nothing else: no create, no delete, no write of the spec, no finalizer.
+    - message: {{ printf "the control plane may only write the status of an AgentAccess in the namespace %s" $kns | quote }}
+      expression: {{ printf "request.operation == 'UPDATE' && has(request.subResource) && request.subResource == 'status' && request.namespace == %s" ($kns | toJson) | toJson }}
+    - message: "the control plane may only change the status of an AgentAccess: the spec, the labels, the annotations, the owner references and the finalizers stay as they are"
+      expression: |-
+        request.operation != 'UPDATE' || (
+          variables.cur.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status']) &&
+          variables.cur.metadata.all(k, k in {{ $metaKeys }}) &&
+          {{ printf $same "labels" }} && {{ printf $same "annotations" }} && {{ printf $same "ownerReferences" }} && {{ printf $same "finalizers" }} &&
+          variables.cur.spec == variables.prev.spec)
+    - message: "status.conditions, observedGeneration, caller, agents, methods, violations and controller are the only status fields"
+      expression: |-
+        request.operation != 'UPDATE' || !has(variables.cur.status) || (
+          variables.cur.status.all(k, k in ['observedGeneration', 'conditions', 'caller', 'agents', 'methods', 'violations', 'controller']) &&
+          (!has(variables.cur.status.controller) || variables.cur.status.controller.all(k, k in ['listHash'])))
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-control-plane-guard-access-status
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  policyName: openagentix-control-plane-guard-access-status
+  validationActions: [Deny]
+---
+# For EVERY user, not only the controller: an AgentAccess outside the agents namespace would do nothing (the controller serves one namespace), so it cannot be created.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-agentaccess-namespace
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [openagentix.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [agentaccesses]
+  validations:
+    - message: {{ printf "an AgentAccess is only served in the namespace %s (the agents namespace): a rule anywhere else would do nothing" $kns | quote }}
+      expression: {{ printf "request.namespace == %s" ($kns | toJson) | toJson }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-agentaccess-namespace
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  policyName: openagentix-agentaccess-namespace
+  validationActions: [Deny]
+{{- end }}

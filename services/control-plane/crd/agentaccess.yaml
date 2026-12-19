@@ -1,0 +1,140 @@
+# CustomResourceDefinition of AgentAccess (ADR 0016). Group openagentix.io, version v1alpha1.
+# One caller identity may call some agents of the same namespace, with which user ids and which A2A methods. The controller checks
+# the rule against the policy and the other rules, and publishes the accepted ones as the access list of the A2A gate. Off by
+# default: the chart installs this CRD only when controlPlane.agentAccess.enabled is true.
+# The schema is the first, cheap line of defence at `kubectl apply` time. The controller checks all of it again and is the authority
+# (policy, conflicts, limits). Every field is required, so a misspelt field fails the schema and is never pruned into a wider rule.
+#   - name: a DNS label (it is the first part of the key in the access list), by two CEL rules on the object;
+#   - caller: exactly one identity source (only serviceAccount in this release);
+#   - agents: 1 to 16 names of agents of this namespace, DNS labels;
+#   - userId: exactly one of exact, prefix, fixed; lower case a-z 0-9 . _ : @ + - only, at most 128;
+#   - methods: required (no default, so a typo cannot silently become one), 1 to 8, from the five the gate can grant.
+# Not in the kind: memory, push notification settings, ListTasks, any URL, host, header or key.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agentaccesses.openagentix.io
+  labels:
+    app.kubernetes.io/part-of: openagentix
+spec:
+  group: openagentix.io
+  scope: Namespaced
+  names:
+    kind: AgentAccess
+    listKind: AgentAccessList
+    plural: agentaccesses
+    singular: agentaccess
+    shortNames: [oaa]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Caller, type: string, jsonPath: .status.caller}
+        - {name: Agents, type: string, jsonPath: .status.agents}
+        - {name: Accepted, type: string, jsonPath: '.status.conditions[?(@.type=="Accepted")].status'}
+        - {name: Ready, type: string, jsonPath: '.status.conditions[?(@.type=="Ready")].status'}
+        - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: "self.metadata.name.size() <= 63"
+              message: "name must be at most 63 characters"
+            - rule: "self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')"
+              message: "name must be a DNS label: lower case letters, digits and dashes (no dots)"
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [caller, agents, userId, methods]
+              properties:
+                caller:
+                  type: object
+                  description: Who may call. Exactly one identity source; only serviceAccount exists in this release.
+                  required: [serviceAccount]
+                  properties:
+                    serviceAccount:
+                      type: object
+                      required: [namespace, name]
+                      properties:
+                        namespace: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                        name: {type: string, minLength: 1, maxLength: 253, pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'}
+                agents:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  description: Agents of this namespace that the caller may call. The rule covers this namespace only.
+                  items:
+                    type: object
+                    required: [name]
+                    properties:
+                      name: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                userId:
+                  type: object
+                  description: "Which user id the caller may assert. Exactly one of exact (the caller may send this value or none), prefix (a value that starts with it and has more after it; it must end with ':') and fixed (the gate always sets this value)."
+                  x-kubernetes-validations:
+                    - rule: "(has(self.exact) ? 1 : 0) + (has(self.prefix) ? 1 : 0) + (has(self.fixed) ? 1 : 0) == 1"
+                      message: "set exactly one of exact, prefix and fixed"
+                    - rule: "!has(self.prefix) || self.prefix.endsWith(':')"
+                      message: "a prefix must end with ':'"
+                  properties:
+                    exact: {type: string, minLength: 1, maxLength: 128, pattern: '^[a-z0-9._:@+-]+$'}
+                    prefix: {type: string, minLength: 1, maxLength: 128, pattern: '^[a-z0-9._:@+-]+$'}
+                    fixed: {type: string, minLength: 1, maxLength: 128, pattern: '^[a-z0-9._:@+-]+$'}
+                methods:
+                  type: array
+                  minItems: 1
+                  maxItems: 8
+                  x-kubernetes-list-type: set
+                  description: The A2A methods the caller may use. The policy's access.allowedMethods may allow fewer.
+                  items:
+                    type: string
+                    enum: [SendMessage, SendStreamingMessage, GetTask, CancelTask, SubscribeToTask]
+            status:
+              type: object
+              description: The public fields are the contract; everything the controller keeps for itself is under controller and may change without notice.
+              properties:
+                observedGeneration: {type: integer, format: int64}
+                conditions:
+                  type: array
+                  maxItems: 4 # Accepted, Ready, Synced
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  description: >-
+                      Ready=True means this rule is in the published access list as written for status.observedGeneration. It does not mean the gate has loaded it yet: the gate checks the mounted list every 10 seconds after the kubelet has refreshed it (about a minute). Reasons by condition. Accepted: Accepted (passes the policy, no conflict); ShadowedByChart (a chart caller rule names the same ServiceAccount: published, the gate uses the chart rule while it exists); PolicyViolation (each refusal is a sentence in status.violations); Conflict (another rule holds this identity for one of the agents, or the user id space overlaps another caller's; the message names the other rule); LimitReached (maxGrants or the size of the list; older rules keep their place). Ready: Ready (in the published list); NotAccepted (refused, not in the list); PublishFailed (writing the list failed; the message says whether the empty list was written); NotSynced (the first full read is not finished). Synced: Synced (the last pass could read everything); TransientError (a read failed; the other conditions are the last known state).
+                  items:
+                    type: object
+                    required: [type, status, reason]
+                    properties:
+                      type: {type: string, maxLength: 32}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      reason: {type: string, maxLength: 64}
+                      message: {type: string, maxLength: 1024}
+                      observedGeneration: {type: integer, format: int64}
+                      lastTransitionTime: {type: string, format: date-time}
+                caller: {type: string, maxLength: 320, description: "The identity as the gate matches it: serviceaccount:<namespace>/<name>. An opaque string."}
+                agents:
+                  type: array
+                  maxItems: 16
+                  description: The agents as published, <namespace>/<name>. Empty while the rule is refused.
+                  items: {type: string}
+                methods:
+                  type: array
+                  maxItems: 8
+                  description: The methods as published. Empty while the rule is refused.
+                  items: {type: string}
+                violations:
+                  type: array
+                  maxItems: 64
+                  items: {type: string, maxLength: 1024}
+                controller:
+                  type: object
+                  description: What the controller remembers between passes. None of it is secret. Not part of the contract.
+                  properties:
+                    listHash: {type: string, maxLength: 64, description: "Hash of the access list that was last written."}

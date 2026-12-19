@@ -22,6 +22,9 @@ import (
 	"k8s.io/apiserver/pkg/cel/environment"
 )
 
+// costBudget is the runtime cost an evaluation may spend: the API server's own budget, unless a test lowers it to measure a policy.
+var costBudget int64 = celconfig.RuntimeCELCostBudget
+
 // request is one write the controller (or someone else) attempts.
 type request struct {
 	Name      string
@@ -168,7 +171,7 @@ func (e *engine) eval(r request) verdict {
 		}
 		attrs := admission.NewAttributesRecord(obj, old, gvk, r.Namespace, r.ObjName, gvr, r.Sub, admission.Operation(r.Op), &metav1.CreateOptions{}, false, &user.DefaultInfo{Name: r.User})
 		va := &admission.VersionedAttributes{Attributes: attrs, VersionedKind: gvk, VersionedObject: admission.NewLazyObject(obj), VersionedOldObject: admission.NewLazyObject(old)}
-		res := p.validator.Validate(context.Background(), gvr, va, nil, nil, celconfig.RuntimeCELCostBudget, nil)
+		res := p.validator.Validate(context.Background(), gvr, va, nil, nil, costBudget, nil)
 		if len(res.Decisions) == 0 {
 			continue // the policy's matchConditions did not select the user
 		}

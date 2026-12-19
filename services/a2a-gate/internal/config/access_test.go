@@ -1,0 +1,44 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestAccessConfig(t *testing.T) {
+	base := func() map[string]string {
+		return map[string]string{"A2A_GATE_UPSTREAM": "http://x:1", "A2A_GATE_RULES": "/r.json"}
+	}
+	c, err := Load(env(base()))
+	if err != nil || c.AccessDir != "" {
+		t.Fatalf("off by default: %+v %v", c, err)
+	}
+	m := base()
+	m["A2A_GATE_ACCESS_DIR"], m["A2A_GATE_ACCESS_AGENTS_NAMESPACE"] = "/access", "kagent"
+	m["A2A_GATE_ACCESS_CALLER_NAMESPACES"], m["A2A_GATE_ACCESS_CHART_GRANTEES"] = "ci, teams", "console"
+	c, err = Load(env(m))
+	if err != nil || c.AccessDir != "/access" || c.AccessAgentsNamespace != "kagent" || strings.Join(c.AccessCallerNamespaces, ",") != "ci,teams" || strings.Join(c.AccessGrantees, ",") != "console" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	// the other access variables change nothing while the directory is unset
+	m = base()
+	m["A2A_GATE_ACCESS_AGENTS_NAMESPACE"] = "Bad Value"
+	if c, err = Load(env(m)); err != nil || c.AccessDir != "" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	bad := map[string]func(map[string]string){
+		"no agents namespace":  func(m map[string]string) { delete(m, "A2A_GATE_ACCESS_AGENTS_NAMESPACE") },
+		"bad agents namespace": func(m map[string]string) { m["A2A_GATE_ACCESS_AGENTS_NAMESPACE"] = "A.b" },
+		"bad caller namespace": func(m map[string]string) { m["A2A_GATE_ACCESS_CALLER_NAMESPACES"] = "ci,Bad_One" },
+		"duplicate namespace":  func(m map[string]string) { m["A2A_GATE_ACCESS_CALLER_NAMESPACES"] = "ci,ci" },
+		"relative dir":         func(m map[string]string) { m["A2A_GATE_ACCESS_DIR"] = "access" },
+	}
+	for name, mut := range bad {
+		m := base()
+		m["A2A_GATE_ACCESS_DIR"], m["A2A_GATE_ACCESS_AGENTS_NAMESPACE"], m["A2A_GATE_ACCESS_CALLER_NAMESPACES"] = "/access", "kagent", "ci"
+		mut(m)
+		if _, err := Load(env(m)); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}

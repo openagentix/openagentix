@@ -60,9 +60,17 @@ type Keys interface {
 	Hashes() map[string]string
 }
 
+// Grants is the resource-derived part of the rules (ADR 0016, package access): the grants of a ServiceAccount, as one
+// caller that holds them in Grants, or nil when the identity has none. The answer is a snapshot; it is never cached here.
+type Grants interface {
+	Identity(ns, name string) *rules.Caller
+}
+
 // Options configure an Authenticator.
 type Options struct {
-	Rules    *rules.Rules
+	Rules *rules.Rules
+	// Access supplies the grants of AgentAccess resources. nil: there are none, the gate behaves as it did before they existed.
+	Access   Grants
 	Audience string
 	Keys     Keys
 	Reviewer Reviewer
@@ -129,8 +137,21 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (*rules.
 	if !ok {
 		return nil, ErrUnknownCaller
 	}
-	if c := a.o.Rules.ByServiceAccount(ns, name); c != nil {
-		return c, nil
+	c := a.o.Rules.ByServiceAccount(ns, name)
+	var id *rules.Caller
+	if a.o.Access != nil {
+		id = a.o.Access.Identity(ns, name)
+	}
+	switch {
+	case c != nil && id != nil:
+		// a chart caller that takes grants too (its own rule decides first, see the gate): a copy that carries them
+		cp := *c
+		cp.Grants = id.Grants
+		return &cp, nil
+	case c != nil:
+		return c, nil // a chart rule that names the ServiceAccount is the only rule (ADR 0016)
+	case id != nil:
+		return id, nil
 	}
 	return nil, ErrUnknownCaller
 }
