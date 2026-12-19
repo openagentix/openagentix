@@ -468,6 +468,8 @@ func TestEveryReasonTheCoreSetsIsInTheTable(t *testing.T) {
 				return api.CondReady
 			case "CondSynced":
 				return api.CondSynced
+			case "CondToolsAvailable":
+				return api.CondToolsAvailable
 			}
 		}
 		return ""
@@ -481,7 +483,8 @@ func TestEveryReasonTheCoreSetsIsInTheTable(t *testing.T) {
 	}
 	checked := 0
 	// the functions that map a runtime-supplied reason into the table before setting it
-	mapped := map[string]bool{"setReadyFromRuntime": true, "setGen": true, "set": true, "unknownIfAbsent": true}
+	mapped := map[string]bool{"setReadyFromRuntime": true, "setGen": true, "set": true, "unknownIfAbsent": true,
+		"toolsCondition": true} // toolsCondition checks the runtime's reason with api.ValidReason before setting it
 	var fn string
 	ast.Inspect(f, func(n ast.Node) bool {
 		if fd, ok := n.(*ast.FuncDecl); ok {

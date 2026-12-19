@@ -113,6 +113,11 @@ rules:
   - apiGroups: [api.kagent.dev]
     resources: [modelconfigs, harnesses, agenttemplates, egresspolicies, agents]
     verbs: [get, list, create, patch, delete]
+  # get only: the tool server object kagent keeps for a tool profile. Its status says whether the profile lists the tools an agent
+  # declares (condition ToolsAvailable, issue #307). Read-only: the controller never writes it. No list, no watch.
+  - apiGroups: [api.kagent.dev]
+    resources: [remotemcpservers]
+    verbs: [get]
   # The virtual key of a built agent: created once with the key in the request body, deleted when it must be replaced. No get, no list, no
   # update: the controller can never read a key back.
   - apiGroups: [""]

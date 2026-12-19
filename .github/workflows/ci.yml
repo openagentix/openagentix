@@ -476,10 +476,21 @@ jobs:
           DO_NOT_TRACK: '1'
 
   # ---------------------------------------------------------------------------------------------------------------
+  e2e:
+    # The keyless quick start on a kind cluster (issue #94): e2e.yml, called as a reusable workflow so that it counts in `ci-ok`.
+    # Skipped for a docs-only change, like the other heavy jobs (a skipped job passes in ci-ok). It runs in parallel with the
+    # others, so it adds wall time only where it is the longest job. Its own concurrency group is in e2e.yml.
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
+    uses: ./.github/workflows/e2e.yml
+    permissions:
+      contents: read
+
+  # ---------------------------------------------------------------------------------------------------------------
   ci-ok:
     # The one required status check. Skipped jobs (docs-only change) count as passing; failed or cancelled ones do not.
     if: always()
-    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, arm64, guard, apiserver, console, console-audit, console-e2e, docs]
+    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, arm64, guard, apiserver, console, console-audit, console-e2e, docs, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

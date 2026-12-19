@@ -99,6 +99,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/node-failure-test-test.sh
 	hack/ci/upgrade-test-test.sh
 	hack/ci/lifecycle-test-test.sh
+	hack/ci/stream-proxy-test-test.sh
 	hack/gke/tests/run.sh
 	components/runtime/tests/run.sh
 	hack/docs/tests/run.sh

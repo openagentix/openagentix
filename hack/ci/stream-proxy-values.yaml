@@ -1,0 +1,13 @@
+# Values for hack/ci/stream-proxy-test.sh (issue #1, ADR 0007 Amendment 3): the quick start with the streamed Playground turn, two replicas of the console and of
+# the A2A gate (a rolling restart has a second pod to serve), the console reachable from the namespace of an ingress controller, and the two host names the test sends.
+#   PROFILE=quickstart STUB_SCENARIOS=hack/ci/stream-proxy-scenarios.json VALUES_FILE=hack/ci/stream-proxy-values.yaml ./install.sh
+governance:
+  a2a:
+    replicas: 2
+console:
+  replicas: 2
+  ingressNamespaces: [ingress-nginx]
+  allowedHosts: [console.ci.test, console-held.ci.test]
+  playground:
+    stream: true
+    maxTurns: 64          # one session (one token) may hold a quarter of them, so 16: the test opens 6 slow turns and a quick turn a second beside them
