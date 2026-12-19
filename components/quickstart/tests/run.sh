@@ -98,7 +98,7 @@ for c in helm jq yq openssl shasum; do ln -s "$(command -v "$c")" "$RT/bin/$c"; 
 cat > "$RT/bin/kubectl" <<EOS
 #!/usr/bin/env bash
 echo "kubectl \$*" >> "$RT/calls"
-case "\$*" in *"get --raw /version"*) [ "\${FAKE_API:-}" = up ] || exit 1; echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*) exit 1;;
+case "\$*" in *"get --raw /version"*) [ "\${FAKE_API:-}" = up ] || exit 1; echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*"-o json") echo '{"data":{"key":"ZmFrZQ=="}}';; *"get secret"*) exit 1;;
   *"get storageclass -o json"*) [ -n "\${FAKE_SC:-}" ] || exit 1; echo "\$FAKE_SC";;
   *"get nodes -o json"*) echo "\${FAKE_NODES:-{\"items\":[]}}";;
   *"get resourcequota openagentix-agentdefinitions"*) echo '{"spec":{"hard":{"count/agentdefinitions.openagentix.io":"50"}},"status":{"hard":{"count/agentdefinitions.openagentix.io":"50"},"used":{"count/agentdefinitions.openagentix.io":"0"}}}';;   # the quota wait of issue #210

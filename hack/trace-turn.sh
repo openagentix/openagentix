@@ -3,7 +3,8 @@
 #
 # Follow ONE turn through the platform without a log stack. Read-only: it only reads from the cluster.
 #
-#   contextId  the A2A contextId (= the kagent session id; the Substrate actor is session-<contextId>)
+#   contextId  the A2A contextId (= the kagent session id; the Substrate actor is session-<contextId>). With the A2A gate on, the id a client
+#              holds is another UUID: use the `session_id` of the gate's audit line, which is the id the runtime holds
 #   traceId    32 hex digits: the W3C trace id (the Telegram bridge logs it as trace_id, tools/a2a-call prints it as traceId)
 #
 # With the bundled Jaeger (observability.bundled.enabled) it reads the trace through `kubectl port-forward` and prints the hops

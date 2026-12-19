@@ -69,7 +69,7 @@ func TestRunServesAndStops(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("did not start")
 	}
-	req, _ := http.NewRequest("POST", "http://"+a+"/agents/kagent/assistant", strings.NewReader(`{"method":"SendMessage","params":{"message":{"contextId":"c1"}}}`))
+	req, _ := http.NewRequest("POST", "http://"+a+"/agents/kagent/assistant", strings.NewReader(`{"method":"SendMessage","params":{"message":{"messageId":"m1"}}}`))
 	req.Header.Set("Authorization", "Bearer the-key")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != 200 {
@@ -137,7 +137,7 @@ func TestRunRoutesBYOAgent(t *testing.T) {
 		done <- run(ctx, func(k string) string { return env[k] }, deps{Stdout: io.Discard, Log: slog.New(slog.NewJSONHandler(&errb, nil)), OnListen: func(a string) { addr <- a }, Reviewer: noReviewer{}})
 	}()
 	a := <-addr
-	req, _ := http.NewRequest("POST", "http://"+a+"/agents/kagent/echo-go", strings.NewReader(`{"method":"SendMessage"}`))
+	req, _ := http.NewRequest("POST", "http://"+a+"/agents/kagent/echo-go", strings.NewReader(`{"method":"SendMessage","params":{"message":{"messageId":"m","parts":[]}}}`))
 	req.Header.Set("Authorization", "Bearer the-key")
 	// the workload service does not resolve in a test: a 502 shows the gate tried it and did not fall back to kagent
 	resp, err := http.DefaultClient.Do(req)

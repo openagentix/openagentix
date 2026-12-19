@@ -85,6 +85,7 @@ type ctxKey int
 const (
 	keyUser  ctxKey = 1
 	keyEvent ctxKey = 3 // an *eventCall: the request is an accepted event call (event.go)
+	keyIDMap ctxKey = 4 // an *idMap: the answer to this message carries a conversation id to change (idrewrite.go)
 )
 
 type userVal struct {
@@ -191,6 +192,9 @@ func (h *handler) rewrite(up *url.URL) func(*httputil.ProxyRequest) {
 		} else {
 			pr.SetURL(up)
 		}
+		if _, ok := pr.In.Context().Value(keyIDMap).(*idMap); ok {
+			pr.Out.Header.Del("Accept-Encoding") // the answer is changed as it passes: it must not be compressed
+		}
 		pr.Out.URL.RawQuery = "" // kagent reads ?user_id= before X-User-Id: no query reaches it
 		for _, n := range stripHeaders {
 			pr.Out.Header.Del(n)
@@ -247,11 +251,15 @@ func deny(w http.ResponseWriter, code int, text string) {
 	_, _ = io.WriteString(w, `{"error":"`+text+`"}`+"\n")
 }
 
+// ReasonHeader is set on a 403 that refuses the conversation id of a message. The value is the audit reason, "context". The body is the same as for any 403.
+const ReasonHeader = "X-A2A-Gate-Reason"
+
 // fields of the audit line, filled in as the request goes
 type auditRec struct {
-	caller, agent, userID, contextID, traceID, reason, rpc string
-	event                                                  bool   // the caller has an event block: the line gets event_id
-	eventID                                                string // the caller's messageId once the shape check passed, else "invalid"
+	caller, agent, userID, contextID, sessionID, traceID, reason, rpc string
+	event                                                             bool   // the caller has an event block: the line gets event_id
+	eventID                                                           string // the caller's messageId once the shape check passed, else "invalid"
+	idm                                                               *idMap // a message: the ids the answer showed (a message that starts a conversation has none before)
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -291,9 +299,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 	refuse := func(code int, reason, text string) {
 		a.reason = reason
+		if code == http.StatusForbidden && reason == reasonContext {
+			w.Header().Set(ReasonHeader, reasonContext) // a client that holds a conversation id can tell that it was the id (the body stays as it was)
+		}
 		deny(w, code, text)
 	}
 	claimed := r.Header.Values("X-User-Id")
+	var idm *idMap
 
 	// 1. who is calling
 	token, ok := bearer(r)
@@ -432,8 +444,44 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 			refuse(http.StatusForbidden, "method", "forbidden")
 			return
 		}
+		// 4a. a message carries a conversation id that is bound to this caller and user (conversation.go, ADR 0006
+		// Amendment 3). The body is rewritten, so it must be read whole and in the clear. Other methods pass as they are.
+		if isMessageMethod(method) {
+			if len(r.Header.Values("Content-Encoding")) > 0 {
+				refuse(http.StatusForbidden, reasonContext, "forbidden")
+				return
+			}
+			if over {
+				w.Header().Set("Connection", "close") // the rest of the body is not read: do not wait for it
+				refuse(http.StatusRequestEntityTooLarge, "body_too_large", "request too large")
+				return
+			}
+			bnd := &binder{key: h.o.UserKey, caller: caller.Name, user: uv.id, allowTaskIDs: caller.TaskIDs}
+			out, clientCtx, runtimeCtx, err := bnd.rewriteRequest(head, route, method)
+			if err != nil {
+				reason := reasonContext
+				var be bindError
+				if errors.As(err, &be) {
+					reason = be.reason
+				}
+				refuse(http.StatusForbidden, reason, "forbidden")
+				return
+			}
+			a.contextID, a.sessionID = clientCtx, runtimeCtx
+			idm = &idMap{blk: bnd.block()}
+			if u, ok := parseUUID([]byte(runtimeCtx)); ok { // a turn that continues a conversation is bound to its id
+				idm.pin, idm.pinned = u, true
+			}
+			a.idm = idm
+			r.Body = io.NopCloser(bytes.NewReader(out))
+			r.ContentLength = int64(len(out))
+			r.TransferEncoding, r.Trailer = nil, nil
+		}
 	}
 	ctx := context.WithValue(r.Context(), keyUser, uv)
+	if idm != nil {
+		ctx = context.WithValue(ctx, keyIDMap, idm)
+	}
 	if t := h.workloadTarget(ns, name, route); t != nil {
 		ctx = context.WithValue(ctx, keyTarget, t)
 	}
@@ -764,6 +812,11 @@ func (h *handler) hashUser(id string) string {
 }
 
 func (h *handler) writeAudit(r *http.Request, a *auditRec, status int, d time.Duration) {
+	if a.idm != nil && a.sessionID == "" {
+		if rt, cl, ok := a.idm.first(); ok { // a message that started a conversation: the ids come from the answer
+			a.sessionID, a.contextID = rt, cl
+		}
+	}
 	attrs := []any{
 		"caller", a.caller, "agent", a.agent, "user_id", h.hashUser(a.userID), "context_id", a.contextID,
 		"trace_id", a.traceID, "status", status, "duration_ms", d.Milliseconds(), "method", r.Method,
@@ -773,6 +826,9 @@ func (h *handler) writeAudit(r *http.Request, a *auditRec, status int, d time.Du
 	}
 	if a.userID != "" && h.o.AuditUserID != "raw" {
 		attrs = append(attrs, "user_key", h.o.UserKey.ID()) // which key made user_id: lines with one user_key can be joined
+	}
+	if a.sessionID != "" {
+		attrs = append(attrs, "session_id", a.sessionID)
 	}
 	if a.reason != "" {
 		attrs = append(attrs, "reason", a.reason)

@@ -278,3 +278,13 @@ On a cluster (each result goes into `docs/diary/what-works.md` with its limits; 
 6. A priority class per workload? Decided: no. One value for all chart pods until a platform team asks with a reason.
 
 Also open, outside this ADR: replicas and budgets for the upstream workloads, above all the model gateway proxy (#211).
+
+## Amendment 1 (2026-12-19): the gate has a Go memory limit by default
+
+Status: Accepted. Owner delegated the decision, 2026-12-10 (the rule of ADR 0006 Amendment 3).
+
+The A2A gate changes the request body of a message and holds it whole (ADR 0006 Amendment 3), and its pod limit is small (64Mi by default). So the gate now gets a Go memory limit: `GOMEMLIMIT` is set to 80 percent of `governance.a2a.resources.limits.memory` when that limit is written in Mi or Gi (`51MiB` for the default 64Mi). The Go runtime then collects garbage harder before the pod reaches its limit and is killed.
+
+- The default render of the gate Deployment gains that one environment variable. This is a second recorded exception to a byte-identical default render, after the PodDisruptionBudgets. It does not turn a feature on: it limits what a process may hold.
+- To change it: `governance.a2a.memoryLimitPercent` (default 80). To turn it off: `governance.a2a.memoryLimitPercent: 0`, which gives back the earlier render byte for byte. A limit in other units (for example `500M`) gets no variable. Chart tests check the default, a limit in Gi, a changed percent, zero and other units.
+- Not measured on a cluster: whether the limit changes the number of requests the gate holds under load.

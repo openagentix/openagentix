@@ -1156,6 +1156,11 @@ eq "rules: a Kourier binding has a key and a fixed user id" "$(jq -r '.callers[]
 eq "rules: the bridge and each schedule may only SendMessage" "$(jq -r '[.callers[]|select(.name=="bridge" or (.name|startswith("schedule-")))|(.methods|join("+"))]|unique|join(",")' <<<"$R")" SendMessage
 eq "rules: a Kourier binding may send, stream, read, subscribe and cancel" "$(jq -r '[.callers[]|select(.name|startswith("kourier-"))|(.methods|sort|join("+"))]|unique|join(",")' <<<"$R")" "CancelTask+GetTask+SendMessage+SendStreamingMessage+SubscribeToTask"
 eq "gate in-flight cap defaults to 128"                "$(q "$DG" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_MAX_INFLIGHT\")|.value")" 128
+eq "gate: GOMEMLIMIT is 80 percent of the 64Mi memory limit by default" "$(q "$DG" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")|.value")" 51MiB
+eq "gate: GOMEMLIMIT follows a memory limit in Gi" "$(q "$(docs "${GON[@]}" --set governance.a2a.resources.limits.memory=1Gi)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")|.value")" 819MiB
+eq "gate: memoryLimitPercent changes the share" "$(q "$(docs "${GON[@]}" --set governance.a2a.memoryLimitPercent=50)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")|.value")" 32MiB
+eq "gate: memoryLimitPercent=0 sets no GOMEMLIMIT" "$(q "$(docs "${GON[@]}" --set governance.a2a.memoryLimitPercent=0)" "[$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")]|length")" 0
+eq "gate: no GOMEMLIMIT when the limit is not in Mi or Gi" "$(q "$(docs "${GON[@]}" --set governance.a2a.resources.limits.memory=500M)" "[$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")]|length")" 0
 eq "gate in-flight cap is a value"                     "$(q "$(docs "${GON[@]}" --set governance.a2a.maxInFlight=32)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_MAX_INFLIGHT\")|.value")" 32
 eq "rules hold no secret value"                        "$(jq -r 'tostring|test("vk-|sk-|ak-|Bearer|password")' <<<"$R")" false
 eq "audit raw switch is passed on"                     "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_AUDIT_USER_ID\")|.value")" raw
@@ -1163,19 +1168,26 @@ eq "audit raw switch is passed on"                     "$(q "$(docs "${GON[@]}" 
 GC='.spec.template.spec.containers[0]'
 eq "audit key: the Secret is never rendered by the chart"        "$(count "$DG" '.kind=="Secret"')" 0
 eq "audit key: the gate reads the key from a file, not an env value" "$(q "$DG" "$GD|$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")|.value")" /etc/a2a-gate/audit-key/key
-eq "audit key: no env value holds the key (only names and paths)" "$(q "$DG" "$GD|[$GC.env[]|select(.name|test(\"KEY\"))|.name]|join(\",\")")" A2A_GATE_KEYS_DIR,A2A_GATE_AUDIT_KEY_FILE
+eq "audit key: no env value holds the key (only names and paths)" "$(q "$DG" "$GD|[$GC.env[]|select(.name|test(\"KEY\"))|.name]|join(\",\")")" A2A_GATE_KEYS_DIR,A2A_GATE_AUDIT_KEY_FILE,A2A_GATE_AUDIT_KEY_SECRET,A2A_GATE_AUDIT_KEY_REQUIRED
 eq "audit key: mounted read-only from the named Secret, optional, mode 0440" "$(q "$DG" "$GD|(.spec.template.spec.volumes[]|select(.name==\"audit-key\")|[.secret.secretName,.secret.optional,.secret.defaultMode]|tostring), ($GC.volumeMounts[]|select(.name==\"audit-key\")|[.mountPath,.readOnly,.subPath]|tostring)")" $'["a2a-gate-audit-key",true,288]\n["/etc/a2a-gate/audit-key",true,null]'
 eq "audit key: the Secret name is a value"                       "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.keySecret=my-audit-key)" "$GD|.spec.template.spec.volumes[]|select(.name==\"audit-key\")|.secret.secretName")" my-audit-key
 eq "audit key: a bad Secret name fails the render"               "$(render_err "${GON[@]}" --set governance.a2a.audit.keySecret='Bad Name' | command grep -c 'audit.keySecret must be a Secret name')" 1
 eq "audit key: replicas=2 and replicas=1 both mount it"          "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1)" "$GD|[.spec.replicas,([.spec.template.spec.volumes[]|select(.name==\"audit-key\")]|length)]|tostring")" "[1,1]"
 RAWD=$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)
-eq "audit key: raw mode has no key env, volume or mount"         "$(q "$RAWD" "$GD|[($GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")),(.spec.template.spec.volumes[]|select(.name==\"audit-key\")),($GC.volumeMounts[]|select(.name==\"audit-key\"))]|length")" 0
-eq "audit key: requireKey is off by default (no env value, render unchanged)" "$(q "$DG" "$GD|[$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")]|length")" 0
-eq "audit key: requireKey=true sets A2A_GATE_AUDIT_KEY_REQUIRED"  "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.requireKey=true)" "$GD|$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")|.value")" true
-eq "audit key: requireKey is false in values.yaml"                "$(yq -c .governance.a2a.audit.requireKey "$CHART/values.yaml")" false
-eq "audit key: requireKey must be a boolean"                      "$(render_err "${GON[@]}" --set-string governance.a2a.audit.requireKey=yes | command grep -c 'audit.requireKey must be true or false')" 1
-eq "audit key: requireKey with raw renders no key env"            "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw --set governance.a2a.audit.requireKey=true)" "$GD|[$GC.env[]|select(.name|test(\"AUDIT_KEY\"))]|length")" 0
-eq "audit key: NOTES.txt warns for several replicas without requireKey" "$(command grep -c 'audit.requireKey is false' "$CHART/templates/NOTES.txt")" 1
+eq "audit key: raw mode mounts the key too (it keys the conversation ids)" "$(q "$RAWD" "$GD|[($GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")),(.spec.template.spec.volumes[]|select(.name==\"audit-key\")),($GC.volumeMounts[]|select(.name==\"audit-key\"))]|length")" 3
+eq "audit key: the gate is told the Secret name and its namespace (for the refusal message)" "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.keySecret=my-audit-key)" "$GD|[$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_SECRET\" or .name==\"A2A_GATE_NAMESPACE\")|.value]|join(\",\")")" my-audit-key,openagentix-gateway
+REQ="$GD|[$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")|.value]|join(\",\")"
+eq "audit key: requireKey is auto in values.yaml"                 "$(yq -r .governance.a2a.audit.requireKey "$CHART/values.yaml")" auto
+eq "audit key: two replicas (the default) render the requirement" "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=2)" "$REQ")" true
+eq "audit key: the default replica count is more than one, so the requirement is on by default" "$(q "$DG" "$REQ")" true
+eq "audit key: one replica does not render it (the quick start works without the Secret)" "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1)" "$REQ")" ""
+eq "audit key: the opt-out requireKey=false removes it with two replicas" "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=2 --set governance.a2a.audit.requireKey=false)" "$REQ")" ""
+eq "audit key: requireKey=true renders it with one replica"       "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1 --set governance.a2a.audit.requireKey=true)" "$REQ")" true
+eq "audit key: requireKey=auto spelled out is the default"        "$(q "$(docs "${GON[@]}" --set-string governance.a2a.audit.requireKey=auto)" "$REQ")" true
+eq "audit key: requireKey must be true, false or auto"            "$(render_err "${GON[@]}" --set-string governance.a2a.audit.requireKey=yes | command grep -c 'audit.requireKey must be true, false or')" 1
+eq "audit key: raw mode with two replicas renders the requirement too" "$(q "$RAWD" "$REQ")" true
+eq "audit key: NOTES.txt warns when several replicas run with requireKey false" "$(command grep -c 'audit.requireKey is false' "$CHART/templates/NOTES.txt")" 1
+eq "audit key: NOTES.txt names the create command for several replicas" "$(command grep -c 'from-file=key=<(openssl rand -hex 32)' "$CHART/templates/NOTES.txt")" 1
 eq "source hash lands on the pod template"             "$(q "$(docs "${GON[@]}" --set-string governance.a2a.sourceHash=abc123)" "$GD|.spec.template.metadata.annotations[\"openagentix.io/source-hash\"]")" abc123
 
 echo "# governance: network policies"
@@ -1262,6 +1274,16 @@ governance:
 YAML
 eq "an extra caller's own maxInFlight is kept in its rule" "$(q "$(docs "${GON[@]}" -f "$GX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|.maxInFlight|tostring')" 7
 eq "a caller without maxInFlight has none in its rule (the gate default applies)" "$(q "$DX" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|has("maxInFlight")|tostring')" false
+cat > "$GX" <<'YAML'
+governance:
+  a2a:
+    callers:
+      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, taskIds: true}
+YAML
+eq "an extra caller's taskIds is kept in its rule"     "$(q "$(docs "${GON[@]}" -f "$GX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|.taskIds|tostring')" true
+eq "no chart caller has taskIds by default"           "$(q "$DX" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|[.callers[]|has("taskIds")]|any|tostring')" false
+printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, taskIds: "yes"}\n' > "$GX"
+eq "taskIds must be a boolean"                         "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
 for bad in 0 -1 1025 1.5 '"3"' true; do
   printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, maxInFlight: %s}\n' "$bad" > "$GX"
   eq "invalid maxInFlight $bad fails the render"       "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
