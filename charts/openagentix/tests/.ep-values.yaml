@@ -1,0 +1,25 @@
+controlPlane:
+  apiServerCIDRs: [172.18.0.0/24]
+notify:
+  enabled: true
+mcp:
+  endpoints:
+    - name: records
+      url: http://records.records-ns.svc.cluster.local:8080/mcp
+      group: disputes
+      auth:
+        header: {name: Authorization, secret: {name: records-mcp-auth, key: value}}
+      ingress:
+        podSelector: {app: records}
+        port: 8080
+  profiles:
+    - name: disputes
+      codeMode: false
+      tools:
+        records: [get_case, set_route]
+        knowledge: [kb_search]
+        delivery: [notify_send]
+    - name: lookup
+      codeMode: false
+      tools:
+        osv: [query_vulnerability]

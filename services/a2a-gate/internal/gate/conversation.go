@@ -284,7 +284,19 @@ func (b *binder) rewriteRequest(body []byte, route, method string) (out []byte, 
 	return out, clientCtx, runtimeCtx, err
 }
 
+// messageMembers are the members of a message that the gate lets through (names compared without case and underscores). parts and metadata
+// are opaque: the gate reads nothing in them. Any other member is refused, so a sender cannot put an object named like part of an answer
+// (task, message, history, result) into a message that an agent may echo.
+var messageMembers = map[string]bool{
+	"messageid": true, "contextid": true, "taskid": true, "role": true, "parts": true, "metadata": true, "extensions": true, "referencetaskids": true,
+}
+
 func (b *binder) bindMessage(msg rawObj) (clientCtx, runtimeCtx string, err error) {
+	for k := range msg {
+		if !messageMembers[norm(k)] {
+			return "", "", bindError{reasonContext}
+		}
+	}
 	if !b.allowTaskIDs {
 		for _, name := range []string{"taskid", "referencetaskids"} {
 			if _, _, found, err := msg.member(name); err != nil {

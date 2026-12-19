@@ -1158,6 +1158,8 @@ eq "rules: a Kourier binding may send, stream, read, subscribe and cancel" "$(jq
 eq "gate in-flight cap defaults to 128"                "$(q "$DG" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_MAX_INFLIGHT\")|.value")" 128
 eq "gate: GOMEMLIMIT is 80 percent of the 64Mi memory limit by default" "$(q "$DG" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")|.value")" 51MiB
 eq "gate: GOMEMLIMIT follows a memory limit in Gi" "$(q "$(docs "${GON[@]}" --set governance.a2a.resources.limits.memory=1Gi)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")|.value")" 819MiB
+eq "gate: memoryLimitPercent changes the share" "$(q "$(docs "${GON[@]}" --set governance.a2a.memoryLimitPercent=50)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")|.value")" 32MiB
+eq "gate: memoryLimitPercent=0 sets no GOMEMLIMIT" "$(q "$(docs "${GON[@]}" --set governance.a2a.memoryLimitPercent=0)" "[$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")]|length")" 0
 eq "gate: no GOMEMLIMIT when the limit is not in Mi or Gi" "$(q "$(docs "${GON[@]}" --set governance.a2a.resources.limits.memory=500M)" "[$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")]|length")" 0
 eq "gate in-flight cap is a value"                     "$(q "$(docs "${GON[@]}" --set governance.a2a.maxInFlight=32)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_MAX_INFLIGHT\")|.value")" 32
 eq "rules hold no secret value"                        "$(jq -r 'tostring|test("vk-|sk-|ak-|Bearer|password")' <<<"$R")" false

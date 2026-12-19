@@ -32,14 +32,16 @@ type keyClass uint8
 const (
 	keyOther keyClass = iota
 	keyContext
-	keyEnv
+	keyEnv // status: an envelope member that is never the place of an id of a new conversation
 	keyHistory
+	keyResult // result
+	keyHolder // task, message, statusUpdate, artifactUpdate: the objects that carry the id of the turn
 )
 
-// envKeys are the members an A2A answer is wrapped in. Others (parts, data, metadata, artifacts, artifact, extensions) never are.
-var envKeys = map[string]bool{
-	"result": true, "task": true, "message": true, "status": true, "statusUpdate": true, "artifactUpdate": true,
-	"status_update": true, "artifact_update": true,
+// holderKeys are the members that carry the id of the turn directly. Others (parts, data, metadata, artifacts, artifact, extensions) never are
+// on an envelope path.
+var holderKeys = map[string]bool{
+	"task": true, "message": true, "statusUpdate": true, "artifactUpdate": true, "status_update": true, "artifact_update": true,
 }
 
 func lower(c byte) byte {
@@ -50,7 +52,12 @@ func lower(c byte) byte {
 }
 
 func classify(k []byte) keyClass {
-	if envKeys[string(k)] {
+	switch {
+	case holderKeys[string(k)]:
+		return keyHolder
+	case string(k) == "result":
+		return keyResult
+	case string(k) == "status":
 		return keyEnv
 	}
 	if string(k) == "history" {
@@ -69,6 +76,8 @@ func classify(k []byte) keyClass {
 type jframe struct {
 	arr       bool
 	env       bool // on an envelope path: every member name above it is an envelope name
+	pin       bool // the id of a new conversation may be taken from here: the top, result, and the objects task, message, statusUpdate and artifactUpdate directly under them
+	leaf      bool // one of those objects: nothing below it may pin
 	expectKey bool // object: the next string is a member name
 }
 
@@ -97,7 +106,7 @@ func frameEnv(f jframe, cur keyClass, arr bool) bool {
 	case arr:
 		return f.env && cur == keyHistory
 	}
-	return f.env && cur == keyEnv
+	return f.env && (cur == keyEnv || cur == keyHolder || cur == keyResult)
 }
 
 // idMap is what a request that carries a message leaves for its answer: the cipher of the sender, the id the turn is bound to,
@@ -177,7 +186,7 @@ func (r *idRewriter) scan(final bool) int {
 					}
 					st.stack[st.depth-1].expectKey = false
 				case st.isCand && st.strLen == 36:
-					r.rewrite(w[st.candFrom+1 : st.candFrom+37])
+					r.rewrite(w[st.candFrom+1:st.candFrom+37], st.stack[st.depth-1].pin)
 				}
 				st.isKey, st.isCand = false, false
 			default:
@@ -240,17 +249,28 @@ func (r *idRewriter) push(arr bool) {
 	if st.depth > 0 {
 		env = frameEnv(st.stack[st.depth-1], st.cur, arr)
 	}
-	st.stack[st.depth] = jframe{arr: arr, env: env, expectKey: !arr}
+	pin, leaf := st.depth == 0 && !arr, false
+	if st.depth > 0 {
+		par := st.stack[st.depth-1]
+		pin = !arr && !par.arr && par.pin && !par.leaf && ((st.cur == keyResult && st.depth == 1) || st.cur == keyHolder)
+		leaf = pin && st.cur == keyHolder
+	}
+	st.stack[st.depth] = jframe{arr: arr, env: env, pin: pin, leaf: leaf, expectKey: !arr}
 	st.depth++
 	st.cur = keyOther
 }
 
-func (r *idRewriter) rewrite(val []byte) {
+// rewrite enciphers the id in val when it is the id of the turn. A turn that starts a conversation takes its id only where canPin says
+// so, and never from deeper objects, so an agent that echoes the sender's message cannot make the sender's value the id of the turn.
+func (r *idRewriter) rewrite(val []byte, canPin bool) {
 	u, ok := parseUUID(val)
 	if !ok {
 		return
 	}
 	if !r.m.pinned {
+		if !canPin {
+			return
+		}
 		r.m.pin, r.m.pinned = u, true
 	} else if u != r.m.pin {
 		return

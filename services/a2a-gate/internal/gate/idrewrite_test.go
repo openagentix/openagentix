@@ -2,7 +2,9 @@ package gate
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -178,5 +180,122 @@ func TestTheRewriterHoldsAtMostAShortPrefixAndPassesTheRestAtEOF(t *testing.T) {
 	got, _ := rewriteWith(t, b, strings.NewReader(in))
 	if !bytes.Equal([]byte(got), []byte(in)) {
 		t.Error("quotes changed")
+	}
+}
+
+// ---- a turn that starts a conversation takes its id from the top positions only ----
+
+func TestAStartingTurnIsNotBoundToAnIDFromADeeperObject(t *testing.T) {
+	b := &binder{key: keyOf('a'), caller: "bridge", user: "telegram:1"}
+	u, r := newV7(), newV7()
+	for name, c := range map[string]struct{ in, want string }{
+		"an echoed task inside the message": {
+			`{"result":{"message":{"task":{"contextId":"` + r + `"},"contextId":"` + u + `"}}}`,
+			`{"result":{"message":{"task":{"contextId":"` + r + `"},"contextId":"` + clientForm(b, u) + `"}}}`},
+		"the history before the task id": {
+			env(`"history":[{"contextId":"` + r + `"}],"contextId":"` + u + `"`),
+			env(`"history":[{"contextId":"` + r + `"}],"contextId":"` + clientForm(b, u) + `"`)},
+		"the status message before the task id": {
+			env(`"status":{"message":{"contextId":"` + r + `"}},"contextId":"` + u + `"`),
+			env(`"status":{"message":{"contextId":"` + r + `"}},"contextId":"` + clientForm(b, u) + `"`)},
+		"an echoed message inside a status update": {
+			`{"result":{"statusUpdate":{"message":{"contextId":"` + r + `"},"contextId":"` + u + `"}}}`,
+			`{"result":{"statusUpdate":{"message":{"contextId":"` + r + `"},"contextId":"` + clientForm(b, u) + `"}}}`},
+		"a result inside a message": {
+			`{"result":{"message":{"result":{"contextId":"` + r + `"},"contextId":"` + u + `"}}}`,
+			`{"result":{"message":{"result":{"contextId":"` + r + `"},"contextId":"` + clientForm(b, u) + `"}}}`},
+		"a REST task":                       {`{"task":{"history":[{"contextId":"` + r + `"}],"contextId":"` + u + `"}}`, `{"task":{"history":[{"contextId":"` + r + `"}],"contextId":"` + clientForm(b, u) + `"}}`},
+		"an event that only holds the echo": {"data: " + env(`"history":[{"contextId":"`+r+`"}]`) + "\n\n", "data: " + env(`"history":[{"contextId":"`+r+`"}]`) + "\n\n"},
+	} {
+		for label, wrap := range map[string]func(io.Reader) io.Reader{"whole": func(x io.Reader) io.Reader { return x }, "bytes": iotest.OneByteReader} {
+			m := &idMap{blk: b.block()}
+			out, err := io.ReadAll(newIDRewriter(io.NopCloser(wrap(strings.NewReader(c.in))), m))
+			if err != nil || string(out) != c.want {
+				t.Errorf("%s (%s):\n got %s\nwant %s", name, label, out, c.want)
+			}
+			if m.pinned && m.pin == parseUUIDMust(r) {
+				t.Errorf("%s (%s): the sender's id was pinned", name, label)
+			}
+		}
+	}
+}
+
+// A container agent that answers with the incoming message object as it is, and then its own id. A sender cannot place an id in the
+// message in a spot that the agent echoes as part of the envelope.
+func TestAnEchoingAgentCannotLetTheSenderChooseTheID(t *testing.T) {
+	r := newRig(t, nil)
+	victim := newV7()
+	echo := func(w http.ResponseWriter, req *http.Request) {
+		c := r.upstreamCalls()
+		var in struct {
+			Params struct{ Message json.RawMessage } `json:"params"`
+		}
+		_ = json.Unmarshal(c[len(c)-1].Body, &in)
+		var msgObj map[string]any
+		_ = json.Unmarshal(in.Params.Message, &msgObj)
+		msgObj["contextId"] = newV7() // its own id, after the echo
+		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "result": map[string]any{"message": msgObj}})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	}
+	r.handle = echo
+	h := userHdr("telegram:1")
+	// a message with an envelope-named member is refused and never reaches the agent
+	for name, extra := range map[string]string{
+		"task":    `"task":{"contextId":"` + victim + `"}`,
+		"message": `"message":{"contextId":"` + victim + `"}`,
+		"history": `"history":[{"contextId":"` + victim + `"}]`,
+		"result":  `"result":{"contextId":"` + victim + `"}`,
+		"snake":   `"status_update":{"contextId":"` + victim + `"}`,
+		"unknown": `"anything":1`,
+	} {
+		body := `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"x"}],` + extra + `}}}`
+		if resp, _ := r.do("POST", agentPath, tokBridgeMem, h, body); resp.StatusCode != 403 {
+			t.Errorf("%s: status %d, want 403", name, resp.StatusCode)
+		}
+	}
+	if n := len(r.upstreamCalls()); n != 0 {
+		t.Fatalf("%d refused messages reached the agent", n)
+	}
+	// the same id in the opaque members is echoed, and is neither pinned nor enciphered
+	body := `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"data":{"task":{"contextId":"` + victim + `"}}}],"metadata":{"task":{"contextId":"` + victim + `"}}}}}`
+	_, ans := r.do("POST", agentPath, tokBridgeMem, h, body)
+	attacker := &binder{key: keyOf('t'), caller: "bridge-mem", user: "telegram:1"}
+	if strings.Contains(ans, clientForm(attacker, victim)) || strings.Count(ans, victim) != 2 {
+		t.Fatalf("the echoed id must pass as it was sent: %s", ans)
+	}
+	// whatever the sender takes from the answer and sends back reaches the agent as another value, never as the victim's id
+	var parsed struct {
+		Result struct{ Message struct{ ContextID string } }
+	}
+	_ = json.Unmarshal([]byte(ans), &parsed)
+	own := parsed.Result.Message.ContextID
+	if !canonicalUUID.MatchString(own) || own == victim {
+		t.Fatalf("own id %q", own)
+	}
+	n := len(r.upstreamCalls())
+	var sent []string
+	for _, id := range uuidIn.FindAllString(ans, -1) {
+		sent = append(sent, id)
+		r.do("POST", agentPath, tokBridgeMem, h, first(id))
+	}
+	for i, c := range r.upstreamCalls()[n:] {
+		if got := sentContext(t, c); got == victim {
+			t.Errorf("sending %s reached the victim's id", sent[i])
+		}
+	}
+}
+
+// Only the gate's own refusals carry the reason header: an agent's answer cannot set it.
+func TestAnUpstreamReasonHeaderIsDropped(t *testing.T) {
+	r := newRig(t, nil)
+	r.handle = func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set(ReasonHeader, "context")
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"result":{"message":{"parts":[]}}}`)
+	}
+	resp, _ := r.do("POST", agentPath, tokBridge, userHdr("telegram:1"), first(""))
+	if resp.StatusCode != 200 || resp.Header.Get(ReasonHeader) != "" {
+		t.Fatalf("status %d, header %q", resp.StatusCode, resp.Header.Get(ReasonHeader))
 	}
 }

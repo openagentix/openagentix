@@ -222,6 +222,7 @@ var workloadResponseHeaders = map[string]bool{
 
 // modifyResponse rewrites the agent card of a listed agent; every other response passes through untouched.
 func (h *handler) modifyResponse(resp *http.Response) error {
+	resp.Header.Del(ReasonHeader) // only the gate's own refusals carry it
 	if ec, ok := resp.Request.Context().Value(keyEvent).(*eventCall); ok {
 		return h.rewriteEventResponse(resp, ec)
 	}
