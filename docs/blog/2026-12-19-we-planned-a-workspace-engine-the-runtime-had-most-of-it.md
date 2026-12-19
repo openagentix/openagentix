@@ -50,7 +50,7 @@ flowchart LR
   end
 ```
 
-That is most of what we had planned to build. [Amendment 1](/decisions/coding-workspace#amendment-1-2026-12-19-the-runtime-s-own-coding-agent-harness-becomes-the-proposed-default-engine), merged in [#376](https://github.com/openagentix/openagentix/pull/376), puts the runtime's harness first and the pod engine second, as a fallback for clusters with no gVisor. The two new kinds are put on hold. The likely result of the spike is a few fields on `AgentDefinition` and no new kind.
+That is most of what we had planned to build. [Amendment 1](/decisions/coding-workspace), merged in [#376](https://github.com/openagentix/openagentix/pull/376), puts the runtime's harness first and the pod engine second, as a fallback for clusters with no gVisor. The two new kinds are put on hold. The likely result of the spike is a few fields on `AgentDefinition` and no new kind.
 
 ## What it does not give
 
