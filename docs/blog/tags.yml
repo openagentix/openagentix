@@ -1,0 +1,24 @@
+design:
+  label: Design
+  permalink: /design
+  description: A design decision, with the options we looked at and the one we chose.
+measurement:
+  label: Measurement
+  permalink: /measurement
+  description: A number we measured, how we measured it and what it does not show.
+testing:
+  label: Testing
+  permalink: /testing
+  description: Tests, flaky tests and the CI jobs that find them.
+docs:
+  label: Docs
+  permalink: /docs
+  description: How we keep the public record true.
+console:
+  label: Console
+  permalink: /console
+  description: The web console and the Playground.
+runtime:
+  label: Runtime
+  permalink: /runtime
+  description: The agent runtime under the platform.

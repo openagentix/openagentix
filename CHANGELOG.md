@@ -5,6 +5,7 @@ All notable changes to OpenAgentix are documented here. The format follows [Keep
 ## [Unreleased]
 
 ### Added
+- Docs: an engineering blog on the docs site, "Engineering notes" (`/blog`, posts in `docs/blog/`, RSS and Atom feeds, tags, one project author). Five first posts: live progress of an agent turn, measuring agents on a real model, the flake sweep that was red for twelve nights, the check of public claims, and the coding workspace design. The diary timeline has entries for 2026-12-09, 2026-12-10 and 2026-12-19, and the contributing guide has a section "Diary and engineering notes" (a change that teaches something gets a timeline entry, and a post when it makes a story). Posts are claims too: they follow `what-works.md` and name the limits.
 - A new condition `ToolsAvailable` on `AgentDefinition` (issue #307, ADR 0007 Amendment 4). An agent whose profile lists no tool, or lacks a declared tool, used to look Ready with no sign (seen after a node loss, when ToolHive's StatefulSet pod stayed Terminating). The condition says `False` (`ToolsMissing`, `ToolServerNotReady`) or `Unknown` (`ToolsUnknown`) and `Ready` does not change. It may not catch the #307 case itself: the upstream object may keep its old tool list while the pod is stuck (not observed). The console shows it after the four conditions. The control plane Role gains `get` on `remotemcpservers` (read only). Only the healthy state has been read on a cluster; the False mapping is proven by unit tests until the nightly node-failure job shows it.
 
 ### Changed

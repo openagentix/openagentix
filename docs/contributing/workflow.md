@@ -117,6 +117,15 @@ If a job fails, nothing later runs. Fix the cause. Do not move or force-push a t
 - Non-sensitive hardening (a pinned image, a missing test, a tighter default that closes no known hole) is a normal public issue with the `kind/security-hardening` label.
 - If you are not sure whether something is sensitive, report it privately.
 
+## Diary and engineering notes
+
+We keep a diary of what we build and how we think. Two places hold it: the [timeline](../diary/timeline.md) (short dated entries) and the [engineering notes](https://github.com/openagentix/openagentix/tree/main/docs/blog) (posts, one story each, shown on the site under "Engineering notes").
+
+- A change that teaches something gets a timeline entry in the same pull request. That means a design that was thrown away, a measured surprise, or a failure that a test found.
+- When the change makes a story, add a post under `docs/blog/`. Copy `docs/blog/_template.md`. Name the file `YYYY-MM-DD-short-title.md` with the day the event happened. Keep it to 500 to 900 words, with the sections of the template: the problem, what we tried, what we measured, the decision, what is still open, links.
+- A post follows the same rules as every public page. It claims only what [what works](../diary/what-works.md) supports, and names the limits. Facts come from the repository and GitHub, not from memory. It never describes a security finding that is not fixed and released, and never a hardening change that is still in an open pull request. It holds no personal names, addresses or secrets.
+- `cd website && npm run build` must pass: it checks the links of the posts.
+
 ## Design proposals
 
 Larger changes start with an issue from the "Design proposal" template, and an ADR when the rules in [docs/decisions/README.md](../decisions/README.md) say so. Integrations (a notify destination, a tool server entry, a knowledge loader, a runtime adapter) start with the "Adapter request" template. Work on them in slices, each with its tests and its entry in the diary.
