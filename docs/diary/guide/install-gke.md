@@ -231,9 +231,19 @@ kubectl get svc -A -o json | jq -r '.items[]|select(.spec.type=="LoadBalancer")|
 | `hack/demo.sh` | "every step showed what it should" |
 | LoadBalancer Services | the model gateway Service had a public IP: the known gap ([issue 165](https://github.com/openagentix/openagentix/issues/165)) |
 
-## Live proof run (planned, not run)
+## Live proof run (run once on 2026-12-19)
 
-The helper scripts can carry a longer run that proves more than the quick start, in one time-boxed project. **None of this has run on Google Cloud yet**; the scripts are tested offline with a fake `gcloud` only.
+The helper scripts can carry a longer run that proves more than the quick start, in one time-boxed project. It was run once on 2026-12-19, by hand: three Spot nodes, two replicas of the gate and the console, nine images from `main`. The results and their limits are in the rows dated 2026-12-19 of [what works](../what-works.md) and in the blog post [Three tries to prove it on a real cluster](/blog/three-tries-to-prove-it-on-a-real-cluster).
+
+### Run it from inside the cloud project
+
+Do not run the installer from a laptop on a slow link. On 2026-12-19, 16 install tries from a laptop did not finish: Helm timed out reading the cluster's answers, and some tries left half-applied releases (issue #388). Make a small VM in the same project and run `hack/gke/install.sh` there. The same install finished in 318 s. On the VM, `hack/gke/install.sh` needs docker on the path and, for its label check, the `cloudresourcemanager` API enabled. Also, the budget that `hack/gke/up.sh` creates is refused if it is made seconds after its API is enabled; run it again (issue #388).
+
+### Known problem: DNS with NodeLocal DNSCache (issue #387)
+
+With NodeLocal DNSCache on, the DNS rule of the chart's egress NetworkPolicies (console, control plane, stub model) allows only pods labelled `k8s-app=kube-dns`, but the lookups go to the `node-local-dns` pods. Names do not resolve, the console route to the gate answers 502, and 3 of 27 smoke checks fail. The workaround is one more egress rule per restricted workload: port 53, UDP and TCP, to pods labelled `k8s-app=node-local-dns` in the `kube-system` namespace. With it, `hack/ci/smoke.sh` passed 32 of 32. The chart does not carry this rule yet. kind does not enforce egress, so CI does not see the problem.
+
+### What the plan said
 
 - Three nodes: `NODES=3 hack/gke/up.sh` (1 to 5; Spot stays the default).
 - Images without a build: `RELEASE_VERSION=v0.3.0 hack/gke/up.sh` installs the signed public release images from `ghcr.io/openagentix` (the installer's own `RELEASE_VERSION` path). Images of the current commit: leave it out (four images in Cloud Build) or add `IMAGES=all` (all nine the installer can build, for profiles and values files that turn on the bridge, schedules, the knowledge base, notify or diagnostics).
@@ -241,7 +251,7 @@ The helper scripts can carry a longer run that proves more than the quick start,
 - A real model, optional: `ANTHROPIC_API_KEY_FILE=<path>` with a file of mode 600 or stricter. The script puts the key into the installer's environment only, never in an argument, the state file or the terminal. Without it the stub model answers.
 - The end: `hack/gke/down.sh <state file>` deletes the project and prints `verified: project <id> is DELETE_REQUESTED` after a fresh read.
 
-Limits: two replicas on three small nodes were not measured; a Spot node can be reclaimed during the run; a real model adds the provider's charges; `what-works.md` keeps the wording "tested offline only" for these parts until a run is recorded there. The recipe with every command is in the [hack/gke README](https://github.com/openagentix/openagentix/blob/main/hack/gke/README.md).
+Limits: the run was done once; a Spot node can be reclaimed during the run; a real model adds the provider's charges; `what-works.md` keeps the wording "tested offline only" for these parts until a run is recorded there. The recipe with every command is in the [hack/gke README](https://github.com/openagentix/openagentix/blob/main/hack/gke/README.md).
 
 ## Teardown
 
@@ -280,7 +290,7 @@ On one GKE Standard cluster (Kubernetes 1.37.2, one Spot `c3-standard-4`, Datapl
 - The installer's registry mode ([issue 162](https://github.com/openagentix/openagentix/issues/162)); the images were a manual step. The mode exists now (`hack/gke/install.sh` with `GKE_IMAGES=installer`), tested offline only.
 - Whether the node sysctls DaemonSet is needed on GKE (no run without it).
 - The model gateway Service as `ClusterIP` (ADR 0023 is not merged).
-- GKE Sandbox, Autopilot, arm64 nodes, more than one node, Calico.
+- GKE Sandbox, Autopilot, arm64 nodes, Calico. (More than one node was run on 2026-12-19, see above.)
 - Long-run stability, node upgrades, Spot preemption.
 - The console in a browser (only its API was checked).
 - `uninstall.sh` on GKE (the project was deleted instead).
