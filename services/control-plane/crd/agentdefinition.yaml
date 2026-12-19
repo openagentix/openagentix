@@ -212,7 +212,7 @@ spec:
                 observedGeneration: {type: integer, format: int64}
                 conditions:
                   type: array
-                  maxItems: 8 # Accepted, KeyReady, Applied, Ready, and Synced (present only after a pass could not read something)
+                  maxItems: 8 # Accepted, KeyReady, Applied, Ready, Synced (present only after a pass could not read something) and ToolsAvailable (only when tools are declared)
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
                   description: >-

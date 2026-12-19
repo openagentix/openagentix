@@ -10,6 +10,7 @@ const untrustedBanner = "written by the agent from untrusted input"
 // The approver reads text that the agent wrote, partly from a dealer's note or a customer's words. ctl.sh says so in one line before the payload, in show and in
 // approve (which asks the person to decide on what it just printed).
 func TestEquipmentCtlShowAndApprovePrintTheUntrustedBanner(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	e.run("Work case SVC-2026-0001")
 	out, code := e.ctl(t, "show", "APR-0001")
@@ -23,6 +24,7 @@ func TestEquipmentCtlShowAndApprovePrintTheUntrustedBanner(t *testing.T) {
 }
 
 func TestBankCtlShowAndApprovePrintTheUntrustedBanner(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.run("Work case DSP-2026-0001")
 	out, code := ctl(t, e, "show", "APR-0001")

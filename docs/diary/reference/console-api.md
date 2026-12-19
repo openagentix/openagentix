@@ -550,6 +550,7 @@ Every error body is `{"error": {"code": "<code>", "message": "<one sentence>"}}`
 | 502 | `cluster_unreachable` | `Could not <what>: the Kubernetes API is not reachable from the console pod. Check the cluster and the network.` | Network |
 | 502 | `cluster_error` | `Could not <what>: ...` and `Request id: <id>.` | Any other cluster failure. Details are in the log |
 | 503 | `audit_unavailable` | `The console cannot record this change right now, so it did not make it. Try again later.` | `PreWrite` failed. The write is not made |
+| 503 | `platform_starting` | `The platform is still starting. Try again in a minute.` | A create or update right after an install, while the Kubernetes quota on definitions has no status yet (issue #210). Header `Retry-After: 60`. Nothing was written |
 | 503 | `platform_unavailable` | `Could not read the platform catalog and policy: the console cannot open its mounted files. Check that controlPlane.enabled is true and that the console mounts the control-plane ConfigMaps.` | Mounted files unreadable |
 | 503 | `metrics_unavailable` | `Metrics are not available: the console cannot read the metrics store. Check that observability is on and that console.metrics.url is set in chart values.` | No store, or it failed |
 | 503 | `traces_unavailable` | `Traces are not available: the console cannot read the trace store. Check that observability is on and that console.traces.url is set in chart values.` | No store, or it failed |

@@ -219,6 +219,7 @@ export function describeError(action: string, subject: string, e: unknown): stri
     if (!(e instanceof ApiError))
         return `Could not ${action} ${subject}: something unexpected happened in the browser. Reload the page.`;
     const head = `Could not ${action} ${subject}`;
+    if (e.code === 'platform_starting') return `${head}: ${e.message}`;
     switch (e.status) {
         case 0:
             return `${head}: ${e.message}`;

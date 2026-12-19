@@ -1,7 +1,7 @@
 # ADR 0020: outbound access for container agents through a platform egress proxy
 
 Status: Accepted. Owner decision, 2026-12-10.
-Note, 2026-12-10: written on 2026-11-26; the following has changed since: ADR 0016 is accepted and ADR 0024 is accepted (PodDisruptionBudgets on by default, so the open question about one proxy replica and a PodDisruptionBudget meets that default). ADR 0019, which this record builds on, is still Proposed. Nothing in this record is built; there is no `services/egress-proxy`.
+Note, 2026-12-10: written on 2026-11-26; the following has changed since: ADR 0016 is accepted and ADR 0024 is accepted (PodDisruptionBudgets on by default, so the open question about one proxy replica and a PodDisruptionBudget meets that default). ADR 0019, which this record builds on, is accepted (2026-12-10). Nothing in this record is built; there is no `services/egress-proxy`.
 Date: 2026-11-26
 Issue: https://github.com/openagentix/openagentix/issues/105 (umbrella #43)
 Replaces: none. Fills in "Outbound access" of ADR 0015 (slice 5) and changes two passages of it: identity at the proxy comes from the pod address and its admission label, not from one port per agent, and the guard's NetworkPolicy and Deployment rules gain the proxy (see "Amendments").

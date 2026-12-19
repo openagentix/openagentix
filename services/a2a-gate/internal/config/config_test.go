@@ -7,6 +7,42 @@ import (
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
+func TestAuditKeyFile(t *testing.T) {
+	base := map[string]string{"A2A_GATE_UPSTREAM": "http://x:1", "A2A_GATE_RULES": "/r.json"}
+	c, err := Load(env(base))
+	if err != nil || c.AuditKeyFile != "" {
+		t.Fatalf("default: %v %q", err, c.AuditKeyFile)
+	}
+	base["A2A_GATE_AUDIT_KEY_FILE"] = "/etc/a2a-gate/audit-key/key"
+	c, err = Load(env(base))
+	if err != nil || c.AuditKeyFile != "/etc/a2a-gate/audit-key/key" {
+		t.Fatalf("set: %v %q", err, c.AuditKeyFile)
+	}
+}
+
+func TestAuditKeyRequired(t *testing.T) {
+	base := map[string]string{"A2A_GATE_UPSTREAM": "http://x:1", "A2A_GATE_RULES": "/r.json"}
+	if c, err := Load(env(base)); err != nil || c.AuditKeyRequired {
+		t.Fatalf("default: %v %v", err, c.AuditKeyRequired)
+	}
+	for _, v := range []string{"true", "1"} {
+		base["A2A_GATE_AUDIT_KEY_REQUIRED"] = v
+		if c, err := Load(env(base)); err != nil || !c.AuditKeyRequired {
+			t.Errorf("%q: %v %v", v, err, c.AuditKeyRequired)
+		}
+	}
+	for _, v := range []string{"false", "0", ""} {
+		base["A2A_GATE_AUDIT_KEY_REQUIRED"] = v
+		if c, err := Load(env(base)); err != nil || c.AuditKeyRequired {
+			t.Errorf("%q: %v %v", v, err, c.AuditKeyRequired)
+		}
+	}
+	base["A2A_GATE_AUDIT_KEY_REQUIRED"] = "maybe"
+	if _, err := Load(env(base)); err == nil {
+		t.Error("a value that is not a boolean must be refused")
+	}
+}
+
 func TestDefaults(t *testing.T) {
 	c, err := Load(env(map[string]string{"A2A_GATE_UPSTREAM": "http://kagent-controller.kagent.svc.cluster.local:8083", "A2A_GATE_RULES": "/r.json"}))
 	if err != nil {

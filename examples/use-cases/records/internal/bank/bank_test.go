@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http/httptest"
 	"os"
@@ -19,7 +21,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/openagentix/openagentix/examples/use-cases/records/internal/core"
+	"github.com/openagentix/openagentix/examples/use-cases/records/internal/testseed"
 )
+
+func TestMain(m *testing.M) { os.Exit(testseed.Run(m)) }
 
 var now = time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC) // a Friday
 
@@ -28,13 +33,23 @@ const clerkToken = "clerk-token-for-tests"
 
 func hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
+// newDomain is a domain on a seeded store. The seed is run once per test binary and each test gets a copy
+// of the file (see testseed), because seeding takes seconds under -race.
 func newDomain(t *testing.T) (*Domain, *bytes.Buffer) {
 	t.Helper()
-	d, logs := newUnseeded(t)
-	if err := d.Seed(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return d, logs
+	return seededAt(t, now)
+}
+
+func seededAt(t *testing.T, at time.Time) (*Domain, *bytes.Buffer) {
+	t.Helper()
+	db := testseed.Open(t, "bank "+at.String(), func(db *sql.DB) error {
+		d, err := New(db, slog.New(slog.NewJSONHandler(io.Discard, nil)), func() time.Time { return at }, &core.Approvers{})
+		if err != nil {
+			return err
+		}
+		return d.Seed(context.Background())
+	})
+	return newOn(t, db, at)
 }
 
 func newUnseeded(t *testing.T) (*Domain, *bytes.Buffer) {
@@ -45,10 +60,7 @@ func newUnseeded(t *testing.T) (*Domain, *bytes.Buffer) {
 // newDomainAt seeds a domain whose clock is at: the case ids carry the year of that clock.
 func newDomainAt(t *testing.T, at time.Time) *Domain {
 	t.Helper()
-	d, _ := newUnseededAt(t, at)
-	if err := d.Seed(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	d, _ := seededAt(t, at)
 	return d
 }
 
@@ -59,6 +71,11 @@ func newUnseededAt(t *testing.T, at time.Time) (*Domain, *bytes.Buffer) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	return newOn(t, db, at)
+}
+
+func newOn(t *testing.T, db *sql.DB, at time.Time) (*Domain, *bytes.Buffer) {
+	t.Helper()
 	p := filepath.Join(t.TempDir(), "approvers.json")
 	body := `[{"id":"desk:lead-1","role":"desk-lead","token_sha256":"` + hash(leadToken) + `"},{"id":"desk:clerk-1","role":"desk-clerk","token_sha256":"` + hash(clerkToken) + `"}]`
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
