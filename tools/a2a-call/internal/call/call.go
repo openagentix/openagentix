@@ -17,6 +17,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // DefaultMaxResponse is the largest response body accepted when Config.MaxResponse is 0.
@@ -70,6 +71,9 @@ type RPCError struct {
 }
 
 func (e *RPCError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("JSON-RPC error %d", e.Code)
+	}
 	return fmt.Sprintf("JSON-RPC error %d: %s", e.Code, clip(e.Message))
 }
 
@@ -241,7 +245,11 @@ func wrapNet(ctx context.Context, err error) error {
 func clip(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > maxDetail {
-		return s[:maxDetail] + "..."
+		cut := maxDetail
+		for cut > 0 && !utf8.RuneStart(s[cut]) { // never cut in the middle of a character
+			cut--
+		}
+		return s[:cut] + "..."
 	}
 	return s
 }
