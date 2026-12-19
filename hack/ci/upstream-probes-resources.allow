@@ -1,0 +1,12 @@
+# Containers that have no probe or no resource requests and that the install values cannot fix (issue #211).
+# One per line: <namespace>/<workload name>/<container>  <reason>. The same list, with the upstream file for each, is in
+# components/runtime/NOTES.md, section "Probes and resources of upstream workloads". Every entry needs a reason.
+ate-system/ate-controller/ate-controller  Substrate chart 1.0.1 renders no probe and has no value for one (templates/ate-controller.yaml)
+ate-system/rustfs/rustfs  Substrate chart 1.0.1 renders no probe and has no value for one (templates/rustfs.yaml); its resources are the chart defaults
+podcertificate-controller-system/podcertificate-controller/controller  substrate-podcert chart 1.0.1 renders no probe and has no value for one
+mcp-tools/fetch/mcp  backend of a ToolHive MCPServer: the operator builds the StatefulSet; only the proxy gets spec.resources, the backend has no probe or request value
+mcp-tools/osv/mcp  backend of a ToolHive MCPServer: the operator builds the StatefulSet; only the proxy gets spec.resources, the backend has no probe or request value
+rca-demo/*/app  planted broken workloads of the software organisation use case (no probe on purpose, so the agent has a fault to find)
+local-path-storage/local-path-provisioner/local-path-provisioner  kind's own storage provisioner (not installed by us)
+kube-system/kindnet/kindnet-cni  kind's own CNI (not installed by us)
+kube-system/kube-proxy/kube-proxy  kubeadm's own kube-proxy (not installed by us)

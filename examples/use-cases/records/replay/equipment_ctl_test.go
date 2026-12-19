@@ -93,6 +93,7 @@ func (e *eqEnv) ctl(t *testing.T, args ...string) (string, int) {
 }
 
 func TestEquipmentCtlShowsTheRequestAndApprovesWithTheHash(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	e.run("Work case SVC-2026-0001")
 	out, code := e.ctl(t, "approvals")
@@ -127,6 +128,7 @@ func TestEquipmentCtlShowsTheRequestAndApprovesWithTheHash(t *testing.T) {
 }
 
 func TestEquipmentCtlRejectSendsTheCaseToAPerson(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	e.run("Work case SVC-2026-0002")
 	out, code := e.ctl(t, "reject", "APR-0001", "--yes", "price not agreed")
@@ -143,6 +145,7 @@ func TestEquipmentCtlRejectSendsTheCaseToAPerson(t *testing.T) {
 }
 
 func TestEquipmentCtlRefusesBadIdsAndWithoutConfirmation(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	e.run("Work case SVC-2026-0001")
 	if _, code := e.ctl(t, "case", "SVC-1; rm -rf /"); code == 0 {
@@ -160,6 +163,7 @@ func TestEquipmentCtlRefusesBadIdsAndWithoutConfirmation(t *testing.T) {
 }
 
 func TestEquipmentCtlHasNoDefaultClusterAndRefusesAContextThatIsNotKind(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	out, code, calls := eqCtlWith(t, e.rest, []string{"CLUSTER=", "KUBE_CONTEXT="}, "approvals")
 	if code != 1 || !strings.Contains(out, "no default cluster") || strings.TrimSpace(calls) != "" {
@@ -173,6 +177,7 @@ func TestEquipmentCtlHasNoDefaultClusterAndRefusesAContextThatIsNotKind(t *testi
 
 // CLUSTER and KUBE_CONTEXT that name different clusters are refused before any call.
 func TestEquipmentCtlRefusesAClusterAndAContextThatDisagree(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	out, code, calls := eqCtlWith(t, e.rest, []string{"CLUSTER=oa-equipment", "KUBE_CONTEXT=kind-other"}, "approvals")
 	if code != 1 || !strings.Contains(out, "different clusters") || strings.TrimSpace(calls) != "" {
@@ -181,6 +186,7 @@ func TestEquipmentCtlRefusesAClusterAndAContextThatDisagree(t *testing.T) {
 }
 
 func TestEquipmentCtlEveryCallNamesTheContext(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	e.run("Work case SVC-2026-0001")
 	_, code, calls := eqCtlWith(t, e.rest, nil, "approve", "APR-0001", "--yes")
@@ -196,6 +202,7 @@ func TestEquipmentCtlEveryCallNamesTheContext(t *testing.T) {
 
 // The approver decides what they read. If the hash the service sends does not cover the payload it sends, ctl.sh must refuse.
 func TestEquipmentCtlRefusesAnApprovalWhoseHashDoesNotCoverThePayload(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	e.run("Work case SVC-2026-0001")
 	tamper := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -221,6 +228,7 @@ func TestEquipmentCtlRefusesAnApprovalWhoseHashDoesNotCoverThePayload(t *testing
 
 // The event sender of the offline demo: a machine fault and a dealer's request become cases through the REST port of the records service.
 func TestEquipmentCtlFaultAndRequestEvents(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	re := regexp.MustCompile(`SVC-2026-[0-9]{4}`)
 	out, code := e.ctl(t, "fault", "KH4120-00317", "E-317")
@@ -262,6 +270,7 @@ func TestEquipmentCtlFaultAndRequestEvents(t *testing.T) {
 }
 
 func TestEquipmentCtlSaysTheSenderStartsTheAgentWhenItIsOn(t *testing.T) {
+	t.Parallel()
 	e := newEqEnv(t)
 	on := []string{"FAKE_EVENT_URL=http://a2a-gate.openagentix-gateway.svc.cluster.local:8080/agents/kagent/service-agent"}
 	out, code, calls := eqCtlWith(t, e.rest, on, "fault", "KT260-00130", "E-322")

@@ -86,6 +86,7 @@ The full demo needs `ANTHROPIC_API_KEY` and, with the Telegram bridge, `TELEGRAM
 - One pull request per issue where possible. Branch name `<type>/<issue>-<short-words>`; the description starts with `Closes #N` or `Refs #N`.
 - Commit with `git commit -s` (DCO) every time. Titles are conventional commits with the area: `feat(chart): ...`, `fix(bridge): ...`, `docs: ...`.
 - A user-visible change adds a line under `[Unreleased]` in `CHANGELOG.md`, in the same pull request.
+- A change that teaches something (a design thrown away, a measured surprise, a failure found by a test) gets a timeline entry in `docs/diary/timeline.md` in the same pull request and, when it makes a story, a post under `docs/blog` (copy `docs/blog/_template.md`). Posts follow the public-claims rule and the no-unfixed-security rule; see [docs/contributing/workflow.md](docs/contributing/workflow.md), "Diary and engineering notes".
 - Releases: semantic version tags (`vX.Y.Z`), and the changelog section is written before the tag.
 - Test first. Write the failing test, run it, see it fail for the right reason, then write the smallest code that passes. A bug fix starts with a test that reproduces the bug.
 - Verify before you claim. Run the command and show the output. Never write "should work".

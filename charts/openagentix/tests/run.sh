@@ -1145,8 +1145,8 @@ eq "ServiceAccount a2a-gate"                           "$(count "$DG" '.kind=="S
 eq "ClusterRoleBinding to system:auth-delegator"       "$(q "$DG" '.[]|select(.kind=="ClusterRoleBinding" and .metadata.name=="a2a-gate-auth-delegator")|[.roleRef.kind,.roleRef.name,.subjects[0].name,.subjects[0].namespace]|join(" ")')" "ClusterRole system:auth-delegator a2a-gate openagentix-gateway"
 eq "the gate defines no ClusterRole of its own"        "$(count "$DG" '.kind=="ClusterRole"')" 0
 eq "gate Service on 8080"                              "$(q "$DG" '.[]|select(.kind=="Service" and .metadata.name=="a2a-gate")|.spec.ports[0].port')" 8080
-eq "gate mounts the rules ConfigMap and the key hashes Secret" "$(q "$DG" "$GD|[.spec.template.spec.volumes[]|(.configMap.name // .secret.secretName)]|sort|join(\",\")")" a2a-gate-keys,a2a-gate-rules
-eq "key hashes Secret is optional (the gate starts without it)" "$(q "$DG" "$GD|.spec.template.spec.volumes[]|select(.secret!=null)|.secret.optional")" true
+eq "gate mounts the rules ConfigMap and the key hashes Secret" "$(q "$DG" "$GD|[.spec.template.spec.volumes[]|(.configMap.name // .secret.secretName)]|sort|join(\",\")")" a2a-gate-audit-key,a2a-gate-keys,a2a-gate-rules
+eq "key hashes Secret is optional (the gate starts without it)" "$(q "$DG" "$GD|.spec.template.spec.volumes[]|select(.name==\"keys\")|.secret.optional")" true
 eq "the pod template carries a checksum of the rules"  "$(q "$DG" "$GD|.spec.template.metadata.annotations[\"checksum/rules\"]|test(\"^[0-9a-f]{64}\$\")")" true
 R=$(q "$DG" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]')
 eq "rules: callers are the bridge, the schedule and the bindings" "$(jq -r '[.callers[].name]|sort|join(",")' <<<"$R")" bridge,kourier-demo-assistant,kourier-demo-assistant-notify,schedule-demo-brief
@@ -1159,6 +1159,23 @@ eq "gate in-flight cap defaults to 128"                "$(q "$DG" "$GD|.spec.tem
 eq "gate in-flight cap is a value"                     "$(q "$(docs "${GON[@]}" --set governance.a2a.maxInFlight=32)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_MAX_INFLIGHT\")|.value")" 32
 eq "rules hold no secret value"                        "$(jq -r 'tostring|test("vk-|sk-|ak-|Bearer|password")' <<<"$R")" false
 eq "audit raw switch is passed on"                     "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_AUDIT_USER_ID\")|.value")" raw
+# ADR 0006 Amendment 2 (issue #335): one audit hash key on every gate replica, a Secret install.sh makes, mounted as a file
+GC='.spec.template.spec.containers[0]'
+eq "audit key: the Secret is never rendered by the chart"        "$(count "$DG" '.kind=="Secret"')" 0
+eq "audit key: the gate reads the key from a file, not an env value" "$(q "$DG" "$GD|$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")|.value")" /etc/a2a-gate/audit-key/key
+eq "audit key: no env value holds the key (only names and paths)" "$(q "$DG" "$GD|[$GC.env[]|select(.name|test(\"KEY\"))|.name]|join(\",\")")" A2A_GATE_KEYS_DIR,A2A_GATE_AUDIT_KEY_FILE
+eq "audit key: mounted read-only from the named Secret, optional, mode 0440" "$(q "$DG" "$GD|(.spec.template.spec.volumes[]|select(.name==\"audit-key\")|[.secret.secretName,.secret.optional,.secret.defaultMode]|tostring), ($GC.volumeMounts[]|select(.name==\"audit-key\")|[.mountPath,.readOnly,.subPath]|tostring)")" $'["a2a-gate-audit-key",true,288]\n["/etc/a2a-gate/audit-key",true,null]'
+eq "audit key: the Secret name is a value"                       "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.keySecret=my-audit-key)" "$GD|.spec.template.spec.volumes[]|select(.name==\"audit-key\")|.secret.secretName")" my-audit-key
+eq "audit key: a bad Secret name fails the render"               "$(render_err "${GON[@]}" --set governance.a2a.audit.keySecret='Bad Name' | command grep -c 'audit.keySecret must be a Secret name')" 1
+eq "audit key: replicas=2 and replicas=1 both mount it"          "$(q "$(docs "${GON[@]}" --set governance.a2a.replicas=1)" "$GD|[.spec.replicas,([.spec.template.spec.volumes[]|select(.name==\"audit-key\")]|length)]|tostring")" "[1,1]"
+RAWD=$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)
+eq "audit key: raw mode has no key env, volume or mount"         "$(q "$RAWD" "$GD|[($GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_FILE\")),(.spec.template.spec.volumes[]|select(.name==\"audit-key\")),($GC.volumeMounts[]|select(.name==\"audit-key\"))]|length")" 0
+eq "audit key: requireKey is off by default (no env value, render unchanged)" "$(q "$DG" "$GD|[$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")]|length")" 0
+eq "audit key: requireKey=true sets A2A_GATE_AUDIT_KEY_REQUIRED"  "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.requireKey=true)" "$GD|$GC.env[]|select(.name==\"A2A_GATE_AUDIT_KEY_REQUIRED\")|.value")" true
+eq "audit key: requireKey is false in values.yaml"                "$(yq -c .governance.a2a.audit.requireKey "$CHART/values.yaml")" false
+eq "audit key: requireKey must be a boolean"                      "$(render_err "${GON[@]}" --set-string governance.a2a.audit.requireKey=yes | command grep -c 'audit.requireKey must be true or false')" 1
+eq "audit key: requireKey with raw renders no key env"            "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw --set governance.a2a.audit.requireKey=true)" "$GD|[$GC.env[]|select(.name|test(\"AUDIT_KEY\"))]|length")" 0
+eq "audit key: NOTES.txt warns for several replicas without requireKey" "$(command grep -c 'audit.requireKey is false' "$CHART/templates/NOTES.txt")" 1
 eq "source hash lands on the pod template"             "$(q "$(docs "${GON[@]}" --set-string governance.a2a.sourceHash=abc123)" "$GD|.spec.template.metadata.annotations[\"openagentix.io/source-hash\"]")" abc123
 
 echo "# governance: network policies"
@@ -1237,6 +1254,18 @@ governance:
       - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, methods: [SendMessage, GetTask]}
 YAML
 eq "an extra caller's own methods are kept"            "$(q "$(docs "${GON[@]}" -f "$GX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|.methods|join(",")')" SendMessage,GetTask
+cat > "$GX" <<'YAML'
+governance:
+  a2a:
+    callers:
+      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, maxInFlight: 7}
+YAML
+eq "an extra caller's own maxInFlight is kept in its rule" "$(q "$(docs "${GON[@]}" -f "$GX")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|.maxInFlight|tostring')" 7
+eq "a caller without maxInFlight has none in its rule (the gate default applies)" "$(q "$DX" '.[]|select(.kind=="ConfigMap" and .metadata.name=="a2a-gate-rules")|.data["rules.json"]|fromjson|.callers[]|select(.name=="ci-smoke")|has("maxInFlight")|tostring')" false
+for bad in 0 -1 1025 1.5 '"3"' true; do
+  printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, maxInFlight: %s}\n' "$bad" > "$GX"
+  eq "invalid maxInFlight $bad fails the render"       "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
+done
 for bad in '[]' '[""]' '["Send Message"]' '[SendMessage, SendMessage]' 'SendMessage'; do
   printf 'governance:\n  a2a:\n    callers:\n      - {name: ci-smoke, serviceAccount: {namespace: ci, name: smoke}, agents: [assistant], userId: {exact: "ci:smoke"}, methods: %s}\n' "$bad" > "$GX"
   eq "invalid methods $bad fail the render"            "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
@@ -1807,8 +1836,10 @@ eq "Secrets: exactly create and delete, one rule"      "$(q "$D" "$RA|[.rules[]|
 eq "Secrets rule has no resourceNames (create cannot have them)" "$(q "$D" "$RA|[.rules[]|select(.resources|index(\"secrets\"))|has(\"resourceNames\")]|any")" false
 eq "definitions: get, list, watch, update"             "$(q "$D" "$RA|.rules[]|select(.resources==[\"agentdefinitions\"])|.verbs|sort|join(\",\")")" get,list,update,watch
 eq "definitions/status: patch"                         "$(q "$D" "$RA|.rules[]|select(.resources==[\"agentdefinitions/status\"])|.verbs|join(\",\")")" patch
-eq "kagent kinds: get, list, create, patch, delete (no watch: the controller never watches them)" "$(q "$D" "$RA|.rules[]|select(.apiGroups==[\"api.kagent.dev\"])|[(.resources|sort|join(\",\")),(.verbs|sort|join(\",\"))]|join(\" \")")" "agents,agenttemplates,egresspolicies,harnesses,modelconfigs create,delete,get,list,patch"
-eq "the kagent Role has exactly four rules"            "$(q "$D" "$RA|.rules|length")" 4
+eq "kagent kinds it writes: get, list, create, patch, delete (no watch: the controller never watches them)" "$(q "$D" "$RA|.rules[]|select(.apiGroups==[\"api.kagent.dev\"] and (.resources|index(\"agents\")))|[(.resources|sort|join(\",\")),(.verbs|sort|join(\",\"))]|join(\" \")")" "agents,agenttemplates,egresspolicies,harnesses,modelconfigs create,delete,get,list,patch"
+eq "the tool server object is read only: get on remotemcpservers, nothing else (issue 307)" "$(q "$D" "$RA|.rules[]|select(.apiGroups==[\"api.kagent.dev\"] and (.resources|index(\"remotemcpservers\")))|[(.resources|join(\",\")),(.verbs|join(\",\"))]|join(\" \")")" "remotemcpservers get"
+eq "the control plane role names exactly two kagent rules" "$(q "$D" "[$RA|.rules[]|select(.apiGroups==[\"api.kagent.dev\"])]|length")" "2"
+eq "the kagent Role has exactly five rules (the fifth: get on remotemcpservers, issue 307)"           "$(q "$D" "$RA|.rules|length")" 5
 eq "gateway Role: one rule, ConfigMaps"                "$(q "$D" "$RG|.rules|length")" 1
 eq "gateway Role: only llm-api-keys-control-plane"     "$(q "$D" "$RG|.rules[0]|[(.resources|join(\",\")),(.resourceNames|join(\",\")),(.verbs|sort|join(\",\"))]|join(\" \")")" "configmaps llm-api-keys-control-plane get,patch"
 eq "no wildcard in any rule of the block"              "$(q "$D" '[.[]|select((.kind=="Role" or .kind=="ClusterRole") and (.metadata.name|test("control-plane|agent-builder|agent-viewer")))|.rules[]|(.verbs+.resources+.apiGroups+(.resourceNames//[]))[]|select(.=="*")]|length')" 0
@@ -1934,7 +1965,7 @@ DOFF=$(docs --set controlPlane.enabled=true)
 CATOFF=$(q "$DOFF" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]')
 eq "catalog without the other demos: no profiles, no gate, no notify; knowledge and memory follow the chart defaults" "$(jq -c '[.tools.toolhive.profiles,.gateUrl,.knowledge.available,.notify.available,.memory.available]' <<<"$CATOFF")" '[[],"",true,false,true]'
 eq "catalog: the chart's default agent has memory, so the memory stack is present" "$(jq -r .memory.available <<<"$CATOFF")" true
-CPM="$(dirname "$0")/.cp-nomem.yaml"
+CPM="$(mktemp "${TMPDIR:-/tmp}/oa-cp-nomem.XXXXXX")"
 yq -y '{agents: (.agents|map(del(.memory)))}' "$CHART/values.yaml" > "$CPM"
 DNM=$(docs --set controlPlane.enabled=true -f "$CPM")
 eq "catalog: memory.available follows the chart's own memory switch" "$(q "$DNM" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson|.memory.available')" false
