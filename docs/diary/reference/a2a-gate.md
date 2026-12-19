@@ -131,22 +131,23 @@ Easier ways to call it:
 1. Reads the bearer token and finds the caller's rule. No rule: 403.
 2. Checks the path against the allowed routes, and the agent against the rule.
 3. Decides the user id (see User id rules).
-4. For POST, reads the body (at most `A2A_GATE_SNIFF_BYTES`, within 10 seconds) to learn the JSON-RPC method. For a message (`SendMessage`, `SendStreamingMessage`) it also binds the conversation id to the caller and the user (see Conversation ids). A message larger than the limit is 413. Other methods pass as they are.
+4. For POST, reads the body (at most `A2A_GATE_SNIFF_BYTES`, within 10 seconds) to learn the JSON-RPC method. For a message (`SendMessage`, `SendStreamingMessage`) it also changes the conversation id of the request and of the answer (see Conversation ids). A message larger than the limit is 413. Other methods pass as they are.
 5. Removes these headers: `Authorization`, `Proxy-Authorization`, `Cookie`, `X-User-Id`, `X-Agent-Name`, `X-Share-Token`, `X-Kagent-Insecure-Runtime-Identity`, `Baggage`, `Forwarded`, `X-Real-Ip` and every `X-Forwarded-*`. It removes the whole query string. Then it sets `X-User-Id` itself from the rule.
 6. Sends the request to `A2A_GATE_UPSTREAM`. The controller stays in `insecure` mode and never sees a caller credential.
 7. Writes one audit line.
 
 ## Conversation ids
 
-ADR 0006 Amendment 3. For a plain caller the runtime does not get the `contextId` as the client wrote it. The gate sends `<id>.<tag>`: the tag is 24 hex digits of an HMAC over the kind, the caller, the user id and the id (each part with a 4-byte length in front, in this order), under a key derived from the key file of Amendment 2. Replicas with that file derive the same id, so a conversation continues on any replica, and the gate keeps no state. Answers and streams are not changed: the client gets the bound id from the runtime and may send it back, and an id that already carries the valid tag of this caller and user is forwarded as it is.
+ADR 0006 Amendment 3. The runtime accepts a UUID that it made (a message without `contextId` starts a conversation; the answer carries the id), so the gate does not make or change the shape of an id. For a plain caller it shows the client another UUID than the runtime holds: the id of the runtime, enciphered as one block with AES-128 under a key derived from the key file of Amendment 2, the caller and the user id. A request carries the client's id and the gate deciphers it with the sender's key; the answer (a body or a stream) is enciphered as it passes, in place and with no change of length, so nothing is held. Replicas with the key file derive the same ids, so a conversation continues on any replica, and the gate keeps no state. An id that another caller, another user or another key sends deciphers to a value that no conversation has.
 
 | Case | Behaviour |
 |---|---|
-| Message without `contextId` | The gate makes one (32 random hex digits), already bound; the first answer carries it |
-| Id with a tag from another key (after a key change) | The tag-shaped suffix that does not verify is taken off and the rest is bound, so the id does not grow (at most 153 characters) |
+| Message without `contextId` | Forwarded without one. The runtime starts the conversation, and the answer carries the id the client sees |
+| `contextId` | Must be a canonical UUID (36 characters, hex digits of either case). Anything else is 403, reason `context`. Every caller of this repository sends none on the first turn and sends back the id it got |
+| An id that does not decipher to the shape of the runtime's ids (UUID variant, version 4 or 7) | 403, reason `context` (31 in 32 of the ids that are not the sender's, and every old id from before the upgrade, or from another key); the Telegram bridge then starts a new conversation. The others reach the runtime and are answered "not found" |
 | Message with `taskId` or `referenceTaskIds` | 403, reason `task`, unless the caller's rule sets `taskIds: true` |
-| Client id | 1 to 128 of letters, digits, `.`, `_`, `:`, `-`; the bound id has at most 153. The console accepts 153 |
-| Id that is not a plain id, a batch array, a second spelling of the member (`contextId`, `context_id`, other case), a member name that is not ASCII (top, `params`, `message`), a body that is not the expected shape, or a `Content-Encoding` | 403, reason `context` |
+| Answer with a content coding | 502. The gate asks the runtime for an answer without compression |
+| Batch array, a second spelling of the member (`contextId`, `context_id`, other case), a member name that is not ASCII (top, `params`, `message`), a body that is not the expected shape, or a `Content-Encoding` | 403, reason `context` |
 | REST message larger than `A2A_GATE_SNIFF_BYTES`, or a REST body that is not a message | 413, or 403 `context` |
 | Methods other than the two that carry a message | Passed as they are. Task ids are not bound: for a caller allowed a task method or `taskIds`, isolation between callers rests on the runtime (ADR 0006 Amendment 3, step 7) |
 | Rule that lists a method name outside the supported list | The rules do not parse (`SendMessage`, `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask`, the four `...TaskPushNotificationConfig` names, `GetExtendedAgentCard`) |
@@ -285,8 +286,8 @@ The gate writes one JSON line to standard output for each request (not for `/hea
 | `caller` | string | The caller name. Empty when the caller was not identified |
 | `agent` | string | `namespace/name`. Empty when the request did not name an agent |
 | `user_id` | string | A keyed hash by default: `h:` and 16 hex digits of HMAC-SHA-256 under the key in `A2A_GATE_AUDIT_KEY_FILE` (ADR 0006 Amendment 2). The same key on every replica gives the same hash for the same user. With `A2A_GATE_AUDIT_USER_ID=raw`, the id itself. The id the caller claims is recorded only after the caller is identified, and is cut to 128 bytes. For an allowed request it is the id the gate sent on |
-| `context_id` | string | The `contextId` the client sent (the gate's own, without the tag, for a message that had none). Empty for a method that carries no message. `invalid` when it is not a plain id (1 to 153 of letters, digits, `.`, `_`, `:`, `-`) |
-| `session_id` | string | The id the runtime holds for that conversation (`<id>.<tag>`), for joining with its traces. Only for a message |
+| `context_id` | string | The `contextId` the client sees (the one it sent; for a message that had none, the one in the answer). Empty for a method that carries no message, or when the answer carries none. `invalid` when it is not a plain id (1 to 128 of letters, digits, `.`, `_`, `:`, `-`) |
+| `session_id` | string | The id the runtime holds for that conversation, for joining with its traces. Only for a message |
 | `user_key` | string | The short, non-secret id of the key that made `user_id` (8 hex digits), or `ephemeral` when the gate has no key file and uses a random key for its process. Lines with the same `user_key` can be joined. Not written in `raw` mode or when `user_id` is empty |
 | `trace_id` | string | From `Traceparent`. Empty when absent or not valid |
 | `status` | integer | The HTTP status sent |

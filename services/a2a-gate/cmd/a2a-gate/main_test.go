@@ -69,7 +69,7 @@ func TestRunServesAndStops(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("did not start")
 	}
-	req, _ := http.NewRequest("POST", "http://"+a+"/agents/kagent/assistant", strings.NewReader(`{"method":"SendMessage","params":{"message":{"contextId":"c1"}}}`))
+	req, _ := http.NewRequest("POST", "http://"+a+"/agents/kagent/assistant", strings.NewReader(`{"method":"SendMessage","params":{"message":{"messageId":"m1"}}}`))
 	req.Header.Set("Authorization", "Bearer the-key")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != 200 {

@@ -209,7 +209,15 @@ func (r *rig) auditLines() []map[string]any {
 	return out
 }
 
+// msg is a message that starts a conversation (the runtime makes the id; the gate refuses an id that is not a UUID). ctx names
+// the case for the reader of the test and is not sent.
 func msg(ctx string) string {
+	_ = ctx
+	return `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"` + canary + `"}]}}}`
+}
+
+// msgIn is a message that continues the conversation with the id ctx.
+func msgIn(ctx string) string {
 	return `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m1","contextId":"` + ctx + `","role":"ROLE_USER","parts":[{"text":"` + canary + `"}]}}}`
 }
 
@@ -390,7 +398,7 @@ func TestAgentCardAndRESTSubpaths(t *testing.T) {
 	for _, p := range []string{agentPath + "/message:send", agentPath + "/message:stream", agentPath + "/v1/message:send", agentPath + "/"} {
 		body := msg("c")
 		if strings.Contains(p, "message:") {
-			body = `{"message":{"messageId":"m1","contextId":"c","parts":[]}}` // the REST body is a message, not a JSON-RPC request
+			body = `{"message":{"messageId":"m1","parts":[]}}` // the REST body is a message, not a JSON-RPC request
 		}
 		resp, _ := r.do("POST", p, tokBridge, map[string]string{"X-User-Id": "telegram:1"}, body)
 		if resp.StatusCode != 200 {
@@ -451,10 +459,10 @@ func TestSSEIsFlushedPerEvent(t *testing.T) {
 }
 
 func TestAuditLine(t *testing.T) {
-	r := newRig(t, nil)
+	r, _ := runtimeRig(t, nil)
 	r.do("POST", agentPath, tokBridge, map[string]string{
 		"X-User-Id": "telegram:424242", "Traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-	}, msg("ctx-abc_1"))
+	}, msg("a message that starts a conversation"))
 	r.do("POST", agentPath, "bad.token.x", map[string]string{"X-User-Id": "telegram:424242"}, msg("c"))
 	r.do("POST", agentPath, tokBridge, map[string]string{"X-User-Id": "telegram:424242"}, `{"method":"SendMessage","params":{"message":{"contextId":"`+strings.Repeat("a", 500)+`"}}}`)
 	r.waitLines(3)
@@ -469,11 +477,18 @@ func TestAuditLine(t *testing.T) {
 		t.Fatalf("audit lines = %d:\n%s", len(lines), raw)
 	}
 	a := lines[0]
-	want := map[string]any{"msg": "audit", "caller": "bridge", "agent": "kagent/assistant", "context_id": "ctx-abc_1", "trace_id": "0af7651916cd43dd8448eb211c80319c", "status": float64(200)}
+	want := map[string]any{"msg": "audit", "caller": "bridge", "agent": "kagent/assistant", "trace_id": "0af7651916cd43dd8448eb211c80319c", "status": float64(200)}
 	for k, v := range want {
 		if a[k] != v {
 			t.Errorf("%s = %v, want %v", k, a[k], v)
 		}
+	}
+	// the message started a conversation: the ids come from the answer (the client's, and the one the runtime holds)
+	if c, _ := a["context_id"].(string); !canonicalUUID.MatchString(c) {
+		t.Errorf("context_id = %v", a["context_id"])
+	}
+	if s, _ := a["session_id"].(string); !canonicalUUID.MatchString(s) || s == a["context_id"] {
+		t.Errorf("session_id = %v", a["session_id"])
 	}
 	tk, _ := NewUserKey([]byte(strings.Repeat("t", 32)))
 	if a["user_id"] != tk.Hash("telegram:424242") || a["user_key"] != tk.ID() {
@@ -757,20 +772,21 @@ func bridgeBody(contextID string) string {
 }
 
 func TestContextIDFromTheRealBridgeShape(t *testing.T) {
-	r := newRig(t, nil)
+	r, _ := runtimeRig(t, nil)
 	h := map[string]string{"X-User-Id": "telegram:1"}
-	r.do("POST", agentPath, tokBridge, h, bridgeBody(""))
-	r.do("POST", agentPath, tokBridge, h, bridgeBody("01a20200-256c-7d2a-bf1d-43900dfbbbb2"))
+	_, body := r.do("POST", agentPath, tokBridge, h, bridgeBody(""))
+	v := answerContext(t, body) // the bridge stores this id and sends it back
+	_, body = r.do("POST", agentPath, tokBridge, h, bridgeBody(v))
+	if answerContext(t, body) != v {
+		t.Errorf("the follow-up got another id: %s", body)
+	}
 	r.waitLines(2)
 	l := r.auditLines()
-	if id, _ := l[0]["context_id"].(string); len(id) != 32 {
-		t.Errorf("first message has no context id: the gate makes one, got %v", l[0]["context_id"])
+	if l[0]["context_id"] != v || l[1]["context_id"] != v {
+		t.Errorf("context_id = %v, %v; the bridge's id is %s", l[0]["context_id"], l[1]["context_id"], v)
 	}
-	if l[1]["context_id"] != "01a20200-256c-7d2a-bf1d-43900dfbbbb2" {
-		t.Errorf("follow-up context_id = %v", l[1]["context_id"])
-	}
-	if l[1]["rpc"] != "SendMessage" {
-		t.Errorf("rpc = %v", l[1]["rpc"])
+	if l[1]["rpc"] != "SendMessage" || l[1]["status"] != float64(200) {
+		t.Errorf("line = %v", l[1])
 	}
 }
 
@@ -781,7 +797,7 @@ func TestContextIDOnlyFromTheMessage(t *testing.T) {
 	r.do("POST", agentPath, tokBridge, map[string]string{"X-User-Id": "telegram:1"}, body)
 	r.waitLines(1)
 	got, _ := r.auditLines()[0]["context_id"].(string)
-	if got == "decoy" || got == "decoy2" || len(got) != 32 {
+	if got != "" {
 		t.Fatalf("context_id = %v", got)
 	}
 	if b := string(r.upstreamCalls()[0].Body); !strings.Contains(b, `"metadata":{"contextId":"decoy"}`) || !strings.Contains(b, `decoy2`) {

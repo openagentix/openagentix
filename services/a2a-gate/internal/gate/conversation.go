@@ -2,50 +2,37 @@ package gate
 
 // Conversation ids belong to one caller and one user (ADR 0006, Amendment 3).
 //
-// The gate does not pass the conversation id of a message to the runtime as the client wrote it. It sends "<id>.<tag>", where
-// the tag is 24 hex digits of HMAC-SHA-256 over the kind, the caller, the user id and the id, under a key derived from the key
-// file that the replicas share. The same caller and user get the same id on every replica, so a conversation continues on any
-// replica, and the gate keeps no state and looks nothing up.
+// A conversation id is a UUID: the runtime refuses any other form, and it only continues a conversation that it made itself (a
+// message without an id starts one, and the answer carries the id). The gate therefore never makes an id. It keeps the one the
+// runtime issued, and shows the client another UUID: the runtime's id enciphered as one 128-bit block with AES, under a key
+// derived from the shared key file, the caller and the user id. The same caller and user get the same UUID on every replica, and
+// the same one back for the same conversation, so the gate keeps no state and looks nothing up.
 //
-// Only the request is changed. The answer is not read: the runtime echoes the bound id, the client sends it back, and the
-// gate accepts an id that already carries the tag of this caller and user as it is. Any other id is bound. A tag-shaped suffix
-// that does not verify for the sender (it came from another key, for instance after a key change) is taken off first, so the id
-// does not grow. A message without a conversation id gets a random one from the gate, already bound, so another caller or user
-// cannot continue it from the first turn on. Task ids are not bound (the answer would have to be rewritten); a message that
-// carries one is refused unless the caller's rule allows it.
+// A request carries the client's id: the gate deciphers it with the sender's own key and sends the result to the runtime. An id
+// that another caller, another user or another key sends is deciphered with the sender's key and gives a value that no
+// conversation has, so it never reaches the owner's conversation. An answer carries the runtime's id: the gate enciphers it on
+// the way out. The two ids have the same length, so an answer is changed in place as it passes (idrewrite.go) and is never held.
 //
-// Only the two methods that carry a message are rewritten, and only three levels of the body are decoded (the top, params and
-// message); every other value is kept as the bytes it came in. A body that is not the expected shape is refused, never forwarded.
+// Only the two methods that carry a message are changed. Task ids are not changed; a message that carries one is refused unless
+// the caller's rule allows it. Only three levels of a request are decoded (the top, params and message); every other value is kept
+// as the bytes it came in. A body that is not the expected shape is refused, never forwarded.
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"regexp"
 	"strings"
 )
 
 const (
-	tagHex         = 24
-	kindContext    = "context"
-	reasonContext  = "context"
-	reasonTask     = "task"
-	generatedIDHex = 32
-	// maxClientIDLen is the longest id a client may choose; the bound id (the id, a dot and the tag) is at most maxBoundIDLen.
-	maxClientIDLen = 128
-	maxBoundIDLen  = maxClientIDLen + 1 + tagHex
+	kindContext   = "context-id-permutation"
+	reasonContext = "context"
+	reasonTask    = "task"
 )
-
-// contextIDOK is a plain id: what a client may send, or the gate's own bound form of one.
-var contextIDOK = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,153}$`)
-
-// tagSuffix is a dot and 24 lowercase hex digits at the end of an id.
-var tagSuffix = regexp.MustCompile(`^(.+)\.[0-9a-f]{24}$`)
 
 // bindError is a refusal with the audit reason.
 type bindError struct{ reason string }
@@ -70,26 +57,109 @@ func lenPrefixed(parts ...string) []byte {
 	return b.Bytes()
 }
 
-// tag is HMAC-SHA-256(conversationKey, len-prefixed kind, caller, user id, id), the first 24 hex digits.
-func (b *binder) tag(kind, id string) string {
+// block is the AES-128 cipher of one caller and user: its key is HMAC-SHA-256(conversationKey, len-prefixed kind, caller, user
+// id), cut to 16 bytes.
+func (b *binder) block() cipher.Block {
 	m := hmac.New(sha256.New, b.key.conv)
-	m.Write(lenPrefixed(kind, b.caller, b.user, id))
-	return hex.EncodeToString(m.Sum(nil))[:tagHex]
+	m.Write(lenPrefixed(kindContext, b.caller, b.user))
+	c, err := aes.NewCipher(m.Sum(nil)[:16])
+	if err != nil { // a 16-byte key is always valid
+		panic(err)
+	}
+	return c
 }
 
-func (b *binder) bind(kind, id string) string { return id + "." + b.tag(kind, id) }
+// parseUUID reads the canonical form: 36 characters, hex digits of either case, dashes at 8, 13, 18 and 23.
+func parseUUID(s []byte) (u [16]byte, ok bool) {
+	if len(s) != 36 {
+		return u, false
+	}
+	j := 0
+	for i := 0; i < 36; i++ {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if s[i] != '-' {
+				return u, false
+			}
+			continue
+		}
+		h := hexVal(s[i])
+		if h < 0 {
+			return u, false
+		}
+		if j%2 == 0 {
+			u[j/2] = byte(h) << 4
+		} else {
+			u[j/2] |= byte(h)
+		}
+		j++
+	}
+	return u, true
+}
 
-// unbind returns the id without its tag, and whether the tag is the one for this caller and user.
-func (b *binder) unbind(kind, s string) (string, bool) {
-	i := len(s) - tagHex - 1
-	if i < 1 || s[i] != '.' {
-		return "", false
+func hexVal(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
 	}
-	id := s[:i]
-	if !hmac.Equal([]byte(s[i+1:]), []byte(b.tag(kind, id))) {
-		return "", false
+	return -1
+}
+
+// putUUID writes the canonical lowercase form into dst, which is 36 bytes long.
+func putUUID(dst []byte, u [16]byte) {
+	const digits = "0123456789abcdef"
+	j := 0
+	for i := 0; i < 36; i++ {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			dst[i] = '-'
+			continue
+		}
+		v := u[j/2]
+		if j%2 == 0 {
+			v >>= 4
+		}
+		dst[i] = digits[v&0xf]
+		j++
 	}
-	return id, true
+}
+
+// runtimeShaped says whether a deciphered value looks like an id a runtime makes: RFC 4122 variant, version 4 or 7. It exists
+// for a clear error (an id that is stale or that another sender made is refused here 31 times in 32, and the client can start a
+// new conversation). It is not a security check: isolation does not depend on it.
+func runtimeShaped(u [16]byte) bool {
+	v := u[6] >> 4
+	return (v == 4 || v == 7) && u[8]&0xc0 == 0x80
+}
+
+// toRuntime turns the id a client sent into the id the runtime holds. It refuses what is not a UUID in the canonical form, and
+// what does not decipher to the shape of a runtime id.
+func (b *binder) toRuntime(v string) (string, error) {
+	u, ok := parseUUID([]byte(v))
+	if !ok {
+		return "", bindError{reasonContext}
+	}
+	b.block().Decrypt(u[:], u[:])
+	if !runtimeShaped(u) {
+		return "", bindError{reasonContext}
+	}
+	var out [36]byte
+	putUUID(out[:], u)
+	return string(out[:]), nil
+}
+
+// toClient turns the runtime's id into the id the client sees, in place (val is 36 bytes). A value that is not a UUID is left as
+// it is and false is returned.
+func toClient(blk cipher.Block, val []byte) bool {
+	u, ok := parseUUID(val)
+	if !ok {
+		return false
+	}
+	blk.Encrypt(u[:], u[:])
+	putUUID(val, u)
+	return true
 }
 
 // norm is the name of a member with case and underscores ignored: the runtime may read "context_id" and "contextId" alike.
@@ -124,14 +194,6 @@ func (m rawObj) member(name string) (key string, val json.RawMessage, found bool
 		key, val, found = k, v, true
 	}
 	return
-}
-
-func newID() (string, error) {
-	var r [generatedIDHex / 2]byte
-	if _, err := rand.Read(r[:]); err != nil {
-		return "", errors.New("no random source")
-	}
-	return hex.EncodeToString(r[:]), nil
 }
 
 // decodeRaw reads one JSON object, one level deep. A repeated member keeps the last, as the runtime's decoder does.
@@ -183,93 +245,69 @@ func isMessageMethod(method string) bool {
 	return method == "SendMessage" || method == "SendStreamingMessage"
 }
 
-// rewriteRequest binds the conversation id in a request body. route is routeRPC for the JSON-RPC route, else the method of the
-// REST path; method is the JSON-RPC method (the same as route for the REST routes). A method that carries no message is
-// returned as it is. clientCtx is the id the client sent (the id the gate made, when there was none).
-func (b *binder) rewriteRequest(body []byte, route, method string) (out []byte, clientCtx string, err error) {
+// rewriteRequest turns the conversation id in a request body into the one the runtime holds. route is routeRPC for the JSON-RPC
+// route, else the method of the REST path; method is the JSON-RPC method (the same as route for the REST routes). A method that
+// carries no message is returned as it is. clientCtx is the id the client sent and runtimeCtx the one the runtime gets; both are
+// empty when the message starts a conversation.
+func (b *binder) rewriteRequest(body []byte, route, method string) (out []byte, clientCtx, runtimeCtx string, err error) {
 	if !isMessageMethod(method) {
-		return body, "", nil
+		return body, "", "", nil
 	}
 	top, err := decodeRaw(body)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	holder, holderKey, outer := top, "", rawObj(nil)
 	if route == routeRPC {
 		holderKey, holder, err = top.sub("params")
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 		outer = top
 	}
 	msgKey, msg, err := holder.sub("message")
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
-	if clientCtx, err = b.bindMessage(msg); err != nil {
-		return nil, "", err
+	if clientCtx, runtimeCtx, err = b.bindMessage(msg); err != nil {
+		return nil, "", "", err
 	}
 	if err := holder.set(msgKey, msg); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if outer != nil {
 		if err := outer.set(holderKey, holder); err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 	}
 	out, err = marshal(top)
-	return out, clientCtx, err
+	return out, clientCtx, runtimeCtx, err
 }
 
-func (b *binder) bindMessage(msg rawObj) (string, error) {
+func (b *binder) bindMessage(msg rawObj) (clientCtx, runtimeCtx string, err error) {
 	if !b.allowTaskIDs {
 		for _, name := range []string{"taskid", "referencetaskids"} {
 			if _, _, found, err := msg.member(name); err != nil {
-				return "", err
+				return "", "", err
 			} else if found {
-				return "", bindError{reasonTask}
+				return "", "", bindError{reasonTask}
 			}
 		}
 	}
 	ck, cv, hasCtx, err := msg.member("contextid")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !hasCtx {
-		id, err := newID()
-		if err != nil {
-			return "", err
-		}
-		return id, msg.set("contextId", b.bind(kindContext, id))
+		return "", "", nil // the runtime makes the conversation; its id is changed in the answer
 	}
 	var s string
-	if bytes.Equal(bytes.TrimSpace(cv), []byte("null")) || json.Unmarshal(cv, &s) != nil || !contextIDOK.MatchString(s) {
-		return "", bindError{reasonContext}
+	if bytes.Equal(bytes.TrimSpace(cv), []byte("null")) || json.Unmarshal(cv, &s) != nil {
+		return "", "", bindError{reasonContext}
 	}
-	bound, err := b.boundForm(s)
+	rt, err := b.toRuntime(s)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return s, msg.set(ck, bound)
-}
-
-// boundForm is the id to send the runtime for the id a client sent. An id that carries this caller's and user's tag is kept. A
-// tag-shaped suffix that does not verify is taken off, one at a time, and the rest is checked the same way; the first id that
-// carries a valid tag is kept as it is, and what has no valid tag is bound. So the result always ends with a tag made for the
-// sender, and its length does not grow with every change of key.
-func (b *binder) boundForm(s string) (string, error) {
-	for {
-		if _, ok := b.unbind(kindContext, s); ok {
-			return s, nil
-		}
-		m := tagSuffix.FindStringSubmatch(s)
-		if m == nil {
-			break
-		}
-		s = m[1]
-	}
-	if len(s) > maxClientIDLen {
-		return "", bindError{reasonContext}
-	}
-	return b.bind(kindContext, s), nil
+	return s, rt, msg.set(ck, rt)
 }

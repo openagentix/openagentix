@@ -85,6 +85,7 @@ type ctxKey int
 const (
 	keyUser  ctxKey = 1
 	keyEvent ctxKey = 3 // an *eventCall: the request is an accepted event call (event.go)
+	keyIDMap ctxKey = 4 // an *idMap: the answer to this message carries a conversation id to change (idrewrite.go)
 )
 
 type userVal struct {
@@ -191,6 +192,9 @@ func (h *handler) rewrite(up *url.URL) func(*httputil.ProxyRequest) {
 		} else {
 			pr.SetURL(up)
 		}
+		if _, ok := pr.In.Context().Value(keyIDMap).(*idMap); ok {
+			pr.Out.Header.Del("Accept-Encoding") // the answer is changed as it passes: it must not be compressed
+		}
 		pr.Out.URL.RawQuery = "" // kagent reads ?user_id= before X-User-Id: no query reaches it
 		for _, n := range stripHeaders {
 			pr.Out.Header.Del(n)
@@ -252,6 +256,7 @@ type auditRec struct {
 	caller, agent, userID, contextID, sessionID, traceID, reason, rpc string
 	event                                                             bool   // the caller has an event block: the line gets event_id
 	eventID                                                           string // the caller's messageId once the shape check passed, else "invalid"
+	idm                                                               *idMap // a message: the ids the answer showed (a message that starts a conversation has none before)
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +299,7 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 		deny(w, code, text)
 	}
 	claimed := r.Header.Values("X-User-Id")
+	var idm *idMap
 
 	// 1. who is calling
 	token, ok := bearer(r)
@@ -445,7 +451,7 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 				return
 			}
 			bnd := &binder{key: h.o.UserKey, caller: caller.Name, user: uv.id, allowTaskIDs: caller.TaskIDs}
-			out, clientCtx, err := bnd.rewriteRequest(head, route, method)
+			out, clientCtx, runtimeCtx, err := bnd.rewriteRequest(head, route, method)
 			if err != nil {
 				reason := reasonContext
 				var be bindError
@@ -455,17 +461,18 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 				refuse(http.StatusForbidden, reason, "forbidden")
 				return
 			}
-			a.contextID = clientCtx
-			a.sessionID = bnd.bind(kindContext, clientCtx) // the id the runtime holds, for joining with its traces
-			if _, ok := bnd.unbind(kindContext, clientCtx); ok {
-				a.sessionID = clientCtx
-			}
+			a.contextID, a.sessionID = clientCtx, runtimeCtx
+			idm = &idMap{blk: bnd.block()}
+			a.idm = idm
 			r.Body = io.NopCloser(bytes.NewReader(out))
 			r.ContentLength = int64(len(out))
 			r.TransferEncoding, r.Trailer = nil, nil
 		}
 	}
 	ctx := context.WithValue(r.Context(), keyUser, uv)
+	if idm != nil {
+		ctx = context.WithValue(ctx, keyIDMap, idm)
+	}
 	if t := h.workloadTarget(ns, name, route); t != nil {
 		ctx = context.WithValue(ctx, keyTarget, t)
 	}
@@ -625,6 +632,7 @@ func a2aPath(r *http.Request) (ns, name, route string, ok bool) {
 }
 
 var contextIDRe = regexp.MustCompile(`"contextId"\s*:\s*"([^"\\]{0,1000})"`)
+var contextIDOK = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 // sniffSize is how many bytes of a body the gate keeps for a request with this Content-Length (-1: unknown).
 func sniffSize(contentLength int64, window int) int {
@@ -795,6 +803,11 @@ func (h *handler) hashUser(id string) string {
 }
 
 func (h *handler) writeAudit(r *http.Request, a *auditRec, status int, d time.Duration) {
+	if a.idm != nil && a.sessionID == "" {
+		if rt, cl, ok := a.idm.first(); ok { // a message that started a conversation: the ids come from the answer
+			a.sessionID, a.contextID = rt, cl
+		}
+	}
 	attrs := []any{
 		"caller", a.caller, "agent", a.agent, "user_id", h.hashUser(a.userID), "context_id", a.contextID,
 		"trace_id", a.traceID, "status", status, "duration_ms", d.Milliseconds(), "method", r.Method,
