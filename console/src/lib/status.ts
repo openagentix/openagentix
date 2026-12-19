@@ -20,12 +20,12 @@ export interface CondView {
 
 const ERROR_REASONS = new Set(['ApplyFailed', 'RenderFailed', 'CheckFailed', 'PruneFailed', 'NameConflict']);
 
-/** The four conditions in the fixed order, each with the colour kind it takes in the rail. */
+/** The four conditions in the fixed order (and ToolsAvailable when present), each with the colour kind it takes in the rail. */
 export function conditionViews(conds: Condition[]): CondView[] {
     const by = new Map(conds.map((c) => [c.type, c]));
     const accepted = by.get('Accepted');
     const refused = accepted?.status === 'False';
-    return CONDITION_ORDER.map((type): CondView => {
+    const views = CONDITION_ORDER.map((type): CondView => {
         const c = by.get(type);
         const base = { type, reason: c?.reason ?? '', message: c?.message ?? '', time: c?.lastTransitionTime ?? '' };
         if (!c) return { ...base, kind: 'none', status: 'Not reached' };
@@ -41,6 +41,19 @@ export function conditionViews(conds: Condition[]): CondView[] {
         if (type === 'KeyReady') return { ...base, kind: 'error', status: 'False' };
         return { ...base, kind: ERROR_REASONS.has(c.reason) ? 'error' : 'pending', status: 'False' };
     });
+    // ToolsAvailable is informational and present only when the definition declares tools: drawn after the four when there
+    const tools = by.get('ToolsAvailable');
+    if (tools) {
+        views.push({
+            type: tools.type,
+            kind: tools.status === 'True' ? 'ready' : 'pending',
+            status: tools.status,
+            reason: tools.reason ?? '',
+            message: tools.message ?? '',
+            time: tools.lastTransitionTime ?? '',
+        });
+    }
+    return views;
 }
 
 /** "Applied: False, ApplyFailed", the accessible name of a rail cell or pip. */
