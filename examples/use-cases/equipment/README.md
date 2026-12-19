@@ -2,7 +2,7 @@
 
 Kestrel Valley Machinery (a maker of tractors, combines and balers), its dealers, its machines and its customers are invented. Every serial, part, price rule and warranty term here is synthetic. Nothing describes a real company, brand or contract.
 
-Status: built and tested offline, and **run on a kind cluster in CI** through real agent sessions with the stub model scripting the answers (see "What is proven"). The records service joins the platform through `mcp.endpoints` in a tool group of its own, with a header credential from a Secret (ADR 0026), the same way as the bank use case. **Nothing here shows how a real model behaves**: every agent run here is scripted by the stub model, and the first real-model run is a checklist below.
+Status: built and tested offline, and **run on a kind cluster in CI** through real agent sessions with the stub model scripting the answers (see "What is proven"). The records service joins the platform through `mcp.endpoints` in a tool group of its own, with a header credential from a Secret (ADR 0026), the same way as the bank use case. **The stub model does not show how a real model behaves**: every CI run here is scripted by the stub model. A real model (claude-haiku) was run by hand: one run per case on 2026-11-28, then two sets of three runs per case (small samples on one model). The old checklist below is partly done.
 
 ## The story
 
@@ -239,7 +239,7 @@ Findings, by the answers and the audit lines of the runs. A failed case is eithe
 
 Against the budget: one full run of seven cases is about 440,000 to 660,000 tokens (the first two runs were 460,000 and 490,000; the three-run measurement below ranged wider) of the 1,000,000 an hour that a key with no class may use, so **one run always fits and a second fits only when the first was small**. With this use case's class `equipment-case-agent` (800,000) one run fits and a second does not. The script waits for the third (about an hour) or stops with `--no-wait`.
 
-Not done yet: three clean runs, a pass rate, tokens per case, and the sweep through the schedule.
+Done since: two sets of three runs per case and tokens per run (see what works). Not done: the sweep run by the schedule itself.
 
 ## Uninstall one of two use cases
 
@@ -354,13 +354,13 @@ Limits, as the ADR states them:
 
 ## What is not proven
 
-- Not run live yet: the install of the bank after this use case (the other order; the offline tests use fakes); two use cases beside a full demo (`ALSO_COMPOSE`, offline tests with fakes only); `--uninstall` of one of two; the memory and CPU of the added pods; the suspended `fleet-sweep` CronJob run by hand; `ctl.sh reject` on a live cluster; the cases not in the set (`0003`, `0004`).
-- A real model's behaviour: one run per case on one model is recorded below. Pass rates, cost per case and the flapping sensor case with a real model: not measured.
+- Not run live yet: the install of the bank after this use case (the other order; the offline tests use fakes); `--uninstall` of one of two; the memory and CPU of the added pods. Run once by hand with a real model on 2026-11-28 and not in CI: two use cases beside a full demo (`ALSO_COMPOSE`), `ctl.sh reject`, and the sweep fired by hand; the cases not in the set (`0003`, `0004`).
+- A real model's behaviour: one run per case on one model is recorded below. Two small sets of three runs per case exist (the flapping sensor case passed 3 of 3 in each), and tokens per run are recorded.
 - The knowledge base answers in the replay are fixed. Live, the knowledge base ranks the nine documents as it does, and the scenarios cite the title of the top search result.
 - **No event trigger from the machine.** `ctl.sh fault` and `ctl.sh request` open the case in the records service and a person or the schedule starts the agent. A signed webhook (`telemetry.fault` and `service.request` bindings) is not wired. The telematics is a seeded table, not a feed.
 - The fleet sweep reports. It does not open the proactive cases (the tool `open_proactive_case` is in the service and not on the profile), and the weekly schedule is suspended.
 - No notification: the agent has no notify tool, so the customer notice is a draft in the outbox that a manager releases, and nothing leaves the cluster.
-- No per-agent budget: the gateway has one token budget number for every key (`gateway.policy.tokenBudget`). The `Budget` kind of ADR 0009 is the follow-up.
+- A per-agent budget class exists (`equipment-case-agent`, 800,000 tokens an hour; ADR 0029). It is a soft limit counted per proxy replica, not a spend cap.
 - Rules that rely on the prompt and on the approver, not on the record: the record refuses a claim for a machine that is not covered, a superseded part, a short stock, an order for a flapping sensor, and an approval for an escalated or safety flagged case. The screening of a request that has no fault code and no flag (for example a bypass request typed into the note) relies on the agent calling `escalate_to_person`, and on the manager reading the request. Whether the agent reads the telematics right, picks the nearest dealer, or drafts a sound notice is not enforced by the record; the manager reads the payload.
 - The prompt clash is not tested: the chart appends the knowledge base prompt to the agent's prompt, and how a real model weighs the two is unknown.
 - Approver tokens are unsalted SHA-256 hashes of a long random token, with no lockout. The token Secret is readable by anyone who can read Secrets in `kestrel-records`. Whoever can port-forward to the pod can use the REST routes that need no login (the agent steps). This is a demo.

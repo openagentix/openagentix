@@ -45,11 +45,11 @@ One run per case on one model (claude-haiku through the gateway), on a kind clus
 - **Defect 2.** The graph returned facts for "Case DSP-0001" and "Marrowgate Travel" that match no record. The graph seed now names `Case DSP-2026-NNNN` and merchants as `M-504 Marrowgate Travel`, and `internal/bank/graphseed_test.go` checks every case id, merchant id, merchant name and device against the records seed. The year is part of the case id, so the graph seed holds 2026 like the evaluation set does.
 - **Friction.** A route reason over 500 characters was refused in three of four runs and evidence `kind` and `ref` values in two. The limits and the allowed values are in the tool descriptions and schemas now.
 
-The fixes were tested offline and in the CI live job. They were not run against the real model again.
+The fixes were tested offline and in the CI live job. They were run against the real model afterwards: three runs per case, 15 of 15 (2026-11-28) and 16 of 18 (2026-12-09), small samples on one model.
 
 ## What is not proven
 
-- A real model beyond one run per case. Pass rates, cost per case, the sweep and the cases 0006 to 0010 were not done. The fixes for the two defects were not run on the model again. The checklist is in the README.
+- A real model beyond one run per case. Cost per case and the cases 0006 to 0010 were not done. The sweep was fired by hand once, read only. The three-run measurements ran after the fixes for the two defects. The checklist is in the README.
 - The memory of the added pods on a 6 CPU / 8 GB node (only a node total after the install is known). `--beside-full-demo` was run once by hand on a full demo cluster, not in CI.
 - The suspended `deadline-sweep` CronJob run by hand (the sweep was asked through the gate only).
 - A `-workload` variant, a definition or a container agent on the profile (refused by the chart in slice 2).

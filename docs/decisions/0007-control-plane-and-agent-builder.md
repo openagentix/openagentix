@@ -272,7 +272,7 @@ Each slice: tests first, chart render assertions (default render unchanged), Go 
 
 ## Amendment 1 (2026-12-08, issue #1): the Playground
 
-Status: Proposed. The maintainer accepts it at merge.
+Status: Accepted. Owner delegated the decision, 2026-12-10.
 
 The decision above says the Playground goes through the A2A gate as caller `console` with user id `console:<session>`. It leaves four points open. This amendment fixes them, and changes nothing else.
 
@@ -285,7 +285,7 @@ Not decided here: per-user identity in the console (still the enterprise line), 
 
 ## Amendment 2 (2026-12-09, issue #1): the Knowledge page
 
-Status: Proposed. The maintainer accepts it at merge.
+Status: Accepted. Owner delegated the decision, 2026-12-10.
 
 The Knowledge page shows what the knowledge base holds, read only. The table above says "collections, sources, graph". Sources and sync schedules, and the graph path view, have no resource behind them (ADR 0013), so the page says it does not show them. This amendment fixes how the console reads the knowledge base, and changes nothing else.
 
@@ -299,7 +299,9 @@ Not decided here: per-collection ownership of what the page shows (every console
 
 ## Amendment 3 (2026-12-09, issue #1): live progress of a running turn in the Playground
 
-Status: Proposed. The maintainer accepts it at merge.
+Status: Accepted. Owner delegated the decision, 2026-12-10.
+
+Note of 2026-12-10, issue #1. Accepted. Owner delegated the decision, 2026-12-10. New chart value `console.ingressNamespaces` (a list of namespace names, default empty). The console NetworkPolicy admits no ingress by default. An operator who puts an ingress controller in front of the console had no supported way to let it in, so the value adds one rule: TCP 8080 of the console from the pods of the named namespaces (a `kubernetes.io/metadata.name` selector), next to the OpenShift router rule of `console.route`. Empty, the default render is byte-identical to before. This is a public contract change (a chart value) and a change of a NetworkPolicy, so it needs an independent review. It is used by the live proof `hack/ci/stream-proxy-test.sh`, which also uses a new option of the stub model (`delay_ms` and `answer_delay_ms` in a scenario; test component, off by default).
 
 Corrected on 2026-12-09 to match the implementation (#330, #339): the order of the checks and the open stream, the heartbeat from the first byte, no `CancelTask` in this amendment, the `maxTurns` default and the checks of the chart, the memory formula, the session cap, the fallback inside the turn's time, the exact fallback rules, the measured range (one process, not a cluster), `traceId` in `started`, and the slices delivered.
 
@@ -411,3 +413,26 @@ The page ends in the same state as with the JSON route, because `final` carries 
 3. The page: the list of steps, Stop, the broken-connection message; vitest and Playwright; live proof and the scale check; diary and `what-works.md`. Slices 2 and 3 are delivered in #339, tested offline and in demo mode. Live proof on a cluster, 2026-12-09: kind, one node, two console and two gate replicas, a real model (claude-haiku), through a port-forward. A raw stream on each console replica, a browser turn in Chromium with the step list growing, and a console pod deleted during a streamed turn (the stream ended with an `error` event, code `server_shutdown`, about 5 s after the delete; the other replica stayed up). The detail and the limits are in `docs/diary/what-works.md`. Still open: the proof through an ingress or a load balancer, a rolling restart with open streams, a load figure on a cluster, `CancelTask` (its own amendment), resume with `SubscribeToTask` (0.4), and a clean end of streams when the gate shuts down (#336).
 
 Not decided here: resuming a broken stream with `SubscribeToTask` (0.4, with console login), a view of all running agents, and showing tool arguments to a person with more rights (that needs per-user identity, the enterprise line).
+
+## Amendment 4 (2026-12-10, issue #307): the condition `ToolsAvailable`
+
+Status: Accepted. Owner delegated the decision, 2026-12-10.
+
+**Why.** In the nightly job "node failure (two workers)" the quick start agent was Ready and answered, but without its profile tool. The agent was not holding an old list. The tool server `osv` is a Deployment and a StatefulSet pod made by ToolHive. After the node was lost the StatefulSet pod stayed Terminating (Kubernetes does not move it off an unreachable node), so the profile's server listed no tool. Nothing in the status said so. The cause is how ToolHive runs a tool server, so this amendment does not fix it. It makes the status tell the truth.
+
+**Decision.**
+
+1. One new condition on `AgentDefinition`, `ToolsAvailable`, informational like `KeyReady`, `Applied` and `Synced` (docs/api-conventions.md: only `Ready` is the promise).
+   - It is present only when the definition declares tools and the runtime adapter can report on the profile's tool server. No tools, or a runtime without the report: no condition (not applicable is absence, as for `Synced`).
+   - True `ToolsAvailable`: the runtime reports the tool server accepted and every declared tool is in its list.
+   - False `ToolsMissing`: the list is empty, or lacks a declared tool (the message names the tools). False `ToolServerNotReady`: the runtime does not accept the tool server.
+   - Unknown `ToolsUnknown`: the report is missing, unreadable or not understood. A fact that cannot be verified is Unknown, never a guess.
+2. **`Ready` stays independent of it in 0.3.** No agent flips to not Ready because of this change. `kubectl get oad -o yaml` and the console's JSON API show the condition. The console's condition list shows it after the four, when present. Whether a missing tool should make an agent not Ready is revisited in 0.4, with proof of what the runtime reports.
+3. The builtin runtime adapter (kagent) reads the `RemoteMCPServer` that the agent's tools point at: `status.conditions[type=Accepted]` and `status.discoveredTools[].name`. These field shapes were read on a live cluster in the healthy state only. What they hold when a backend of the tool server is gone is **not observed**; any value the adapter cannot interpret is Unknown. Until the nightly node-failure job or a live check shows it, the False mapping is proven only by unit tests with those shapes. The value is as fresh as kagent's own discovery. In the #307 case the upstream object may keep reporting Accepted with the old tool list while the tool server pod is stuck, so the condition may stay `True` then; this was not observed, and the nightly node-failure job does not check the condition yet. **This amendment does not claim that the condition detects #307.** An absent `discoveredTools` field is `Unknown`; only an explicit empty list is `False`.
+4. The check is level-triggered, on the control plane's existing passes (a change of a definition, the 60 s resync). There is no early retry for a Ready agent with `ToolsAvailable=False`: at thousands of agents on one failing tool server it would multiply the work of the outage, so the 60 s resync is the cadence. Reads of the server object, failed reads too, are kept for 10 s and concurrent misses share one read (the cache holds at most 256 objects). Status holds our own fixed message per reason, never the upstream's text; a failed read has a fixed message and its error goes to the log only. Release 0.4 moves this to a watch. The adapter reads one `RemoteMCPServer` at most once per 10 s however many agents use it, so thousands of agents on one profile cost about one read per profile per 10 s. There is no watch on the kagent kinds (the controller watches its own definitions only, ADR 0007), no new loop and no per-agent poll. The control plane still runs one replica (no leader election); with several replicas each would do the same reads, and the status patch is idempotent.
+5. **RBAC.** One rule is added to the control plane's Role in the agents namespace: `get` on `remotemcpservers` in `api.kagent.dev`. No list, no watch, no write, no Secret read. The admission guard does not change (it covers writes).
+6. Upstream words stay in the adapter. The core knows an optional runtime interface and the reasons of the condition table; the vocabulary test passes.
+
+**Not decided here.** Making the tool server move off a lost node (a ToolHive matter), `Ready=False` for a missing tool (0.4), and reading the ToolHive `VirtualMCPServer` backend count directly (it would need a second upstream kind and a Role in the tools namespace; the `RemoteMCPServer` is in the agents namespace and is already the object the agent uses).
+
+**Test plan.** Go tests: the adapter maps the field shapes above to True, False and Unknown and reads a shared server once per window; the core sets the condition, keeps `Ready` unchanged, recovers without touching runtime objects, drops the condition when no tools are declared, and maps an unknown reason to Unknown. Chart test: the Role has exactly the new read-only rule. Live: the nightly job "node failure (two workers)" must show `ToolsAvailable=False` while the node is down (the test does not assert it yet).

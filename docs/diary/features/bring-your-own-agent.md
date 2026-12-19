@@ -45,7 +45,7 @@ Not shown: whether kind's network plugin enforces the NetworkPolicy (so the egre
 
 ## A Python sample (slice 4)
 
-`examples/agents/echo-a2a-python` is the same sample in Python, built with the official A2A Python SDK (`a2a-sdk` 1.3.1). It reads the model from `OPENAI_BASE_URL`, `OPENAI_API_KEY` and `OPENAGENTIX_MODEL`, takes its port from `PORT`, runs as user 65532 and writes no files. The base image is pinned by digest and every package by hash. Its README has the build, load and deploy steps and the `AgentDefinition`.
+`examples/agents/echo-a2a-python` is the same sample in Python, built with the official A2A Python SDK (`a2a-sdk` 1.4.0). It reads the model from `OPENAI_BASE_URL`, `OPENAI_API_KEY` and `OPENAGENTIX_MODEL`, takes its port from `PORT`, runs as user 65532 and writes no files. The base image is pinned by digest and every package by hash. Its README has the build, load and deploy steps and the `AgentDefinition`.
 
 What was run: 20 unit tests with a fake model, a contract test that sends a message through the agent to a built `services/stub-model`, and the agent started as a real server (`uvicorn`) with the card, `SendMessage`, an unknown method and a streaming call checked with `curl`. All on a laptop, with the `A2A-Version: 1.0` header. The SDK reads a request without that header as version 0.3, so a client must send it (the gate and `hack/ask.sh` do).
 
@@ -68,7 +68,7 @@ Two admission policies cover the workload namespace for every user except the co
 
 Limits, plainly: any pod in the cluster can ask for a token with this audience for its own ServiceAccount, so the namespace rule in the server's policy is what keeps other namespaces out. A token is not revoked when the agent is removed; it stays valid until it expires (at most one hour). Where NetworkPolicy is not enforced, a token that leaves the pod can be used from elsewhere until then; the network rule is a second layer only where the cluster enforces NetworkPolicy. All agents on one profile look the same to the server. One more pod per opened profile.
 
-Try it in the quick start (`QUICKSTART_BYO=1`): the profile `lookup` is open and the sample has `toolProfile: lookup`. `hack/ask.sh echo-go /tools` answers `tools: osv_query_vulnerability`. This was shown on kind in the `e2e` job; on k3s the tool server could not fetch the cluster's signing keys. Details in [What works](../what-works.md).
+Try it in the quick start (`QUICKSTART_BYO=1`): the profile `lookup` is open and the sample has `toolProfile: lookup`. `hack/ask.sh echo-go /tools` answers `tools: osv_query_vulnerability`. This was shown on kind in the `e2e` job; on a default k3s the tool server could not fetch the cluster's signing keys. With the extra authentication file `hack/k3s-authn.yaml` it passed on k3s in CI. Details in [What works](../what-works.md).
 
 What was run: see the row in [What works](../what-works.md).
 

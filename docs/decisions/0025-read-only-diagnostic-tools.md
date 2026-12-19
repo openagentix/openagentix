@@ -27,7 +27,7 @@ The spike of slice 2 ran on a throwaway kind cluster with ToolHive 0.67.1 ([diar
 
 ## Amendment 2 (2026-12-01), scheduling constraints and Services
 
-Status: Proposed. The owner accepts it at merge. Issue: https://github.com/openagentix/openagentix/issues/258
+Status: Accepted. Owner delegated the decision, 2026-12-10. Issue: https://github.com/openagentix/openagentix/issues/258
 
 **Why.** The first real-model run of the pod root-cause agent named two things it could not see. A Pending pod: the scheduler event says a selector does not match, but not which label the selector asks for, or whether any node has it. A pod that cannot reach a dependency: the Service may be missing, name another port, or have no ready endpoint, and the tools could not tell the three apart. Both are cluster facts that hold no Secret value.
 

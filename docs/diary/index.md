@@ -46,12 +46,12 @@ The installer ends with a summary: how long it took, which model is active, and 
 
 ## Status
 
-- Early project with one maintainer. Not production ready. Last release `v0.2.0` (2026-11-25). The control plane, the console, the quick start and bring your own agent came after it and are not yet in a release.
+- Early project with one maintainer. Not production ready. Last final release `v0.2.0` (2026-11-25). The control plane, the console, the quick start and bring your own agent are in the pre-release `v0.3.0-rc.2` (2026-12-09). There is no final 0.3.0 yet.
 - Proven on one single-node kind cluster, and the keyless quick start in CI on hosted runners: first answer about 5 minutes after the start of `./install.sh` on kind (301 to 320 s in three runs, empty cache, stub model). The same quick start and smoke test also passed on k3s (k3d) in CI ([Install on k3s](./guide/install-k3s.md)). A laptop was not timed.
-- Not run yet: a managed cloud (GKE, EKS, AKS), OpenShift, several nodes, load. The remote-cluster installer and the OpenShift manifests are tested offline only.
-- Agents run on kagent with Agent Substrate. Bring your own A2A agent is proven in CI on kind only, off by default.
+- Not run yet: EKS, AKS, OpenShift, load. The quick start ran once on GKE, by hand, with a manual image step. A drain, a rolling restart and a node loss ran on a three-node kind cluster in CI. The registry mode of the remote-cluster installer and the OpenShift manifests are tested offline only.
+- Agents run on kagent with Agent Substrate. Bring your own A2A agent is proven in CI on kind (its tool profile part also on k3s), off by default.
 - The first release candidate with signed images, SBOMs, provenance and linux/amd64 and linux/arm64 images is `v0.3.0-rc.2` (a pre-release). Its release workflow passed, and the quick start installed from it with no build on a GitHub amd64 runner and a GitHub arm64 runner, with the stub model. Not proven: the full demo from release images, and your own check of the signatures on your machine. No final 0.3.0 yet.
-- Not built yet: human approval, one identity per agent for every call, budgets in money, a Slack channel proven on a real workspace.
+- Not built yet: a platform hold on tool calls for human approval (a result convention for approval at the system of record is built and tested offline, and nothing in the platform reads it), one identity per agent for every call, budgets in money, a Slack channel proven on a real workspace.
 
 ## Get involved
 

@@ -36,6 +36,28 @@ describe('status', () => {
         );
         expect(conditionViews([]).every((x) => x.kind === 'none')).toBe(true);
     });
+    it('shows ToolsAvailable only when the definition has it, after the four', () => {
+        const four = [c('Accepted', 'True'), c('KeyReady', 'True'), c('Applied', 'True'), c('Ready', 'True')];
+        expect(conditionViews(four)).toHaveLength(4);
+        const v = conditionViews([
+            ...four,
+            { ...c('ToolsAvailable', 'False', 'ToolsMissing'), message: 'not offered: x' },
+        ]);
+        expect(v).toHaveLength(5);
+        expect(v[4]).toMatchObject({
+            type: 'ToolsAvailable',
+            kind: 'pending',
+            status: 'False',
+            reason: 'ToolsMissing',
+            message: 'not offered: x',
+        });
+        expect(railName(v[4]!)).toBe('ToolsAvailable: False, ToolsMissing');
+        expect(conditionViews([...four, c('ToolsAvailable', 'True', 'ToolsAvailable')])[4]?.kind).toBe('ready');
+        expect(conditionViews([...four, c('ToolsAvailable', 'Unknown', 'ToolsUnknown')])[4]).toMatchObject({
+            kind: 'pending',
+            status: 'Unknown',
+        });
+    });
     it('formats times relative, then absolute', () => {
         const now = new Date('2026-11-25T12:00:00Z');
         expect(formatTime('2026-11-25T11:59:20Z', now)).toBe('40 s ago');

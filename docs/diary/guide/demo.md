@@ -38,7 +38,7 @@ Look for: `AgentDefinition demo-lookup is Ready`, and the conditions `Accepted`,
 
 Every agent gets its own key for the model gateway. The script shows that the gateway knows the user `kagent.demo-lookup`, and the token budget that the gateway sets for each key.
 
-Look for: the key entry is present, and a line such as `100000 tokens per Hours`. The script never prints a key or its hash. A key that goes over its budget gets HTTP 429.
+Look for: the key entry is present, and a line such as `1000000 tokens per Hours`. The script never prints a key or its hash. A key that goes over its budget gets HTTP 429.
 
 ### 3. Ask the agent
 

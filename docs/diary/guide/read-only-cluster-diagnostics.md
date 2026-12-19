@@ -6,7 +6,7 @@ description: How to give a diagnostic agent read-only tools for pods, events, lo
 
 # Read-only cluster diagnostics tools
 
-Use this when an agent should help find why a pod fails, without any way to change the cluster. `cluster-read` (`services/diagnostics`) is a small MCP server with ten typed tools: `pods_list_in_namespace`, `pods_get`, `pods_log`, `events_list`, `workloads_list`, `workloads_get`, `services_list`, `services_get`, `nodes_list` and `nodes_get`. `pods_get` shows the node selector, tolerations and affinity of a pod, the node tools show node labels, and the Service tools show a Service and its ready endpoints (ADR 0025, Amendment 2). It has no tool that writes or runs a command. The design and the limits are in [ADR 0025](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0025-read-only-diagnostic-tools.md). It is off by default, and with it off the render is byte for byte what it was.
+Use this when an agent should help find why a pod fails, without any way to change the cluster. `cluster-read` (`services/diagnostics`) is a small MCP server with ten typed tools: `pods_list_in_namespace`, `pods_get`, `pods_log`, `events_list`, `workloads_list`, `workloads_get`, `services_list`, `services_get`, `nodes_list` and `nodes_get`. `pods_get` shows the node selector, tolerations and affinity of a pod, the node tools show node labels, and the Service tools show a Service and its ready endpoints (ADR 0025, Amendment 2). It has no tool that writes or runs a command. The design and the limits are in [ADR 0025](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0025-read-only-diagnostic-tools.md). It is off by default, and with it off the render is byte for byte what it was. One recorded exception ([ADR 0024](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 
 ## Turn it on
 
@@ -46,7 +46,7 @@ kubectl auth can-i get secrets -n rca-demo --as=system:serviceaccount:openagenti
 ## Limits
 
 - An agent on these tools can read the logs of the listed namespaces. Logs can hold text that people or attackers wrote, so treat them as untrusted. Read ADR 0025 before you list a namespace.
-- The live job's real calls use API server tokens, not Substrate's actor tokens. A root-cause run by an agent is proven only in the software-org use case, with the stub model scripting the run (`examples/use-cases/software-org`).
+- The live job's real calls use API server tokens, not Substrate's actor tokens. A root-cause run by an agent is proven in the software-org use case in CI with the stub model scripting the run, and was measured on one real model (`claude-haiku`, 24 of 24 case runs over 3 runs, a small sample) (`examples/use-cases/software-org`).
 - Every tool server of the tool group holds the bearer value, and by default every tool server can read Secrets in the tools namespace. See [Tool servers that cannot read Secrets](./tool-servers-without-secret-reach.md).
 - k3s and managed clusters were not tried.
 

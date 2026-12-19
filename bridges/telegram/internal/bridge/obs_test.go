@@ -104,8 +104,8 @@ func TestObs_OneStructuredLinePerHandledMessage(t *testing.T) {
 	if h, _ := r["chat_hash"].(string); !hex8.MatchString(h) {
 		t.Fatalf("chat_hash %v is not a short hash", r["chat_hash"])
 	}
-	if r["context_id"] != "ctx-A" {
-		t.Fatalf("context_id = %v", r["context_id"])
+	if h, _ := r["context_hash"].(string); !hex8.MatchString(h) || r["context_id"] != nil {
+		t.Fatalf("context_hash = %v, context_id = %v", r["context_hash"], r["context_id"])
 	}
 	for _, k := range []string{"agent_ms", "total_ms", "reply_chars"} {
 		if _, ok := r[k].(float64); !ok {

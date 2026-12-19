@@ -6,7 +6,7 @@ description: How to set a token budget for every agent, or a different one for s
 
 # Give an agent a token budget
 
-Every agent has its own gateway key. By default every key has the same budget, `gateway.policy.tokenBudget` (1,000,000 tokens an hour per key). A **budget class** gives some agents a smaller or larger limit, or one limit that several agents share ([ADR 0029](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0029-per-agent-token-budgets.md)). With no class the render is byte for byte what it was.
+Every agent has its own gateway key. By default every key has the same budget, `gateway.policy.tokenBudget` (1,000,000 tokens an hour per key). A **budget class** gives some agents a smaller or larger limit, or one limit that several agents share ([ADR 0029](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0029-per-agent-token-budgets.md)). With no class the render is byte for byte what it was. One recorded exception ([ADR 0024](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 
 The limit is soft. It is counted per gateway replica, a gateway restart empties the counters, tokens are counted when a call ends (calls in flight pass), and it is in tokens, not money.
 
