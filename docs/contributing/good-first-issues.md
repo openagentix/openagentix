@@ -115,7 +115,7 @@ Some starter issues are already open and labelled `good first issue`: the shellc
 - **Acceptance:**
   - Both new test files pass and fail meaningfully if the code is changed (try one change).
   - `pnpm lint` and `pnpm check` stay clean.
-- **Test:** `cd console && pnpm install --frozen-lockfile && pnpm test` (needs Node 22 and pnpm; `make test-console` runs lint and check too).
+- **Test:** `cd console && pnpm install --frozen-lockfile && pnpm test` (needs Node 26 and pnpm; `make test-console` runs lint and check too).
 
 ### 10. A README for the stub model service
 
