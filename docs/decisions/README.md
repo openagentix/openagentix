@@ -65,8 +65,8 @@ Follow the style of the existing records:
 | [0015](0015-bring-your-own-agent.md) | Bring your own agent: run a user's A2A container under platform control | Accepted | 2026-11-25 |
 | [0016](0016-agent-access.md) | AgentAccess, the A2A gate's caller rules as a resource | Accepted | 2026-11-25 |
 | [0017](0017-schedule.md) | Schedule: scheduled agent runs as a resource | Accepted | 2026-11-25 |
-| [0018](0018-release-signing-and-sbom.md) | How release artefacts are signed, described and verified | Proposed | 2026-11-25 |
-| [0019](0019-container-agent-tools.md) | Tools for container agents through a workload tool server | Proposed | 2026-11-26 |
+| [0018](0018-release-signing-and-sbom.md) | How release artefacts are signed, described and verified | Accepted | 2026-11-25 |
+| [0019](0019-container-agent-tools.md) | Tools for container agents through a workload tool server | Accepted | 2026-11-26 |
 | [0020](0020-container-agent-egress-proxy.md) | Outbound access for container agents through a platform egress proxy | Accepted | 2026-11-26 |
 | [0021](0021-infrastructure-tools-and-targets.md) | Tools that act on infrastructure, behind MCP, with a scoped identity per target | Accepted | 2026-11-26 |
 | [0022](0022-image-registry-and-platform.md) | Build images for a remote cluster and push them to a registry | Accepted | 2026-11-26 |
