@@ -126,6 +126,12 @@ spec:
             {{- end }}
             {{- end }}
             - {name: A2A_GATE_MAX_INFLIGHT, value: {{ $g.maxInFlight | default 128 | quote }}}
+            {{- /* the Go runtime keeps its heap under 80 percent of the pod's memory limit (a limit in Mi or Gi), so a burst of large bodies is collected before the pod is killed */ -}}
+            {{- $lim := toString (dig "limits" "memory" "" $g.resources) }}
+            {{- if regexMatch "^[0-9]+(Mi|Gi)$" $lim }}
+            {{- $mi := mul (int (regexFind "^[0-9]+" $lim)) (ternary 1024 1 (hasSuffix "Gi" $lim)) }}
+            - {name: GOMEMLIMIT, value: {{ printf "%dMiB" (div (mul $mi 80) 100) | quote }}}
+            {{- end }}
             {{- if include "oa.caOn" . }}
             # bring your own agent (ADR 0015): the controller-written route list, the workload namespace and how clients reach the gate
             - {name: A2A_GATE_ROUTES_FILE, value: /etc/a2a-gate/routes/routes.json}

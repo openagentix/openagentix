@@ -1156,6 +1156,9 @@ eq "rules: a Kourier binding has a key and a fixed user id" "$(jq -r '.callers[]
 eq "rules: the bridge and each schedule may only SendMessage" "$(jq -r '[.callers[]|select(.name=="bridge" or (.name|startswith("schedule-")))|(.methods|join("+"))]|unique|join(",")' <<<"$R")" SendMessage
 eq "rules: a Kourier binding may send, stream, read, subscribe and cancel" "$(jq -r '[.callers[]|select(.name|startswith("kourier-"))|(.methods|sort|join("+"))]|unique|join(",")' <<<"$R")" "CancelTask+GetTask+SendMessage+SendStreamingMessage+SubscribeToTask"
 eq "gate in-flight cap defaults to 128"                "$(q "$DG" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_MAX_INFLIGHT\")|.value")" 128
+eq "gate: GOMEMLIMIT is 80 percent of the 64Mi memory limit by default" "$(q "$DG" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")|.value")" 51MiB
+eq "gate: GOMEMLIMIT follows a memory limit in Gi" "$(q "$(docs "${GON[@]}" --set governance.a2a.resources.limits.memory=1Gi)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")|.value")" 819MiB
+eq "gate: no GOMEMLIMIT when the limit is not in Mi or Gi" "$(q "$(docs "${GON[@]}" --set governance.a2a.resources.limits.memory=500M)" "[$GD|.spec.template.spec.containers[0].env[]|select(.name==\"GOMEMLIMIT\")]|length")" 0
 eq "gate in-flight cap is a value"                     "$(q "$(docs "${GON[@]}" --set governance.a2a.maxInFlight=32)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_MAX_INFLIGHT\")|.value")" 32
 eq "rules hold no secret value"                        "$(jq -r 'tostring|test("vk-|sk-|ak-|Bearer|password")' <<<"$R")" false
 eq "audit raw switch is passed on"                     "$(q "$(docs "${GON[@]}" --set governance.a2a.audit.userId=raw)" "$GD|.spec.template.spec.containers[0].env[]|select(.name==\"A2A_GATE_AUDIT_USER_ID\")|.value")" raw

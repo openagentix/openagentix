@@ -251,6 +251,9 @@ func deny(w http.ResponseWriter, code int, text string) {
 	_, _ = io.WriteString(w, `{"error":"`+text+`"}`+"\n")
 }
 
+// ReasonHeader is set on a 403 that refuses the conversation id of a message. The value is the audit reason, "context". The body is the same as for any 403.
+const ReasonHeader = "X-A2A-Gate-Reason"
+
 // fields of the audit line, filled in as the request goes
 type auditRec struct {
 	caller, agent, userID, contextID, sessionID, traceID, reason, rpc string
@@ -296,6 +299,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 	refuse := func(code int, reason, text string) {
 		a.reason = reason
+		if code == http.StatusForbidden && reason == reasonContext {
+			w.Header().Set(ReasonHeader, reasonContext) // a client that holds a conversation id can tell that it was the id (the body stays as it was)
+		}
 		deny(w, code, text)
 	}
 	claimed := r.Header.Values("X-User-Id")
@@ -463,6 +469,9 @@ func (h *handler) serve(w *recorder, r *http.Request, a *auditRec) {
 			}
 			a.contextID, a.sessionID = clientCtx, runtimeCtx
 			idm = &idMap{blk: bnd.block()}
+			if u, ok := parseUUID([]byte(runtimeCtx)); ok { // a turn that continues a conversation is bound to its id
+				idm.pin, idm.pinned = u, true
+			}
 			a.idm = idm
 			r.Body = io.NopCloser(bytes.NewReader(out))
 			r.ContentLength = int64(len(out))

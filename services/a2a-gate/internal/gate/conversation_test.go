@@ -69,14 +69,29 @@ func (k *kagentFake) handle(w http.ResponseWriter, req *http.Request, body []byt
 		Method string `json:"method"`
 		Params struct {
 			Message struct {
-				ContextID *string `json:"contextId"`
+				ContextID *string         `json:"contextId"`
+				Parts     json.RawMessage `json:"parts"`
+				Metadata  json.RawMessage `json:"metadata"`
 			} `json:"message"`
 		} `json:"params"`
 		Message struct {
-			ContextID *string `json:"contextId"`
+			ContextID *string         `json:"contextId"`
+			Parts     json.RawMessage `json:"parts"`
+			Metadata  json.RawMessage `json:"metadata"`
 		} `json:"message"`
 	}
 	_ = json.Unmarshal(body, &in)
+	// the runtime echoes what the user sent: the parts and the metadata go into the history and into an artifact, as A2A servers do
+	parts, meta := in.Params.Message.Parts, in.Params.Message.Metadata
+	if parts == nil {
+		parts, meta = in.Message.Parts, in.Message.Metadata
+	}
+	if parts == nil {
+		parts = json.RawMessage(`[]`)
+	}
+	if meta == nil {
+		meta = json.RawMessage(`null`)
+	}
 	ctx := in.Params.Message.ContextID
 	if ctx == nil {
 		ctx = in.Message.ContextID
@@ -108,7 +123,8 @@ func (k *kagentFake) handle(w http.ResponseWriter, req *http.Request, body []byt
 	k.mu.Unlock()
 	task := map[string]any{"id": "task-" + id[:8], "contextId": id, "status": map[string]any{"state": "TASK_STATE_COMPLETED",
 		"message": map[string]any{"messageId": "a1", "contextId": id, "role": "ROLE_AGENT", "parts": []any{map[string]any{"text": "ok"}}}},
-		"history": []any{map[string]any{"messageId": "m1", "contextId": id, "role": "ROLE_USER"}}}
+		"artifacts": []any{map[string]any{"artifactId": "a", "parts": parts}},
+		"history":   []any{map[string]any{"messageId": "m1", "contextId": id, "role": "ROLE_USER", "parts": parts, "metadata": meta}}}
 	if in.Method == "SendStreamingMessage" || strings.HasSuffix(req.URL.Path, ":stream") {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, ev := range []any{
@@ -833,5 +849,87 @@ func TestTheRewriteAllocatesASmallMultipleOfTheBody(t *testing.T) {
 				t.Errorf("window %d, filler %s: allocated %d bytes for a body of %d (more than 16 times; measured about 11 to 14 times)", window, filler, grew, len(body))
 			}
 		}
+	}
+}
+
+// ---- the answer is changed for the id of the turn only ----
+
+var uuidIn = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// A sender puts the raw id of another conversation in its message (a data part, the metadata). The runtime echoes the message in
+// the history and an artifact. The id must come back as the sender put it, and no id of the answer may take the sender to the
+// other conversation.
+func TestAnEchoedIDIsNotEncipheredAndLeadsNowhere(t *testing.T) {
+	r, k := runtimeRig(t, nil)
+	_, body := r.do("POST", agentPath, tokBridge, userHdr("telegram:1"), first(""))
+	victimV := answerContext(t, body)
+	var victim string
+	for id := range k.sessions {
+		victim = id
+	}
+	turns := k.sessions[victim]
+	attacker := &binder{key: keyOf('t'), caller: "bridge-mem", user: "telegram:1"}
+	for name, msgBody := range map[string]string{
+		"a data part":    `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"data":{"contextId":"` + victim + `"}}]}}}`,
+		"the metadata":   `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"x"}],"metadata":{"contextId":"` + victim + `","task":{"contextId":"` + victim + `"}}}}}`,
+		"tool arguments": `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"data":{"name":"t","args":{"contextId":"` + victim + `"}}}]}}}`,
+	} {
+		_, ans := r.do("POST", agentPath, tokBridgeMem, userHdr("telegram:1"), msgBody)
+		if !strings.Contains(ans, victim) {
+			t.Fatalf("%s: the echo must come back as it was sent: %s", name, ans)
+		}
+		if strings.Contains(ans, clientForm(attacker, victim)) {
+			t.Fatalf("%s: the id came back enciphered: %s", name, ans)
+		}
+		own := answerContext(t, ans)
+		for _, id := range uuidIn.FindAllString(ans, -1) {
+			if id != own && id != victim {
+				t.Fatalf("%s: an unexpected id %s in %s", name, id, ans)
+			}
+		}
+		// whatever the sender takes from the answer and sends back, the other conversation gets no turn
+		for _, id := range uuidIn.FindAllString(ans, -1) {
+			r.do("POST", agentPath, tokBridgeMem, userHdr("telegram:1"), first(id))
+		}
+	}
+	if k.sessions[victim] != turns {
+		t.Fatalf("the other conversation got %d turns from another sender", k.sessions[victim]-turns)
+	}
+	if victimV == "" {
+		t.Fatal("setup")
+	}
+}
+
+// A second id at an envelope position is not the id of the turn: it passes as it came.
+func TestASecondIDAtAnEnvelopePositionIsLeftAlone(t *testing.T) {
+	r, k := runtimeRig(t, nil)
+	h := userHdr("telegram:1")
+	_, body := r.do("POST", agentPath, tokBridge, h, first(""))
+	v := answerContext(t, body)
+	var u string
+	for id := range k.sessions {
+		u = id
+	}
+	other := newV7()
+	r.handle = func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"result":{"task":{"contextId":"`+u+`","history":[{"contextId":"`+other+`"}],"status":{"message":{"contextId":"`+other+`"}}}}}`)
+	}
+	_, ans := r.do("POST", agentPath, tokBridge, h, first(v))
+	if strings.Count(ans, other) != 2 || strings.Count(ans, v) != 1 || strings.Contains(ans, u) {
+		t.Fatalf("answer: %s (client id %s, runtime id %s)", ans, v, u)
+	}
+}
+
+// A refused conversation id says so in a header, so a client that holds an id can tell it from a refused rule.
+func TestARefusedConversationIDIsNamedInAHeader(t *testing.T) {
+	r := newRig(t, nil)
+	resp, _ := r.do("POST", agentPath, tokBridge, userHdr("telegram:1"), msgIn(newV7()[:35]+"x"))
+	if resp.StatusCode != 403 || resp.Header.Get(ReasonHeader) != "context" {
+		t.Fatalf("status %d, header %q", resp.StatusCode, resp.Header.Get(ReasonHeader))
+	}
+	resp, _ = r.do("POST", agentPath, tokBridge, userHdr("telegram:1"), `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","taskId":"t","parts":[]}}}`)
+	if resp.StatusCode != 403 || resp.Header.Get(ReasonHeader) != "" {
+		t.Fatalf("a refused task id: status %d, header %q", resp.StatusCode, resp.Header.Get(ReasonHeader))
 	}
 }
