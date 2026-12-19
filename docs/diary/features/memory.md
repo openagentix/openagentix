@@ -68,7 +68,7 @@ Clear one user: `delete from kagent.memory where agent_name='kagent/assistant' a
 - Existing kagent data was kept when memory was enabled (row counts of agents, sessions, tasks, tools unchanged).
 - Per-chat identity for Telegram: the bridge sends `X-User-Id: telegram:<chat id>`. A fact saved under one id was recalled for it and not for another. Before that fix, all Telegram chats shared one space.
 - Schedules get their own scope (`schedule:<name>`), and kagent's own scheduler could not do this (ADR 0002).
-- Footprint: embedding server 74 MiB idle, 133 MiB after a few calls.
+- Footprint, measured once on 2026-11-22 and not repeated: embedding server 74 MiB idle, 133 MiB after a few calls.
 - 30 chart assertions were written first (CHANGELOG).
 
 ## Known limits
@@ -88,7 +88,7 @@ A prompt that saves only when the user asks to remember something was tested: a 
 
 ## Memory governance (opt-in, ADR 0006 round 3)
 
-Three things were missing: memories never expire, a user cannot see or delete what is stored about them, and a secret that the model saved stays there. Round 3 adds three switches, all off by default. With all of them off, every default and demo render is byte-identical to before.
+Three things were missing: memories never expire, a user cannot see or delete what is stored about them, and a secret that the model saved stays there. Round 3 adds three switches, all off by default. With all of them off, every default and demo render is byte-identical to before. One recorded exception ([ADR 0024](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 
 ```mermaid
 flowchart LR

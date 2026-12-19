@@ -40,8 +40,8 @@ mcp:
                   request_approval, get_approval]
         knowledge: [kb_search, kb_get_document, kb_list_collections, kb_graph_search, kb_graph_entity, kb_graph_paths, kb_graph_schema]
 
-# The budget class of the dispute agent (ADR 0029). 800,000 tokens an hour for this agent's key. A measured five-case run on a real model used about 540,000 to
-# 670,000 tokens (100,000 to 180,000 a case), so one full run fits and a loop is stopped inside the second: about 4 to 8 cases an hour. It is a soft limit, not a
+# The budget class of the dispute agent (ADR 0029). 800,000 tokens an hour for this agent's key. The first measured five-case run on a real model used about
+# 660,000 tokens (tokens per case were not measured), so one full run fits and a loop is stopped inside the second: about one full run an hour. It is a soft limit, not a
 # spend cap: it is counted per gateway replica, a restart empties it, and a call in flight passes. It is the real stop of the event sender (values-events.yaml).
 gateway:
   policy:

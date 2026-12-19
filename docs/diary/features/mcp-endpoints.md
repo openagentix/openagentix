@@ -10,7 +10,7 @@ Issue [#229](https://github.com/openagentix/openagentix/issues/229), [ADR 0026](
 
 ## What it is for
 
-A tool server that needs a file, a variable or a Secret does not run in the tools namespace. It runs as its own Deployment in its own namespace. `mcp.endpoints` lets a tool profile list such a service. The chart does the rest: the tool group, the entry, the header credential, the vMCP of the profile and the network policies. Off by default. With the list empty the default render is byte for byte what it was.
+A tool server that needs a file, a variable or a Secret does not run in the tools namespace. It runs as its own Deployment in its own namespace. `mcp.endpoints` lets a tool profile list such a service. The chart does the rest: the tool group, the entry, the header credential, the vMCP of the profile and the network policies. Off by default. With the list empty the default render is byte for byte what it was. One recorded exception ([ADR 0024](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 
 ## Turn it on
 
