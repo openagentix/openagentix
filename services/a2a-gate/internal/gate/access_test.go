@@ -2,6 +2,8 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,5 +198,125 @@ func TestAccessUnsetBehavesAsBefore(t *testing.T) {
 	}
 	if _, has := r.auditLines()[0]["access"]; has {
 		t.Fatal("no access field without the feature")
+	}
+}
+
+// ---- a grant meets the conversation binding and the per-caller cap (ADR 0016 with ADR 0006 Amendment 3 and the per-caller cap) ----
+
+var tokSmoke2 = jwt("smoke2", time.Now().Add(time.Hour), "aud")
+
+type accessReviewer2 struct{ accessReviewer }
+
+func (a accessReviewer2) Review(ctx context.Context, token, aud string) (string, error) {
+	if token == tokSmoke2 {
+		return "system:serviceaccount:ci:smoke2", nil
+	}
+	return a.accessReviewer.Review(ctx, token, aud)
+}
+
+func accessRig2(t *testing.T, dir string, mut func(*Options)) *rig {
+	t.Helper()
+	rl, err := rules.Parse([]byte(accessRulesJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := access.NewSource(dir, access.Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci", "gw"}, Grantees: []string{"console"}, Chart: rl}, nil)
+	src.Reload()
+	return newRig(t, func(o *Options) {
+		o.Auth = auth.New(auth.Options{Rules: rl, Access: src, Audience: "aud", Reviewer: accessReviewer2{}})
+		if mut != nil {
+			mut(o)
+		}
+	})
+}
+
+func upstreamContext(t *testing.T, r *rig, i int) string {
+	t.Helper()
+	var b struct {
+		Params struct {
+			Message struct {
+				ContextID string `json:"contextId"`
+			} `json:"message"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(r.upstreamCalls()[i].Body, &b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Params.Message.ContextID
+}
+
+func TestAccessGrantedCallerGetsTheConversationBinding(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "one.helper", "caller=ci/smoke user=exact:ci:smoke methods=SendMessage")
+	put(t, dir, "two.helper", "caller=ci/smoke2 user=exact:ci:smoke2 methods=SendMessage")
+	r := accessRig2(t, dir, nil)
+	k := newKagentFake()
+	r.handle = func(w http.ResponseWriter, req *http.Request) {
+		c := r.upstreamCalls()
+		k.handle(w, req, c[len(c)-1].Body)
+	}
+	h := map[string]string{"Content-Type": "application/json"}
+	resp, out := r.do("POST", "/agents/kagent/helper", tokSmoke, h, first(""))
+	if resp.StatusCode != 200 {
+		t.Fatalf("granted message: %d", resp.StatusCode)
+	}
+	clientID := answerContext(t, string(out))
+	if runtimeID := upstreamContext(t, r, 0); runtimeID != "" {
+		t.Fatalf("a message that starts a conversation carries no id upstream: %q", runtimeID)
+	}
+	// the same identity continues it; the runtime sees its own id, not the client's
+	if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke, h, first(clientID)); resp.StatusCode != 200 {
+		t.Fatalf("the owner continues its conversation: %d", resp.StatusCode)
+	}
+	if got := upstreamContext(t, r, 1); got == "" || got == clientID {
+		t.Fatalf("the runtime must see its own id, not the client's: %q", got)
+	}
+	// another granted identity cannot continue it
+	n := len(r.upstreamCalls())
+	if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke2, h, first(clientID)); resp.StatusCode != 403 || resp.Header.Get(ReasonHeader) != "context" {
+		t.Fatalf("another identity continued a conversation of a grant: %d %q", resp.StatusCode, resp.Header.Get(ReasonHeader))
+	}
+	if len(r.upstreamCalls()) != n {
+		t.Fatal("a foreign conversation id reached the runtime")
+	}
+	// task ids are off for a grant, as for a chart rule
+	body := `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","taskId":"t-1","parts":[]}}}`
+	if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke, h, body); resp.StatusCode != 403 {
+		t.Fatalf("a grant must not carry a task id: %d", resp.StatusCode)
+	}
+	if len(r.upstreamCalls()) != n {
+		t.Fatal("a message with a task id reached the runtime")
+	}
+}
+
+func TestAccessGrantedCallerHasItsOwnInFlightCap(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "one.helper", "caller=ci/smoke user=exact:ci:smoke methods=SendMessage")
+	put(t, dir, "two.helper", "caller=ci/smoke2 user=exact:ci:smoke2 methods=SendMessage")
+	r := accessRig2(t, dir, func(o *Options) { o.MaxInFlight = 4 }) // a grant has no maxInFlight: three of the four, as a chart caller without one
+	release := holdUpstream(r)
+	defer release()
+	done := make(chan int, 4)
+	h := map[string]string{"Content-Type": "application/json"}
+	for i := 0; i < 3; i++ {
+		go func() {
+			resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke, h, msg("c"))
+			done <- resp.StatusCode
+		}()
+	}
+	waitUpstream(t, r, 3)
+	if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke, h, msg("c")); resp.StatusCode != 429 {
+		t.Fatalf("the fourth request of a granted caller: %d, want 429", resp.StatusCode)
+	}
+	go func() {
+		resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke2, h, msg("c"))
+		done <- resp.StatusCode
+	}()
+	waitUpstream(t, r, 4) // another granted identity has its own pool and the last shared slot
+	release()
+	for i := 0; i < 4; i++ {
+		if st := <-done; st != 200 {
+			t.Errorf("held request ended with %d", st)
+		}
 	}
 }

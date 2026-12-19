@@ -225,6 +225,40 @@ describe('Playground', () => {
         expect(within(screen.getByTestId('pg-log')).queryByText('hello')).toBeNull();
     });
 
+    it('after a refused conversation id it forgets the id, says the conversation ended, gives the text back and starts a new one on the next send', async () => {
+        const w = world({
+            replies: [
+                reply({ contextId: 'ctx-1' }),
+                json(
+                    {
+                        error: {
+                            code: 'conversation_ended',
+                            message:
+                                'This conversation can no longer be continued. A new one was started; send the message again.',
+                        },
+                    },
+                    409,
+                ),
+                reply({ contextId: 'ctx-2' }),
+            ],
+        });
+        const user = userEvent.setup();
+        await open();
+        await user.type(screen.getByLabelText('Message'), 'first{Enter}');
+        await within(screen.getByTestId('pg-log')).findByText('first');
+        await user.type(screen.getByLabelText('Message'), 'second{Enter}');
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(
+            'This conversation can no longer be continued. A new one was started; send the message again.',
+        );
+        expect(alert).not.toHaveTextContent(/no rule/);
+        expect(screen.getByLabelText('Message')).toHaveValue('second');
+        expect(w.sent[1]?.body.contextId).toBe('ctx-1');
+        await user.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(w.sent).toHaveLength(3));
+        expect(w.sent[2]?.body.contextId).toBeUndefined();
+    });
+
     it('shows a task that failed, with its reason and no answer', async () => {
         world({
             replies: [reply({ state: 'failed', answer: '', error: 'The model gateway refused the call.', tools: [] })],

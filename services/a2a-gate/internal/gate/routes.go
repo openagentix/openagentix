@@ -222,8 +222,16 @@ var workloadResponseHeaders = map[string]bool{
 
 // modifyResponse rewrites the agent card of a listed agent; every other response passes through untouched.
 func (h *handler) modifyResponse(resp *http.Response) error {
+	resp.Header.Del(ReasonHeader) // only the gate's own refusals carry it
 	if ec, ok := resp.Request.Context().Value(keyEvent).(*eventCall); ok {
 		return h.rewriteEventResponse(resp, ec)
+	}
+	if m, ok := resp.Request.Context().Value(keyIDMap).(*idMap); ok {
+		// the answer to a message: the conversation id in it is changed as it passes. A compressed answer cannot be.
+		if ce := resp.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
+			return errors.New("the answer is encoded")
+		}
+		resp.Body = newIDRewriter(resp.Body, m)
 	}
 	t, _ := resp.Request.Context().Value(keyTarget).(*target)
 	if t == nil {

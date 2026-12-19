@@ -9,6 +9,10 @@ package kagent
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
@@ -36,7 +40,13 @@ var (
 	agentTemplates = kube.Resource{Group: "api.kagent.dev", Version: "v1alpha3", Plural: "agenttemplates", Kind: "AgentTemplate", Namespaced: true}
 	egressPolicies = kube.Resource{Group: "api.kagent.dev", Version: "v1alpha3", Plural: "egresspolicies", Kind: "EgressPolicy", Namespaced: true}
 	agents         = kube.Resource{Group: "api.kagent.dev", Version: "v1alpha3", Plural: "agents", Kind: "Agent", Namespaced: true}
+	// remoteServers is read only (get): kagent writes its status, the adapter never writes it.
+	remoteServers = kube.Resource{Group: "api.kagent.dev", Version: "v1alpha3", Plural: "remotemcpservers", Kind: "RemoteMCPServer", Namespaced: true}
 )
+
+// toolsCacheTTL is how long a read of one RemoteMCPServer is reused: many agents share one profile, so a pass over
+// thousands of definitions reads each server object about once.
+const toolsCacheTTL = 10 * time.Second
 
 // Getter reads one object, for readiness.
 type Getter interface {
@@ -47,6 +57,24 @@ type Adapter struct {
 	cat *catalog.Catalog
 	k   *catalog.KagentSettings // runtime.kagent
 	get Getter
+	now func() time.Time
+
+	mu       sync.Mutex
+	cache    map[string]cachedServer // "namespace/name" of a RemoteMCPServer
+	inflight map[string]*flight
+}
+
+type cachedServer struct {
+	at  time.Time
+	obj kube.Object // nil: not found
+	err error
+}
+
+// flight is one read in progress; those who ask for the same object meanwhile wait for it.
+type flight struct {
+	done chan struct{}
+	obj  kube.Object
+	err  error
 }
 
 // KeyDataKey is the data key the core puts the key under in the key Secret.
@@ -79,7 +107,7 @@ func (a *Adapter) Capabilities() api.Capabilities {
 
 // New builds the adapter. get may be nil when only Desired is used.
 func New(c *catalog.Catalog, get Getter) *Adapter {
-	a := &Adapter{cat: c, get: get, k: c.Runtime.Kagent}
+	a := &Adapter{cat: c, get: get, k: c.Runtime.Kagent, now: time.Now, cache: map[string]cachedServer{}, inflight: map[string]*flight{}}
 	if a.k == nil {
 		a.k = &catalog.KagentSettings{}
 	}
@@ -280,4 +308,141 @@ func truncateRunes(s string, n int) string {
 		return s
 	}
 	return string([]rune(s)[:n])
+}
+
+// maxCachedServers bounds the cache of server reads (one entry per profile in practice).
+const maxCachedServers = 256
+
+// Fixed messages: nothing the upstream wrote (a reason or a message) is copied into the state.
+const (
+	msgNoObject      = "the runtime has no tool server object for the profile"
+	msgNoAccepted    = "the runtime reports no Accepted condition for the tool server"
+	msgBadAccepted   = "the runtime's Accepted condition of the tool server is not True or False"
+	msgNoList        = "the runtime reports no list of discovered tools for the tool server"
+	msgBadList       = "the runtime's list of discovered tools is not a list"
+	msgNotAccepted   = "the runtime does not accept the profile's tool server"
+	msgNoTools       = "the runtime lists no tool for the profile's tool server"
+	maxMissingNames  = 5
+	maxMissingNameLn = 64
+)
+
+// ToolsAvailability says whether the runtime reports that the profile's tool server offers every tool the plan declares. It
+// reads the RemoteMCPServer that the Agent's tools point at (status.conditions[type=Accepted] and status.discoveredTools[].name,
+// as read from kagent 1.0.1 in the healthy state). What those fields hold when a backend of the tool server is gone has not been
+// observed, so anything this code cannot interpret is Unknown, never a guess. In the case of issue 307 the object may keep
+// reporting Accepted with the old list while the tool server pod is stuck, so True can stay then (not observed). The state is as
+// fresh as kagent's own discovery. A failed read is an error (the core turns it into Unknown); it is remembered like a read.
+func (a *Adapter) ToolsAvailability(ctx context.Context, p plan.Plan) (plan.ToolState, error) {
+	unknown := func(msg string) (plan.ToolState, error) {
+		return plan.ToolState{Status: "Unknown", Reason: "ToolsUnknown", Message: msg}, nil
+	}
+	o, err := a.remoteServer(ctx, p.Namespace, p.ToolBackend)
+	if err != nil {
+		return plan.ToolState{}, err
+	}
+	if o == nil {
+		return unknown(msgNoObject)
+	}
+	st, _ := o["status"].(map[string]any)
+	var acc map[string]any
+	conds, _ := st["conditions"].([]any)
+	for _, c := range conds {
+		if m, ok := c.(map[string]any); ok && m["type"] == "Accepted" {
+			acc = m
+		}
+	}
+	if acc == nil {
+		return unknown(msgNoAccepted)
+	}
+	switch acc["status"] {
+	case "False":
+		return plan.ToolState{Status: "False", Reason: "ToolServerNotReady", Message: msgNotAccepted}, nil
+	case "True":
+	default:
+		return unknown(msgBadAccepted)
+	}
+	raw, present := st["discoveredTools"]
+	if !present || raw == nil {
+		return unknown(msgNoList) // an absent field is not an empty list
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return unknown(msgBadList)
+	}
+	offered := map[string]bool{}
+	for _, t := range list {
+		if m, ok := t.(map[string]any); ok {
+			if n, _ := m["name"].(string); n != "" {
+				offered[n] = true
+			}
+		}
+	}
+	if len(offered) == 0 {
+		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: msgNoTools}, nil
+	}
+	var missing []string
+	for _, t := range p.Tools {
+		if !offered[t] {
+			missing = append(missing, t) // our own catalog's names
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		var names []string
+		for _, m := range missing[:min(len(missing), maxMissingNames)] {
+			names = append(names, truncateRunes(m, maxMissingNameLn))
+		}
+		msg := "not offered by the tool server: " + strings.Join(names, ", ")
+		if len(missing) > maxMissingNames {
+			msg += fmt.Sprintf(" and %d more", len(missing)-maxMissingNames)
+		}
+		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: msg}, nil
+	}
+	return plan.ToolState{Status: "True", Reason: "ToolsAvailable"}, nil
+}
+
+// remoteServer reads one RemoteMCPServer (nil when it does not exist). A result, an error too, is reused for toolsCacheTTL, and
+// concurrent misses for one object share one read. The cache holds at most maxCachedServers entries.
+func (a *Adapter) remoteServer(ctx context.Context, ns, name string) (kube.Object, error) {
+	key := ns + "/" + name
+	a.mu.Lock()
+	if c, ok := a.cache[key]; ok && a.now().Sub(c.at) < toolsCacheTTL {
+		a.mu.Unlock()
+		return c.obj, c.err
+	}
+	if f, ok := a.inflight[key]; ok {
+		a.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.obj, f.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	f := &flight{done: make(chan struct{})}
+	a.inflight[key] = f
+	a.mu.Unlock()
+
+	o, err := a.get.Get(ctx, remoteServers, ns, name)
+	if kube.IsNotFound(err) {
+		o, err = nil, nil
+	}
+	f.obj, f.err = o, err
+
+	a.mu.Lock()
+	delete(a.inflight, key)
+	if len(a.cache) >= maxCachedServers {
+		for k, c := range a.cache { // drop expired entries first, then anything
+			if a.now().Sub(c.at) >= toolsCacheTTL || len(a.cache) >= maxCachedServers {
+				delete(a.cache, k)
+			}
+			if len(a.cache) < maxCachedServers {
+				break
+			}
+		}
+	}
+	a.cache[key] = cachedServer{at: a.now(), obj: o, err: err}
+	a.mu.Unlock()
+	close(f.done)
+	return o, err
 }

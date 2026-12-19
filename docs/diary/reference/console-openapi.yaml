@@ -478,7 +478,7 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     AuditUnavailable:
-      description: audit_unavailable. The audit sink failed before the write, so nothing was written.
+      description: audit_unavailable (the audit sink failed before the write, so nothing was written), or platform_starting (a create right after an install, while the cluster's quota on definitions has no status yet; the header Retry-After is 60; nothing was written).
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}

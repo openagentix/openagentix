@@ -160,8 +160,24 @@
         return turns.find((t) => t.id === id)?.live ?? null;
     }
 
+    /**
+     * The gate refused the conversation id (a restart without its key, a key change, an old id): nothing reached the agent. The page forgets the id,
+     * takes the turn back and gives the text back. The message is not resent by itself: the person reads that a new conversation starts, and sends it.
+     */
+    function conversationEnded(id: number, text: string, message: string) {
+        contextId = '';
+        turns = turns.filter((t) => t.id !== id);
+        if (draft === '') draft = text;
+        errorTitle = 'This conversation ended';
+        error = message;
+    }
+
     /** The turn broke: with steps seen (or an error that says the agent may be working) it stays, with its steps, and the text is not given back. */
     function endTurn(id: number, text: string, code: string, message: string) {
+        if (code === 'conversation_ended') {
+            conversationEnded(id, text, message);
+            return;
+        }
         const l = liveOf(id);
         const acted = l?.acted === true || MAYBE_ACTED.has(code);
         if (acted && l) {
@@ -231,6 +247,8 @@
                 turns = turns.filter((t) => t.id !== id);
                 if (draft === '') draft = text;
                 error = '';
+            } else if (e instanceof ApiError && e.code === 'conversation_ended') {
+                conversationEnded(id, text, e.message);
             } else if (e instanceof ApiError && e.code === 'stream_broken') {
                 endTurn(id, text, e.code, e.message);
             } else {

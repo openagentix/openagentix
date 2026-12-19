@@ -151,7 +151,7 @@ At most 2,000 events per turn; past that the console sends no more `model`, `too
 
 Tested: up to 200 streams in one process. Not tested: a cluster, more than 2 replicas, a cloud load balancer.
 
-**What an operator needs in front of the console.** None of this is proven on a cluster yet.
+**What an operator needs in front of the console.** Proven in CI with ingress-nginx on kind (job `stream`, `hack/ci/stream-proxy-test.sh`): a slow streamed turn is not held back and is not cut by a proxy read timeout of 20 s, also with `proxy-buffering: "on"` on the Ingress. A cloud load balancer, other controllers, TLS and HTTP/2 are not proven. To let an ingress controller reach the console set `console.ingressNamespaces` (see the console guide, "Console behind an ingress"). Behind an ingress you must also add TLS (the bearer token is otherwise in clear text), a rate limit and an IP allowlist at the ingress (the failed-login limit is per address and every client shares the proxy's address, so one client with wrong tokens can lock everyone out), and name only a namespace that the controller uses alone in `console.ingressNamespaces`; see the console guide. A console restart ends an open stream with an `error` event `server_shutdown`; the turn is not resumed and the person sends it again.
 
 | Where | Setting |
 |---|---|
@@ -236,7 +236,7 @@ service refuses to start when `CONSOLE_DEV_FAKE` is set together with `CONSOLE_K
 `CONSOLE_POLICY_FILE`, `CONSOLE_KUBE_TOKEN_FILE`, `CONSOLE_KUBE_CA_FILE` or `KUBERNETES_SERVICE_HOST`.
 
 ```sh
-./build-web.sh                                 # builds ../../console and copies it to web/dist (needs Node 22 and pnpm)
+./build-web.sh                                 # builds ../../console and copies it to web/dist (needs Node 26 and pnpm)
 CONSOLE_DEV_FAKE=1 go run ./cmd/console        # open http://127.0.0.1:8080 and sign in with demo-token
 ```
 

@@ -7,6 +7,8 @@ name: lifecycle
 # pods: the PodDisruptionBudgets of the chart must not block it (hack/ci/drain-test.sh).
 # The `rolling` job (ADR 0024, issue #199) installs the quick start with two replicas of the A2A gate and of the console on the same kind of cluster, sends one request
 # per second through the gate and to the console API from a pod in the cluster, and restarts each Deployment: no request may fail (hack/ci/rolling-restart-test.sh).
+# The `stream` job (ADR 0007 Amendment 3, issue #1) installs the quick start with the streamed Playground turn and a slow scripted stub turn (about 50 s), puts ingress-nginx in front
+# of the console and checks that a streamed turn through it is not buffered or cut, then restarts the console under six open streams (hack/ci/stream-proxy-test.sh).
 # NOT part of the required `ci-ok` gate; see hack/ci/README.md.
 on:
   pull_request:
@@ -20,6 +22,11 @@ on:
       - hack/ci/drain-test.sh
       - hack/ci/rolling-restart-test.sh
       - hack/ci/rolling-restart-values.yaml
+      - hack/ci/stream-proxy-test.sh
+      - hack/ci/stream-proxy-values.yaml
+      - hack/ci/stream-proxy-scenarios.json
+      - hack/ci/lib/**
+      - services/stub-model/**
       - services/console/**
       - services/a2a-gate/**
       - hack/kind-config-drain.yaml
@@ -177,3 +184,60 @@ jobs:
           kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
           kubectl logs -n openagentix-gateway -l app=a2a-gate --tail=40 --prefix || true
           kubectl logs -n openagentix-system -l app=console --tail=40 --prefix || true
+  stream:
+    name: stream (ingress and rolling restart)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PROFILE: quickstart          # no key, no chat token: the built-in stub model
+      AGENT_WAIT: 300s
+      NODE_SETTINGS: daemonset     # the runtime's node sysctls on every node, not by docker exec on the control plane only
+      VALUES_FILE: hack/ci/stream-proxy-values.yaml            # two replicas of the gate and of the console, the streamed Playground turn, the console open to ingress-nginx
+      STUB_SCENARIOS: hack/ci/stream-proxy-scenarios.json      # the slow scripted turn: "slow turn" makes a tool call after 25 s and answers 25 s later
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: kind cluster with a control plane and two workers
+        run: |
+          kind create cluster --name openagentix --config hack/kind-config-drain.yaml --wait 180s
+          kubectl get nodes -o wide
+      - name: install (PROFILE=quickstart, two replicas, streamed turn, slow stub script) on that cluster
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install.log
+      - name: a streamed turn through ingress-nginx, then a rolling restart of the console under six open streams
+        run: |
+          set -o pipefail
+          hack/ci/stream-proxy-test.sh 2>&1 | tee stream.log
+      - name: job summary
+        if: always()
+        run: |
+          {
+            echo "## Streamed Playground turn: through ingress-nginx and across a rolling restart of the console (stub model, scripted slow turn)"
+            echo '```'
+            cat stream.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -A -o wide || true
+          kubectl get ingress -A || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
+          kubectl logs -n openagentix-system -l app=console --tail=60 --prefix || true
+          kubectl logs -n ingress-nginx -l app.kubernetes.io/component=controller --tail=60 --prefix || true
+          kubectl logs -n openagentix-gateway -l app=a2a-gate --tail=40 --prefix || true
+          kind export logs ./kind-logs --name openagentix || true
+      - name: upload cluster logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-logs-stream
+          path: kind-logs
+          retention-days: 7

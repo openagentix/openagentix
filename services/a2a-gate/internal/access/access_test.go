@@ -2,6 +2,7 @@ package access
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -195,5 +196,108 @@ func TestOnlyKnownMethodsOfTheGate(t *testing.T) {
 		if _, err := parse(t, map[string]string{"a.b": "caller=ci/a user=exact:x methods=" + m}); err != nil {
 			t.Errorf("%s: %v", m, err)
 		}
+	}
+}
+
+// A grant is a rule of the same type as a chart rule and goes through the same checks (rules.Caller.Validate), so it has the same
+// fields, defaults and refusals (maxInFlight, method names, taskIds, memory, event).
+func TestEveryGrantPassesTheChartRuleValidation(t *testing.T) {
+	s, err := parse(t, map[string]string{
+		"smoke.assistant": "caller=ci/smoke user=exact:ci:smoke methods=SendMessage,SendStreamingMessage,GetTask,CancelTask,SubscribeToTask",
+		"team.assistant":  "caller=teams/a user=prefix:team-a: methods=SendMessage",
+		"fix.assistant":   "caller=teams/b user=fixed:team-b:bot methods=SendMessage",
+		"console.helper":  "caller=oa/openagentix-console user=prefix:console: methods=SendMessage",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, id := range [][2]string{{"ci", "smoke"}, {"teams", "a"}, {"teams", "b"}, {"oa", "openagentix-console"}} {
+		c := s.Identity(id[0], id[1])
+		if c == nil {
+			t.Fatalf("no identity %v", id)
+		}
+		for agent, g := range c.Grants {
+			n++
+			if err := g.Validate(); err != nil {
+				t.Errorf("grant %s of %s: %v", agent, c.Name, err)
+			}
+			if g.TaskIDs || g.Memory || g.Event != nil || g.Key || g.MaxInFlight != 0 {
+				t.Errorf("a grant has the safe defaults of a chart rule (no taskIds, memory, event, key, own cap): %+v", g)
+			}
+			if g.Name != c.Name {
+				t.Errorf("a grant takes the name of its identity: %q vs %q", g.Name, c.Name)
+			}
+		}
+	}
+	if n != 4 {
+		t.Fatalf("checked %d grants, want 4", n)
+	}
+}
+
+func TestGrantMethodsAreAlwaysSupportedByTheRuleModel(t *testing.T) {
+	for _, m := range KnownMethods {
+		if !slices.Contains(rules.SupportedMethods, m) {
+			t.Errorf("a grant may list %q but the rule model does not support it", m)
+		}
+	}
+}
+
+// The caller name is the identity, never a name a chart rule can have: two grants of two identities cannot share a conversation
+// key, and no grant can take the name of a chart caller (the key of a conversation id holds the caller name and the user id).
+func TestGrantCallerNamesAreDistinctAndNeverAChartName(t *testing.T) {
+	s, err := parse(t, map[string]string{
+		"a.assistant": "caller=ci/smoke user=exact:ci:smoke methods=SendMessage",
+		"b.assistant": "caller=teams/smoke user=exact:teams:smoke methods=SendMessage",
+		"c.assistant": "caller=ci/other user=exact:ci:other methods=SendMessage",
+		"d.helper":    "caller=oa/openagentix-console user=prefix:console: methods=SendMessage",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	for _, id := range [][2]string{{"ci", "smoke"}, {"teams", "smoke"}, {"ci", "other"}, {"oa", "openagentix-console"}} {
+		c := s.Identity(id[0], id[1])
+		if c == nil {
+			t.Fatalf("no identity %v", id)
+		}
+		if prev, dup := names[c.Name]; dup {
+			t.Errorf("identities %s and %s share the caller name %q", prev, id, c.Name)
+		}
+		names[c.Name] = id[0] + "/" + id[1]
+		if rules.ValidName(c.Name) {
+			t.Errorf("%q could be the name of a chart caller", c.Name)
+		}
+		if cfg(t).Chart.ByName(c.Name) != nil {
+			t.Errorf("%q is the name of a chart caller", c.Name)
+		}
+	}
+}
+
+// The longest entry the gate accepts is still a valid caller rule after the new rule fields (ADR 0016: 496 pairs of at most 507 bytes).
+func TestTheLongestEntryIsStillAValidRule(t *testing.T) {
+	ns := strings.Repeat("a", 63)
+	sa := strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 63) + "." + strings.Repeat("e", 61)
+	val := "caller=" + ns + "/" + sa + " user=prefix:" + strings.Repeat("u", 96) + ": methods=CancelTask,GetTask,SendMessage,SendStreamingMessage,SubscribeToTask"
+	if len(val) > MaxValueBytes {
+		t.Fatalf("test value is %d bytes, over the limit %d", len(val), MaxValueBytes)
+	}
+	c := cfg(t)
+	c.CallerNamespaces = append(c.CallerNamespaces, ns)
+	s, err := Parse(map[string]string{strings.Repeat("r", 63) + "." + strings.Repeat("g", 63): val}, c)
+	if err != nil {
+		t.Fatalf("longest entry: %v (%d bytes)", err, len(val))
+	}
+	if s.Identity(ns, sa) == nil {
+		t.Fatal("longest entry gives no identity")
+	}
+	t.Logf("longest entry is %d bytes", len(val))
+}
+
+// Before the first load there is nothing to grant: a source that was never reloaded denies every identity.
+func TestSourceBeforeTheFirstLoadGrantsNothing(t *testing.T) {
+	src := NewSource(t.TempDir(), cfg(t), nil)
+	if src.Identity("ci", "smoke") != nil || src.Len() != 0 {
+		t.Fatal("a source that was never loaded must grant nothing")
 	}
 }

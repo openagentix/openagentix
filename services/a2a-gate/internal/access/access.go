@@ -241,10 +241,16 @@ func Parse(files map[string]string, c Config) (*Snapshot, error) {
 			id = &rules.Caller{Name: "serviceaccount:" + e.id.String(), ServiceAccount: &rules.ServiceAccount{Namespace: e.id.ns, Name: e.id.name}, Grants: map[string]*rules.Caller{}}
 			s.idents[e.id] = id
 		}
-		id.Grants[c.AgentsNamespace+"/"+e.agent] = &rules.Caller{
+		g := &rules.Caller{
 			Name: id.Name, ServiceAccount: id.ServiceAccount, Agents: []string{c.AgentsNamespace + "/" + e.agent},
 			UserID: userRule(e.user), Methods: e.methods, Access: c.AgentsNamespace + "/" + e.accessName,
 		}
+		// the same checks as a chart rule (fields, defaults and refusals): a grant has no maxInFlight (the default per-caller cap
+		// applies), no taskIds, no memory and no event block, and only methods the rule model supports
+		if err := g.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: a grant is not a valid caller rule", errRefused)
+		}
+		id.Grants[c.AgentsNamespace+"/"+e.agent] = g
 	}
 	return s, nil
 }

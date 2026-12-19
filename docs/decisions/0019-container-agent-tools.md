@@ -1,6 +1,7 @@
 # ADR 0019: tools for container agents through a workload tool server
 
-Status: Proposed
+Status: Accepted. Owner delegated the decision, 2026-12-10.
+Note, 2026-12-10: the decision was checked against `main` before it was accepted. Built: `controlPlane.containerAgents.toolProfiles` (off by default), the workload tool server per opened profile, the projected token and pod label, the third egress rule, the guard rules and the two workload-namespace admission policies, and `anonymousKeys`. Proven live in CI on kind and on k3s with the stub model (see the row "Bring your own A2A agent, tools through a tool profile" in `docs/diary/what-works.md`). Not built or not proven: tools were listed, not called, by the sample agent; no run on OpenShift or on a managed cluster whose issuer is not the in-cluster URL; a token is not revoked when its agent goes; no filtering below the profile; the memory cost of the extra server is not measured. Nothing in the decision contradicts `main`.
 Date: 2026-11-26
 Issue: https://github.com/openagentix/openagentix/issues/103 (umbrella #43)
 Replaces: none. Fills in "Tools" of ADR 0015 (slice 3) and names the public pieces it left open.

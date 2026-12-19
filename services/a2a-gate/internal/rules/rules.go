@@ -45,6 +45,13 @@ type Caller struct {
 	// Memory lets the caller use two RPCs of kagent's MemoryService, List and Delete, for the user ids and agents its rule
 	// allows (ADR 0006, round 3). Default false: every gRPC and gRPC-Web call is refused.
 	Memory bool `json:"memory,omitempty"`
+	// TaskIDs lets a message of this caller carry taskId or referenceTaskIds (a message that continues a task). Default false: such a
+	// message is refused, because the gate does not bind task ids (ADR 0006 Amendment 3). Not for event callers.
+	TaskIDs bool `json:"taskIds,omitempty"`
+	// MaxInFlight caps the requests of this caller that one gate replica handles at once (1 to 1024); the next one gets 429. Without it
+	// the replica uses three quarters of its own limit, so one caller cannot take every shared slot. The cap is per replica. Not for
+	// event callers: they have event.maxInFlight.
+	MaxInFlight int `json:"maxInFlight,omitempty"`
 	// Event, when set, makes this an event caller (ADR 0027): the gate rebuilds its message and limits its rate. See event.go.
 	Event *Event `json:"event,omitempty"`
 
@@ -59,6 +66,15 @@ type Caller struct {
 // DefaultMethods are what a caller without its own list may use: send a message, and stream one. Reading, cancelling
 // or listing tasks, and push notification settings, are not in it.
 var DefaultMethods = []string{"SendMessage", "SendStreamingMessage"}
+
+// SupportedMethods are the JSON-RPC method names a caller rule may list (A2A 1.0 names). The gate rewrites the conversation id of the two
+// that carry a message (ADR 0006 Amendment 3); the others pass as they are. A name outside the list, such as a name from an older protocol
+// version that also carries a message, is refused when the rules are parsed, so it can never skip the rewrite.
+var SupportedMethods = []string{
+	"SendMessage", "SendStreamingMessage", "GetTask", "ListTasks", "CancelTask", "SubscribeToTask",
+	"CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig", "ListTaskPushNotificationConfig",
+	"DeleteTaskPushNotificationConfig", "GetExtendedAgentCard",
+}
 
 var methodRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_./:-]{0,63}$`)
 
@@ -108,66 +124,87 @@ func Parse(b []byte) (*Rules, error) {
 	sas := map[ServiceAccount]bool{}
 	for i := range r.Callers {
 		c := &r.Callers[i]
-		if !nameRe.MatchString(c.Name) {
+		if !ValidName(c.Name) {
 			return nil, fmt.Errorf("callers[%d]: name %q must be letters, digits, '.', '_' or '-' (at most 63)", i, c.Name)
 		}
 		if names[c.Name] {
 			return nil, fmt.Errorf("caller %q is listed twice", c.Name)
 		}
 		names[c.Name] = true
-		if c.Key == (c.ServiceAccount != nil) {
-			return nil, fmt.Errorf("caller %q: set exactly one of serviceAccount and key", c.Name)
+		if err := c.Validate(); err != nil {
+			return nil, err
 		}
 		if c.ServiceAccount != nil {
-			if c.ServiceAccount.Namespace == "" || c.ServiceAccount.Name == "" {
-				return nil, fmt.Errorf("caller %q: serviceAccount needs namespace and name", c.Name)
-			}
 			if sas[*c.ServiceAccount] {
 				return nil, fmt.Errorf("caller %q: service account %s/%s belongs to another caller", c.Name, c.ServiceAccount.Namespace, c.ServiceAccount.Name)
 			}
 			sas[*c.ServiceAccount] = true
-		}
-		if len(c.Agents) == 0 {
-			return nil, fmt.Errorf("caller %q: agents must not be empty", c.Name)
-		}
-		for _, a := range c.Agents {
-			ns, name, ok := strings.Cut(a, "/")
-			if !ok || ns == "" || name == "" || strings.Contains(name, "/") {
-				return nil, fmt.Errorf("caller %q: agent %q must be namespace/name", c.Name, a)
-			}
-		}
-		if c.Methods != nil {
-			if len(c.Methods) == 0 {
-				return nil, fmt.Errorf("caller %q: methods must not be empty (leave it out for the default list)", c.Name)
-			}
-			seen := map[string]bool{}
-			for _, m := range c.Methods {
-				if !methodRe.MatchString(m) || seen[m] {
-					return nil, fmt.Errorf("caller %q: method %q is not a valid method name, or is listed twice", c.Name, m)
-				}
-				seen[m] = true
-			}
-		}
-		if err := c.checkEvent(); err != nil {
-			return nil, err
-		}
-		set := 0
-		for _, v := range []string{c.UserID.Exact, c.UserID.Prefix, c.UserID.Fixed} {
-			if v != "" {
-				set++
-				if !validUserID(v) {
-					return nil, fmt.Errorf("caller %q: userId rule value is not a valid user id", c.Name)
-				}
-			}
-		}
-		if set != 1 {
-			return nil, fmt.Errorf("caller %q: userId needs exactly one of exact, prefix and fixed", c.Name)
 		}
 	}
 	if err := r.checkEventCallers(); err != nil {
 		return nil, err
 	}
 	return &r, nil
+}
+
+// ValidName reports whether a name is allowed for a chart caller (the name is also the audit name and part of the key of a conversation id).
+// A grant of an AgentAccess resource has a name that is not (it holds a ':' and a '/'), so it can never be the name of a chart caller.
+func ValidName(n string) bool { return nameRe.MatchString(n) }
+
+// Validate checks one caller rule: the rest of what Parse requires of an entry (not its name, and not that a ServiceAccount is
+// unique in a file). The chart rules and the grants of AgentAccess resources go through it, so both have the same fields, defaults and refusals.
+func (c *Caller) Validate() error {
+	if c.Key == (c.ServiceAccount != nil) {
+		return fmt.Errorf("caller %q: set exactly one of serviceAccount and key", c.Name)
+	}
+	if c.ServiceAccount != nil {
+		if c.ServiceAccount.Namespace == "" || c.ServiceAccount.Name == "" {
+			return fmt.Errorf("caller %q: serviceAccount needs namespace and name", c.Name)
+		}
+	}
+	if len(c.Agents) == 0 {
+		return fmt.Errorf("caller %q: agents must not be empty", c.Name)
+	}
+	for _, a := range c.Agents {
+		ns, name, ok := strings.Cut(a, "/")
+		if !ok || ns == "" || name == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("caller %q: agent %q must be namespace/name", c.Name, a)
+		}
+	}
+	if c.Methods != nil {
+		if len(c.Methods) == 0 {
+			return fmt.Errorf("caller %q: methods must not be empty (leave it out for the default list)", c.Name)
+		}
+		seen := map[string]bool{}
+		for _, m := range c.Methods {
+			if !methodRe.MatchString(m) || seen[m] {
+				return fmt.Errorf("caller %q: method %q is not a valid method name, or is listed twice", c.Name, m)
+			}
+			if !slices.Contains(SupportedMethods, m) {
+				return fmt.Errorf("caller %q: method %q is not supported; the supported methods are %s", c.Name, m, strings.Join(SupportedMethods, ", "))
+			}
+			seen[m] = true
+		}
+	}
+	if c.MaxInFlight < 0 || c.MaxInFlight > 1024 || (c.MaxInFlight != 0 && c.Event != nil) || (c.TaskIDs && c.Event != nil) {
+		return fmt.Errorf("caller %q: maxInFlight must be 1 to 1024, and an event caller sets event.maxInFlight instead and sends no task id", c.Name)
+	}
+	if err := c.checkEvent(); err != nil {
+		return err
+	}
+	set := 0
+	for _, v := range []string{c.UserID.Exact, c.UserID.Prefix, c.UserID.Fixed} {
+		if v != "" {
+			set++
+			if !validUserID(v) {
+				return fmt.Errorf("caller %q: userId rule value is not a valid user id", c.Name)
+			}
+		}
+	}
+	if set != 1 {
+		return fmt.Errorf("caller %q: userId needs exactly one of exact, prefix and fixed", c.Name)
+	}
+	return nil
 }
 
 // ByServiceAccount returns the caller bound to a ServiceAccount, or nil.

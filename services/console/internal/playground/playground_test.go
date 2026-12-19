@@ -304,3 +304,33 @@ func TestNothingSensitiveLogged(t *testing.T) {
 		t.Fatalf("log holds message text or token: %s", logs.String())
 	}
 }
+
+// The gate refuses a conversation id that is not the sender's (a restart without the key, a key change) with 403 and a reason header. The
+// page must be told that the conversation ended, not that the console has no rule for the agent.
+func TestAGateRefusalOfTheConversationIDIsNotARuleError(t *testing.T) {
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-A2A-Gate-Reason", "context")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"forbidden"}`))
+	}))
+	defer gate.Close()
+	g := newGate(gate.URL, tokenFile(t, "t"))
+	var pe *Error
+	_, err := g.Send(context.Background(), req())
+	if !errors.As(err, &pe) || pe.Code != ConversationEnded || pe.Status != http.StatusConflict || strings.Contains(pe.Message, "no rule") || !strings.Contains(pe.Message, "send the message again") {
+		t.Fatalf("Send: %#v", err)
+	}
+	pe = nil
+	err = g.SendStream(context.Background(), req(), StreamHooks{Emit: func(Event) error { return nil }})
+	if !errors.As(err, &pe) || pe.Code != ConversationEnded {
+		t.Fatalf("SendStream: %#v (a refused id must not fall back to a plain send)", err)
+	}
+	// a 403 without the header is still a rule error
+	other := gateServer(t, 403, `{"error":"forbidden"}`, nil)
+	defer other.Close()
+	_, err = newGate(other.URL, tokenFile(t, "t")).Send(context.Background(), req())
+	if !errors.As(err, &pe) || pe.Code != "gate_forbidden" {
+		t.Fatalf("a 403 without the reason: %#v", err)
+	}
+}
