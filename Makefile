@@ -76,11 +76,13 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/release-install-test.sh
 	hack/ci/preflight-test.sh
 	hack/ci/pdb-check-test.sh
+	hack/ci/upstream-probes-resources-test.sh
 	hack/ci/guard-first-test.sh
 	hack/ci/release-values-diff-test.sh
 	hack/ci/netpol-check-test.sh
 	hack/ci/compose-values-test.sh
 	hack/ci/default-storageclass-test.sh
+	hack/ci/quota-ready-test.sh
 	hack/ci/sa-issuer-test.sh
 	hack/ci/gateway-service-type-test.sh
 	hack/ci/uninstall-test.sh

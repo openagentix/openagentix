@@ -2,7 +2,7 @@
 
 OpenAgentix is an open-source (Apache-2.0), Kubernetes-native control plane for running AI agents under the rules your platform team sets.
 
-**Who it is for.** Platform teams whose developers have started to run AI agents, and who need agent governance before those agents touch real tools and data. **The problem.** Each team wires its own stack: provider keys in agent pods, no cost per agent, tools and network wide open, no audit trail of who called which agent. **What you get in about 5 minutes.** One command, no model key and no chat token: a governed agent on a local kind cluster, with its own gateway key and token budget, one approved MCP tool, callers checked at an A2A gate, and a web console. **What is proven.** The claims on this page link to [what works today, and what does not yet](docs/diary/what-works.md).
+**Who it is for.** Platform teams whose developers have started to run AI agents, and who need agent governance before those agents touch real tools and data. **The problem.** Each team wires its own stack: provider keys in agent pods, no cost per agent, tools and network wide open, no audit trail of who called which agent. **What you get in about 5 minutes.** One command, no model key and no chat token: a governed agent on a local kind cluster, with its own gateway key and token budget, one approved MCP tool, callers checked at an A2A gate, and a web console. **What is proven.** The claims on this page link to [what works today, and what does not yet](docs/diary/what-works.md). The stories behind the work, with the numbers and the dead ends, are in the [engineering notes](https://openagentix.github.io/openagentix/blog).
 
 **What you get**
 

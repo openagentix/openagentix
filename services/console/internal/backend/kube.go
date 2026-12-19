@@ -135,6 +135,10 @@ func (k *Kube) refusal(what, name string, r kube.Response, st statusObj) *Error 
 		return Errf(http.StatusUnprocessableEntity, "quota_exceeded",
 			"The resource quota of namespace %s is used up, so %s could not be saved. Delete something you no longer need or ask an operator to raise the quota.", k.Namespace, name)
 	}
+	// Right after an install the Kubernetes quota controller has not learned the AgentDefinition CRD yet (issue #210). It passes by itself.
+	if r.Status == http.StatusForbidden && st.mentions("status unknown for quota") {
+		return Errf(http.StatusServiceUnavailable, "platform_starting", "The platform is still starting. Try again in a minute.")
+	}
 	return nil
 }
 

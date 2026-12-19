@@ -312,6 +312,9 @@ func (s *Server) backendErr(w http.ResponseWriter, r *http.Request, err error) {
 			msg += " Request id: " + rid + "."
 			s.o.Log.Error("backend", "request_id", rid, "detail", be.Detail)
 		}
+		if be.Code == "platform_starting" {
+			w.Header().Set("Retry-After", "60")
+		}
 		writeErr(w, be.Status, be.Code, msg)
 	case errors.Is(err, context.DeadlineExceeded):
 		writeErr(w, http.StatusGatewayTimeout, "timeout", "The console did not get an answer in time. Try again.")
