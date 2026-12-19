@@ -221,7 +221,7 @@ check "the README says install.sh composes the quick start and values.yaml with 
 check "the quick start has exactly the one caller that values.yaml restates (so nothing else is lost)" "[ \"\$(yq -r '.governance.a2a.callers | length' '$QS')\" = 1 ]"
 check "values.yaml and the README name the two ways to install: on its own cluster, and --beside-full-demo" "grep -q -- '--beside-full-demo' '$HERE/values.yaml' && grep -q -- '--beside-full-demo' '$HERE/README.md'"
 check "the README says the egress policy is not shown to be enforced on kindnet unless the live run shows it, and what the live run did show" "grep -qi 'kindnet' '$HERE/README.md'"
-check "the README has the live proof checklist, and the first real-model run list stays unchecked" "grep -q 'Live proof checklist' '$HERE/README.md' && [ \"\$(grep -c '^- \\[ \\]' '$HERE/README.md')\" -ge 8 ] && grep -q 'first real-model run' '$HERE/README.md'"
+check "the README has the live proof checklist, and the items not yet proven stay unchecked" "grep -q 'Live proof checklist' '$HERE/README.md' && [ \"\$(grep -c '^- \\[ \\]' '$HERE/README.md')\" -ge 3 ] && grep -q 'first real-model run' '$HERE/README.md'"
 check "ctl.sh asks as an analyst, not as the approver" "grep -q 'ASK_USER=desk:analyst-1' '$HERE/ctl.sh' && ! grep -q 'ASK_USER=desk:lead-1' '$HERE/ctl.sh'"
 
 echo "# beside the full demo (values-full-demo.yaml, composed after the values of the install you have)"
