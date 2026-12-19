@@ -8,7 +8,7 @@ description: One command, no chat token, a governed agent in minutes. How the pr
 
 ## What it is for
 
-The first goal of the project is adoption (ADR 0013), and time to first working agent matters most. Before this, a first install needed `ANTHROPIC_API_KEY` and `TELEGRAM_BOT_TOKEN` and took about 23 minutes with every feature on. The quick start is one command, `PROFILE=quickstart ./install.sh`, that installs the smallest set that shows the project's point: a governed agent. The decision and its options are in ADR 0014.
+The first goal of the project is adoption (ADR 0013), and time to first working agent matters most. Before this, a first install needed `ANTHROPIC_API_KEY` and `TELEGRAM_BOT_TOKEN` and took about 23 minutes with every feature on (one run by hand on 2026-11-25, no log kept). The quick start is one command, `PROFILE=quickstart ./install.sh`, that installs the smallest set that shows the project's point: a governed agent. The decision and its options are in ADR 0014.
 
 ## How it works
 
@@ -68,7 +68,7 @@ All numbers are from the e2e job on a GitHub-hosted `ubuntu-24.04` runner (4 vCP
 | node memory after the install and the smoke test | 2.326 GiB without observability, 2.361 to 2.366 GiB with it |
 | the smoke test (10 checks) | passed, 5 s |
 
-Where the 366 s of the run without observability go (cumulative from the start): kind, Substrate and kagent with their PostgreSQL 128 s; agentgateway 183 s; the four image builds (3 at a time) 289 s; `helm upgrade` 296 s; the tool profile vMCP 355 s; the agent Ready 366 s. Before this work the same install with every feature took about 23 minutes (README, 2026-11-25). The Substrate gVisor sandbox works on the hosted runner without any special setting.
+Where the 366 s of the run without observability go (cumulative from the start): kind, Substrate and kagent with their PostgreSQL 128 s; agentgateway 183 s; the four image builds (3 at a time) 289 s; `helm upgrade` 296 s; the tool profile vMCP 355 s; the agent Ready 366 s. Before this work the same install with every feature took about 23 minutes (one run on 2026-11-25, no log kept). The Substrate gVisor sandbox works on the hosted runner without any special setting.
 
 ## Time to first working agent, by phase
 

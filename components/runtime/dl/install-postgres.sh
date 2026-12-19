@@ -46,7 +46,11 @@ else
   "${KUBECTL[@]}" apply -f "${ROOT}/manifests/ate-install/postgres/postgres.yaml"
 fi
 "${KUBECTL[@]}" -n ate-system rollout status statefulset/postgres --timeout=5m
-"${KUBECTL[@]}" -n ate-system exec -i postgres-0 -c postgres -- \
+# Ready can come while the image's first-boot server is still running; the real server then restarts. Retry the setup (issue #100).
+# shellcheck source=../retry.sh
+. "${ROOT}/retry.sh"
+substrate_db_setup() {
+  "${KUBECTL[@]}" -n ate-system exec -i postgres-0 -c postgres -- \
   psql --no-psqlrc --set=ON_ERROR_STOP=1 --single-transaction --username=postgres --dbname=atepg \
   --set=substrate_schema=substrate \
   --set=substrate_owner_role=substrate_owner \
@@ -55,6 +59,8 @@ fi
   --set=substrate_readwrite_role=substrate_readwrite \
   --set=substrate_readwrite_user=substrate_readwrite_user \
   --set=substrate_readwrite_password="" < "${ROOT}/pkg/postgressetup/setup.sql"
+}
+oa_retry 10 3 "the Substrate database setup (postgres-0, database atepg)" substrate_db_setup
 
 tls='sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem'
 "${KUBECTL[@]}" -n ate-system create secret generic substrate-postgres-readwrite \

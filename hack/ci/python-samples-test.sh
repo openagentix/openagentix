@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests of the Python sample agent: installs its pinned requirements with hash checking into a throwaway virtual
 # environment, then runs pytest. The contract test against services/stub-model builds the stub with Go; it skips itself
-# when Go is not installed. Needs python3 (3.10 or newer) and network access to PyPI. Writes nothing into the repository.
+# when Go is not installed. Needs python3 (3.11 or newer) and network access to PyPI. Writes nothing into the repository.
 #   hack/ci/python-samples-test.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."

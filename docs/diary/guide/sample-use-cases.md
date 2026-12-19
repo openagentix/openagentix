@@ -59,7 +59,7 @@ These are the demo lengths the READMEs give, after the install. The install time
 | Equipment service | about 6 minutes |
 | Pod root cause | about 5 minutes (the six broken workloads need a moment to show their faults) |
 
-A full demo install from an empty cluster took about 23 minutes on a 6 CPU / 8 GiB VM with every demo values file (see the README, "Full demo install").
+One full demo install from an empty cluster, on 2026-11-25, took about 23 minutes on a 6 CPU / 8 GiB VM with every demo values file. It was one run by hand and no log was kept (see the README, "Full demo install").
 
 ## Run all three on one cluster
 
@@ -112,7 +112,7 @@ What is proven, from [what works](../what-works.md):
 What is not proven:
 
 - **A scripted run shows the platform, not a model.** The CI runs and the install in the quickest mode use the stub model, which plays a fixed chain of tool calls for each case. A report that uses it must say so.
-- Real-model results are small samples on one model (`claude-haiku`): the root-cause agent passed 24 of 24 case runs over 3 runs; the bank passed 15 of 15 over 3 runs; the equipment agent passed 18 of 21 in a first set and 19 of the 20 case runs that ran in a second set, after wording fixes (one run was cut by the token budget). These are rates of 3 and not measured probabilities.
+- Real-model results are small samples on one model (`claude-haiku`): the root-cause agent passed 24 of 24 case runs over 3 runs; the bank passed 15 of 15 over 3 runs in a first set and 16 of 18 in a second set (2026-12-09); the equipment agent passed 18 of 21 in a first set and 19 of the 20 case runs that ran in a second set, after wording fixes (one run was cut by the token budget). These are rates of 3 and not measured probabilities.
 - Nothing here is a real bank, dealer or company. The approver is whoever holds an approver token. Nothing shows that a person decided.
 - The platform has no approval gate of its own. The approval lives in the example system of record.
 - The example data lives in an `emptyDir`. A restart of a records pod resets it.

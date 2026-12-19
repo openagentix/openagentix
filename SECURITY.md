@@ -63,6 +63,8 @@ In scope: the code and configuration in this repository.
 - The installer and uninstaller scripts and the scripts under `components/` and `hack/`.
 - Documentation that tells people to do something unsafe.
 
+Which paths had an independent security review, and when: [docs/security/review-coverage.md](docs/security/review-coverage.md).
+
 Out of scope here, report it to the upstream project:
 
 | Component | Where to report |
@@ -88,12 +90,12 @@ Also out of scope, because they are documented limits and not vulnerabilities: t
 These are the rules the design follows. A break of one of them is a good report.
 
 - **Decisions are written down.** The governance and threat decisions are in [ADR 0006](docs/decisions/0006-governance.md). The diary page `docs/diary/features/security.md` lists what is protected and what is not.
-- **Off by default, deny by default.** New features are off until an operator turns them on. With them off, the default render is unchanged. Network access is closed by NetworkPolicy and opened per peer.
+- **Off by default, deny by default.** New features are off until an operator turns them on. With them off, the default render is unchanged, except for the PodDisruptionBudgets and two replicas of the gate and the console (ADR 0024). Network access is closed by NetworkPolicy and opened per peer.
 - **No secrets in the chart.** The chart only references Secrets by name. The installer creates Secrets only when absent, never prints them, and keeps them on re-runs.
 - **No secrets or content in logs.** Services log counts, names and outcomes, not message text, document text, tokens, chat ids or addresses.
 - **Agents never hold provider keys.** Each agent has one gateway virtual key, so use can be budgeted and logged per agent.
 - **Untrusted text stays untrusted.** Text from users, webhooks and documents reaches a model as data. Output to chats is cleaned.
-- **Pinned and verified inputs.** Upstream releases are pinned. Images are pinned by tag, and most of them also by digest (the two MCP server images are pinned by tag only). Downloads are checked by SHA-256, and Agent Kourier's chart and image by `cosign` when it is installed.
-- **Isolation.** Agents run in gVisor sandboxes through Agent Substrate.
+- **Pinned and verified inputs.** Upstream releases are pinned. Counted on 2026-12-10: the 14 Dockerfiles have 27 `FROM` lines. 26 of them name a digest (two through the `PYTHON_IMAGE` default of the Python sample) and one is `FROM scratch`. In `charts/openagentix/values.yaml`, six third-party image entries carry a digest (PostgreSQL with pgvector twice, llama.cpp twice, VictoriaMetrics, Jaeger) and the two MCP server images (`gofetch`, `osv-mcp`) are pinned by tag only. The `pgvector/pgvector:pg17` Pod of kagent's database (`components/runtime/manifests/kagent-postgres.yaml`) is pinned by tag only. The images of our own services use a tag made from a hash of the source, or the release version, and a digest only when you set one. Downloads are checked by SHA-256, and Agent Kourier's chart and image by `cosign` when it is installed.
+- **Isolation.** Agents made from an `AgentDefinition` or a chart entry run in gVisor sandboxes through Agent Substrate. A bring your own container agent is a restricted pod and shares the node kernel.
 
-The platform is an MVP that has run on one kind node. Do not treat it as hardened for a hostile environment.
+The platform is an MVP. It has run on kind and k3s (in CI, mostly one node) and once on GKE by hand. Do not treat it as hardened for a hostile environment.

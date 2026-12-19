@@ -4,8 +4,7 @@ One Go binary. One domain per install. The domains are `bank` (below) and `equip
 fictional Fernvale Bank. Every name, id and amount is synthetic. Fernvale Bank, its customers, merchants and card
 scheme are invented and describe no real bank, scheme or regulation.
 
-Status: the service core and the bank module are built and unit tested. They are not yet installed by the chart,
-not yet used by an agent, and not yet run on a cluster. See "What is not proven".
+Status: the service core and the bank and equipment modules are built and unit tested. The chart does not install the service; the use case installers do. Both use cases ran on kind in CI through agent sessions with the stub model scripting the runs. See "What is not proven".
 
 ## What it gives an agent
 
@@ -185,16 +184,16 @@ the agent. A test checks that the seed holds no e-mail address, link or long dig
 
 ## What is not proven
 
-- Not installed by the chart, not run in a container, not registered with the tool gateway, no agent uses it yet.
+- Not installed by the chart. The use case installers deploy it, and it ran in a container on kind in CI and joined the platform through `mcp.endpoints`.
   The Docker build is checked by CI only.
 - Memory and CPU are not measured. The target is 10m and 32Mi requests, limits 100m and 96Mi.
 - The AML alert queue and `aml-triage` agent are not built.
-- The equipment domain has the same status: unit tested only, not in the chart, not run on a cluster, no agent uses it. There is no graph or knowledge base seed yet, and no BigQuery or calendar import.
+- The equipment domain ran on kind in CI with the stub model scripting the agent, and has a knowledge base seed and a graph schema. There is no BigQuery or calendar import.
 - There is a per-host write limit and a limit on refused logins, but no lockout on approver tokens, and tokens are unsalted SHA-256, which is fine only for long random tokens.
 - The decision's audit row is written after the commit and is best effort (the stdout line is the record of truth).
 - The REST agent-step routes have no login; the loopback default is the only guard until the chart adds a network policy.
 - Working days skip weekends only. Public holidays are not modelled.
-- The service has run only under `go test`, with the Go MCP SDK client over HTTP.
+- The service has run under `go test`, with the Go MCP SDK client over HTTP, and on kind in CI behind `mcp.endpoints` with the stub model scripting the agent.
 
 ## Layout
 

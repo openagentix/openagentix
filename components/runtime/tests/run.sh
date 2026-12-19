@@ -232,6 +232,64 @@ eq "substrate-helm.sh always passes the post-renderer and the values file" "$(gr
 eq "up.sh installs the substrate release through substrate-helm.sh and no longer by a helm command of its own" "$(grep -c 'substrate-helm.sh' "$HERE/up.sh")/$(grep -cE '^helm upgrade --install substrate \$SUB_OCI/substrate ' "$HERE/up.sh")" "1/0"
 eq "the PostgreSQL of the Substrate is installed and Ready before the substrate release in up.sh" "$([ "$(grep -n 'rollout status statefulset/postgres' "$HERE/up.sh" | head -1 | cut -d: -f1)" -lt "$(grep -n 'substrate-helm.sh' "$HERE/up.sh" | head -1 | cut -d: -f1)" ] && echo yes)" yes
 
+echo "# first-boot races: a database step is retried a bounded number of times (issue #100)"
+# shellcheck source=../retry.sh
+. "$HERE/retry.sh"
+export OA_RETRY_DELAY=0
+mkdir -p "$D/rbin"
+# A fake kubectl whose exec fails the first FAILS times (the database restarts after its first boot), then works. It keeps what it read on standard input.
+cat > "$D/rbin/kubectl" <<EOS
+#!/usr/bin/env bash
+case "\$*" in *" exec "*) ;; *) exit 0;; esac
+n=\$(cat "$D/rn" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$D/rn"
+cat > "$D/rin.\$n"
+if [ "\$n" -le "\${FAKE_FAILS:-0}" ]; then echo "psql: error: connection to server on socket failed: No such file or directory" >&2; exit 2; fi
+exit 0
+EOS
+chmod +x "$D/rbin/kubectl"
+cnt() { cat "$D/rn" 2>/dev/null || echo 0; }
+reset() { rm -f "$D"/rn "$D"/rin.*; }
+echo 0 > "$D/c"
+flaky() { local c; c=$(cat "$D/c"); echo $((c+1)) > "$D/c"; [ "$c" -ge "$FLAKY_FAILS" ]; }
+FLAKY_FAILS=2; echo 0 > "$D/c"
+oa_retry 5 0 "the thing" flaky 2> "$D/r.err"; eq "oa_retry: a command that fails twice then works returns 0" "$?" 0
+eq "oa_retry: it ran three times" "$(cat "$D/c")" 3
+eq "oa_retry: each failure says what it waited for and the attempt" "$(grep -c 'the thing failed (attempt [12] of 5)' "$D/r.err")" 2
+FLAKY_FAILS=99; echo 0 > "$D/c"
+oa_retry 4 0 "the thing" flaky 2> "$D/r.err"; eq "oa_retry: a command that never works returns 1 after the bound" "$?" 1
+eq "oa_retry: it ran exactly 4 times, not more" "$(cat "$D/c")" 4
+eq "oa_retry: the last line says it gave up and after how many attempts" "$(tail -1 "$D/r.err" | grep -c 'the thing still failing after 4 attempts')" 1
+oa_retry 3 0 "quiet" true 2> "$D/r.err"; eq "oa_retry: a command that works at once prints nothing" "$(wc -c < "$D/r.err" | tr -d ' ')" 0
+
+reset; FAKE_FAILS=2 PATH="$D/rbin:$PATH" KUBECTL="$D/rbin/kubectl" bash "$HERE/pgvector.sh" >/dev/null 2>"$D/pv.err"; rc=$?
+eq "pgvector.sh: succeeds after two first-boot failures" "$rc" 0
+eq "pgvector.sh: three attempts" "$(cnt)" 3
+eq "pgvector.sh: the SQL is sent again on every attempt, not only the first" "$(grep -l 'CREATE EXTENSION' "$D"/rin.* | wc -l | tr -d ' ')" 3
+reset; FAKE_FAILS=999 PATH="$D/rbin:$PATH" KUBECTL="$D/rbin/kubectl" bash "$HERE/pgvector.sh" >/dev/null 2>"$D/pv.err"; rc=$?
+eq "pgvector.sh: a database that never answers fails (non-zero)" "$([ "$rc" -ne 0 ] && echo yes)" yes
+eq "pgvector.sh: and the number of attempts is bounded" "$([ "$(cnt)" -le 30 ] && [ "$(cnt)" -ge 2 ] && echo yes)" yes
+
+reset; rm -f "$D/db-argv" "$D/db-in" "$D/dbn"
+cat > "$D/dbbin/kubectl" <<EOS
+#!/usr/bin/env bash
+case "\$*" in *"get secret"*) exit 1;; esac
+case "\$*" in *" exec "*)
+  n=\$(cat "$D/rn" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$D/rn"
+  cat > "$D/rin.\$n"
+  [ "\$n" -le 2 ] && exit 2;;
+esac
+exit 0
+EOS
+(cd "$HERE" && PATH="$D/dbbin:$PATH" KUBECTL="$D/dbbin/kubectl" kagent_db_secrets) >/dev/null 2>&1
+eq "kagent_db_secrets: retries the setup when the database is not ready (3 attempts)" "$(cnt)" 3
+eq "kagent_db_secrets: the same two passwords go in on every attempt, and the SQL follows" "$(grep -h "set kagent_owner_password" "$D"/rin.* | sort -u | wc -l | tr -d ' ')/$(grep -l 'kagent.setup_owner_password' "$D"/rin.* | wc -l | tr -d ' ')" "1/3"
+
+# Structure: the scripts that use a database right after rollout status go through the helper.
+eq "up.sh sources retry.sh" "$(grep -cE '^\. \./retry\.sh' "$HERE/up.sh")" 1
+eq "up.sh: the Substrate database setup is retried" "$(grep -c 'oa_retry .*substrate_db_setup' "$HERE/up.sh")" 1
+eq "up.sh: the wait for kagent's database no longer falls through silently after its loop" "$(grep -c 'seq 30); do \$K -n kagent exec kagent-pg-0' "$HERE/up.sh")" 0
+eq "dl/install-postgres.sh retries the setup" "$(grep -c 'oa_retry' "$HERE/dl/install-postgres.sh")" 1
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

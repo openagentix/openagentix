@@ -60,6 +60,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/dashboard/tests/run.sh
 	hack/ci/image-tag-test.sh
 	hack/ci/key-entry-test.sh
+	hack/ci/mk-random-secret-test.sh
 	hack/ci/phases-test.sh
 	hack/ci/flake-sweep-test.sh
 	hack/ci/green-streak-test.sh
@@ -100,6 +101,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/node-failure-test-test.sh
 	hack/ci/upgrade-test-test.sh
 	hack/ci/lifecycle-test-test.sh
+	hack/ci/stream-proxy-test-test.sh
 	hack/gke/tests/run.sh
 	components/runtime/tests/run.sh
 	hack/docs/tests/run.sh

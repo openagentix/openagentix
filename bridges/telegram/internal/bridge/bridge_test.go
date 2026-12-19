@@ -245,7 +245,11 @@ func TestBridge_AllowlistIgnoresOtherChats(t *testing.T) {
 	b.AllowAll = false
 	b.Allowed = map[int64]bool{5: true}
 
-	runUntil(t, b, func() bool { return len(f.sentMsgs()) >= 1 })
+	// the offset 3 is sent with the next poll, after the whole batch was routed: wait for it, or the check below races the cancel
+	runUntil(t, b, func() bool {
+		offs := f.offsetsSeen()
+		return len(f.sentMsgs()) >= 1 && len(offs) > 0 && offs[len(offs)-1] == 3
+	})
 
 	calls := agent.snapshot()
 	if len(calls) != 1 || calls[0].Text != "friend" {

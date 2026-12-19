@@ -60,7 +60,7 @@ The chart checks the same things as the gate, so that a values file that renders
 
 ## The use cases send events (slices 5 to 7)
 
-Off by default. `EVENTS=1 examples/use-cases/<use case>/install.sh` turns on the sender of the records service and adds `values-events.yaml` (the event caller rule and the namespace admitted to the gate) to the platform values, so with `EVENTS` unset the gate has neither: a case that an intake route accepts (a fault, a service request, a new dispute) queues one event in the same transaction, and a sender loop calls the gate as the event caller `kestrel-fault-events` or `fernvale-case-events`, with the pod's own ServiceAccount `records-events` and a projected token for the gate's audience. Only an intake route writes an event; no MCP tool does, which a test checks by calling every tool. The records pod may reach DNS and the gate on 8080 and nothing else. The rate and limits are sized from the measured token cost of a case (about 63,000 to 94,000 tokens for equipment, 100,000 to 180,000 for the bank, against the gateway's 1,000,000 an hour): the event rate spreads a burst but cannot fund the budget, and the gateway's budget is the hard stop. The numbers and the reasons are in each use case's README, "Event triggers".
+Off by default. `EVENTS=1 examples/use-cases/<use case>/install.sh` turns on the sender of the records service and adds `values-events.yaml` (the event caller rule and the namespace admitted to the gate) to the platform values, so with `EVENTS` unset the gate has neither: a case that an intake route accepts (a fault, a service request, a new dispute) queues one event in the same transaction, and a sender loop calls the gate as the event caller `kestrel-fault-events` or `fernvale-case-events`, with the pod's own ServiceAccount `records-events` and a projected token for the gate's audience. Only an intake route writes an event; no MCP tool does, which a test checks by calling every tool. The records pod may reach DNS and the gate on 8080 and nothing else. The rate and limits are sized from the measured token cost of a whole run (about 660,000 tokens for the bank and about 490,000 for equipment, against the gateway's 1,000,000 an hour; tokens per case were not measured, and the equipment README still carries a per-case figure derived from its run): the event rate spreads a burst but cannot fund the budget, and the gateway's budget is the hard stop. The numbers and the reasons are in each use case's README, "Event triggers".
 
 | Claim | Evidence |
 |---|---|
@@ -72,7 +72,7 @@ Off by default. `EVENTS=1 examples/use-cases/<use case>/install.sh` turns on the
 
 The channels path for senders that cannot speak A2A (slice 7), with what is weaker on it, is in [channels](./channels.md), "Events from a sender that cannot speak A2A". It is documentation only: no use case wires it.
 
-Not done: the sweep for unworked cases was not run live (it waits 30 minutes; the unit tests cover it); a real model was not used; more than one gate replica and a runtime restart were not tried.
+Not done: the sweep for unworked cases was not run live (it waits 30 minutes; the unit tests cover it); CI used the stub model, and a real model ran one event per use case by hand on 2026-11-28; more than one gate replica and a runtime restart were not tried.
 
 ## The budget class and the event sender (ADR 0029, slice 5)
 
