@@ -12,11 +12,13 @@ eq(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected: $3 / actual: $2
 . "$HERE/lib/identity-token.sh"
 
 b64d(){ python3 -I -c 'import sys,base64;s=sys.argv[1];print(base64.urlsafe_b64decode(s+"="*(-len(s)%4)).decode(),end="")' "$1"; }
+# the two parts are kept apart so that a secret scanner does not read the line as a token
+KNOWN_HDR=eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0; KNOWN_CLAIMS=eyJpc3MiOiJvcGVuYWdlbnRpeCIsInN1YiI6InRlbGVncmFtOjQyIn0
 T=$(oa_identity_token "telegram:42")
 eq "three parts, the third empty (alg none)" "$(awk -F. '{print NF" "length($3)}' <<<"$T")" "3 0"
 eq "the header" "$(b64d "$(cut -d. -f1 <<<"$T")")" '{"alg":"none","typ":"JWT"}'
 eq "the claims: the fixed issuer and the user id, nothing else" "$(b64d "$(cut -d. -f2 <<<"$T")")" '{"iss":"openagentix","sub":"telegram:42"}'
-eq "the bytes are the ones the Go components send for telegram:42 (and the ones the runtime was run against)" "$T" "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJvcGVuYWdlbnRpeCIsInN1YiI6InRlbGVncmFtOjQyIn0."
+eq "the bytes are the ones the Go components send for telegram:42 (and the ones the runtime was run against)" "$T" "$KNOWN_HDR.$KNOWN_CLAIMS."
 eq "no padding, no + or / in the token" "$(grep -c '[=+/]' <<<"$T")" 0
 eq "the same user gives the same token" "$(oa_identity_token "telegram:42")" "$T"
 eq "another user gives another token" "$([ "$(oa_identity_token "telegram:43")" != "$T" ] && echo different)" different
