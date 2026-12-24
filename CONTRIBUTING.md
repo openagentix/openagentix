@@ -80,7 +80,7 @@ Do not claim "it works" without showing the command and its output. In the pull 
 - One logical change per pull request. Small pull requests get reviewed faster.
 - Two checks must pass before a pull request can merge into `main`: `ci-ok` and `DCO`.
 - Fill in the pull request template: what and why, the tests you ran, DCO sign-off, docs and changelog, security impact.
-- Add a line to `CHANGELOG.md` under `[Unreleased]` for anything a user can see.
+- For anything a user can see, add a fragment in `changelog.d/`: one small file named `<issue-or-slug>.<added|changed|fixed|security|docs>.md` that holds the entry (see `changelog.d/README.md`). Do not edit `CHANGELOG.md` for it: the maintainers collect the fragments at release. If nobody can see the change, write `No changelog: <reason>` in the description.
 - Update the README or `docs/` when behaviour changes.
 - Never put a secret, key or token in a commit, an issue or a log line. The repository has a secret scan (`gitleaks`).
 - Defaults matter: new features are off by default, deny by default, and capture no content by default.

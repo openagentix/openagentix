@@ -44,6 +44,7 @@ examples/use-cases/software-org/ctl.sh	user	-	-		use case installer or desk tool
 examples/use-cases/software-org/install.sh	user	-	-		use case installer or desk tool, runs on a person's cluster; its own rules (named cluster, kind only, no default)
 examples/use-cases/software-org/tests/install-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 examples/use-cases/software-org/tests/run.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/changelog.sh	offline	-	-		builds the changelog from fragments; the word "kind" is a fragment kind, no cluster call
 hack/ask.sh	user	-	-		asks the quick start agent a question through the gate
 hack/ci/also-compose-cross-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/apiserver-test.sh	own	-	-		creates the kind cluster oa-ci-test with a kubeconfig of its own in a temp file and exports KUBECONFIG to it before any kubectl or helm call
