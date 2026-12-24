@@ -10,7 +10,7 @@ Issue [#230](https://github.com/openagentix/openagentix/issues/230), [ADR 0025](
 
 ## What it is for
 
-An agent that explains why a pod fails needs pods, events, logs, workloads and nodes. It must not read a Secret, run a command or change anything. `cluster-read` gives it ten read-only tools and nothing else (the sample root-cause agent names eight of them). It is off by default, and with it off the chart renders byte for byte what it rendered before (checked against the render of the previous chart for the defaults, the quick start, the quick start with the sample container agent and the full demo).
+An agent that explains why a pod fails needs pods, events, logs, workloads and nodes. It must not read a Secret, run a command or change anything. `cluster-read` gives it ten read-only tools and nothing else (the sample root-cause agent names eight of them). It is off by default, and with it off the chart renders byte for byte what it rendered before (checked against the render of the previous chart for the defaults, the quick start, the quick start with the sample container agent and the full demo). One recorded exception ([ADR 0024](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 
 ## Turn it on
 

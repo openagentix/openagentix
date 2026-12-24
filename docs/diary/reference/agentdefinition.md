@@ -241,7 +241,7 @@ The public fields are the contract. A product may read them. They follow the dep
 What a client may rely on:
 
 - `Ready=True` means: the agent is callable at `status.endpoint`, at `status.revision`. This is the one signal to wait for.
-- The conditions `Accepted`, `KeyReady`, `Applied` and `Synced` say what happened. Do not use them to decide when to call the agent.
+- The conditions `Accepted`, `KeyReady`, `Applied`, `Synced` and `ToolsAvailable` say what happened. Do not use them to decide when to call the agent.
 - `observedGeneration` is the newest generation the controller has looked at. If it is lower than `metadata.generation`, the status is old.
 - `revision` is a stable hash (12 hex characters) of what was applied: the final prompt, the model, the tool profile and tools, the skills and their digests, the knowledge, notify and memory settings and the egress. Lists are sets. A change of `description`, labels, `suspend`, name or namespace does not change it. The CRD allows up to 64 characters.
 - `endpoint` is empty while the agent is suspended or refused, and when the A2A gate is off.
@@ -316,7 +316,7 @@ This block is what the controller remembers between passes. It holds nothing sec
 
 ## Conditions
 
-Five condition types can be present. `Accepted`, `KeyReady`, `Applied` and `Ready` are always set after the first pass. `Synced` is present only after a pass could not read something. The CRD allows at most 8 conditions. `reason` is cut to 64 characters and `message` to 1024.
+Six condition types can be present. `Accepted`, `KeyReady`, `Applied` and `Ready` are always set after the first pass. `Synced` is present only after a pass could not read something. `ToolsAvailable` is present only when the definition declares tools and the runtime can report on the profile's tool server; it never changes `Ready` (a Ready agent can have `ToolsAvailable=False`: it answers, without those tools). The CRD allows at most 8 conditions. `reason` is cut to 64 characters and `message` to 1024.
 
 Every reason the controller can set is in this table. It is generated from `services/control-plane/internal/api/reasons.go`. A test in the controller fails if the code sets a reason that is not in the table. A reason that comes from the runtime and is not in the table is mapped to `RuntimeNotReady`, with its own word at the start of the message.
 
@@ -353,6 +353,10 @@ Every reason the controller can set is in this table. It is generated from `serv
 | `Ready` | `RuntimePending` | False | the runtime reports no verdict yet |
 | `Ready` | `RuntimeNotReady` | False | the runtime reports the agent not ready; its own words are in the message |
 | `Ready` | `RuntimeRejected` | False | the runtime refused the agent; its own words are in the message |
+| `ToolsAvailable` | `ToolsAvailable` | True | the runtime reports that the profile's tool server offers every tool the definition declares |
+| `ToolsAvailable` | `ToolsMissing` | False | the runtime lists no tool for the profile's tool server, or lists it without a declared tool; the message names what is missing (the agent can still be Ready and answers without those tools) |
+| `ToolsAvailable` | `ToolServerNotReady` | False | the runtime reports that it does not accept the profile's tool server; its own words are in the message |
+| `ToolsAvailable` | `ToolsUnknown` | Unknown | it could not be verified: the runtime's report on the tool server is missing, unreadable or not understood |
 | `Synced` | `Synced` | True | the last pass could read everything it needed |
 | `Synced` | `TransientError` | False | a read failed; the other conditions are the last known state, not a new verdict |
 <!-- generated:end ad-reasons -->

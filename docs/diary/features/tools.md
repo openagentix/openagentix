@@ -67,7 +67,7 @@ Use the A2A command on the [runtime page](./runtime.md). The agent should call `
 - Code mode: `execute_tool_script` ran a chain of two OSV calls in one turn with a stub LLM (`components/tools/verify/chain.star`, `verify/out/`).
 - Without a token: 401. Cedar with `toolAccess` left out one tool: deny logged for it, allow for the others, and the agent used another tool.
 - Skill mounted at `/skills/openagentix-canary/SKILL.md`; the canary prompt returned the skill phrase 5/5 in the runtime comparison.
-- Idle footprint of the tool layer: about 112 MiB over 6 pods.
+- Idle footprint of the tool layer: about 112 MiB over 6 pods (measured once; notes in `components/tools/NOTES.md`, not repeated).
 
 ## Tool profiles (opt-in)
 

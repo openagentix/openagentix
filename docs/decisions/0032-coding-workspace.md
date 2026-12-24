@@ -1,6 +1,6 @@
 # ADR 0032: a coding workspace that an agent reuses across turns
 
-Status: Accepted as a design. Owner decision, 2026-12-10. Not scheduled and not on the roadmap. The owner asked for the design now; the build comes later, and only after an owner decision. Nothing here is built.
+Status: Accepted as a design. Owner decision, 2026-12-10. Not scheduled and not on the roadmap. Amendment 1 (2026-12-19) at the end: the runtime's own coding-agent harness is the proposed default engine, to be confirmed by a spike. The owner asked for the design now; the build comes later, and only after an owner decision. Nothing here is built.
 Note, 2026-12-10: written on 2026-12-09; the following has changed since: ADR 0020 (egress proxy) is accepted and its pull request #135 is merged, so the sentence below that calls it proposed and not merged is out of date (the proxy itself is still not built). Every behaviour below is *unverified* until a slice proves it on a cluster.
 Date: 2026-12-09
 Issue: none yet (a `kind/design` issue is opened when the owner decides to go on)
@@ -69,6 +69,7 @@ Only build what works at enterprise scale: thousands of agents, several replicas
 | (b) Agent Substrate directly | gVisor | yes (as AX uses it) | yes | Substrate runs under kagent in our installs; its HA and scale beyond that are *not verified* | *not verified* | Its API is consumed by kagent today; use from our layer, its auth model for a second client, and its stability are *not verified* | installed by us; the snapshot API is not used by us |
 | (c) Plain Kubernetes: a pod per workspace with a PVC, `VolumeSnapshot` for the template, scale to zero when idle, optional RuntimeClass (gVisor or Kata) | container by default; a sandbox when the operator sets a RuntimeClass | yes (the PVC) | **no**: a resumed workspace restarts its processes; files survive | all parts are standard and run with many replicas; the scheduler, the CSI driver and etcd do the work | the controller refuses or waits with a clear status, see "Scale" | `VolumeSnapshot` needs a CSI driver that supports it; not all do | each part is standard Kubernetes; the whole is *not built* |
 | (d) kubernetes-sigs agent-sandbox | a `Sandbox` kind for one stateful pod with a stable name and storage, with a warm pool (as far as known) | as described upstream | *not verified* | *not verified* | *not verified* | young project; API and maturity *not verified*. Not read for this record | no |
+| (e) The runtime's own coding harness (kagent `Harness` kinds `claude` and `codex`, on Agent Substrate; see Amendment 1) | gVisor or a microVM through the Substrate worker pool | yes, under `/data/workspace` (volume snapshots) | **no** (volume snapshots only; a dev server or build is gone after a suspend) | kagent and Substrate scale as the runtime already does; Sessions and Sandboxes at scale *not verified* | no queue found; behaviour with no free worker *not verified* | no usage report from these harnesses; the idle expiry is one cluster-wide value; the Claude harness cannot select single tools of an MCP server | claude: run with a synthetic model server only (by a course author, not by us); codex: documented only; not run by us |
 
 Facts in row (d) come from general knowledge of the project, not from reading its source for this record. They must be read again before they are quoted.
 
@@ -239,3 +240,111 @@ Questions for the owner:
 4. What default `idleAfter` and `expireAfter` fit the users you expect (cost against convenience)?
 5. Is a refusal with `Retry-After` acceptable as the only backpressure, or is a durable queue wanted (its own ADR)?
 6. Does this wait for the credential grant (0.4) and ADR 0020, or should slices 1 to 3 go first with public repositories and the stub model only?
+
+## Amendment 1 (2026-12-19), the runtime's own coding-agent harness becomes the proposed default engine
+
+Status: Accepted. Owner delegated the decision, 2026-12-10 rule. The build is still not scheduled. The default engine is confirmed only after the spike below.
+Refs: issue #348 (the egress proxy and the model key).
+
+This amendment changes the engine order. It does not change the rest of the record (the user-facing design, the security model, the scale rules). Nothing here is built.
+
+### What the runtime already offers
+
+The sources are the kagent repository at tag v1.0.2 (docs under `docs/architecture/` and `go/harness/claude/README.md`) and the kagent chart and CRD packages 1.0.2. Our pin is kagent 1.0.1. The 1.0.2 files were read, and the 1.0.1 files were not (*not verified* for 1.0.1). Evidence levels: **run, synthetic** means a recorded run on a real cluster against a scripted model server, made by someone else, not by us. **Documented only** means upstream docs or code, with no run seen. Every row is **not run by us**.
+
+| Offer | Version | Evidence |
+|---|---|---|
+| `Harness` kinds `claude`, `codex` and `byo` (one adapter per object); the Claude harness runs Claude Code as the runtime, each turn in a Substrate Actor | CRD in the 1.0.2 chart | claude: run, synthetic. codex: documented only. byo: documented only |
+| Durable Claude session resume between turns (README "Working" list, `claude -p --resume`) | 1.0.2 README | run, synthetic |
+| Files under `/data/workspace` survive suspend, resume and fork; running processes do not (`runtime-and-lifecycle.md`) | 1.0.2 | run, synthetic for files; documented only for the process loss in a Session |
+| Idle suspend with a volume snapshot, and wake on the next turn | 1.0.2 | documented only; a suspended state was seen in the synthetic run |
+| Checkpoint and fork of a Session (`persistence-checkpoints-and-forks.md`; volume snapshots only, terminal tasks only) | 1.0.2 | run, synthetic |
+| Model key and Secret-backed credentials injected by the gateway path, not placed in the sandbox (`credential-injection.md`; README: "Anthropic API keys and Amazon Bedrock bearer tokens, injected by the gateway") | 1.0.2 | documented only |
+| A tool call that waits for a person and survives a restart (README: "Human-in-the-loop MCP tool approval across DATA-only restart"; `human-in-the-loop.md`; CRD field `requireApproval`) | 1.0.2 | documented only for the Claude harness; a continuation of a waiting task was run with a synthetic ADK fixture |
+
+### What it does not offer
+
+- Processes do not survive a suspend. The runtime keeps volume snapshots only; Substrate's own memory snapshots are not used by kagent (`runtime-and-lifecycle.md`, snapshot fidelity). "Files are enough" is the only option on this engine.
+- A Session is deleted after `config.sessions.idleTtl` of no task activity. The chart default is `604800s` (7 days). There is one value for the cluster: "There is no per-agent override or maximum TTL" (`runtime-and-lifecycle.md`).
+- A standalone `Sandbox` has a default lifetime of one hour and a maximum of 24 hours, and "Activity does not extend expiration" (`sandboxes.md`). It is not a long-lived workspace.
+- The Claude and Codex harnesses give no usage report. The usage extension is emitted by the Go and Python ADK runtimes only: "Other harnesses do not emit usage" (`usage-extension.md`).
+- The Claude harness cannot select single tools of an MCP server. The README lists "Enforced selection of individual tools from an MCP server" under planned work.
+- The prepared git workspace (a repository checked out into `/data/workspace` before the first turn) exists from kagent v1.1.0 only. `workspace-sources.md` exists at v1.1.0 and is absent at v1.0.2, and the 1.0.2 CRDs have no `workspace` field. Its documented limits: one repository, no submodules, no LFS, no dependency install, no setup scripts, no SSH, a three minute checkout. We know of no run of it, and v1.1.0 is days old. It is unproven.
+- Not verified at all: a real model turn through the Claude harness (anyone's record), whether the model gateway can serve the Messages API that the Claude harness speaks, how long one turn may run, behaviour when no worker is free, and the scale of Sessions.
+
+### Decision
+
+1. The engine order changes. First: the runtime harness (kagent `Harness` kind `claude`, later `codex`) behind the workspace adapter. Second, as fallback for clusters without gVisor or Substrate: the plain Kubernetes pod and volume engine (c). AX stays not adopted ([ADR 0001](0001-agent-runtime-kagent-vs-ax.md) and [ADR 0005](0005-runtime-speed-kagent-vs-ax.md) stand).
+2. The `WorkspaceTemplate` and `Workspace` kinds are put on hold. The runtime already keeps the per-conversation state (the Session) and a prepared revision of the agent. The spike shows what the runtime cannot express. The likely result is a much smaller surface: a few optional fields on `AgentDefinition` (a runtime type for coding agents, the harness, a repository and ref, a credential reference) and no new kind. A shared template kind returns only if teams need to share one.
+3. "Files are enough" is the stated scope. Question 1 of this record is answered. A long build or a dev server that must survive a suspend is out of scope on this engine.
+4. The workspace router of section 5 is not built for runtime Sessions. A Session wakes when a turn reaches it, and the A2A gate is already in front. The router stays part of engine (c) only.
+5. The per-agent expiry (`expireAfter`) cannot be enforced by the runtime, because the idle expiry is one cluster value. The choice is one cluster value, or a sweep of our own that deletes the Session. This is decided after the spike.
+6. The default engine is **confirmed only after the spike** below. Until then this is a proposal with an owner decision behind it, and the build is not scheduled.
+
+### What OpenAgentix still adds
+
+The runtime gives the sandbox, the files and the session. It does not give these. They stay the reason to put coding agents under OpenAgentix:
+
+- Gate and caller rules: who may start and continue a session, and audit lines without message text.
+- Admission policy and quotas: which repository, image, harness and egress are allowed, and how many sessions and how much storage a namespace may use.
+- A per-agent key and token budget at the model gateway, if the spike shows the gateway can serve the Claude harness.
+- Usage and cost per agent from the gateway, because the harnesses report none.
+- Tool profiles as the tool control for coding agents. The Claude harness cannot enforce a partial tool list, so the tool server must enforce it.
+- The console: a page for coding sessions, with the same event set as the Playground.
+
+### Spike, with pass criteria
+
+On a named throwaway kind cluster, with the scripted model first. Start on the current pin (kagent 1.0.1), then repeat on 1.0.2, and on 1.1.0 for the prepared workspace. Each step has a written result, pass or fail.
+
+| Step | Pass |
+|---|---|
+| 1. Enable the Claude harness. Create an agent with it. One turn through the A2A gate | The agent is Ready and the turn is answered through the gate |
+| 2. A real model turn through the model gateway with a per-agent key and budget, on the Anthropic route | The request reaches the provider; 401 without the key; 429 when the budget is spent; tokens appear in the gateway log. Or a written result that the gateway cannot serve the Messages API, and the exception is recorded |
+| 3. Turn 1 writes a file. Wait for the suspended state. Turn 2 on the same `contextId` reads it | The file and the Claude session resume across the suspend |
+| 4. Two `contextId` values on one agent | The second does not see the first's file |
+| 5. Checkpoint, then fork, on a finished task | The fork sees the baseline file, then diverges; the source is unchanged |
+| 6. Expiry: set a short `idleTtl` on the test cluster. Restart the controller and a worker during a session | The session survives the restart; it is deleted after the TTL; a later turn gets a clear task-not-found answer |
+| 7. Canary search for the provider key, a git token and the virtual key in the pod's environment, files and snapshot | None found |
+| 8. Git: an allowed git host with a credential held by the gateway path; a second host refused; clone a private repository | The clone works; the token is not in `.git/config` or the snapshot |
+| 9. Is the controller's MCP route (sandbox, session and checkpoint tools) reachable around the A2A gate? | Blocked or authenticated, or the gap is written down as a direct route |
+| 10. On kagent 1.1.0, a prepared repository at a commit | The repository is there at turn 1 with no clone in the turn; each Session has its own copy |
+
+### Relation to issue #348
+
+Issue #348 records that this ADR and [ADR 0020](0020-container-agent-egress-proxy.md) disagree: a `CONNECT` tunnel cannot add a key. On this engine the model key is added outside the sandbox by the gateway path the harness already uses (the runtime's credential injection), so the conflict does not arise for runtime sessions. This holds only if spike steps 2 and 7 pass. Engine (c) still has the conflict and still needs its own answer before it is built.
+
+### Spike result, 2026-12-19
+
+Status: a first run of the spike, on a real cluster (GKE Standard 1.37.3, three Spot nodes, a real model through the model gateway, kagent 1.0.1). The decision above is not changed. The spike was run once, by hand, and it bypassed our controller and our gate: the objects were applied to the runtime directly (not through an `AgentDefinition`), and the turns were sent to the runtime directly (not through the A2A gate). It used the quick start's template, which has no tools. Live record: [what works](/what-works), row "Coding agent on the runtime's Claude harness". Issue #373.
+
+What we saw:
+
+1. An Agent with `harnessRef: claude-default` and our OpenAI-style `ModelConfig` was blocked: "Claude does not support ModelConfig provider OpenAI".
+2. The model gateway serves the Anthropic Messages route with a per-agent virtual key: 200 with `Authorization: Bearer`, 401 with `x-api-key`.
+3. An Anthropic-provider `ModelConfig` with only `baseUrl` set to the gateway, and the agent's own key Secret, was accepted. With `maxTokens` set it said "Claude does not support Anthropic provider options beyond baseUrl yet". The Agent became Ready in 15 s on the claude-harness image.
+4. The first two turns failed after 174 s and 186 s with "401 authentication failed". Claude Code sends the key in `x-api-key`, and the gateway read only the Bearer header.
+5. With the gateway's key location changed to a CEL expression that reads `x-api-key` when it is present and the Bearer value otherwise, `x-api-key` gave 200, Bearer gave 200 and no key gave 401. This was done by hand on the cluster. It is not in the chart.
+6. Then it worked. Turn 1 created a file under `/data/workspace` and listed it (6 s). Turn 2 in the same conversation appended a line and repeated what the first message asked (5 s). The runtime suspended the session's actor right after the turn (a `SuspendActor` call in the runtime log). After 6 minutes with no traffic, turn 3 printed both lines of the file and counted the earlier messages (5 s). A new conversation of another user saw an empty `/data/workspace`. Another user who sent the first user's conversation id got "task not found". The gateway logged 7 requests on the Messages route.
+
+Spike steps, against the pass criteria above:
+
+| Step | State after this run |
+|---|---|
+| 1. Enable the harness, one turn through the A2A gate | **Partly met.** The agent was Ready and a turn was answered. The turn went to the runtime directly, not through the gate |
+| 2. A real model turn on the Anthropic route with a per-agent key and budget | **Partly met.** The request reached the provider through the gateway, and without a key it got 401. Not run: the 429 when a budget is spent, and tokens read back from the gateway log (only the count of requests was read) |
+| 3. A file written in turn 1 is read in a later turn after the suspend | **Met once.** The file and the Claude session were there after the suspend and a 6 minute idle wait. Processes across a suspend were not tested |
+| 4. Two `contextId` values on one agent | **Met once** for two users: the second conversation saw an empty directory. Two conversations of the same user were not tried |
+| 5. Checkpoint, then fork | Open |
+| 6. Expiry, and a restart of the controller and a worker | Open |
+| 7. Canary search for keys in the sandbox | Open. Whether the virtual key reached the sandbox as an environment value: **not checked** |
+| 8. Git with a credential held by the gateway path | Open |
+| 9. The controller's MCP route around the A2A gate | Not part of this spike. A separate check on the quick start cluster of the same day showed a pod in namespace `default` got no answer from the runtime controller on four URLs, `/mcp` included. The route from a sandbox was not checked |
+| 10. A prepared repository on kagent 1.1.0 | Open (this run used kagent 1.0.1) |
+
+What follows for the design:
+
+- The gateway's key rule must accept `x-api-key` as well as `Authorization: Bearer`. This is a chart change to the model gateway policy and a change to a public contract (how a key may be presented), so it needs its own decision line before it is built. The rule used in the spike is one way to do it. Whether it weakens anything else was not examined.
+- The controller must issue an Anthropic-style model config, with `baseUrl` only and no extra provider options, for an agent on this harness. Our current model config is OpenAI-style and the harness refuses it.
+- The turn that failed took about three minutes before it said why. A wrong key location is a silent cost, so the controller or the gate should report it early. How is not decided.
+- Step 7 must run before the claim "the model key never enters the sandbox" is made for this engine. Until then it is not claimed.
+- The decision in this amendment (the runtime's harness as the proposed default engine) is not yet confirmed. Steps 1, 2 and 7 still need a run through our gate and controller.

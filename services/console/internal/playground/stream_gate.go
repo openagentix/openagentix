@@ -83,10 +83,13 @@ func (g *Gate) SendStream(ctx context.Context, r Request, h StreamHooks) error {
 			"The console cannot reach the A2A gate. Check that the gate is running and that the console's network policy allows it (console.playground in chart values).", "connect")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden && resp.Header.Get(gateReasonHeader) == "context" {
+		return statusErr(resp.StatusCode, resp.Header) // the conversation id was refused: sending the turn as a plain message would be refused too
+	}
 	if resp.StatusCode == http.StatusForbidden {
 		return fallback{"method_refused"} // the gate has no rule for the method: SendMessage may still be allowed. The body is never read.
 	}
-	if e := statusErr(resp.StatusCode); e != nil {
+	if e := statusErr(resp.StatusCode, resp.Header); e != nil {
 		return e
 	}
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != "text/event-stream" {

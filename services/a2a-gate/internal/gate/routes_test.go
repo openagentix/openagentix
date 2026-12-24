@@ -194,7 +194,7 @@ func TestRoutedPathMapping(t *testing.T) {
 		if c.method == "POST" {
 			body = msg("c1")
 			if strings.Contains(c.path, "message:") {
-				body = `{"message":{"contextId":"c1"}}`
+				body = `{"message":{"messageId":"m1"}}`
 			}
 		}
 		r.do(c.method, c.path, tokBridge, nil, body)
@@ -213,7 +213,7 @@ func TestUnlistedAgentUnchanged(t *testing.T) {
 	fn := &fakeNet{}
 	r, _ := routedRig(t, `{"container":["kagent/echo-go"]}`, fn, nil)
 	r.do("POST", "/agents/kagent/assistant", tokBridge, nil, msg("c1"))
-	r.do("POST", "/agents/kagent/assistant/v1/message:send", tokBridge, nil, `{"message":{"contextId":"c1"}}`)
+	r.do("POST", "/agents/kagent/assistant/v1/message:send", tokBridge, nil, `{"message":{"messageId":"m1"}}`)
 	if len(fn.requests()) != 0 {
 		t.Fatal("unlisted agent reached the workload namespace")
 	}

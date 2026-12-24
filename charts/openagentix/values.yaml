@@ -624,15 +624,22 @@ governance:
     enabled: false
     namespace: openagentix-gateway
     replicas: 2                       # ADR 0024. The gate keeps no state that a second replica breaks, but limits held in the process (the in-flight caps, the TokenReview concurrency
-                                      # and cache, the limits of event callers) apply PER replica, and the audit user id hash has a salt per replica. The quick start and minimal profiles
+                                      # and cache, the limits of event callers) apply PER replica, and, without the key Secret (audit.keySecret), the gate refuses to start with more than one replica (audit.requireKey). The quick start and minimal profiles
                                       # set 1. On a ONE-NODE cluster set 1 as well: with two replicas a drain of that node does not finish. A whole number of at least 1.
     image: {repository: openagentix/a2a-gate, tag: dev, digest: "", pullPolicy: IfNotPresent}   # built from services/a2a-gate and loaded into kind by install.sh
     sourceHash: ""                    # install.sh sets it to a hash of services/a2a-gate (the tag stays "dev")
     audience: openagentix-a2a         # projected ServiceAccount tokens must carry this audience
     keysSecret: a2a-gate-keys         # SHA-256 hashes of the static keys, one key per caller (install.sh creates it; never rendered here)
     maxInFlight: 128                  # requests the gate handles at once; the next gets 503 (a memory cap: the pod limit is small)
+    memoryLimitPercent: 80            # GOMEMLIMIT of the gate: this percent of resources.limits.memory (a limit in Mi or Gi); 0 sets none (ADR 0024 Amendment 1)
     audit:
-      userId: hash                    # hash | raw: the user id in the gate's audit line is a salted hash, or the id itself with raw
+      userId: hash                    # hash | raw: the user id in the gate's audit line is a keyed hash (HMAC-SHA-256, "h:" and 16 hex digits), or the id itself with raw
+      keySecret: a2a-gate-audit-key   # ADR 0006 Amendment 2: Secret with key `key` (at least 32 bytes) in the gate namespace; install.sh creates it only when absent, never rendered here.
+      requireKey: auto                # auto: the gate refuses to start without the key Secret when replicas is more than 1 (every replica must derive the same conversation ids and audit hashes);
+                                      # true: always; false: never (the gate then warns and uses a random key per process: conversations do not continue on another replica or after a restart).
+                                      # auto follows the rendered replicas value: a later `kubectl scale` or an autoscaler is not covered, so set true there.
+                                      # One replica without the Secret keeps working. install.sh makes the Secret; with Helm, Argo CD or Flux create it first:
+                                      #   kubectl create secret generic a2a-gate-audit-key -n openagentix-gateway --from-file=key=<(openssl rand -hex 32)
     # Rules for the chart's own callers are derived: the bridge (user id prefix bridge.userIdPrefix), each schedule (exactly
     # its user id) and each Kourier binding (its user id, fixed by the gate). Extra callers, for example a service of your own
     # in networkPolicy.extraA2ACallers (the render fails when an extra caller has no matching rule here):
@@ -796,6 +803,9 @@ console:
   # X-Forwarded-For names (read from the right: the first address that is not itself a proxy); from any other peer the header is ignored. At most 64 entries; /0 is refused.
   trustedProxies: []
   hsts: false                         # true: the console sends Strict-Transport-Security (CONSOLE_HSTS). Set it when an ingress serves the console over TLS
+  # Namespaces whose pods may reach the console on port 8080, for example the namespace of your ingress controller (ADR 0007 Amendment 3, note of 2026-12-10). Empty (the
+  # default): the NetworkPolicy admits no ingress. Add the host of the Ingress to allowedHosts too. The console still asks for its token.
+  ingressNamespaces: []
   allowedHosts: []                    # more Host names the console answers (an Ingress name); localhost, 127.0.0.1 and [::1] are always accepted. The probes send Host: localhost
   # The API server addresses the console may reach (NetworkPolicy egress), set by install.sh like controlPlane.apiServerCIDRs. Empty: the
   # API server ports towards ANY address (a closed policy would cut the console off).

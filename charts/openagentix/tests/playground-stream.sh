@@ -59,3 +59,21 @@ psfail "a comma inside an entry is refused" "console.trustedProxies entry" --set
 psfail "a string instead of a list is refused" "console.trustedProxies must be a list" --set-string console.trustedProxies=10.0.0.0/8
 psfail "more than 64 entries are refused" "console.trustedProxies has more than 64" --set "console.trustedProxies={$(for i in $(seq 1 65); do printf '10.0.%d.0/24,' "$i"; done | sed 's/,$//')}"
 psfail "hsts must be true or false" "console.hsts must be true or false" --set-string console.hsts=yes
+
+# console.ingressNamespaces (ADR 0007 Amendment 3, note of 2026-12-10): the namespaces whose pods may reach the console on 8080, so an ingress controller can.
+echo "# console.ingressNamespaces: the console policy for an ingress controller"
+IN_POL='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.ingress'
+eq "ingressNamespaces null renders byte-identical to the default" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI --set 'console.ingressNamespaces=null' 2>&1 | shasum -a 256)" "$H_OFF"
+eq "default: the console policy admits no ingress" "$(q "$PS_OFF" "$IN_POL|tostring")" '[]'
+IN_ON=$(docs "${RCDEMO[@]}" $GKAPI --set 'console.ingressNamespaces={ingress-nginx}')
+eq "one namespace: the console policy admits that namespace on 8080 only" "$(q "$IN_ON" "$IN_POL|map(.ports|=map([.protocol,.port]))|tostring")" '[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ingress-nginx"}}}],"ports":[["TCP",8080]]}]'
+IN_TWO=$(docs "${RCDEMO[@]}" $GKAPI --set 'console.ingressNamespaces={ingress-nginx,edge}')
+eq "two namespaces: two from entries in one rule" "$(q "$IN_TWO" "$IN_POL|length") $(q "$IN_TWO" "$IN_POL|.[0].from|map(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"])|join(\",\")")" "1 ingress-nginx,edge"
+eq "the console policy egress does not change" "$(q "$IN_ON" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.egress|tostring')" "$(q "$PS_OFF" '.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-console")|.spec.egress|tostring')"
+psfail "a namespace name with a slash is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={a/b}'
+psfail "an upper case namespace name is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={Ingress}'
+psfail "a string instead of a list is refused" "console.ingressNamespaces must be a list" --set-string console.ingressNamespaces=ingress-nginx
+psfail "a 64 character namespace name is refused" "console.ingressNamespaces entry" --set "console.ingressNamespaces={$(printf 'a%.0s' $(seq 1 64))}"
+eq "a 63 character namespace name is accepted" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set "console.ingressNamespaces={$(printf 'a%.0s' $(seq 1 63))}")" ] && echo rendered || echo failed)" rendered
+psfail "an empty namespace name is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={""}'
+psfail "a star (every namespace) is refused" "console.ingressNamespaces entry" --set 'console.ingressNamespaces={*}'

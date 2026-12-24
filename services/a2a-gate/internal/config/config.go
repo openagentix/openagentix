@@ -13,16 +13,21 @@ import (
 
 // Config holds all settings.
 type Config struct {
-	Addr        string
-	Upstream    string
-	Audience    string
-	RulesPath   string
-	KeysDir     string
-	AuditUserID string // hash | raw
-	SniffBytes  int
-	MaxBody     int64
-	MaxInFlight int // requests handled at once; the next gets 503
-	LogLevel    string
+	Addr             string
+	Upstream         string
+	Audience         string
+	RulesPath        string
+	KeysDir          string
+	AuditUserID      string // hash | raw
+	AuditKeyRequired bool   // A2A_GATE_AUDIT_KEY_REQUIRED: refuse to start when there is no key file (hash mode)
+	AuditKeyFile     string // A2A_GATE_AUDIT_KEY_FILE: the key of the user id hash (ADR 0006 Amendment 2); empty: a random key per process
+	// AuditKeySecret and Namespace only name the Secret in the message of a refusal to start; the gate never reads a Secret.
+	AuditKeySecret string // A2A_GATE_AUDIT_KEY_SECRET, set by the chart (default a2a-gate-audit-key)
+	Namespace      string // A2A_GATE_NAMESPACE, set by the chart: the namespace of the gate
+	SniffBytes     int
+	MaxBody        int64
+	MaxInFlight    int // requests handled at once; the next gets 503
+	LogLevel       string
 
 	// Bring your own A2A agent: all empty/zero (feature off) unless RoutesFile is set.
 	RoutesFile        string // A2A_GATE_ROUTES_FILE, written by the controller
@@ -38,21 +43,22 @@ type Config struct {
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // MaxSniffBytes is the ceiling of A2A_GATE_SNIFF_BYTES: the gate must never buffer a large part of a request.
-const MaxSniffBytes = 1 << 20
+const MaxSniffBytes = 256 << 10
 
 // Load reads configuration using getenv (e.g. os.Getenv).
 func Load(getenv func(string) string) (Config, error) {
 	c := Config{
-		Addr:        or(getenv("A2A_GATE_ADDR"), ":8080"),
-		Upstream:    getenv("A2A_GATE_UPSTREAM"),
-		Audience:    or(getenv("A2A_GATE_AUDIENCE"), "openagentix-a2a"),
-		RulesPath:   getenv("A2A_GATE_RULES"),
-		KeysDir:     or(getenv("A2A_GATE_KEYS_DIR"), "/etc/a2a-gate/keys"),
-		AuditUserID: or(getenv("A2A_GATE_AUDIT_USER_ID"), "hash"),
-		SniffBytes:  64 << 10,
-		MaxBody:     8 << 20,
-		MaxInFlight: 128,
-		LogLevel:    or(getenv("A2A_GATE_LOG_LEVEL"), "info"),
+		Addr:         or(getenv("A2A_GATE_ADDR"), ":8080"),
+		Upstream:     getenv("A2A_GATE_UPSTREAM"),
+		Audience:     or(getenv("A2A_GATE_AUDIENCE"), "openagentix-a2a"),
+		RulesPath:    getenv("A2A_GATE_RULES"),
+		KeysDir:      or(getenv("A2A_GATE_KEYS_DIR"), "/etc/a2a-gate/keys"),
+		AuditUserID:  or(getenv("A2A_GATE_AUDIT_USER_ID"), "hash"),
+		AuditKeyFile: getenv("A2A_GATE_AUDIT_KEY_FILE"),
+		SniffBytes:   64 << 10,
+		MaxBody:      8 << 20,
+		MaxInFlight:  128,
+		LogLevel:     or(getenv("A2A_GATE_LOG_LEVEL"), "info"),
 
 		RoutesFile:        getenv("A2A_GATE_ROUTES_FILE"),
 		WorkloadNamespace: getenv("A2A_GATE_WORKLOAD_NAMESPACE"),
@@ -70,6 +76,15 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.AuditUserID != "hash" && c.AuditUserID != "raw" {
 		return c, fmt.Errorf("A2A_GATE_AUDIT_USER_ID must be hash or raw, got %q", c.AuditUserID)
+	}
+	c.AuditKeySecret = or(getenv("A2A_GATE_AUDIT_KEY_SECRET"), "a2a-gate-audit-key")
+	c.Namespace = or(getenv("A2A_GATE_NAMESPACE"), "<gate namespace>")
+	switch v := getenv("A2A_GATE_AUDIT_KEY_REQUIRED"); v {
+	case "", "false", "0":
+	case "true", "1":
+		c.AuditKeyRequired = true
+	default:
+		return c, errors.New("A2A_GATE_AUDIT_KEY_REQUIRED must be true or false")
 	}
 	if v := getenv("A2A_GATE_SNIFF_BYTES"); v != "" {
 		n, err := strconv.Atoi(v)

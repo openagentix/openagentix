@@ -41,6 +41,26 @@ else
   [ -n "$ANS" ] && ok "a real model answered" || bad "empty answer"
 fi
 
+echo "# 2b. a second turn continues the conversation (the id the gate showed comes back and is accepted by the runtime)"
+CTXF=$(mktemp); ASK_CONTEXT_FILE=$CTXF hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)" >/dev/null 2>&1 || true
+CTX1=$(cat "$CTXF" 2>/dev/null)
+if grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' <<<"$CTX1"; then ok "the answer carries a conversation id (a UUID): $CTX1"; else bad "the answer carries no conversation id in the UUID form" "$CTX1"; fi
+ANS2=$(ASK_CONTEXT="$CTX1" ASK_CONTEXT_FILE=$CTXF hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)" 2>&1); RC2=$?
+echo "      second turn: $(printf '%s' "$ANS2" | tr '\n' ' ' | cut -c1-200)"
+check "the second turn with that id is answered (exit 0)" "$RC2" 0
+check "the second answer carries the same conversation id" "$(cat "$CTXF" 2>/dev/null)" "$CTX1"
+GNS2=${GATE_NAMESPACE:-openagentix-gateway}
+SESS=""
+for _ in $(seq 1 20); do
+  SESS=$($K logs -n "$GNS2" -l app=a2a-gate --tail=400 2>/dev/null | jq -R --arg c "$CTX1" 'fromjson? | select(type=="object" and .context_id==$c and .rpc=="SendMessage" and .status==200) | .session_id' 2>/dev/null | sort -u | grep -c . || true)
+  [ "${SESS:-0}" -ge 1 ] && break; sleep 1
+done
+SESSN=$($K logs -n "$GNS2" -l app=a2a-gate --tail=400 2>/dev/null | jq -R --arg c "$CTX1" 'fromjson? | select(type=="object" and .context_id==$c and .rpc=="SendMessage" and .status==200) | .session_id' 2>/dev/null | sort -u | grep -c . || true)
+CNT=$($K logs -n "$GNS2" -l app=a2a-gate --tail=400 2>/dev/null | jq -R --arg c "$CTX1" 'fromjson? | select(type=="object" and .context_id==$c and .rpc=="SendMessage" and .status==200)' 2>/dev/null | grep -c . || true)
+check "the gate's audit lines show one runtime session for the two turns" "$SESSN" 1
+[ "${CNT:-0}" -ge 2 ] && ok "the gate logged both turns with that conversation id" || bad "fewer than two audit lines carry that conversation id" "$CNT"
+rm -f "$CTXF"
+
 echo "# 3. a tool outside the profile gets nothing"
 if [ "$STUB" = 1 ]; then
   ANS=$(hack/ask.sh quickstart "Fetch https://example.com/ for me" 2>&1) || true

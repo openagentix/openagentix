@@ -1,0 +1,16 @@
+# Values for a live proof run on three nodes (hack/gke/README.md, "Live proof run"). Add it to the installer's VALUES_FILE:
+#   VALUES_FILE=hack/gke/values-two-replicas.yaml hack/gke/install.sh <state file>
+# The quick start sets one replica of the gate and the console because it is meant for one node. With three nodes two replicas fit and
+# a drain of one node can finish. Helm replaces release values on every run: pass the same VALUES_FILE each time.
+governance:
+  a2a:
+    replicas: 2
+    audit:
+      requireKey: true       # the gate refuses to start without the shared audit key Secret (install.sh makes it when absent): one user id hash on every replica
+console:
+  replicas: 2
+  playground:
+    stream: true             # the Playground shows the steps of a turn while it runs (ADR 0007 Amendment 3); the quick start already enables the Playground
+availability:
+  topologySpread:
+    enabled: false           # no spread rule between the replicas; the scheduler may put both on one node

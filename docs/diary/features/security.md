@@ -55,7 +55,7 @@ Call the vMCP without a token from a pod: expect 401 from inside `mcp-tools`, a 
 
 ## The A2A gate (opt-in, ADR 0006 round 1)
 
-By default anything the NetworkPolicy admits can call the kagent controller on port 8083 and name its own user with `X-User-Id`. The A2A gate closes that for the callers the chart knows. It is off by default (`governance.a2a.enabled: false`) and with it off nothing changes: every default and demo render is byte-identical to the one before.
+By default anything the NetworkPolicy admits can call the kagent controller on port 8083 and name its own user with `X-User-Id`. The A2A gate closes that for the callers the chart knows. It is off by default (`governance.a2a.enabled: false`) and with it off nothing changes: every default and demo render is byte-identical to the one before. One recorded exception ([ADR 0024](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 
 What it is: a small Go reverse proxy (`services/a2a-gate`, standard library only) in `openagentix-gateway`. With the gate on, port 8083 admits only the gate, the Substrate egress proxy and the kagent UI pods. The bridge, every schedule and every Kourier binding call the gate, and each proves who it is:
 
@@ -81,7 +81,7 @@ What the gate does for each request:
 3. Only `POST /agents/<namespace>/<name>` (and `message:send` and `message:stream` below it) and the agent card `GET` pass. gRPC, gRPC-Web and the REST API get 403, so the controller's memory and session APIs are not reachable through it.
 4. `Authorization`, the whole query string (kagent reads `?user_id=` before the header), `Cookie`, `Baggage` and a few identity headers are removed, and `X-User-Id` is set by the gate.
 5. SSE passes through with an immediate flush.
-6. One JSON audit line goes to stdout: time, caller, agent, user id, `contextId`, trace id, status, duration. The user id is a salted hash by default (`governance.a2a.audit.userId: raw` shows it). The message text is never read beyond a bounded look for `contextId`, and never logged.
+6. One JSON audit line goes to stdout: time, caller, agent, user id, `contextId`, trace id, status, duration. The user id is a keyed hash by default (one key on every gate replica, ADR 0006 Amendment 2; `governance.a2a.audit.userId: raw` shows it). The message text is never read beyond a bounded look for `contextId`, and never logged.
 
 Limits, stated plainly:
 

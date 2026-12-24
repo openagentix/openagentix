@@ -2,6 +2,8 @@
 
 Status: Accepted (2026-11-28)
 Date: 2026-11-28
+
+Note, 2026-12-19: the runtime now has its own hold for a tool call that survives a restart. kagent v1.0.2 documents a human-in-the-loop extension (`docs/architecture/human-in-the-loop.md`): a tool binding with `requireApproval` pauses the task as `input-required`, and the Claude harness lists "Human-in-the-loop MCP tool approval across DATA-only restart" as working (`go/harness/claude/README.md`). Evidence: documented only. A course author ran a continuation of a waiting task with a synthetic fixture, and we know of no run of the Claude harness path with a real model. Not run by us. The objection that a runtime restart loses the turn (point 3 under "What a hold at the tool gateway would have to solve") and the one about unverified MCP elicitation (point 6) are therefore out of date for acts that the runtime can hold. The other objections stand, and the decision does not change: money and stock stay approved in the system of record. Adopting the runtime's hold through a flag in the tool profile is proposed for release 0.4, for acts whose backend has no approval of its own (see "Where a platform hold is the right answer"). It needs its own amendment after a run on a cluster.
 Issue: https://github.com/openagentix/openagentix/issues/12 (`ApprovalRequest`), reference use cases #229
 Replaces: none. Changes the plan for `ApprovalRequest` in ADR 0012 ("Reserved") and ADR 0013 (release 0.4): the kind stays reserved, and the part "created by the controller when a run reaches a tool that needs approval" is deferred with the conditions in "When the platform kind comes back". See "Relation to other records".
 

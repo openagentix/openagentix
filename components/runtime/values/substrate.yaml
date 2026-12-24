@@ -18,3 +18,12 @@ credentialProvider:
 postgres:
   clientCertificates:
     enabled: true
+# Issue #211: the chart leaves the IdP without requests (BestEffort, first to be starved: ADR 0005). Modest numbers, it serves /healthz and the JWKS only.
+ateIdpServer:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi

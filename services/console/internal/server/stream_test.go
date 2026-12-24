@@ -68,16 +68,24 @@ func newFakeGate(t testing.TB, stream http.HandlerFunc) *fakeGate {
 		_ = json.Unmarshal(b, &m)
 		g.mu.Lock()
 		g.methods = append(g.methods, m.Method)
+		stream := g.stream
 		g.mu.Unlock()
 		if m.Method == "SendStreamingMessage" {
 			defer g.ended.Add(1)
-			g.stream(w, r)
+			stream(w, r)
 			return
 		}
 		g.send(w, r)
 	}))
 	t.Cleanup(g.ts.Close)
 	return g
+}
+
+// setStream changes the answer to the next streamed turns; turns already running keep the one they started with.
+func (g *fakeGate) setStream(h http.HandlerFunc) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stream = h
 }
 
 func (g *fakeGate) seen() string {
@@ -583,7 +591,7 @@ func TestClientGoneFreesTheSlotAndClosesTheUpstream(t *testing.T) {
 		t.Fatalf("the gate saw %s (no CancelTask, no resend)", g.seen())
 	}
 	// the slot is free
-	g.stream = slowSSE(fixtureSSE(t, "stream-no-tool.sse"), 0)
+	g.setStream(slowSSE(fixtureSSE(t, "stream-no-tool.sse"), 0))
 	resp2 := r.post(t, context.Background(), "again")
 	evs, _ := readAll(t, resp2.Body)
 	resp2.Body.Close()
