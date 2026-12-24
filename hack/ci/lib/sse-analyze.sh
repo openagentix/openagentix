@@ -98,3 +98,21 @@ sse_end_state_new() {
 drain_in_window() { awk -v e="$1" -v s="$2" -v d="$3" -v lo="$4" -v hi="$5" 'BEGIN{exit !(e + 0 >= s + d - lo && e + 0 <= s + d + hi)}'; }
 # ran_past_sigterm <end> <sigterm> <slack>: success when the turn ended at least <slack> s after the SIGTERM, so it was open when the pod was told to stop.
 ran_past_sigterm() { awk -v e="$1" -v s="$2" -v k="$3" 'BEGIN{exit !(e + 0 >= s + k)}'; }
+
+# new_turn_verdict <end state> <start> <end> <first deletion> <last deletion> <preStop> <drain>
+# Judges a new turn that was started during a rollout, against the deletion times of the old pods (epoch seconds). Prints nothing when the turn is as the drain says, and the reason when it is not.
+#  - "ok final": fine.
+#  - 503 shutting_down: a pod that already drains refused the turn and nothing ran; fine only if some pod had been deleted by then (start >= first deletion).
+#  - cut with server_shutdown: a turn that a pod accepted before its deletion (start <= last deletion) and that outlived the drain. The cut must come at the end of the drain
+#    of an old pod (SIGTERM = deletion + preStop, plus the drain; from 5 s before to 15 s after). A turn that started after every old pod was deleted is never cut by design: a failure.
+new_turn_verdict() {
+  local st=$1 s=$2 e=$3 dmin=$4 dmax=$5 pre=$6 drain=$7
+  case "$st" in
+    "ok final") ;;
+    "ok retry"*) awk -v s="$s" -v d="$dmin" 'BEGIN{exit !(s + 0 >= d + 0)}' || echo "refused with 503 shutting_down at $s, before any old pod was deleted ($dmin)" ;;
+    "ok server_shutdown")
+      awk -v s="$s" -v d="$dmax" 'BEGIN{exit !(s + 0 <= d + 0)}' || { echo "cut at $e but started at $s, after the deletion of the last old pod ($dmax): a pod took a turn after its deletion"; return; }
+      awk -v e="$e" -v a="$dmin" -v b="$dmax" -v p="$pre" -v d="$drain" 'BEGIN{exit !(e + 0 >= a + p + d - 5 && e + 0 <= b + p + d + 15)}' || echo "cut at $e, not within the end of the drain of an old pod (deleted $dmin to $dmax, preStop $pre, drain $drain)" ;;
+    *) echo "end state: $st" ;;
+  esac
+}
