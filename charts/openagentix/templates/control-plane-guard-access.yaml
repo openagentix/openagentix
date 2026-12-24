@@ -18,16 +18,25 @@ and it is bounded by the operator's own lists. Executed in hack/ci/guardtest (ma
 {{- $gate := .Values.governance.a2a.namespace }}
 {{- $sa := "openagentix-control-plane" }}
 {{- $pol := include "oa.aaPolicy" . | fromJson }}
-{{- /* the caller field: one alternative per allowed namespace (any ServiceAccount name), and one per grantee (its exact ServiceAccount) */ -}}
+{{- /* The caller and the methods are judged together: a plain caller (any ServiceAccount of an allowed namespace) may hold the methods of the operator's allowedMethods; a grantee (one exact ServiceAccount of a chart caller)
+       may hold exactly the methods of its own chart rule. One alternative per kind, so a method that only a grantee holds cannot be given to another caller. */ -}}
 {{- $saName := "[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?" }}
+{{- $nsAlts := list }}
+{{- range $n := $pol.callerNamespaces }}{{ $nsAlts = append $nsAlts (printf "%s/%s" $n $saName) }}{{ end }}
+{{- /* a grantee (a chart caller that takes grants) keeps its own user id rule; every other caller's user id starts with access:<namespace>:<serviceaccount>: */ -}}
+{{- $gList := list }}
+{{- range $g := $pol.grantees }}{{ $gList = append $gList (printf "caller=%s/%s" $g.serviceAccount.namespace $g.serviceAccount.name) }}{{ end }}
+{{- $callerExpr := "variables.cur.data[k].split(' ')[0]" }}
+{{- $methodsExpr := "variables.cur.data[k].split(' ')[2]" }}
 {{- $alts := list }}
-{{- range $n := $pol.callerNamespaces }}{{ $alts = append $alts (printf "%s/%s" $n $saName) }}{{ end }}
-{{- range $g := $pol.grantees }}{{ $alts = append $alts (printf "%s/%s" $g.serviceAccount.namespace $g.serviceAccount.name) }}{{ end }}
-{{- $callerRE := printf "^caller=(%s)$" (join "|" $alts) }}
-{{- $methods := $pol.allowedMethods }}
-{{- range $g := $pol.grantees }}{{ range $m := $g.methods }}{{ if not (has $m $methods) }}{{ $methods = append $methods $m }}{{ end }}{{ end }}{{ end }}
-{{- $m1 := printf "(%s)" (join "|" $methods) }}
-{{- $methodsRE := printf "^methods=%s(,%s){0,7}$" $m1 $m1 }}
+{{- if and $nsAlts $pol.allowedMethods }}
+{{- $alts = append $alts (printf "(%s.matches(%s) && %s.matches(%s))" $callerExpr (printf "^caller=(%s)$" (join "|" $nsAlts) | toJson) $methodsExpr (printf "^methods=(%s)(,(%s)){0,7}$" (join "|" $pol.allowedMethods) (join "|" $pol.allowedMethods) | toJson)) }}
+{{- end }}
+{{- range $g := $pol.grantees }}
+{{- if $g.methods }}
+{{- $alts = append $alts (printf "(%s == %s && %s.matches(%s))" $callerExpr (printf "caller=%s/%s" $g.serviceAccount.namespace $g.serviceAccount.name | toJson) $methodsExpr (printf "^methods=(%s)(,(%s)){0,7}$" (join "|" $g.methods) (join "|" $g.methods) | toJson)) }}
+{{- end }}
+{{- end }}
 {{- $keyRE := "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }}
 {{- $userRE := "^user=(exact|prefix|fixed):[a-z0-9._:@+-]{1,128}$" }}
 {{- $metaKeys := "['name', 'namespace', 'labels', 'annotations', 'ownerReferences', 'uid', 'resourceVersion', 'generation', 'creationTimestamp', 'deletionTimestamp', 'deletionGracePeriodSeconds', 'finalizers', 'managedFields']" }}
@@ -69,15 +78,18 @@ spec:
     - message: "the access list holds at most 500 entries"
       expression: "request.operation != 'UPDATE' || !has(variables.cur.data) || size(variables.cur.data) <= 500"
     # Every key is <rule name>.<agent name>, two DNS labels. Every value is at most 512 bytes and has exactly three fields; each field is checked by its own short pattern.
-    - message: "every key of the access list must be <name>.<agent>, two lower case DNS labels, and every value at most 512 bytes of exactly three fields: caller=<namespace>/<serviceaccount>, user=<exact|prefix|fixed>:<value>, methods=<list>"
+    - message: "every key of the access list must be <name>.<agent>, two lower case DNS labels, and every value at most 512 bytes of exactly three fields: caller=<namespace>/<serviceaccount>, user=<exact|prefix|fixed>:<value> (starting with access:<namespace>:<serviceaccount>: of its own caller, except for a chart caller that takes grants), methods=<list>"
       {{- if $alts }}
       expression: |-
         request.operation != 'UPDATE' || !has(variables.cur.data) || variables.cur.data.all(k,
           k.matches({{ $keyRE | toJson }}) && type(variables.cur.data[k]) == string && size(variables.cur.data[k]) <= 512 &&
           variables.cur.data[k].split(' ').size() == 3 &&
-          variables.cur.data[k].split(' ')[0].matches({{ $callerRE | toJson }}) &&
+          ({{ join " || " $alts }}) &&
           variables.cur.data[k].split(' ')[1].matches({{ $userRE | toJson }}) &&
-          variables.cur.data[k].split(' ')[2].matches({{ $methodsRE | toJson }}))
+          (variables.cur.data[k].split(' ')[0] in {{ $gList | toJson }} || ['exact', 'prefix', 'fixed'].exists(kk,
+            variables.cur.data[k].split(' ')[1].startsWith('user=' + kk + ':access:' + variables.cur.data[k].split(' ')[0].substring(7).replace('/', ':') + ':') &&
+            (kk == 'prefix' || variables.cur.data[k].split(' ')[1] != 'user=' + kk + ':access:' + variables.cur.data[k].split(' ')[0].substring(7).replace('/', ':') + ':'))) &&
+          true)
       {{- else }}
       # no caller namespace and no grantee: the list may only be empty
       expression: "request.operation != 'UPDATE' || !has(variables.cur.data) || size(variables.cur.data) == 0"

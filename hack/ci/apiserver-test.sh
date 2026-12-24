@@ -732,7 +732,7 @@ for p in openagentix-control-plane-guard-access-list openagentix-control-plane-g
 done
 
 aa() { # aa <name> <jq edit of the good object>: an AgentAccess as JSON on stdout
-  jq -nc --arg n "$1" "{apiVersion:\"openagentix.io/v1alpha1\",kind:\"AgentAccess\",metadata:{name:\$n,namespace:\"kagent\"},spec:{caller:{serviceAccount:{namespace:\"ci\",name:\"smoke\"}},agents:[{name:\"helper\"}],userId:{exact:\"ci:smoke\"},methods:[\"SendMessage\"]}} | $2"
+  jq -nc --arg n "$1" "{apiVersion:\"openagentix.io/v1alpha1\",kind:\"AgentAccess\",metadata:{name:\$n,namespace:\"kagent\"},spec:{caller:{serviceAccount:{namespace:\"ci\",name:\"smoke\"}},agents:[{name:\"helper\"}],userId:{exact:\"access:ci:smoke:smoke\"},methods:[\"SendMessage\"]}} | $2"
 }
 aa smoke . > "$TMP/aa-good.json"
 # The quota controller needs a while to learn the new resource: until then every create, a dry run included, is refused with "status unknown for quota".
@@ -800,7 +800,7 @@ kubectl -n kagent patch agentaccess smoke --type=merge -p '{"status":{"caller":"
 [ "$(kubectl -n kagent get agentaccess smoke -o jsonpath='{.status.caller}')" = "serviceaccount:ci/smoke" ] && ok "a write to the main resource cannot change the status (it is a subresource)" || bad "the status is a subresource" "it changed"
 
 # the guard, as the controller (impersonated, server-side dry run)
-LIST_GOOD='caller=ci/smoke user=exact:ci:smoke methods=SendMessage'
+LIST_GOOD='caller=ci/smoke user=exact:access:ci:smoke:smoke methods=SendMessage'
 cm() { jq -nc --arg v "$2" --arg k "$1" '{data:{($k):$v}}'; }
 patch_list() { kubectl patch configmap a2a-gate-access -n "$AAGATE" --type=merge --dry-run=server "${AS[@]}" -p "$1"; }
 allowed "the controller may write a good entry into the access list" patch_list "$(cm smoke.helper "$LIST_GOOD")"
@@ -811,13 +811,16 @@ refused "the controller may not write a method the operator did not allow (Cance
 refused "the controller may not write ListTasks" "every key of the access list" patch_list "$(cm smoke.helper 'caller=ci/smoke user=exact:x methods=ListTasks')"
 refused "the controller may not write a fourth field" "every key of the access list" patch_list "$(cm smoke.helper "$LIST_GOOD memory=true")"
 refused "the controller may not write a URL as a user id" "every key of the access list" patch_list "$(cm smoke.helper 'caller=ci/smoke user=exact:https://evil.example methods=SendMessage')"
+refused "the controller may not write a user id that does not start with its own caller" "every key of the access list" patch_list "$(cm smoke.helper 'caller=ci/smoke user=exact:smoke methods=SendMessage')"
+refused "the controller may not write the user id of another caller" "every key of the access list" patch_list "$(cm smoke.helper 'caller=ci/smoke user=exact:access:teams:b:x methods=SendMessage')"
 refused "the controller may not write a key that is not two labels" "every key of the access list" patch_list "$(cm smoke "$LIST_GOOD")"
 refused "the controller may not change the labels of the access list" "only change the data" patch_list '{"metadata":{"labels":{"app":"other"}}}'
 refused "the controller may not write another ConfigMap at the gate" "forbidden" kubectl patch configmap a2a-gate-rules -n "$AAGATE" --type=merge --dry-run=server "${AS[@]}" -p '{"data":{"x":"y"}}'
 refused "the controller may not create the access list" "forbidden" kubectl create configmap a2a-gate-access-copy -n "$AAGATE" --dry-run=server "${AS[@]}" --from-literal=a=b
-# the largest list the controller can write: 500 entries of 507 bytes (the cost of the per-value checks, on the real admission code)
-A252=$(printf 'a%.0s' $(seq 1 252)); U128=$(printf 'u%.0s' $(seq 1 128)); M8=$(printf 'SendMessage,%.0s' $(seq 1 8)); M8=${M8%,}
-BIGV="caller=ci/${A252}b user=exact:${U128} methods=${M8}"
+# the largest list the controller can write: 500 entries of 354 bytes (the cost of the per-value checks, on the real admission code)
+# a user id starts with its caller (access:ci:<name>:), so a ServiceAccount name of 100 characters leaves 17 of the 128 bytes of the id
+A100=$(printf 'a%.0s' $(seq 1 100)); U128="access:ci:${A100}:$(printf 'u%.0s' $(seq 1 17))"; M8=$(printf 'SendMessage,%.0s' $(seq 1 8)); M8=${M8%,}
+BIGV="caller=ci/${A100} user=exact:${U128} methods=${M8}"
 jq -n --arg v "$BIGV" '{data: ([range(0;500) as $i | {key: ("r" + ($i|tostring|("000"+.)[-3:]) + ".a" + ($i|tostring|("000"+.)[-3:])), value: $v}] | from_entries)}' > "$TMP/aa-big.json"
 allowed "the controller may write the largest list (500 entries of ${#BIGV} bytes): the per-value checks fit the cost budget of the real API server" kubectl patch configmap a2a-gate-access -n "$AAGATE" --type=merge --dry-run=server "${AS[@]}" --patch-file "$TMP/aa-big.json"
 jq '.data["one.more"]="caller=ci/x user=exact:x methods=SendMessage"' "$TMP/aa-big.json" > "$TMP/aa-big501.json"

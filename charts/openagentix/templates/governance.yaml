@@ -153,6 +153,7 @@ spec:
             - {name: A2A_GATE_ACCESS_DIR, value: /etc/a2a-gate/access}
             - {name: A2A_GATE_ACCESS_AGENTS_NAMESPACE, value: {{ .Values.kagent.namespace | quote }}}
             - {name: A2A_GATE_ACCESS_CALLER_NAMESPACES, value: {{ join "," (.Values.controlPlane.policy.access.callerNamespaces | default list) | quote }}}
+            - {name: A2A_GATE_ACCESS_ALLOWED_METHODS, value: {{ join "," (.Values.controlPlane.policy.access.allowedMethods | default list) | quote }}}
             - {name: A2A_GATE_ACCESS_CHART_GRANTEES, value: {{ ternary "console" "" (include "oa.aaConsoleOn" . | eq "true") | quote }}}
             {{- end }}
             {{- /* the Go runtime keeps its heap under 80 percent of the pod's memory limit (a limit in Mi or Gi), so a burst of large bodies is collected before the pod is killed */ -}}

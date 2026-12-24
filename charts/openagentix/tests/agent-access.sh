@@ -48,7 +48,7 @@ eq "policy: the chart's own ServiceAccounts are reserved"      "$(jq -c '.access
 eq "policy: the chart's user ids are reserved with their owner" "$(jq -c '[.access.reserved.userIds[]|select(.owner=="openagentix-gateway/telegram-bridge")|.prefix]' <<<"$AAPOL")" '["telegram:"]'
 eq "policy: a static key caller's fixed id is reserved by key"  "$(jq -c '[.access.reserved.userIds[]|select(.owner|startswith("key:"))|.fixed]|length>0' <<<"$AAPOL")" true
 GATE='.[]|select(.kind=="Deployment" and .metadata.name=="a2a-gate")|.spec.template.spec'
-eq "the gate gets the four access settings"                    "$(q "$D" "$GATE|.containers[0].env|map(select(.name|startswith(\"A2A_GATE_ACCESS\")))|map(.name+\"=\"+.value)|join(\" \")")" "A2A_GATE_ACCESS_DIR=/etc/a2a-gate/access A2A_GATE_ACCESS_AGENTS_NAMESPACE=kagent A2A_GATE_ACCESS_CALLER_NAMESPACES=ci,teams A2A_GATE_ACCESS_CHART_GRANTEES="
+eq "the gate gets the access settings"                    "$(q "$D" "$GATE|.containers[0].env|map(select(.name|startswith(\"A2A_GATE_ACCESS\")))|map(.name+\"=\"+.value)|join(\" \")")" "A2A_GATE_ACCESS_DIR=/etc/a2a-gate/access A2A_GATE_ACCESS_AGENTS_NAMESPACE=kagent A2A_GATE_ACCESS_CALLER_NAMESPACES=ci,teams A2A_GATE_ACCESS_ALLOWED_METHODS=SendMessage,SendStreamingMessage A2A_GATE_ACCESS_CHART_GRANTEES="
 eq "the gate mounts the list as a directory, read only (no subPath)" "$(q "$D" "$GATE|.containers[0].volumeMounts[]|select(.name==\"access\")|[.mountPath,.readOnly,(.subPath//\"none\")]|join(\" \")")" "/etc/a2a-gate/access true none"
 eq "the volume is the access list, optional"                   "$(q "$D" "$GATE|.volumes[]|select(.name==\"access\")|.configMap|.name+\" \"+(.optional|tostring)")" "a2a-gate-access true"
 eq "a change of the settings rolls the gate"                   "$(q "$D" "$GATE|(.containers|length)")" 1
@@ -97,6 +97,11 @@ for m in ListTasks CreateTaskPushNotificationConfig memory Nope; do
 done
 eq "allowedMethods may add GetTask, CancelTask, SubscribeToTask" "$(fails "${CP9[@]}" "${AAV[@]}" --set 'controlPlane.policy.access.allowedMethods={SendMessage,GetTask,CancelTask,SubscribeToTask}')" rendered
 eq "allowedMethods must not be empty"                           "$(fails "${CP9[@]}" "${AAV[@]}" --set 'controlPlane.policy.access.allowedMethods={}')" failed
+aacaller() { printf '[{"name":"ops","serviceAccount":{"namespace":"x","name":"y"},"agents":["assistant"],"userId":%s}]' "$1"; }
+eq "a chart caller's user id outside the access: namespace renders with the switch on" "$(fails "${CP9[@]}" "${AAV[@]}" --set-json "governance.a2a.callers=$(aacaller '{"exact":"ops:1"}')")" rendered
+eq "a chart caller may not use a user id in the access: namespace (it belongs to the grants)" "$(fails "${CP9[@]}" "${AAV[@]}" --set-json "governance.a2a.callers=$(aacaller '{"exact":"access:ci:smoke:1"}')")" failed
+eq "a chart caller may not use a user id prefix that covers the access: namespace" "$(fails "${CP9[@]}" "${AAV[@]}" --set-json "governance.a2a.callers=$(aacaller '{"prefix":"acc"}')")" failed
+eq "with the switch off a chart caller's user id in the access: namespace still renders" "$(fails "${CP9[@]}" --set-json "governance.a2a.callers=$(aacaller '{"exact":"access:ci:smoke:1"}')")" rendered
 eq "maxGrants 31 is the highest (31 x 16 is 496 entries)"        "$(fails "${CP9[@]}" "${AAV[@]}" --set controlPlane.policy.access.maxGrants=31)" rendered
 eq "maxGrants 32 fails (32 x 16 is over 500 entries)"            "$(fails "${CP9[@]}" "${AAV[@]}" --set controlPlane.policy.access.maxGrants=32)" failed
 eq "maxGrants 0 fails"                                           "$(fails "${CP9[@]}" "${AAV[@]}" --set controlPlane.policy.access.maxGrants=0)" failed

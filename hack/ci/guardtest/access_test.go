@@ -14,16 +14,24 @@ var accessSets = []string{
 	"controlPlane.agentAccess.enabled=true",
 	"controlPlane.agentAccess.consolePlayground=true",
 	"controlPlane.policy.access.callerNamespaces={ci,teams}",
-	"controlPlane.policy.access.allowedMethods={SendMessage,SendStreamingMessage,GetTask}",
+	"controlPlane.policy.access.allowedMethods={SendMessage,GetTask}",
 	"console.enabled=true",
 	"console.playground.enabled=true",
 	"console.playground.allChartAgents=true",
+	"console.playground.stream=true", // the console's chart rule then holds SendStreamingMessage, which allowedMethods does not list
 }
 
 const (
 	accGate = "openagentix-gateway"
 	accList = "a2a-gate-access"
 )
+
+// longestEntry is the longest value the guard must allow: a ServiceAccount name of 100 characters, a user id of 128 that starts with its caller, eight methods.
+func longestEntry() string {
+	sa := strings.Repeat("a", 100)
+	p := "access:ci:" + sa + ":"
+	return "caller=ci/" + sa + " user=exact:" + p + strings.Repeat("u", 128-len(p)) + " methods=" + strings.TrimSuffix(strings.Repeat("SendMessage,", 8), ",")
+}
 
 func accessCM(data m, mod ...func(md m)) m {
 	md := m{"name": accList, "namespace": accGate, "labels": m{"app": "a2a-gate"}}
@@ -43,20 +51,19 @@ func TestAccessListGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	good := "caller=ci/smoke user=exact:ci:smoke methods=SendMessage"
+	good := "caller=ci/smoke user=exact:access:ci:smoke:smoke methods=SendMessage"
 	upd := func(name string, data m, ok bool, mod ...func(md m)) expectation {
 		return expectation{allow: ok, req: request{Name: name, User: controller, Op: "UPDATE", Resource: "configmaps", Namespace: accGate, ObjName: accList,
 			Object: accessCM(data, mod...), Old: accessCM(m{"old.agent": good})}}
 	}
 	one := func(v string) m { return m{"smoke.helper": v} }
-	// the largest list: 500 entries, each as long as a value can be (a ServiceAccount name of 253 characters, a user id of 128, eight methods)
+	// the largest list: 500 entries, each as long as a value can be (a user id starts with its caller, so a long ServiceAccount name leaves less of the 128 bytes; eight methods)
 	big := m{}
 	mk := func(i int) string {
-		tail := " user=exact:" + strings.Repeat("u", 128) + " methods=" + strings.TrimSuffix(strings.Repeat("SendMessage,", 8), ",")
-		return "caller=ci/" + strings.Repeat("a", 252) + "b" + tail
+		return longestEntry()
 	}
-	if got := len(mk(0)); got > 512 || got < 500 {
-		t.Fatalf("the fixture value is %d bytes, want 500 to 512", got)
+	if got := len(mk(0)); got > 512 || got < 300 {
+		t.Fatalf("the fixture value is %d bytes, want 300 to 512", got)
 	}
 	for i := 0; i < 500; i++ {
 		big[fmt.Sprintf("r%03d.agent%03d", i, i)] = mk(i)
@@ -69,9 +76,19 @@ func TestAccessListGuard(t *testing.T) {
 	cases := []expectation{
 		upd("allow the empty list", m{}, allow),
 		upd("allow one grant", one(good), allow),
-		upd("allow a prefix rule and a fixed rule", m{"a.x": "caller=teams/b user=prefix:team-b: methods=SendMessage,SendStreamingMessage", "b.x": "caller=ci/c user=fixed:ci:bot methods=GetTask"}, allow),
+		upd("allow a prefix rule and a fixed rule", m{"a.x": "caller=teams/b user=prefix:access:teams:b:team-b: methods=SendMessage,GetTask", "b.x": "caller=ci/c user=fixed:access:ci:c:bot methods=GetTask"}, allow),
 		upd("allow the console's own ServiceAccount (the grantee)", one("caller=openagentix-system/openagentix-console user=prefix:console: methods=SendMessage"), allow),
 		upd("allow the largest list: 500 entries of 512 bytes (measures the cost of the per-value checks)", big, allow),
+		upd("allow the console's grant with the methods of its own chart rule", one("caller=openagentix-system/openagentix-console user=prefix:console: methods=SendMessage,SendStreamingMessage"), allow),
+		upd("deny a method that only the console holds, for another caller", one("caller=ci/smoke user=exact:access:ci:smoke:smoke methods=SendStreamingMessage"), deny),
+		upd("deny a method of the operator's list for the console (its chart rule decides)", one("caller=openagentix-system/openagentix-console user=prefix:console: methods=GetTask"), deny),
+		upd("deny a user id that does not start with its caller", one("caller=ci/smoke user=exact:smoke methods=SendMessage"), deny),
+		upd("deny the user id of another caller", one("caller=ci/smoke user=exact:access:teams:b:x methods=SendMessage"), deny),
+		upd("deny a user id of a longer ServiceAccount name", one("caller=ci/smoke user=exact:access:ci:smoke.x:a methods=SendMessage"), deny),
+		upd("deny an exact user id with nothing after the caller", one("caller=ci/smoke user=exact:access:ci:smoke: methods=SendMessage"), deny),
+		upd("deny a fixed user id with nothing after the caller", one("caller=ci/smoke user=fixed:access:ci:smoke: methods=SendMessage"), deny),
+		upd("deny a runtime default user id", one("caller=ci/smoke user=exact:admin@kagent.dev methods=SendMessage"), deny),
+		upd("allow a prefix that is exactly the caller's own", one("caller=ci/smoke user=prefix:access:ci:smoke: methods=SendMessage"), allow),
 		upd("deny 501 entries", over, deny),
 		upd("deny a value of 513 bytes", one(good+strings.Repeat(" ", 0)+strings.Repeat(",SendMessage", 40)), deny),
 		upd("deny a caller namespace the operator did not allow", one("caller=prod/smoke user=exact:x methods=SendMessage"), deny),
@@ -129,8 +146,7 @@ func TestAccessListGuardCostOfTheLargestList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tail := " user=exact:" + strings.Repeat("u", 128) + " methods=" + strings.TrimSuffix(strings.Repeat("SendMessage,", 8), ",")
-	val := "caller=ci/" + strings.Repeat("a", 252) + "b" + tail
+	val := longestEntry()
 	data := m{}
 	for i := 0; i < 500; i++ {
 		data[fmt.Sprintf("r%03d.agent%03d", i, i)] = val
@@ -160,7 +176,7 @@ func TestAccessListGuardClosedWithNoCallerNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	good := "caller=ci/smoke user=exact:ci:smoke methods=SendMessage"
+	good := "caller=ci/smoke user=exact:access:ci:smoke:smoke methods=SendMessage"
 	upd := func(name string, data m, ok bool) expectation {
 		return expectation{allow: ok, req: request{Name: name, User: controller, Op: "UPDATE", Resource: "configmaps", Namespace: accGate, ObjName: accList, Object: accessCM(data), Old: accessCM(nil)}}
 	}

@@ -434,6 +434,14 @@ http://a2a-gate.{{ .Values.governance.a2a.namespace }}.svc.cluster.local:8080
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* ADR 0016: the user ids that start with "access:" belong to AgentAccess grants (each starts with its own caller). No chart caller may hold one, or a prefix that covers them */ -}}
+{{- if include "oa.aaOn" $ -}}
+{{- range $e := $callers -}}
+{{- range $k, $v := $e.userId -}}
+{{- if or (hasPrefix "access:" (toString $v)) (and (eq $k "prefix") (hasPrefix (toString $v) "access:")) }}{{ fail (printf "governance.a2a.callers: the user id rule of caller %q (%q) is in the namespace access:, which belongs to AgentAccess grants when controlPlane.agentAccess.enabled is true" $e.name (toString $v)) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- /* a caller of the controller's port that was admitted by networkPolicy.extraA2ACallers must have a rule, or it would be cut off silently */ -}}
 {{- range $x := .Values.networkPolicy.extraA2ACallers -}}
 {{- $has := false -}}
