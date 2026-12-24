@@ -441,12 +441,15 @@ echo "# the model gateway Service type (ADR 0023): the rendered Gateway and Agen
 # The Gateway API standard channel CRDs (what install.sh applies) and the agentgateway CRD chart, both at the versions the installer pins.
 # This proves the API server accepts the two objects and keeps their fields (no pruning); it does not prove the controller acts on them.
 GWAPI_VER=v1.6.3
-AGW_CRDS_VER=v1.7.0
+AGW_CRDS_VER=v1.8.1
 GW_DIR="$TMP/gwcrds"; mkdir -p "$GW_DIR"
 if curl -fsSL --retry 3 -o "$GW_DIR/standard-install.yaml" "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GWAPI_VER/standard-install.yaml" \
    && helm pull oci://cr.agentgateway.dev/charts/agentgateway-crds --version "$AGW_CRDS_VER" --untar --untardir "$GW_DIR" >/dev/null 2>&1; then
   kubectl apply --server-side -f "$GW_DIR/standard-install.yaml" >/dev/null
-  kubectl apply --server-side -f "$GW_DIR/agentgateway-crds/templates/agentgateway.dev_agentgatewayparameters.yaml" >/dev/null
+  # v1.7 keeps the CRDs in templates/; v1.8.1 keeps them in files/crds/ (compact JSON rendered by templates/crds.yaml).
+  AGWP="$GW_DIR/agentgateway-crds/files/crds/agentgateway.dev_agentgatewayparameters.yaml"
+  [ -f "$AGWP" ] || AGWP="$GW_DIR/agentgateway-crds/templates/agentgateway.dev_agentgatewayparameters.yaml"
+  kubectl apply --server-side -f "$AGWP" >/dev/null
   for c in gateways.gateway.networking.k8s.io agentgatewayparameters.agentgateway.dev; do
     for _ in $(seq 1 90); do
       [ "$(kubectl get crd "$c" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)" = True ] && break
