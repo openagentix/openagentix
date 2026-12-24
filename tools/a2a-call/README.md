@@ -6,8 +6,10 @@ exits `0` only when the task reached `TASK_STATE_COMPLETED`. The OpenAgentix cha
 
 ## What it sends
 
-`POST $A2A_URL`, JSON-RPC `SendMessage`, headers `A2A-Version: 1.0`, `Content-Type: application/json` and
-`X-User-Id: $A2A_USER_ID`. The message has a fresh random `messageId`, role `ROLE_USER`, one text part and **no
+`POST $A2A_URL`, JSON-RPC `SendMessage`, headers `A2A-Version: 1.0` and `Content-Type: application/json`. The user is
+`$A2A_USER_ID`, sent in two ways. With `A2A_TOKEN_FILE` set (a call to the A2A gate): `X-User-Id: $A2A_USER_ID` and the bearer token of the
+file. Without it (a call to the runtime's controller, gate off): one unsigned identity token, `Authorization: Bearer <token>`, whose `sub` is the
+user id, and no `X-User-Id`, because the controller no longer reads that header (ADR 0006 Amendment 6). The message has a fresh random `messageId`, role `ROLE_USER`, one text part and **no
 `contextId`**, so every run is a new conversation (a new kagent session). kagent keys sessions and long-term memory by the
 user id, so the same id on every run gives a schedule one memory scope; an empty id is refused before anything is sent
 (kagent fails memory-enabled agents that have no caller identity).

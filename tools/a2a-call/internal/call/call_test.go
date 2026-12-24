@@ -2,6 +2,7 @@ package call
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/openagentix/openagentix/tools/a2a-call/internal/identity"
 )
 
 type captured struct {
@@ -81,8 +84,12 @@ func TestRun_RequestShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := c.headers[0]
-	if h.Get("X-User-Id") != "schedule:test" {
-		t.Errorf("X-User-Id = %q", h.Get("X-User-Id"))
+	// no token file: a call to the runtime's controller (gate off), which reads the user from an identity token and not from X-User-Id
+	if got := subOf(t, h); got != "schedule:test" {
+		t.Errorf("the runtime sees the user %q", got)
+	}
+	if v := h.Values("X-User-Id"); len(v) != 0 {
+		t.Errorf("X-User-Id = %v", v)
 	}
 	if h.Get("A2A-Version") != "1.0" {
 		t.Errorf("A2A-Version = %q", h.Get("A2A-Version"))
@@ -297,6 +304,9 @@ func TestRun_TokenFileIsReadForTheRequest(t *testing.T) {
 	if _, err := Run(context.Background(), cf); err != nil {
 		t.Fatal(err)
 	}
+	if got := c.headers[0].Get("X-User-Id"); got != "schedule:test" { // a call to the gate: it takes the user from this header
+		t.Fatalf("X-User-Id = %q", got)
+	}
 	if got := c.headers[0].Get("Authorization"); got != "Bearer projected-token" {
 		t.Fatalf("Authorization = %q", got)
 	}
@@ -310,14 +320,33 @@ func TestRun_TokenFileIsReadForTheRequest(t *testing.T) {
 	}
 }
 
-func TestRun_NoTokenFileSendsNoAuthorization(t *testing.T) {
+// subOf reads the user id from the identity token the runtime reads (the "sub" claim of the one Authorization bearer token).
+func subOf(t *testing.T, h http.Header) string {
+	t.Helper()
+	tok, ok := strings.CutPrefix(h.Get("Authorization"), "Bearer ")
+	p := strings.Split(tok, ".")
+	if !ok || len(p) != 3 || len(h.Values("Authorization")) != 1 {
+		t.Fatalf("Authorization = %q: not one identity token", h.Values("Authorization"))
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(p[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cl struct{ Sub, Iss string }
+	if err := json.Unmarshal(raw, &cl); err != nil || cl.Iss != identity.Issuer {
+		t.Fatalf("claims %s (%v)", raw, err)
+	}
+	return cl.Sub
+}
+
+func TestRun_NoTokenFileSendsAnIdentityTokenForTheUser(t *testing.T) {
 	var c captured
 	s := server(t, &c, 200, task("TASK_STATE_COMPLETED", "ok", ""))
 	if _, err := Run(context.Background(), cfg(s.URL)); err != nil {
 		t.Fatal(err)
 	}
-	if v := c.headers[0].Values("Authorization"); len(v) != 0 {
-		t.Fatalf("Authorization = %v", v)
+	if got := subOf(t, c.headers[0]); got != "schedule:test" {
+		t.Fatalf("user = %q", got)
 	}
 }
 
