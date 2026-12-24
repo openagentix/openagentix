@@ -237,8 +237,12 @@ spec:
       {{- end }}
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: true   # its own token talks to the API server
+      {{- if $drain }}
       # the preStop sleep (5 s), the drain (console.drainSeconds: new turns are refused, the turns in flight run on, then they end with server_shutdown) and 10 s of margin
-      terminationGracePeriodSeconds: {{ add $drain 15 }}
+      {{- else }}
+      # the preStop sleep (5 s) plus the 10 s drain of the server on SIGTERM (services/console/cmd/console/main.go)
+      {{- end }}
+      terminationGracePeriodSeconds: {{ if $drain }}{{ add $drain 15 }}{{ else }}30{{ end }}
       {{- with include "oa.spread" (dict "root" $ "app" "console" "replicas" $replicas) }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -293,7 +297,9 @@ spec:
             {{- if $mURL }}
             - {name: CONSOLE_METRICS_URL, value: {{ $mURL | quote }}}
             {{- end }}
+            {{- if $drain }}
             - {name: CONSOLE_DRAIN_SECONDS, value: {{ $drain | quote }}}
+            {{- end }}
             {{- if $hosts }}
             - {name: CONSOLE_ALLOWED_HOSTS, value: {{ join "," $hosts | quote }}}
             {{- end }}
