@@ -220,7 +220,8 @@ eq "controller policy lives in kagent"                 "$(q "$D" "$CP|.metadata.
 eq "controller policy selects the controller pod"      "$(q "$D" "$CP|.spec.podSelector.matchLabels[\"app.kubernetes.io/component\"]")" controller
 eq "controller: 8083 sources are bridge pod, kagent UI pods, egress proxy, the controller itself" "$(q "$D" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|(.podSelector.matchLabels|if .==null then \"any-pod\" else to_entries[0].value end)]|sort|join(\",\")")" atenet-egress,controller,telegram-bridge,ui
 eq "controller: bridge source is pod-scoped (ns AND pod label in one entry)" "$(q "$D" "$CP|[.spec.ingress[].from[]?|select(.podSelector.matchLabels.app==\"telegram-bridge\")|.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]]|join(\",\")")" openagentix-gateway
-eq "controller: ports other than 8083 stay open"       "$(q "$D" "$CP|[.spec.ingress[]|select(has(\"from\")|not)|.ports[]|(.port|tostring)+\"-\"+(.endPort|tostring)]|sort|join(\",\")")" 1-8082,8084-65535
+eq "controller: no ingress rule without a named source (no port is open to every pod)" "$(q "$D" "$CP|[.spec.ingress[]|select(has(\"from\")|not)]|length")" 0
+eq "controller: the only port any rule admits is 8083 (the controller's TLS port 8444 and every other port are closed)" "$(q "$D" "$CP|[.spec.ingress[].ports[]|(.port|tostring)+\"-\"+((.endPort//0)|tostring)]|unique|join(\",\")")" "8083-0"
 UP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-kagent-ui")'
 eq "kagent UI policy lives in kagent and selects the UI pods" "$(q "$D" "$UP|.metadata.namespace+\" \"+(.spec.podSelector.matchLabels|to_entries|map(.key+\"=\"+.value)|sort|join(\",\"))")" "kagent app.kubernetes.io/component=ui,app.kubernetes.io/name=kagent"
 eq "kagent UI policy is ingress-only and denies all by default" "$(q "$D" "$UP|[(.spec.policyTypes|join(\",\")),((.spec.ingress//[])|length|tostring)]|join(\" \")")" "Ingress 0"
@@ -503,8 +504,8 @@ eq "default render: controller policy has 4 sources on 8083" "$(q "$D" "$CP|[.sp
 eq "extraA2ACallers adds two sources to 8083"          "$(q "$D2" "$CP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 6
 eq "extra caller is scoped by namespace AND pod labels" "$(q "$D2" "$CP|[.spec.ingress[].from[]?|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"agent-kourier\")|.podSelector.matchLabels[\"app.kubernetes.io/name\"]]|join(\",\")")" agent-kourier
 eq "extra caller without podLabels admits its whole namespace" "$(q "$D2" "$CP|[.spec.ingress[].from[]?|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"other-ns\")|has(\"podSelector\")]|join(\",\")")" false
-eq "extra callers do not open the other ports"         "$(q "$D2" "$CP|[.spec.ingress[]|select(has(\"from\")|not)|.ports[]|(.port|tostring)+\"-\"+(.endPort|tostring)]|sort|join(\",\")")" 1-8082,8084-65535
-eq "default policy is byte-identical when the list is empty" "$(q "$D" "$CP|.spec.ingress|length")" 2
+eq "extra callers add sources on 8083 only, no rule without a source" "$(q "$D2" "$CP|[.spec.ingress[]|select(has(\"from\")|not)]|length")" 0
+eq "default policy has one ingress rule (the A2A port, from named sources) when the list is empty" "$(q "$D" "$CP|.spec.ingress|length")" 1
 
 echo "# channels and triggers (Agent Kourier, opt-in)"
 KAPI="--api-versions agentkourier.dev/v1alpha1"
@@ -705,7 +706,7 @@ echo "# schedules: network policy"
 KP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-kagent-controller")'
 eq "controller policy admits the schedule pods: namespace AND pod label" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"openagentix-schedules\")|.podSelector.matchLabels[\"openagentix.io/component\"]]|join(\",\")")" schedule
 eq "8083 has exactly one more source than the default (5)" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 5
-eq "the other ports stay as before"                    "$(q "$D" "$KP|[.spec.ingress[]|select(has(\"from\")|not)|.ports[]|(.port|tostring)+\"-\"+(.endPort|tostring)]|sort|join(\",\")")" 1-8082,8084-65535
+eq "the controller policy has no rule without a source" "$(q "$D" "$KP|[.spec.ingress[]|select(has(\"from\")|not)]|length")" 0
 EP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-schedules-egress")'
 eq "egress policy selects exactly the schedule pods"   "$(q "$D" "$EP|.metadata.namespace+\" \"+(.spec.podSelector.matchLabels|tojson)")" 'openagentix-schedules {"openagentix.io/component":"schedule"}'
 eq "egress policy restricts Egress only"               "$(q "$D" "$EP|.spec.policyTypes|join(\",\")")" Egress
@@ -1199,7 +1200,7 @@ eq "port 8083 sources: the gate, atenet-egress, kagent" "$(q "$DG" "$P83|map(.na
 eq "gate on: the kagent peers of 8083 are the controller itself and the UI pods only" "$(q "$DG" "$P83|map(select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"kagent\"))|map(.podSelector.matchLabels[\"app.kubernetes.io/component\"])|sort|join(\",\")")" controller,ui
 eq "the Kourier and schedule namespaces are no longer peers of 8083" "$(q "$DG" "$P83|map(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"])|map(select(.==\"agent-kourier\" or .==\"openagentix-schedules\"))|length")" 0
 eq "the bridge pod is not a peer of 8083"              "$(q "$DG" "$P83|map(select(.podSelector.matchLabels.app==\"telegram-bridge\"))|length")" 0
-eq "the port ranges around 8083 stay as they were"     "$(q "$DG" "$CP|[.spec.ingress[]|select(has(\"from\")|not)|.ports[]|(.port|tostring)+\"-\"+(.endPort|tostring)]|sort|join(\",\")")" 1-8082,8084-65535
+eq "with the gate on: still no rule without a source" "$(q "$DG" "$CP|[.spec.ingress[]|select(has(\"from\")|not)]|length")" 0
 GI='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")'
 eq "gate ingress policy exists in the gate namespace"  "$(q "$DG" "$GI|.metadata.namespace+\" \"+.spec.podSelector.matchLabels.app")" "openagentix-gateway a2a-gate"
 eq "gate ingress: port 8080 only"                      "$(q "$DG" "$GI|[.spec.ingress[].ports[].port]|map(tostring)|join(\",\")")" 8080

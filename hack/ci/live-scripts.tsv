@@ -202,3 +202,5 @@ hack/ci/stream-proxy-test.sh	guard	-	STREAM_CI_CONTEXT
 hack/ci/stream-proxy-test-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 components/runtime/helm-releases.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
 components/runtime/upgrade.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
+hack/ci/controller-netpol-live.sh	guard	CONTROLLER_NETPOL_LIVE=1	CONTROLLER_NETPOL_CI_CONTEXT		
+hack/ci/msgid-scope-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call

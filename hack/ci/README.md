@@ -206,6 +206,7 @@ The shared guard is `hack/ci/lib/require-ci-context.sh`, one function, `require_
 | `hack/ci/events-live.sh` | live, guarded | `require_ci_context` (variable `EVENTS_CI_CONTEXT`); also needs `EVENTS_LIVE=1` |
 | `hack/ci/msgid-scope.sh` | live, guarded | `require_ci_context` (variable `MSGID_SCOPE_CI_CONTEXT`) |
 | `hack/ci/tool-accounts-live.sh` | live, guarded | `require_ci_context` (variable `TOOL_ACCOUNTS_CI_CONTEXT`); also needs `TOOL_ACCOUNTS_LIVE=1` and a phase (`prepare`, `off`, `on`, `refused`, `back-off`) |
+| `hack/ci/controller-netpol-live.sh` | live, guarded | `require_ci_context` (variable `CONTROLLER_NETPOL_CI_CONTEXT`); also needs `CONTROLLER_NETPOL_LIVE=1`. Run by `e2e-k3s` (k3s enforces NetworkPolicy) |
 | `hack/ci/servers-namespace-netpol.sh` | live, guarded | `require_ci_context` (variable `SERVERS_NAMESPACE_CI_CONTEXT`); also needs `SERVERS_NAMESPACE_LIVE=1` |
 | `hack/ci/rca-live.sh` | live, guarded | `require_ci_context` (variable `RCA_CI_CONTEXT`); also needs `RCA_LIVE=1` |
 | `hack/ci/node-failure-test.sh` | live, guarded | `require_ci_context` (variable `NODEFAIL_CI_CONTEXT`); refuses the cluster name `openagentix`; stops a node container of its own cluster |

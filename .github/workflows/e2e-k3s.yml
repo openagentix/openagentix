@@ -18,6 +18,7 @@ on:
       - hack/ci/cluster-test.sh
       - hack/ci/netpol-test.sh
       - hack/ci/servers-namespace-netpol.sh
+      - hack/ci/controller-netpol-live.sh
       - hack/servers-namespace-check.sh
       - components/tools/servers-namespace-values.yaml
       - charts/openagentix/templates/networkpolicy.yaml
@@ -85,6 +86,14 @@ jobs:
         run: |
           set -o pipefail
           hack/ci/netpol-test.sh 2>&1 | tee netpol.log
+      - name: the kagent controller admits only its A2A port from named sources, on a plugin that enforces NetworkPolicy (ADR 0006 Amendment 4)
+        # A pod with the labels of the kagent UI reaches 8083 and not the TLS port 8444; a pod in another namespace reaches neither; the agent still answers through the gate.
+        if: always() && steps.smoke.outcome == 'success'
+        env:
+          CONTROLLER_NETPOL_LIVE: "1"
+        run: |
+          set -o pipefail
+          hack/ci/controller-netpol-live.sh 2>&1 | tee controller-netpol.log
       - name: the MCP servers in a namespace of their own, on a plugin that enforces NetworkPolicy (ADR 0031 Amendment 1)
         # The upgrade path as a user does it: the same install again, with components/tools/servers-namespace-values.yaml in the list. install.sh makes and labels the namespace,
         # moves fetch and osv, restarts the tool servers that call them and runs its install check; then the smoke test makes a real call of osv through the profile
