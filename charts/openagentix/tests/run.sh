@@ -2701,6 +2701,8 @@ done
 . "$(dirname "$0")/servers-namespace.sh"   # ADR 0031 Amendment 1: mcp.serversNamespace
 # shellcheck source=charts/openagentix/tests/playground-stream.sh
 . "$(dirname "$0")/playground-stream.sh"   # ADR 0007 Amendment 3: console.playground.stream
+# shellcheck source=charts/openagentix/tests/dns-extra.sh
+. "$(dirname "$0")/dns-extra.sh"   # ADR 0006 Amendment: networkPolicy.dnsExtraCIDRs (issue #387)
 # shellcheck source=charts/openagentix/tests/agent-access.sh
 . "$(dirname "$0")/agent-access.sh"   # ADR 0016, slice 3b: AgentAccess (controlPlane.agentAccess)
 

@@ -155,6 +155,9 @@ spec:
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
+    {{- with (include "oa.dnsExtraRule" .) }}
+    {{- . | nindent 4 }}
+    {{- end }}
     {{- if include "oa.a2aGateOn" . }}
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.governance.a2a.namespace }}}}

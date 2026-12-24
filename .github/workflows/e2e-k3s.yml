@@ -86,7 +86,7 @@ jobs:
         run: |
           set -o pipefail
           hack/ci/netpol-test.sh 2>&1 | tee netpol.log
-      - name: the kagent controller admits only its A2A port from named sources, on a plugin that enforces NetworkPolicy (ADR 0006 Amendment 4)
+      - name: the kagent controller admits only its A2A port from named sources, on a plugin that enforces NetworkPolicy (ADR 0006 Amendment 5)
         # A pod with the labels of the kagent UI reaches 8083 and not the TLS port 8444; a pod in another namespace reaches neither; the agent still answers through the gate.
         if: always() && steps.smoke.outcome == 'success'
         env:

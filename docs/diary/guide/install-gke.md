@@ -239,9 +239,26 @@ The helper scripts can carry a longer run that proves more than the quick start,
 
 Do not run the installer from a laptop on a slow link. On 2026-12-19, 16 install tries from a laptop did not finish: Helm timed out reading the cluster's answers, and some tries left half-applied releases (issue #388). Make a small VM in the same project and run `hack/gke/install.sh` there. The same install finished in 318 s. On the VM, `hack/gke/install.sh` needs the `cloudresourcemanager` API enabled for its label check. It needs docker only when it builds an image: not with the images that `up.sh` built in Cloud Build, and not with `RELEASE_VERSION`; otherwise it says so before it changes anything. Use Helm 3.x: the installer stops at once with Helm 4 and names the version it found. If an earlier run was cut off, a release can be left in `pending-install`, `pending-upgrade` or `pending-rollback`. The installer finds it, rolls it back to its last deployed revision when it is older than 15 minutes, and otherwise stops with the exact command (`HELM_CLEAR_PENDING_INSTALL=1` lets it uninstall one interrupted first install). The budget that `hack/gke/up.sh` creates seconds after its API is enabled can be refused once; the script now tries again (5 tries, waiting 5, 10, 20, 40 seconds) and, if all are refused, says that the new project is empty and prints the command that deletes it (issue #388). All of this is tested against fake tools only; a real interrupted step has not been run.
 
-### Known problem: DNS with NodeLocal DNSCache (issue #387)
+### DNS with NodeLocal DNSCache (issue #387)
 
-With NodeLocal DNSCache on, the DNS rule of the chart's egress NetworkPolicies (console, control plane, stub model) allows only pods labelled `k8s-app=kube-dns`, but the lookups go to the `node-local-dns` pods. Names do not resolve, the console route to the gate answers 502, and 3 of 27 smoke checks fail. The workaround is one more egress rule per restricted workload: port 53, UDP and TCP, to pods labelled `k8s-app=node-local-dns` in the `kube-system` namespace. With it, `hack/ci/smoke.sh` passed 32 of 32. The chart does not carry this rule yet. kind does not enforce egress, so CI does not see the problem.
+On 2026-12-19 the cluster ran Dataplane V2 with NodeLocal DNSCache. The DNS rules of the chart's egress NetworkPolicies admit the cluster DNS pods only, so the console could not resolve names, its route to the gate answered 502, and 3 of 27 smoke checks failed. A hand-made policy for each restricted workload that selected the `node-local-dns` pods made the run pass. kind does not enforce egress, so CI did not see it.
+
+The chart has one value for a destination it does not know, `networkPolicy.dnsExtraCIDRs` (a list of CIDRs, empty by default). When it is set, every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs, Agent Kourier's broker and the per-agent policy of container agents) also allows UDP and TCP port 53, and only port 53, to those CIDRs. The list is narrow on purpose: at most 8 entries, an IPv4 prefix of /24 or longer, an IPv6 prefix of /120 or longer. **Port 53 to an address is a network path to whatever listens there, not only DNS: list only the DNS address of your cluster, never a range.**
+
+**This is not proven on GKE yet, and issue #387 stays open until a live run.** From Google's page on NodeLocal DNSCache: the cache pods do not use host networking on Dataplane V2 without Cloud DNS; the name server address in a pod's `/etc/resolv.conf` is `169.254.20.10` when the cluster uses Cloud DNS, and then the kube-dns Service address can differ; Google's example policy names the kube-dns Service address. So there are two candidates, and the right one for your cluster is not known in advance. Find it in a pod:
+
+```sh
+kubectl run dns-probe --rm -it --restart=Never --image=busybox:1.36 -- cat /etc/resolv.conf   # the nameserver line
+kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}'                          # the kube-dns Service address
+```
+
+Write the address from `/etc/resolv.conf` (or the Service address, or both) into `hack/gke/values-nodelocal-dns.yaml`, then:
+
+```sh
+VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>
+```
+
+Pass the same list of values files on every run. This is checked by render, Go and guard tests only. The next live run must show which destination works and that `hack/ci/smoke.sh` passes with it and without the hand-made rule.
 
 ### What the plan said
 
