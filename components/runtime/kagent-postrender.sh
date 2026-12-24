@@ -12,7 +12,10 @@
 # pods are often late (they wait for a pod certificate), and the second controller restart made the recovery test fail. The probe is a plain GET of that
 # public discovery document; it does not verify the certificate (the init image has no CA for the cluster's identity provider, and busybox wget does not
 # verify anyway), so it only proves that the server answers in time. The controller itself still verifies the certificate against its trust bundle.
-# It changes nothing else. It fails when the Deployment is not in the render, so a renamed object cannot drop the wait silently.
+# It also labels the RemoteMCPServer kagent-api (the controller's own tool server, http://kagent-controller:8083/mcp) with kagent.dev/discovery=disabled
+# (ADR 0006 Amendment 6): the controller runs in trusted-proxy mode and cannot send an identity token to itself, so it could not list that server's tools.
+# The object stays Accepted; agents that use it list the tools at run time with their own token.
+# It changes nothing else. It fails when the Deployment or the tool server is not in the render, so a renamed object cannot drop the wait or the label silently.
 # Reads the rendered manifests on standard input, writes them to standard output. Needs kubectl (kustomize is built in).
 set -euo pipefail
 K=${KUBECTL:-kubectl}
@@ -56,12 +59,23 @@ spec:
             requests: {cpu: 5m, memory: 8Mi}
             limits: {cpu: 50m, memory: 32Mi}
 EOF
+cat > "$T/no-discovery.yaml" <<'EOF'
+apiVersion: kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: kagent-api
+  labels:
+    kagent.dev/discovery: disabled
+EOF
 cat > "$T/kustomization.yaml" <<'EOF'
 resources: [rendered.yaml]
 patches:
   - path: wait-for-ate-api.yaml
     target: {group: apps, version: v1, kind: Deployment, name: kagent-controller}
+  - path: no-discovery.yaml
+    target: {kind: RemoteMCPServer, name: kagent-api}
 EOF
 OUT=$($K kustomize "$T")
 grep -q 'name: wait-for-ate-api' <<<"$OUT" || { echo "kagent-postrender: Deployment kagent-controller is not in the kagent render; the wait for the Substrate API was not added" >&2; exit 1; }
+grep -q 'kagent.dev/discovery: disabled' <<<"$OUT" || { echo "kagent-postrender: RemoteMCPServer kagent-api is not in the kagent render; the controller's discovery of its own tool server was not switched off" >&2; exit 1; }
 printf '%s\n' "$OUT"

@@ -36,7 +36,7 @@ This is why the earlier try with `serviceAccount.authority: kubernetes` still an
 
 **F3. The rest of port 8083 is just as open.** Port 8083 also serves gRPC and gRPC-Web for every kagent API, told apart by content type (kagent `go/core/internal/grpcserver/grpcweb.go:50-69`, `server.go:157`). That includes `MemoryService.List` and `MemoryService.Delete`, which act for the authenticated user (`proto/kagent/runtime/v1/memory.proto:10-16`). The default authorizer permits everything (`go/core/pkg/app/app.go:95-97`, `:140-147`). So in `insecure` mode, any admitted pod can list or delete any user's memories, and read any user's sessions, by naming that user.
 
-**F4. Sandboxes reach the controller with a verified identity, not a header.** For the controller origin, kagent always injects an actor JWT (audience `kagent-runtime`, 300 s) into the sandbox's egress policy. A sandbox cannot supply that header itself: it is reserved (kagent `go/core/internal/substrate/policy.go:31-55`). The egress proxy overwrites or adds it (substrate `cmd/atenet/internal/router/egress/credentials.go:123`). The controller verifies actor tokens and never falls back to the user mode for them (kagent `go/core/internal/runtimeauth/provider.go:24-51`). So the `atenet-egress` peer on port 8083 is not a hole for user impersonation, as long as the egress injection works as read. Not tested live.
+**F4. Sandboxes reach the controller with a verified identity, not a header.** For the controller origin, kagent always injects an actor JWT (audience `kagent-runtime`, 300 s) into the sandbox's egress policy. A sandbox cannot supply that header itself: it is reserved (kagent `go/core/internal/substrate/policy.go:31-55`). The egress proxy overwrites or adds it (substrate `cmd/atenet/internal/router/egress/credentials.go:123`). The controller verifies actor tokens and never falls back to the user mode for them (kagent `go/core/internal/runtimeauth/provider.go:24-51`). So the `atenet-egress` peer on port 8083 is not a hole for user impersonation, as long as the egress injection works as read. Not tested live. Amendment 6 (below) sets the controller to take a caller only with an identity token, so a request with no token names no user.
 
 **F5. The agent's tool list is enforced inside the sandbox, by the agent's own process.** The Go ADK filters `tools/list` on the client side (kagent `go/adk/pkg/mcp/discovery.go:116-160`, `registry.go:180-193`). The vMCP is not told about it. Every agent also has a `bash` tool by default (kagent `go/adk/pkg/tools/builtin.go:276-315`). The switch is controller-wide, `runtimeDefaults.builtinTools.disableBash`, default false (kagent `helm/kagent/values.yaml:214-217`).
 
@@ -812,3 +812,81 @@ A caller that is added later states its own rule. Any port that upstream adds la
 ### Limits
 
 The live check proves what the plugin of the cluster enforces. On a cluster whose plugin does not enforce policies, the chart renders the same policy and nothing is closed.
+
+## Amendment 6 (2026-12-25): the runtime takes no identity header, only an identity token
+
+Status: Proposed. An independent review comes before merge. It refines F4 and Amendments 3 to 5, and it applies to kagent 1.1.1 (the runtime pin of this release) on fresh installs. It has no migration: an install made earlier is reinstalled.
+
+### Design rule
+
+The runtime trusts no identity header from a sandbox. A sandbox runs code that the model chose, so what it sends to the runtime cannot be believed to name a user. Every request that reaches the runtime's controller on the A2A port must carry exactly one `Authorization: Bearer <token>` header. The user id is the `sub` claim of that token. `X-User-Id` and `?user_id=` are not read.
+
+### What F4 said, and what the egress does
+
+F4 says the egress proxy "overwrites or adds" the identity header, and cites the Go router. The proxy that runs in the install is the agentgateway image, and its code (`crates/agentgateway/src/http/substrate/egress.rs`, at the Substrate 1.1.0 pin) replaces a header only when the request already carries it. The contract says the same (substrate `api/ateapi/v1/ateapi.proto`: "a header is replaced only when the request from the Actor carries it; requests without the header are forwarded unchanged"). The runtime's own calls always carry the header with the value `Bearer placeholder` (kagent `go/adk/pkg/taskstore/store.go`, `controllerclient`, `bootstrap/load.go`), and the egress turns it into the actor token. A request from a sandbox's own code is not changed if it has no `Authorization` header. So the actor token is added for the runtime's calls and for any call that sets the header, and for nothing else. F4 was right about the first and did not say the second. What the controller does with a request that has no header is therefore what decides who a sandbox can be. Before this amendment the controller (mode `insecure`) took the user from `?user_id=` or `X-User-Id` and otherwise used the default user.
+
+### Decision
+
+1. **The runtime is set to `config.server.auth.mode: trusted-proxy`** in `components/runtime/values/kagent.yaml`. A test renders the pinned kagent chart with our values and checks the mode.
+2. **What that mode checks**, read in kagent v1.1.1 (`go/core/internal/httpserver/auth/proxy_authn.go`, `go/core/internal/runtimeauth/provider.go`, `go/core/pkg/auth/credential.go`) and run against the real provider code in a scratch copy of v1.1.1 with our token (the request shapes and answers are in "Proof"):
+   - exactly one `Authorization` header with the scheme `Bearer`, else refused (no header: refused; two headers: refused);
+   - the token is parsed **without checking a signature**; the user id is the `sub` claim (`server.auth.userIdClaim` can name another claim; we keep `sub`); the issuer is the `iss` claim; a token with no `sub` is refused; an `exp` in the past is refused, and `exp` is checked again each time the controller reuses the token for the same request;
+   - `X-User-Id` and `?user_id=` are not read for such a request;
+   - a token with the claim `actor.ate.dev`, or whose issuer is the Substrate actor issuer, takes the runtime's own verified path and never falls back to this one;
+   - the principal id is `base64url("trusted-proxy:" + iss) + "." + base64url(sub)`.
+3. **The token is an identity carrier, not a credential.** It is unsigned (`alg` `none`), has the claims `iss` and `sub` only, and has no `exp` (the controller checks `exp` at each use, and one turn can last longer than any short lifetime; a token with no `exp` has no lifetime to outlast). `iss` is the fixed value `openagentix` for every caller, so one user id is one principal, whichever of our components sends it and whichever gate replica handles it.
+4. **What then stops a pod from naming a user, since the mode checks no signature.** Two things, and only these. (a) For a sandbox: its request has no way to reach the controller with a token it chose. If it has no `Authorization` header the controller refuses it. If it has one, the egress replaces the value with the sandbox's own actor token, which is verified and gives the sandbox its own session only. This holds only while the controller is reached through the egress rule that carries the actor effect, which is why step 6 refuses the other names. (b) For every other pod: the network policy on port 8083, which names the gate, the egress proxy, the runtime's own pods and the callers the operator lists. A pod that is one of those sources can name any user. That is the same trust we place in those sources today: before this amendment each of them could send any `X-User-Id`. The change moves the check for sandboxes from "no header, so a default or chosen user" to "no header, so refused". It does not make the named sources more or less trusted. On a cluster whose network plugin does not enforce policies (kind's default), any pod can reach 8083 and name any user, as before.
+5. **Who sends the token.**
+
+   | Component | Before | Now |
+   |---|---|---|
+   | A2A gate: A2A calls, agent card, event calls, memory routes | `X-User-Id` | one identity token for the user the caller's rule resolved (the card uses the fixed id `a2a-gate`). It removes every caller-sent identity header, the query and `Authorization` as before. A container agent of a route (ADR 0015) is not the runtime and still gets `X-User-Id` |
+   | Telegram bridge with the gate off (A2A and memory) | `X-User-Id` | the same token. With the gate on it calls the gate and nothing changes |
+   | Schedules (`tools/a2a-call`) with the gate off | `X-User-Id` | the same token. With the gate on (a token file is set) it calls the gate and nothing changes |
+   | `tools/oa-eval` | through the gate (`X-User-Id`, bearer token) | with a token file: unchanged. With none (`--agent-url` to the controller): the same token |
+   | Console Playground | through the gate | unchanged |
+   | `hack/ask.sh` | through the gate | unchanged |
+   | Kourier broker | `X-User-Id`, or a key to the gate | **needs the gate.** The broker is not ours and cannot send an identity token; with the gate off the render fails and says so |
+   | `networkPolicy.extraA2ACallers` | `X-User-Id` | the operator's component sends the token (`docs/` and the values comment give the shape). Without a token the controller refuses it |
+   | kagent UI | `X-User-Id` through its proxy | **does not work** without an authenticating proxy in front (kagent's own `oauth2-proxy` option). Its policy admits nobody by default, as before. The UI strips `X-User-Id` in this mode by design |
+   | the controller's own `kagent-api` tool server | no header, took the default user | the controller cannot send a token to itself, so its tool discovery is switched off for that one object (the label `kagent.dev/discovery: disabled`, set by the post-renderer). The object stays `Accepted` and agents that use it list its tools at run time with their own token |
+   | CI scripts that call 8083 directly (`msgid-scope.sh`, event live checks, bench, use case helpers) | `X-User-Id` | the same token, built by one shell helper (`hack/ci/lib/identity-token.sh`; the bench client and the verify sender have the same few lines in Python) |
+
+6. **Egress origins.** An agent's `egress.allow` entry (chart agents) and an origin the control plane writes are refused when the host names an in-cluster target of the agents namespace in any form (`<ns>`, `<ns>.svc`, a name under either, with any cluster domain), a pod DNS name (a label `pod` in an internal name, as in `10-0-0-5.<ns>.pod.cluster.local`), or a wildcard that covers cluster service or pod names (`*.svc.cluster.local`, `*.cluster.local`, `*.pod...`, a wildcard whose base ends in an internal suffix). Without that, a sandbox could reach the controller under a name that the actor effect does not apply to, and then the token it sends would be believed. The refusal is in the chart render (`oa.agentEgress`), in the controller's check (`catalog.ForbiddenEgressHost`) and in the admission guard (a key allowlist, written in CEL and run in `hack/ci/guardtest`); one table of hosts drives the Go check and the guard test. A render with no such entry is byte for byte what it was.
+7. **The shell tool stays on, and this is narrowing that is not done.** kagent 1.1.1 has one switch for the built-in shell tool, `config.runtimeDefaults.builtinTools.disableBash`, in the controller's configuration. It has no per-agent field. Skills run through the shell tool, and the quick start and the use cases use skills, so setting it for the whole install would break them. It is left on. This amendment does not rely on it: step 1 is what closes the path, and any other tool that can send an HTTP request is covered the same way.
+8. **`components/runtime/up.sh`** used any `kubectl-ate` it found on the path without looking at its version, and an older one cannot create the P-384 pools. It now runs `kubectl-ate --version`. A binary on the path is used only when its version is the pinned one. Otherwise the pinned one is taken from the install's own tool directory (`KUBECTL_ATE_DIR`, default `$HOME/.local/share/openagentix/kubectl-ate/v<version>/`) or downloaded there with its SHA-256 checked as before, and put first on the path for this run. The binary on the path is never replaced.
+
+### Places that read the user id as the runtime has it
+
+The principal id at the runtime is a function of the user id (`sub`) and the fixed issuer, so it is stable. It has a different form from before: the raw string became `base64url(...).base64url(...)`. Every place that handles the id is listed here with how it is covered.
+
+| Place | What it holds | Covered by |
+|---|---|---|
+| Gate: conversation binding key (Amendment 3) | the gate's own user id (the rule's id), not the runtime's | unchanged code path, `conversation_test.go`; `identity_test.go` shows one user is one principal in two gate processes and across the A2A and memory routes |
+| Gate: audit line `user_id` hash, `user_key` | the gate's own user id | unchanged, `gate_test.go` audit tests |
+| Runtime sessions (creator) and the session ownership check (`msgid-scope.sh`) | the principal | the script sends the same token on both calls; live in CI |
+| Runtime long-term memory rows and the gate's memory `List` and `Delete` | the principal | the A2A call and the memory call carry the same token (`identity_test.go`); the memory expiry job selects by `expires_at` and content, not by user, so its code is unchanged |
+| Tool server audit subjects (`actor/kagent/session-...`) | the sandbox's actor token, not the user | unchanged |
+| Model gateway key metadata (`user_id` of a virtual key) | the agent's key | unchanged |
+| Quotas and budgets (ADR 0029) | per agent key | unchanged |
+| Console (users, Playground) | the gate's caller and user | unchanged, it uses the gate |
+
+A user's rows written before this amendment are not visible after it (a fresh install has none).
+
+### Scale
+
+There is no new component, no extra hop and no state per agent or per replica. The token is a pure function of the user id, so any number of gate replicas, Telegram bridge pods and schedule pods send the same token for the same user. The refusal in the controller is one header check per request. The egress checks are in the render, the controller and the guard, and cost nothing per request. A fleet with many clusters sets the mode once in the runtime values file.
+
+### What remains
+
+- A pod that is a named source on 8083 can still name any user, as before (point 4b). The network policy is the boundary, and it is only as strong as the cluster's network plugin.
+- The controller does not check the token's signature in this mode. A signature check would need the controller to hold a key that every caller shares or a key per caller, and the controller never reads Secrets. If the runtime later adds verification, the tokens can be signed then.
+- The actor path is upstream's: a sandbox that sets an `Authorization` header gets its own session scope, verified.
+- Any future allowlist form that reaches the controller under a name that carries no actor effect would reopen the path. Step 6 and the live check name the forms known today.
+- The shell tool is on (point 7).
+
+### Proof
+
+- Offline: the gate, bridge and `a2a-call` tests decode what they send with a copy of the runtime's rules (`kagentPrincipal` in `services/a2a-gate/internal/gate/identity_test.go`); the chart tests render the runtime values and the egress refusals; `make test-guard` runs the guard on the Kubernetes CEL code with the shared host table.
+- The real provider code of kagent v1.1.1 (a scratch test in a clone, not in this repository) with our token: no `Authorization` header gives "unauthenticated: missing or invalid Authorization header", also with `X-User-Id` and `?user_id=` set; our token gives the principal `dHJ1c3RlZC1wcm94eTpvcGVuYWdlbnRpeA.dGVsZWdyYW06NDI` for `telegram:42` and ignores `X-User-Id` and `?user_id=`.
+- Live, on k3s in CI, which enforces network policy: `hack/ci/runtime-identity-live.sh`, after an install with the probe scenario (`components/runtime/tests/identity-probe`, a scripted run of the stub model that drives the bash tool from inside the sandbox). The result is in `docs/diary/what-works.md` once the run has passed.

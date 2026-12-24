@@ -16,7 +16,11 @@
   "x.kagent.svc:80",
   "x.agentgateway-system.svc:80",
   "x.mcp-tools.svc:80",
-  "x.kagent:80"
+  "x.kagent:80",
+  "10-1-2-3.kagent.pod:80",
+  "10-1-2-3.kagent.pod.cluster.local:80",
+  "x.kagent.svc.example.com:80",
+  "10-1-2-3.kagent.pod.example.com:80"
  ],
  "cases": [
   {
@@ -393,6 +397,71 @@
    "origin": "https://x.a",
    "allow": false,
    "why": "one letter is no top level domain"
+  },
+  {
+   "origin": "https://10-1-2-3.kagent.pod",
+   "allow": false,
+   "why": "a pod name of the agents namespace, short form"
+  },
+  {
+   "origin": "https://10-1-2-3.kagent.pod.cluster.local",
+   "allow": false,
+   "why": "a pod name of the agents namespace, full cluster name"
+  },
+  {
+   "origin": "https://10-1-2-3.kagent.pod.example.com",
+   "allow": false,
+   "why": "a pod name of the agents namespace under another cluster domain"
+  },
+  {
+   "origin": "https://10-1-2-3.other.pod.example.com",
+   "allow": false,
+   "why": "a pod name of any namespace under another cluster domain"
+  },
+  {
+   "origin": "https://x.kagent.svc.example.com",
+   "allow": false,
+   "why": "agents namespace under another cluster domain"
+  },
+  {
+   "origin": "https://*.svc.example.com",
+   "allow": false,
+   "why": "a wildcard over service names"
+  },
+  {
+   "origin": "https://*.pod.example.com",
+   "allow": false,
+   "why": "a wildcard over pod names"
+  },
+  {
+   "origin": "https://*.kagent.svc.example.com",
+   "allow": false,
+   "why": "a wildcard over the services of the agents namespace"
+  },
+  {
+   "origin": "https://*.kagent",
+   "allow": false,
+   "why": "a wildcard over the agents namespace, short form"
+  },
+  {
+   "origin": "https://pod.example.com",
+   "allow": true,
+   "why": "pod is only the first label of a name"
+  },
+  {
+   "origin": "https://pods.example.com",
+   "allow": true,
+   "why": "pods is not the label pod"
+  },
+  {
+   "origin": "https://*.pod-data.example.com",
+   "allow": true,
+   "why": "a wildcard over a label that only starts with pod"
+  },
+  {
+   "origin": "https://*.svc-data.example.com",
+   "allow": true,
+   "why": "a wildcard over a label that only starts with svc"
   }
  ]
 }

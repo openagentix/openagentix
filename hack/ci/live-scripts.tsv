@@ -25,6 +25,7 @@ components/runtime/kagent-helm.sh	user	-	-		a part of the installer or a tool fo
 components/runtime/kagent-postrender.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
 components/runtime/pgvector.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
 components/runtime/tests/run.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+components/runtime/kubectl-ate.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
 components/runtime/up.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
 components/tools/install.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
 components/tools/verify/run-a2a.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
@@ -202,6 +203,9 @@ hack/ci/stream-proxy-test.sh	guard	-	STREAM_CI_CONTEXT
 hack/ci/stream-proxy-test-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 components/runtime/helm-releases.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
 components/runtime/upgrade.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
+hack/ci/runtime-identity-live.sh	guard	RUNTIME_IDENTITY_LIVE=1	RUNTIME_IDENTITY_CI_CONTEXT		
 hack/ci/controller-netpol-live.sh	guard	CONTROLLER_NETPOL_LIVE=1	CONTROLLER_NETPOL_CI_CONTEXT		
 hack/ci/msgid-scope-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/runtime-identity-live-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/identity-token-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/controller-netpol-live-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call

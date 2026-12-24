@@ -460,19 +460,26 @@ func ReservedIn(c *Catalog, p *Policy, ns, name string) bool {
 // there on purpose and `example.org`, `example.com` and `example.net` are not: those are real names.
 var InternalSuffixes = []string{"internal", "local", "localhost", "svc", "cluster", "lan", "home", "corp", "test", "invalid", "example"}
 
-// HostInNamespace reports whether host (lower case, no port) is a name inside the Kubernetes namespace ns: it ends with
-// ".<ns>", ".<ns>.svc" or ".<ns>.svc.cluster.local". A name that merely contains the namespace as a label
-// (docs.kagent.dev) is not inside it.
+// HostInNamespace reports whether host (lower case, no port) is a name inside the Kubernetes namespace ns, under any cluster
+// domain: it ends with ".<ns>", or it has the labels ".<ns>.svc." or ".<ns>.pod." (a service or a pod name, with or without the
+// cluster domain). A name that merely contains the namespace as a label (docs.kagent.dev) is not inside it, and the bare
+// namespace name is a single label, which InternalEgressHost refuses.
 func HostInNamespace(host, ns string) bool {
 	if ns == "" {
 		return false
 	}
-	for _, suf := range []string{ns, ns + ".svc", ns + ".svc.cluster.local"} {
-		if strings.HasSuffix(host, "."+suf) {
-			return true
-		}
+	p := "." + host + "."
+	return strings.HasSuffix(host, "."+ns) || strings.Contains(p, "."+ns+".svc.") || strings.Contains(p, "."+ns+".pod.")
+}
+
+// ClusterNameWildcard reports whether host (lower case, no port, as written in the origin) is a wildcard over service or pod
+// names: "*." followed by the label svc or pod. One wildcard label would stand for any service or pod of a namespace.
+func ClusterNameWildcard(host string) bool {
+	b, ok := strings.CutPrefix(host, "*.")
+	if !ok {
+		return false
 	}
-	return false
+	return slices.ContainsFunc([]string{"svc", "pod"}, func(l string) bool { return b == l || strings.HasPrefix(b, l+".") })
 }
 
 // ForbiddenEgressHost reports whether host may never be an egress destination, listed by the operator or not, and says why:
@@ -508,7 +515,7 @@ var publicTLDRE = regexp.MustCompile(`^([a-z]{2,63}|xn--[a-z0-9-]{1,59})$`)
 
 // InternalEgressHost reports whether host (lower case, no port, a leading "*." already cut) is not a public name from the
 // cluster's point of view: an address, a name without a dot, a name whose last label is an InternalSuffixes entry or has not the shape of
-// a top level domain (the short form <service>.<namespace>, ADR 0026), or a name with a ".svc." label (a cluster name under any cluster
+// a top level domain (the short form <service>.<namespace>, ADR 0026), or a name with a ".svc." or ".pod." label, or one that ends in ".pod" (a cluster service or pod name under any cluster
 // domain). Such a host is refused unless the operator lists exactly its host:port.
 func InternalEgressHost(host string) bool {
 	if _, err := netip.ParseAddr(host); err == nil {
@@ -518,7 +525,7 @@ func InternalEgressHost(host string) bool {
 	if i < 0 {
 		return true
 	}
-	return slices.Contains(InternalSuffixes, host[i+1:]) || !publicTLDRE.MatchString(host[i+1:]) || strings.Contains(host, ".svc.")
+	return slices.Contains(InternalSuffixes, host[i+1:]) || !publicTLDRE.MatchString(host[i+1:]) || strings.Contains(host, ".svc.") || strings.Contains(host, ".pod.") || strings.HasSuffix(host, ".pod")
 }
 
 // CheckPolicy checks the policy against the catalog: an in-cluster destination may never be one that reaches a platform

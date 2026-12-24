@@ -14,12 +14,14 @@ import (
 	"strings"
 
 	"github.com/openagentix/openagentix/bridges/telegram/internal/httpx"
+	"github.com/openagentix/openagentix/bridges/telegram/internal/identity"
 )
 
 type userIDKey struct{}
 
-// WithUserID returns a context whose user id Send passes to the agent in the X-User-Id header. kagent scopes
-// sessions and long-term memory by that id (insecure auth mode); without it every caller shares one default user.
+// WithUserID returns a context whose user id Send passes on: in X-User-Id to the gate, in an identity token to the runtime's
+// controller when the gate is off (ADR 0006 Amendment 6). The runtime scopes sessions and long-term memory by that id;
+// without it every caller shares one default user.
 func WithUserID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, userIDKey{}, id)
 }
@@ -92,8 +94,9 @@ func (c *Client) Send(ctx context.Context, contextID, text string) (string, stri
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("A2A-Version", "1.0")
-	if id := UserIDFromContext(ctx); id != "" {
-		req.Header.Set("X-User-Id", id)
+	id := UserIDFromContext(ctx)
+	if token != "" && id != "" {
+		req.Header.Set("X-User-Id", id) // a call to the gate: the gate takes the user from this header and the caller from the token
 	}
 	// W3C trace propagation (traceparent only; baggage is never sent). The caller's trace wins, else this call starts one.
 	tc, ok := TraceFromContext(ctx)
@@ -103,6 +106,12 @@ func (c *Client) Send(ctx context.Context, contextID, text string) (string, stri
 	req.Header.Set("traceparent", tc.Traceparent())
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	} else {
+		// a call to the runtime's controller (gate off): it reads the user from one identity token and ignores X-User-Id (ADR 0006 Amendment 6)
+		if id == "" {
+			id = identity.Default
+		}
+		req.Header.Set("Authorization", "Bearer "+identity.Token(id))
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

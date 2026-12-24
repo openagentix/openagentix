@@ -13,6 +13,6 @@ bin/oa-eval replay --cases examples/cases.yaml --gate-url ... --baseline report.
 
 Notes:
 
-- The A2A call follows `tools/a2a-call` (JSON-RPC `SendMessage`, `A2A-Version: 1.0`, `X-User-Id`, bearer token). That module keeps its client in an internal package, so the small client is repeated here.
+- The A2A call follows `tools/a2a-call` (JSON-RPC `SendMessage`, `A2A-Version: 1.0`; with a token file: `X-User-Id` and the bearer token for the gate; without one, an identity token for the runtime's controller). That module keeps its client in an internal package, so the small client is repeated here.
 - Tests use a fake agent, a fake audit file and a fake record server. No cluster, no model, no network beyond localhost.
 - It depends on `gopkg.in/yaml.v3` only.

@@ -30,7 +30,7 @@ Backends:
 Each CSV row (`out/<timestamp>/results-<phase>.csv`) has: backend, group, run, turn, `wall_s`, `http_status`, task `state`, `throttled`, `correct`,
 tokens as the backend reports them, `model_calls`, the A2A `context_id`, the W3C `trace_id` the harness sent, `load1` (node load average at the start of the
 run), `gap_s` and a UTC timestamp (the end of the request, ms). HTTP 429 and the gateway's "429 Too Many Requests" answer are recorded as throttled
-and never retried. kagent requests carry `X-User-Id: bench:<backend>:<run id>-<group><run>`, distinct per run, so no memory or session carries over.
+and never retried. kagent requests name the user `bench:<backend>:<run id>-<group><run>` in an identity token (the runtime's controller reads no `X-User-Id`), distinct per run, so no memory or session carries over.
 
 ## Like for like, and where it is not
 
@@ -137,7 +137,7 @@ Cold start, defined per runtime:
   `cold-ax` creates the Workspace and a throw-away adapter per cycle (2 cycles per variant) and deletes both afterwards. It needs `AX_BIN=$S/ax-src/bin/ax`.
 
 Harness alone, for a one-off: `kubectl -n openagentix-gateway exec -i cmp -- python3 - --backends 'a=URL,b=URL' --groups a,e --runs 3 --warmup --concurrency 4 ... < components/bench/compare/a2a_compare.py`
-(`--header 'kagent:X-User-Id:bench:{backend}:{rid}'`, `--turn-gap`, `--load`, `--load-cmd`, `--no-header`, `--run-id`; see its docstring). Tests: `cd components/bench/compare && python3 -m unittest test_a2a_compare test_summarize test_bench`
+(`--header 'kagent:Identity-Token:bench:{backend}:{rid}'`, `--turn-gap`, `--load`, `--load-cmd`, `--no-header`, `--run-id`; see its docstring). Tests: `cd components/bench/compare && python3 -m unittest test_a2a_compare test_summarize test_bench`
 and `cd components/bench && python3 -m unittest test_trace_breakdown`.
 
 ## Reading the breakdown

@@ -511,6 +511,10 @@ echo "# channels and triggers (Agent Kourier, opt-in)"
 KAPI="--api-versions agentkourier.dev/v1alpha1"
 CHF="$(dirname "$0")/.channels.yaml"
 cat > "$CHF" <<'YAML'
+# Kourier is not ours and cannot send an identity token: its calls to the runtime go through the A2A gate (ADR 0006 Amendment 6)
+governance:
+  a2a:
+    enabled: true
 channels:
   kourier:
     enabled: true
@@ -573,7 +577,7 @@ eq "AgentBackend, 2 ChatConnections, 3 Bindings"       "$(q "$D" '[.[]|select(.a
 eq "CRs live in channels.kourier.namespace"            "$(q "$D" '[.[]|select(.apiVersion|startswith("agentkourier.dev"))|.metadata.namespace]|unique|join(",")')" openagentix-channels
 AB='.[]|select(.kind=="AgentBackend")'
 eq "AgentBackend dialect kagent-v1"                    "$(q "$D" "$AB|.spec.dialect")" kagent-v1
-eq "AgentBackend url derived from kagent values"       "$(q "$D" "$AB|.spec.url")" http://kagent-controller.kagent.svc.cluster.local:8083
+eq "AgentBackend url is the A2A gate (the runtime takes a caller only with an identity token, ADR 0006 Amendment 6)" "$(q "$D" "$AB|.spec.url")" http://a2a-gate.openagentix-gateway.svc.cluster.local:8080
 CW='.[]|select(.kind=="ChatConnection" and .metadata.name=="orders-hook")'
 CS='.[]|select(.kind=="ChatConnection" and .metadata.name=="team-slack")'
 eq "webhook connection: platform and Secret reference" "$(q "$D" "$CW|.spec.platform+\" \"+.spec.credentialsSecretRef.name")" "webhook orders-hook-webhook"
@@ -593,10 +597,10 @@ eq "binding on slack without output omits it (Kourier default live)" "$(q "$D" '
 eq "webhook trigger passes through (type, match, template, limits)" "$(q "$D" "$BW|.spec.chat.triggers[0]|[.type,.match.event,.promptTemplate,.limits.rateLimit.maxRuns,.limits.maxRunsPerDay]|map(tostring)|join(\"|\")")" 'webhookEvent|^order\.failed$|Check order {{ .Fields.conversation }}.|5|20'
 eq "mention trigger passes through"                    "$(q "$D" "$BS|.spec.chat.triggers[0].type")" mention
 RL='.[]|select(.kind=="Role" and .metadata.namespace=="openagentix-channels")'
-eq "Role grants list+watch on exactly the connection Secrets" "$(q "$D" "$RL|.rules|map((.resources|join(\",\"))+\":\"+(.resourceNames|sort|join(\",\"))+\":\"+(.verbs|sort|join(\",\")))|join(\";\")")" "secrets:orders-hook-webhook,team-slack-tokens:list,watch"
+eq "Role grants list+watch on exactly the connection Secrets and the binding keys of the gate" "$(q "$D" "$RL|.rules|map((.resources|join(\",\"))+\":\"+(.resourceNames|sort|join(\",\"))+\":\"+(.verbs|sort|join(\",\")))|join(\";\")")" "secrets:a2a-key-eng-default,a2a-key-eng-slack,a2a-key-orders-assistant,orders-hook-webhook,team-slack-tokens:list,watch"
 eq "RoleBinding grants it to the broker ServiceAccount"  "$(q "$D" '.[]|select(.kind=="RoleBinding" and .metadata.namespace=="openagentix-channels")|.subjects[0]|.kind+" "+.name+" "+.namespace')" "ServiceAccount agent-kourier agent-kourier"
 eq "marker ConfigMap names the team and broker namespaces" "$(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-channels")|.data.namespace+" "+.data.brokerNamespace')" "openagentix-channels agent-kourier"
-eq "marker ConfigMap carries the broker egress rule to the controller" "$(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-channels")|.data.brokerEgress|fromjson|.[0]|[.to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"],.to[0].podSelector.matchLabels["app.kubernetes.io/component"],(.ports[0].port|tostring)]|join(" ")')" "kagent controller 8083"
+eq "marker ConfigMap carries the broker egress rule to the A2A gate" "$(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-channels")|.data.brokerEgress|fromjson|.[0]|[.to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"],.to[0].podSelector.matchLabels["app.kubernetes.io/component"],(.ports[0].port|tostring)]|join(" ")')" "openagentix-gateway  8080"
 eq "no Secret objects, no data/stringData"             "$(count "$D" '.kind=="Secret" or (has("data") and .kind!="ConfigMap") or has("stringData")')" 0
 S1=$(docs -f "$CHF" $KAPI --set channels.connections[0].token=SENTINEL-CH-777)
 eq "stray token value is never rendered"               "$(q "$S1" 'tostring|contains("SENTINEL-CH-777")')" false
@@ -612,12 +616,19 @@ eq "an invalid binding is not checked while the block is disabled" "$([ -z "$(re
 KP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="openagentix-kagent-controller")'
 Dd=$(docs)
 eq "controller policy has no Kourier peer by default"  "$(q "$Dd" "$KP|[.spec.ingress[].from[]?|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"agent-kourier\")]|length")" 0
-eq "enabled: controller policy admits the Kourier pod (namespace AND pod labels)" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"agent-kourier\")|.podSelector.matchLabels[\"app.kubernetes.io/name\"]]|join(\",\")")" agent-kourier
-eq "enabled: 8083 has one more source than the default (5)" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 5
+eq "enabled: the controller policy has no Kourier peer either (Kourier calls the gate)" "$(q "$D" "$KP|[.spec.ingress[].from[]?|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"agent-kourier\")]|length")" 0
+eq "enabled: 8083 has the same sources as the default render (4)" "$(q "$D" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 4
+GP='.[]|select(.kind=="NetworkPolicy" and .metadata.name=="a2a-gate-ingress")'
+eq "enabled: the gate policy admits the Kourier pod (namespace AND pod labels)" "$(q "$D" "$GP|[.spec.ingress[]|select(has(\"from\"))|.from[]|select(.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]==\"agent-kourier\")|.podSelector.matchLabels[\"app.kubernetes.io/name\"]]|join(\",\")")" agent-kourier
+NOGATE='--set governance.a2a.enabled=false'
+eq "enabled with the gate off fails the render" "$([ -n "$(render_err -f "$CHF" $KAPI $NOGATE)" ] && echo failed || echo rendered)" failed
+eq "the failure says Kourier calls the runtime through the gate" "$(render_err -f "$CHF" $KAPI $NOGATE | command grep -c 'channels.kourier.enabled needs governance.a2a.enabled=true')" 1
+eq "enabled=false with the gate off renders (the block is off)" "$([ -z "$(render_err -f "$CHF" $KAPI $NOGATE --set channels.kourier.enabled=false)" ] && echo rendered || echo failed)" rendered
 EXC="$(dirname "$0")/.extra2.yaml"
-printf 'networkPolicy:\n  extraA2ACallers:\n    - namespace: other-ns\n' > "$EXC"
+printf 'networkPolicy:\n  extraA2ACallers:\n    - namespace: other-ns\ngovernance:\n  a2a:\n    callers:\n      - {name: other, serviceAccount: {namespace: other-ns, name: x}, agents: [assistant], userId: {exact: "other:x"}}\n' > "$EXC"
 D2=$(docs -f "$CHF" -f "$EXC" $KAPI); rm -f "$EXC"
-eq "extraA2ACallers still works next to the Kourier peer (6)" "$(q "$D2" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 6
+eq "extraA2ACallers next to Kourier: the controller still has the 4 sources (the extra caller goes to the gate)" "$(q "$D2" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 4
+eq "extraA2ACallers next to Kourier: the gate policy admits the extra namespace and the Kourier pod" "$(q "$D2" "$GP|[.spec.ingress[]|select(has(\"from\"))|.from[]|.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]]|(index(\"other-ns\")!=null and index(\"agent-kourier\")!=null)|tostring")" true
 D3=$(docs -f "$CHF" $KAPI --set networkPolicy.enabled=false)
 eq "networkPolicy.enabled=false: no controller policy, so no peer" "$(count "$D3" '.kind=="NetworkPolicy"')" 0
 D4=$(docs -f "$CHF" $KAPI --set channels.connections=null --set channels.bindings=null)
@@ -904,13 +915,13 @@ eq "gateway.enabled=false: render ok, no tracing policy" "$(count "$D2" '.kind==
 
 echo "# observability: Agent Kourier wiring (applied by install.sh from the marker)"
 eq "kourier switched off: marker has no kourier env"   "$(q "$D" "$MK|.data.kourierEnv")" "[]"
-DK=$(docs "${OE[@]}" --set channels.kourier.enabled=true)
+DK=$(docs "${OE[@]}" --set channels.kourier.enabled=true --set governance.a2a.enabled=true)
 eq "kourier on: OTLP env, http/protobuf, no credentials" "$(q "$DK" "$MK|.data.kourierEnv|fromjson|map(.name)|join(\",\")")" "OTEL_EXPORTER_OTLP_ENDPOINT,OTEL_EXPORTER_OTLP_PROTOCOL,OTEL_TRACES_EXPORTER,OTEL_SERVICE_NAME"
 eq "kourier on: endpoint value is the configured one"  "$(q "$DK" "$MK|.data.kourierEnv|fromjson|.[0].value")" http://otel.example.svc:4318
-DK2=$(docs "${OE[@]}" --set channels.kourier.enabled=true --set observability.otlp.protocol=grpc)
+DK2=$(docs "${OE[@]}" --set channels.kourier.enabled=true --set governance.a2a.enabled=true --set observability.otlp.protocol=grpc)
 eq "kourier on, grpc: no kourier tracing env (http/protobuf only)" "$(q "$DK2" "$MK|.data.kourierEnv")" "[]"
 eq "kourier: no scraper peer or egress without the bundled profile" "$(q "$DK" "$MK|.data|[.kourierMetricsFrom,.kourierEgress]|join(\" \")")" "[] []"
-DK3=$(docs "${OB[@]}" --set channels.kourier.enabled=true)
+DK3=$(docs "${OB[@]}" --set channels.kourier.enabled=true --set governance.a2a.enabled=true)
 eq "kourier + bundled: scraper peer is the VictoriaMetrics pod" "$(q "$DK3" "$MK|.data.kourierMetricsFrom|fromjson|.[0].podSelector.matchLabels.app")" victoria-metrics
 eq "kourier + bundled: egress to the bundled Jaeger OTLP port" "$(q "$DK3" "$MK|.data.kourierEgress|fromjson|.[0]|[.to[0].podSelector.matchLabels.app,(.ports[0].port|tostring)]|join(\" \")")" "jaeger 4318"
 
@@ -919,7 +930,7 @@ DU=$(docs --set observability.enabled=true --set observability.otlp.endpoint=htt
 eq "unfiltered own endpoint: marker says runtime traces are off" "$(q "$DU" "$MK|.data.runtimeTraces")" false
 eq "unfiltered own endpoint: the gateway (no content) still traces" "$(q "$DU" "$POL|.spec.frontend.tracing.url")" http://otel.example.svc:4318
 eq "unfiltered own endpoint: no vMCP tracing, metrics stay on" "$(q "$DU" "$TC|(.spec.openTelemetry//{})|has(\"enabled\")")+$(q "$DU" "$TC|.spec.prometheus.enabled")" "false+true"
-eq "unfiltered own endpoint: no Kourier tracing env"   "$(q "$(docs --set observability.enabled=true --set observability.otlp.endpoint=http://x:4318 --set channels.kourier.enabled=true)" "$MK|.data.kourierEnv")" "[]"
+eq "unfiltered own endpoint: no Kourier tracing env"   "$(q "$(docs --set observability.enabled=true --set observability.otlp.endpoint=http://x:4318 --set channels.kourier.enabled=true --set governance.a2a.enabled=true)" "$MK|.data.kourierEnv")" "[]"
 eq "contentFiltered=true turns runtime traces on"      "$(q "$D" "$MK|.data.runtimeTraces")" true
 eq "bundled with its own Jaeger: runtime traces on"    "$(q "$(docs "${OB[@]}")" "$MK|.data.runtimeTraces")" true
 eq "bundled but exporting elsewhere: runtime traces off unless filtered" "$(q "$(docs "${OB[@]}" --set observability.otlp.endpoint=http://mine:4318)" "$MK|.data.runtimeTraces")" false
@@ -936,7 +947,7 @@ DM2=$(docs "${OE[@]}" --api-versions monitoring.coreos.com/v1 --set observabilit
 eq "scrape.enabled=false: no monitors even with the API" "$(count "$DM2" '.kind=="PodMonitor"')" 0
 DM2=$(docs "${OE[@]}" --api-versions monitoring.coreos.com/v1 --set observability.metrics.scrape.namespace=monitoring --set observability.metrics.scrape.interval=15s)
 eq "scrape.namespace and interval are honoured"        "$(q "$DM2" '[.[]|select(.kind=="PodMonitor")]|map(.metadata.namespace+" "+.spec.podMetricsEndpoints[0].interval)|unique|join(",")')" "monitoring 15s"
-DM2=$(docs "${OE[@]}" --api-versions monitoring.coreos.com/v1 --set channels.kourier.enabled=true)
+DM2=$(docs "${OE[@]}" --api-versions monitoring.coreos.com/v1 --set channels.kourier.enabled=true --set governance.a2a.enabled=true)
 eq "kourier target appears only with channels.kourier"  "$(count "$DM" '.kind=="PodMonitor" and .metadata.name=="openagentix-agent-kourier"')+$(count "$DM2" '.kind=="PodMonitor" and .metadata.name=="openagentix-agent-kourier"')" "0+1"
 DM2=$(docs "${OE[@]}" --api-versions monitoring.coreos.com/v1 --set gateway.enabled=false --set mcp.enabled=false --set agents=null --set knowledge.enabled=false)
 eq "gateway/mcp targets drop with their blocks"         "$(count "$DM2" '.kind=="PodMonitor"')" 5
@@ -1124,8 +1135,10 @@ REPO="$(cd "$CHART/../.." && pwd)"
 GKAPI="--api-versions agentkourier.dev/v1alpha1"
 GOFF=(-f "$REPO/components/channels/demo-values.yaml" -f "$REPO/components/schedules/demo-values.yaml" $GKAPI)
 GON=("${GOFF[@]}" -f "$REPO/components/governance/demo-values.yaml")
+# the channels demo turns the gate on (Kourier needs it); "off" means the gate off and Kourier off with it
+GOFFSET=(--set governance.a2a.enabled=false --set channels.kourier.enabled=false)
 eq "governance.a2a.enabled defaults to false"         "$(yq -c .governance.a2a.enabled "$CHART/values.yaml")" false
-D=$(docs "${GOFF[@]}")
+D=$(docs "${GOFF[@]}" "${GOFFSET[@]}")
 eq "off: no a2a-gate object of any kind"               "$(count "$D" '(.metadata.name|tostring|test("a2a-gate|a2a-key"))')" 0
 eq "off: bridge talks to the controller directly"      "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="telegram-bridge")|.spec.template.spec.containers[0].env[]|select(.name=="A2A_URL")|.value')" http://kagent-controller.kagent.svc.cluster.local:8083/agents/kagent/assistant
 eq "off: bridge has no token file and no service account" "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="telegram-bridge")|[([.spec.template.spec.containers[0].env[]|select(.name=="A2A_TOKEN_FILE")]|length),(.spec.template.spec|has("serviceAccountName"))]|tostring')" '[0,false]'
@@ -1297,7 +1310,7 @@ done
 printf 'networkPolicy:\n  extraA2ACallers:\n    - namespace: ci\n' > "$GX"
 E=$(render_err "${GON[@]}" -f "$GX")
 eq "extraA2ACallers without a caller rule fails the render" "$(printf '%s' "$E" | command grep -c 'extraA2ACallers.*ci.*governance.a2a.callers')" 1
-eq "the same extraA2ACallers renders with the gate off" "$([ -z "$(render_err "${GOFF[@]}" -f "$GX")" ] && echo rendered || echo failed)" rendered
+eq "the same extraA2ACallers renders with the gate off" "$([ -z "$(render_err "${GOFF[@]}" "${GOFFSET[@]}" -f "$GX")" ] && echo rendered || echo failed)" rendered
 printf 'governance:\n  a2a:\n    callers:\n      - {name: bridge, serviceAccount: {namespace: a, name: b}, agents: [assistant], userId: {exact: x}}\n' > "$GX"
 eq "a caller named like a derived one fails the render" "$([ -n "$(render_err "${GON[@]}" -f "$GX")" ] && echo failed || echo rendered)" failed
 printf 'governance:\n  a2a:\n    callers:\n      - {name: ci, serviceAccount: {namespace: a, name: b}, agents: [ghost], userId: {exact: x}}\n' > "$GX"
@@ -1610,6 +1623,15 @@ for bad in '"api.github.com"' '"ftp://example.com"' '"https://example.com/path"'
   eg "{allow: [$bad]}"
   eq "malformed entry $bad fails the render"           "$([ -n "$(render_err -f "$PX")" ] && echo failed || echo rendered)" failed
 done
+# The runtime's own names are never an egress destination (ADR 0006 Amendment 6): a name of the agents namespace in any form, a pod name under any
+# cluster domain, a wildcard over service or pod names. Public names that only contain the same words stay allowed.
+for bad in 'https://x.kagent' 'https://x.kagent.svc' 'https://x.kagent.svc.cluster.local' 'https://x.kagent.svc.example-cluster.test' 'https://10-1-2-3.kagent.pod' 'https://10-1-2-3.kagent.pod.cluster.local' 'https://10-1-2-3.other.pod.example.com' 'https://*.svc.example.com' 'https://*.pod.example.com' 'https://*.kagent.svc.example.com' 'https://*.kagent'; do
+  eg "{allow: [\"$bad\"]}"
+  eq "egress entry $bad fails the render (a cluster name)" "$([ -n "$(render_err -f "$PX")" ] && echo failed || echo rendered)" failed
+  eq "...and the failure says it is a name inside the cluster" "$(render_err -f "$PX" | command grep -c 'egress.allow entry')" 1
+done
+eg '{allow: ["https://pod.example.com", "https://pods.example.com", "https://*.pod-data.example.com", "https://*.svc-data.example.com", "https://docs.kagent.dev", "https://kagent.example.com"]}'
+eq "public names that contain pod, svc or kagent as a part stay allowed" "$([ -z "$(render_err -f "$PX")" ] && echo rendered || echo failed)" rendered
 eg '{allow: ["https://example.com", "https://example.com"]}'
 eq "a duplicate entry fails the render"               "$([ -n "$(render_err -f "$PX")" ] && echo failed || echo rendered)" failed
 eg '{allow: "https://example.com"}'
@@ -1750,7 +1772,7 @@ eq "rules: no other caller has a memory flag, except the demo canary" "$(jq -r '
 eq "rules: the demo canary may use memory for probe: ids only" "$(jq -r '.callers[]|select(.name=="memory-canary")|[.memory,.userId.prefix,(.agents|join(","))]|map(tostring)|join(" ")' <<<"$RM")" "true probe: kagent/assistant"
 eq "the memory demo alone (gate off) fails the render, it needs the gate demo" "$([ -n "$(render_err -f "$MD")" ] && echo failed || echo rendered)" failed
 eq "rules: the bridge keeps SendMessage as its only A2A method" "$(jq -r '.callers[]|select(.name=="bridge")|.methods|join(",")' <<<"$RM")" SendMessage
-eq "memoryCommands without the gate fails the render"   "$([ -n "$(render_err "${GOFF[@]}" --set bridge.memoryCommands=true)" ] && echo failed || echo rendered)" failed
+eq "memoryCommands without the gate fails the render"   "$([ -n "$(render_err "${GOFF[@]}" "${GOFFSET[@]}" --set bridge.memoryCommands=true)" ] && echo failed || echo rendered)" failed
 eq "memoryCommands without the bridge fails the render" "$([ -n "$(render_err "${GON[@]}" --set bridge.memoryCommands=true --set bridge.enabled=false)" ] && echo failed || echo rendered)" failed
 eq "memoryCommands must be a boolean"                   "$([ -n "$(render_err "${GON[@]}" --set bridge.memoryCommands=yes)" ] && echo failed || echo rendered)" failed
 eq "the bridge A2A_URL override does not move the memory URL" "$(q "$(docs "${MON[@]}" --set bridge.a2aUrl=http://x/y)" "$BD|$BM[]|select(.name==\"MEMORY_GATE_URL\")|.value")" http://a2a-gate.openagentix-gateway.svc.cluster.local:8080
@@ -2057,6 +2079,8 @@ cpfail "memory allowed with maxTtlDays 0 fails"        --set controlPlane.policy
 cpfail "memory allowed while the expiry job is off (requireExpiry) fails" --set controlPlane.policy.memory.allowed=true --set memory.expiry.enabled=false
 cpfail "an egress origin that is not an origin fails"  --set 'controlPlane.policy.egress.allowedOrigins={http://x/y}'
 cpfail "an egress origin inside the tools namespace fails" --set 'controlPlane.policy.egress.allowedOrigins={https://vmcp.mcp-tools.svc}'
+cpfail "a policy egress origin that is a pod name fails" --set 'controlPlane.policy.egress.allowedOrigins={https://10-1-2-3.kagent.pod.example.com}'
+cpfail "a policy egress origin that is a wildcard over service names fails" --set 'controlPlane.policy.egress.allowedOrigins={https://*.svc.example.com}'
 cpfail "an allow list that is not a list fails"        --set controlPlane.policy.allowedModels=claude-haiku
 cpfail "a bad API server CIDR fails"                   --set 'controlPlane.apiServerCIDRs={not-a-cidr}'
 cpfail "suspendAll must be a boolean"                  --set controlPlane.policy.suspendAll=yes

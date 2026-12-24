@@ -366,6 +366,9 @@ func egressHost(origin string) string {
 
 // egressForbidden says why the origin may never be used (catalog.ForbiddenEgressHost), "" when it may.
 func egressForbidden(origin string, ns catalog.Namespaces) string {
+	if u, err := url.Parse(origin); err == nil && catalog.ClusterNameWildcard(strings.ToLower(u.Hostname())) {
+		return "a wildcard over service or pod names of the cluster"
+	}
 	why, bad := catalog.ForbiddenEgressHost(egressHost(origin), ns)
 	if !bad {
 		return ""

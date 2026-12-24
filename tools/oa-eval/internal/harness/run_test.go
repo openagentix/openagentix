@@ -38,7 +38,7 @@ func newFake(t *testing.T, reply func(agent, prompt string) ([]string, string, s
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.token = r.Header.Get("Authorization")
-		if r.Header.Get("X-User-Id") == "" || r.Header.Get("A2A-Version") != "1.0" {
+		if (r.Header.Get("X-User-Id") == "" && r.Header.Get("Authorization") == "") || r.Header.Get("A2A-Version") != "1.0" {
 			http.Error(w, "headers", 400)
 			return
 		}
