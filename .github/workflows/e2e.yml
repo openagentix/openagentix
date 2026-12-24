@@ -66,6 +66,11 @@ on:
         type: boolean
         default: false
 
+      agent_access:
+        description: 'Run the live proof of AgentAccess (ADR 0016, hack/ci/agent-access-live.sh) instead of the profiles: the quick start with the stub model, two gate replicas and AgentAccess on; a caller with no rule gets 403 from every gate pod, the first rule right after the install is accepted, the caller then gets 200, and after the rule is deleted every pod refuses (the time is printed and checked against the stated bound)'
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -78,7 +83,7 @@ concurrency:
 jobs:
   e2e:
     name: e2e (${{ matrix.profile }})
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.diagnostics && !inputs.endpoints && !inputs.bank && !inputs.rca && !inputs.equipment && !inputs.equipment_with_bank && !inputs.budget_classes && !inputs.event_triggers && inputs.adr_spikes == 'none' && !inputs.adr0031 && !inputs.kb_access && !inputs.tool_accounts) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.diagnostics && !inputs.endpoints && !inputs.bank && !inputs.rca && !inputs.equipment && !inputs.equipment_with_bank && !inputs.budget_classes && !inputs.event_triggers && inputs.adr_spikes == 'none' && !inputs.adr0031 && !inputs.kb_access && !inputs.tool_accounts && !inputs.agent_access) }}
     runs-on: ubuntu-24.04          # 4 vCPU / 16 GB for public repositories
     timeout-minutes: 45
     strategy:
@@ -1216,6 +1221,67 @@ jobs:
             kind-logs
             live-*.log
             install-*.log
+          retention-days: 7
+
+  # Opt-in (workflow_dispatch with the input `agent_access`; AGENT_ACCESS_LIVE=1 for the script): the live proof of AgentAccess (ADR 0016). The quick start (stub model, no key, no token)
+  # with hack/ci/agent-access-ci-values.yaml (AgentAccess on, two replicas of the A2A gate), then hack/ci/agent-access-live.sh right after the install: no rule gives 403 from every
+  # gate pod; the first rule is accepted and the caller gets 200 (the time is printed); the user id and the method are checked; after the delete every pod refuses (the time is
+  # printed and checked against the stated bound). Nothing here uses a paid model.
+  e2e-agent-access:
+    name: e2e (AgentAccess, two gate replicas)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.agent_access }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: cluster
+        run: kind create cluster --name openagentix --config hack/kind-config.yaml
+      - name: install (PROFILE=quickstart plus the AgentAccess values, no key, no token)
+        env:
+          PROFILE: quickstart
+          VALUES_FILE: hack/ci/agent-access-ci-values.yaml
+          AGENT_WAIT: 300s
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install.log
+      - name: live check (right after the install)
+        env:
+          AGENT_ACCESS_LIVE: "1"
+        run: |
+          set -o pipefail
+          hack/ci/agent-access-live.sh 2>&1 | tee live.log
+      - name: job summary
+        if: always()
+        run: |
+          {
+            echo "## AgentAccess on a real cluster (ADR 0016), two gate replicas"
+            echo '```'
+            grep -E 'observed:|passed=|FAIL' live.log 2>/dev/null || echo "did not run"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl get agentaccess -A -o yaml || true
+          kubectl logs -n openagentix-gateway -l app=a2a-gate --tail=200 --prefix || true
+          kubectl logs -n openagentix-system deploy/openagentix-control-plane --tail=200 || true
+          kind export logs ./kind-logs --name openagentix || true
+      - name: upload cluster logs and the results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-logs-agent-access
+          path: |
+            kind-logs
+            live.log
+            install.log
           retention-days: 7
 
   # Opt-in (workflow_dispatch with the input `kb_access`; KB_ACCESS=1 for the scripts): the knowledge base isolation on a real cluster (ADR 0030, slice 3, issue #272).

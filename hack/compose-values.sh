@@ -20,7 +20,7 @@
 #     A2A gate: two use cases that send events each add their own); and gateway.policy.budgetClasses (ADR 0029: the budget classes, a use case adds its own). Entries keep the order of first appearance. Every entry that a later file adds is reported. The same
 #     name with the same content is kept once. The same name with different content is REFUSED, with both file names, unless
 #     --later-wins is given (then the later entry replaces it and each changed value is reported).
-#   - Security keys: a later file may not change these without --later-wins: the allow lists of controlPlane.policy (allowedModels,
+#   - Security keys: a later file may not change these without --later-wins: the allow lists of controlPlane.policy (allowedModels, access (ADR 0016),
 #     allowedProfiles, allowedSkills, egress, requireToolProfile, allowKnowledge, allowNotify, memory, allowedRuntimes, runtimes),
 #     controlPlane.containerAgents.toolProfiles, networkPolicy.*, governance.a2a.enabled, mcp.virtual.incomingAuth.*,
 #     mcp.virtual.codeMode.enabled, mcp.egress.allow, observability.capture.content, gateway.policy.*, knowledge.access.* (ADR 0030: the mode and the shared group list of the knowledge base isolation) and the egress of every agent.
@@ -106,7 +106,7 @@ def secpfx: [
   "controlPlane.policy.egress","controlPlane.policy.requireToolProfile","controlPlane.policy.allowKnowledge",
   "controlPlane.policy.allowNotify","controlPlane.policy.memory","controlPlane.policy.allowedRuntimes","controlPlane.policy.runtimes",
   "controlPlane.containerAgents.toolProfiles","networkPolicy","governance.a2a.enabled","mcp.virtual.incomingAuth",
-  "mcp.virtual.codeMode.enabled","mcp.egress.allow","observability.capture.content","gateway.policy","agents[].egress","knowledge.access","mcp.virtual.ownServiceAccounts","mcp.serversNamespace"];
+  "mcp.virtual.codeMode.enabled","mcp.egress.allow","observability.capture.content","gateway.policy","agents[].egress","knowledge.access","mcp.virtual.ownServiceAccounts","mcp.serversNamespace","controlPlane.policy.access","controlPlane.agentAccess.consolePlayground"];
 # The one security key that a later file may turn ON (it narrows what the tool servers may read, ADR 0031) and never off, with or without --later-wins.
 def ratchetp($p): $p == "mcp.virtual.ownServiceAccounts";
 # ADR 0031 Amendment 1: mcp.serversNamespace goes from "" to a name, never back, and never to something that is not a name

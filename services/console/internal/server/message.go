@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -73,7 +74,22 @@ func (s *Server) playgroundInfo(r *http.Request, c *call, allowed bool) playgrou
 	if s.o.Playground == nil || !allowed {
 		return playgroundInfo{}
 	}
-	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c), Agents: s.o.PlaygroundAgents, Stream: s.streams()}
+	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c), Agents: s.playgroundAgents(r), Stream: s.streams()}
+}
+
+// playgroundAgents is the chart's list plus what AgentAccess resources grant the console's caller. nil stays nil (not known: the page offers every
+// Ready agent and the gate decides), so a grant never turns "unknown" into a short list.
+func (s *Server) playgroundAgents(r *http.Request) []string {
+	if s.o.PlaygroundAgents == nil || s.o.PlaygroundGrants == nil {
+		return s.o.PlaygroundAgents
+	}
+	out := slices.Clone(s.o.PlaygroundAgents)
+	for _, a := range s.o.PlaygroundGrants(r.Context()) {
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 type messageIn struct {

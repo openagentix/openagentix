@@ -387,6 +387,8 @@ type Policy struct {
 	// BudgetClass is the one budget class of every definition (ADR 0029): the name written into the gateway key entry of each agent made from a
 	// definition. Empty is the default budget. The operator sets it; a definition has no field for it.
 	BudgetClass string `json:"budgetClass,omitempty"`
+	// Access is the policy of AgentAccess resources (ADR 0016). nil: the feature is off.
+	Access *PolicyAccess `json:"access,omitempty"`
 }
 
 // BudgetClassRE is a DNS label of at most 40 characters; "default" is reserved (ADR 0029).
@@ -539,6 +541,9 @@ func LoadPolicy(path string) (*Policy, error) {
 		errs = append(errs, fmt.Errorf("budgetClass %q must be a DNS label of at most 40 characters and not \"default\"", p.BudgetClass))
 	}
 	errs = append(errs, p.validateRuntimes()...)
+	if p.Access != nil {
+		errs = append(errs, p.Access.validate()...)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("policy %s: %w", path, err)
 	}

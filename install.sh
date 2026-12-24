@@ -1379,8 +1379,8 @@ fi
 
 # The first AgentDefinition of a user (kubectl, console) is refused with "status unknown for quota" until the quota on definitions has a status
 # (issue #210). Wait for it before the install says DONE; no silent pass.
-log "waiting for the quota on definitions to report its count"
-KUBECTL=$K NS=$KAGENT_NS bash hack/quota-ready.sh || die "the quota on definitions has no status yet (see above): a definition created now would be refused. Wait and check: $K describe resourcequota openagentix-agentdefinitions -n $KAGENT_NS"
+log "waiting for the quotas on definitions and on access rules to report their count"
+KUBECTL=$K NS=$KAGENT_NS bash hack/quota-ready.sh || die "a quota on definitions or on access rules has no status yet (see above): an object created now would be refused. Wait and check: $K describe resourcequota -n $KAGENT_NS"
 
 if [ "$QS" = 1 ]; then
   log "quick start agent"
