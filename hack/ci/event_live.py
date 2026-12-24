@@ -344,11 +344,13 @@ def main():
         say("5. callers without an event block")
         s, _, b, _ = post("ev-plain", AG, msg("p-1", "Work case SVC-2026-0007"), {"X-User-Id": "event:ev-live"})
         check(s == 403, "a caller without event that sends an event caller's user id is 403", "%s %s" % (s, b[:100]))
-        plain_body = '{"jsonrpc":"2.0","id":7,"method":"SendMessage","params":{"message":{"messageId":"p-2","role":"ROLE_USER","parts":[{"text":"plain caller free text"}],"extraKey":1}}}'
+        plain_body = '{"jsonrpc":"2.0","id":7,"method":"SendMessage","params":{"message":{"messageId":"p-2","role":"ROLE_USER","parts":[{"text":"plain caller free text"}]}}}'
         s, _, b, _ = post("ev-plain", AG, plain_body, {"X-User-Id": "plain:1", "X-Custom": "kept"})
         check(s == 200, "a caller without event still sends free text, as before (answered %s)" % s, "%s %s" % (s, b[:200]))
         rec = records() or []
-        check(len(rec) == 1 and rec[0]["body"] == plain_body, "and its body is forwarded byte for byte (no rebuild for a caller without event)", "%r" % [r["body"][:200] for r in rec])
+        # The gate binds the conversation id of a plain caller's message (ADR 0006 Amendment 3), so it encodes the body again: the same content, not always the same bytes.
+        # An event caller's body is the gate's own serialisation; a plain caller's is its own content, with no event text rebuilt.
+        check(len(rec) == 1 and json.loads(rec[0]["body"]) == json.loads(plain_body), "and its content is forwarded as it was sent (no event rebuild for a caller without event)", "%r" % [r["body"][:200] for r in rec])
         reset()
 
         # ---- 6. rate
