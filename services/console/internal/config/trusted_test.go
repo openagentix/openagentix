@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -32,5 +33,38 @@ func TestTrustedProxies(t *testing.T) {
 	m["CONSOLE_TRUSTED_PROXIES"] = strings.Repeat("10.0.0.1,", 65) + "10.0.0.2"
 	if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "CONSOLE_TRUSTED_PROXIES") {
 		t.Fatalf("too many entries: %v", err)
+	}
+}
+
+// The chart test (charts/openagentix/tests/playground-stream.sh) reads the same
+// file, so the chart and the console accept and refuse the same entries.
+func TestTrustedProxiesSharedList(t *testing.T) {
+	raw, err := os.ReadFile("testdata/trusted-proxies.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		verb, entry, ok := strings.Cut(line, " ")
+		if !ok || (verb != "accept" && verb != "refuse") {
+			t.Fatalf("bad line %q", line)
+		}
+		m := playRealEnv()
+		m["CONSOLE_TRUSTED_PROXIES"] = entry
+		_, err := Load(env(m))
+		if verb == "accept" && err != nil {
+			t.Errorf("%q must be accepted: %v", entry, err)
+		}
+		if verb == "refuse" && (err == nil || !strings.Contains(err.Error(), "CONSOLE_TRUSTED_PROXIES")) {
+			t.Errorf("%q must be refused: %v", entry, err)
+		}
+		n++
+	}
+	if n < 30 {
+		t.Fatalf("only %d entries read", n)
 	}
 }

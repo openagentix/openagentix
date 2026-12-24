@@ -17,6 +17,7 @@ availability:
                            # two budgets cannot be evicted at all. The account that runs Helm needs create, update and
                            # delete on poddisruptionbudgets (group policy) in each platform namespace. Needs Kubernetes 1.30 or newer.
   topologySpread:
+    whenUnsatisfiable: ScheduleAnyway   # ScheduleAnyway (soft, the default) or DoNotSchedule: hard for the HOSTNAME key only (nodeTaintsPolicy Honor); the zone key always stays soft. Hard means a replica that cannot go on a node without a replica of its own ReplicaSet stays Pending: on a ONE-node cluster the second replica never starts, with more replicas than nodes the extra replicas stay Pending, and a node drain needs a spare node to take the evicted replica
     enabled: true          # a soft spread (ScheduleAnyway) over nodes and zones, only for a workload with more than one replica (the gate, the console, the kb when
                            # you raise its count). It is a score, never a filter: on one node every replica still schedules.
   priorityClassName: ""    # an existing PriorityClass for the pods of every Deployment and StatefulSet of this chart; empty: none.
@@ -630,6 +631,10 @@ governance:
     sourceHash: ""                    # install.sh sets it to a hash of services/a2a-gate (the tag stays "dev")
     audience: openagentix-a2a         # projected ServiceAccount tokens must carry this audience
     keysSecret: a2a-gate-keys         # SHA-256 hashes of the static keys, one key per caller (install.sh creates it; never rendered here)
+    drainSeconds: 150                 # ADR 0024 Amendment 2: after SIGTERM the gate lets the requests and streams in flight run on for up to this long (1 to 600), then closes the connections (a caller sees a cut).
+                                      # 0 gives back the render before Amendment 2 (no A2A_GATE_DRAIN_SECONDS, grace period 35 s; the process then drains for 25 s). It must be at least console.drainSeconds + 10 when the
+                                      # console has the Playground; the render fails otherwise. Set it to cover the longest turn of ANY caller (the console's turns are bounded by 2 minutes, bridges and
+                                      # schedules are not). terminationGracePeriodSeconds is this + 15.
     maxInFlight: 128                  # requests the gate handles at once; the next gets 503 (a memory cap: the pod limit is small)
     memoryLimitPercent: 80            # GOMEMLIMIT of the gate: this percent of resources.limits.memory (a limit in Mi or Gi); 0 sets none (ADR 0024 Amendment 1)
     audit:
@@ -729,6 +734,20 @@ controlPlane:
       # discovery document and public signing keys, nothing else) to system:unauthenticated. Needs anonymous authentication on the API server.
       # false: you make the keys reachable some other way.
       anonymousKeys: true
+  # AgentAccess (ADR 0016, issue #3): who may call which agent, as a resource. OFF by default; with it off the chart renders byte-identically to a chart
+  # without this block. With it on, a team creates an `AgentAccess` (short name `oaa`) in the agents namespace and the controller writes the accepted rules
+  # into the ConfigMap `a2a-gate-access`, which the A2A gate mounts and reloads (about a minute, no gate restart, no helm upgrade). It needs controlPlane.enabled
+  # and governance.a2a.enabled. Nothing is granted by default: policy.access.callerNamespaces (below) is empty, so every rule is refused until the operator names
+  # the namespaces whose ServiceAccounts may be callers. Chart callers (governance.a2a.callers, the bridge, schedules, Kourier) keep their rules and win.
+  agentAccess:
+    enabled: false
+    # true: the console's Playground takes grants too. A rule for the console's ServiceAccount (the chart's own caller `console`) then lets the Playground call an
+    # agent built in the console builder, with no change of console.playground.agents. The rule must use the console's own user id rule (prefix console:) and the console's
+    # own methods; the agents of console.playground keep working as before. Needs console.enabled and console.playground.enabled.
+    consolePlayground: false
+    # How many AgentAccess objects may exist in the agents namespace (a ResourceQuota on count/agentaccesses.openagentix.io). Refused objects count too.
+    # Keep it above policy.access.maxGrants.
+    maxObjects: 100
   # What kagent uses as the lifetime of a saved memory when a definition sets none (kagent default 15). The controller needs it to check
   # `ttlDays` against policy.memory.maxTtlDays.
   memoryDefaultTtlDays: 15
@@ -775,6 +794,16 @@ controlPlane:
         defaultResources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
         maxResources: {cpu: "1", memory: 1Gi}   # ceiling for limits
         maxAgents: 3                    # container agents per namespace, inside policy.maxAgents
+    # The policy of AgentAccess (ADR 0016). Read only when controlPlane.agentAccess.enabled; it has no effect otherwise.
+    access:
+      # Namespaces whose ServiceAccounts a rule may name. Empty: every rule is refused (deny by default). The same list admits those namespaces at the gate's
+      # NetworkPolicy. The render fails for every namespace this chart installs into and for kube-system: a caller there could be any platform pod.
+      callerNamespaces: []
+      # The methods a rule may list. May add GetTask, CancelTask and SubscribeToTask (they are scoped to the user who made the task only if the runtime says so,
+      # which is not verified). The render refuses ListTasks, the push notification methods and any name it does not know.
+      allowedMethods: [SendMessage, SendStreamingMessage]
+      # Accepted rules in the namespace; the oldest keep their place. At most 31: maxGrants times 16 agents per rule may not pass the 500 entries of the access list.
+      maxGrants: 30
     reservedNames: []                 # more names a definition may not use: "name" in every namespace, "namespace/name" in one (the chart agents and kb, kb-extract, memory are always reserved in the agents namespace)
     suspendAll: false                 # the operator's stop switch: every definition is STOPPED: its agent object is removed (conversations end) and its gateway key is cut (resume: the same key, a fresh start), see the README
 
@@ -792,6 +821,11 @@ console:
   image: {repository: openagentix/console, tag: dev, digest: "", pullPolicy: IfNotPresent}   # built from services/console (context: the repository root) by install.sh
   sourceHash: ""                      # install.sh sets it to a hash of services/console and console (the tag stays "dev")
   namespace: ""                       # empty = the release namespace. It must be the control plane's namespace: the console mounts the two ConfigMaps that live there
+  # ADR 0024 Amendment 2: after SIGTERM (a rollout, a node drain) the console takes no new turn (503 shutting_down, Retry-After) and lets the Playground turns in flight run on for
+  # up to this many seconds (1 to 600); a turn still open then ends with the event server_shutdown (a plain one with 503 server_shutdown): the agent may have acted, so the
+  # text is not put back in the box. The Playground timeout is 2 minutes, so 120 covers every turn the console allows. A rollout waits at most this long for each pod, and only
+  # while a turn is open. terminationGracePeriodSeconds is this + 15. 0 gives back the render before Amendment 2 (no CONSOLE_DRAIN_SECONDS, grace period 30 s; the process then drains for 10 s).
+  drainSeconds: 120
   tokenSecret: {name: console-token, key: token}   # the login token (at least 32 characters, the console refuses a weaker one); created by install.sh, mounted as a file
   viewer: false                       # true: every write is refused and the Role has no write verb
   # platform: openshift only. A Route to the console (edge TLS, plain HTTP redirected). host is required; it is added to the allowed hosts

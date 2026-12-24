@@ -23,11 +23,15 @@
 {{- range $x := $tp }}
 {{- $oct := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" }}
 {{- $v4 := and (kindIs "string" $x) (regexMatch (printf "^(%s[.]){3}%s(/([89]|[12][0-9]|3[0-2]))?$" $oct $oct) $x) }}
-{{- $v6 := and (kindIs "string" $x) (regexMatch "^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*:[0-9a-fA-F:.]*(/(1[6-9]|[2-9][0-9]|1[01][0-9]|12[0-8]))?$" $x) (not (contains ":::" $x)) (le (len (splitList ":" (first (splitList "/" $x)))) 8) }}
-{{- $mapped := and (kindIs "string" $x) (regexMatch "(?i)^::ffff:[0-9a-f.:]*/" $x) }}
+{{- $h := "[0-9a-fA-F]{1,4}" }}
+{{- $ls := printf "(%s:%s|(%s[.]){3}%s)" $h $h $oct $oct }}
+{{- $v6alts := list (printf "(%s:){6}%s" $h $ls) (printf "::(%s:){5}%s" $h $ls) (printf "(%s)?::(%s:){4}%s" $h $h $ls) (printf "((%s:){0,1}%s)?::(%s:){3}%s" $h $h $h $ls) (printf "((%s:){0,2}%s)?::(%s:){2}%s" $h $h $h $ls) (printf "((%s:){0,3}%s)?::(%s:)%s" $h $h $h $ls) (printf "((%s:){0,4}%s)?::%s" $h $h $ls) (printf "((%s:){0,5}%s)?::%s" $h $h $h) (printf "((%s:){0,6}%s)?::" $h $h) (printf "(%s:){7}%s" $h $h) }}
+{{- $v6 := and (kindIs "string" $x) (regexMatch (printf "^(%s)(/(1[6-9]|[2-9][0-9]|1[01][0-9]|12[0-8]))?$" (join "|" $v6alts)) $x) }}
+{{- $mapped := and (kindIs "string" $x) (contains "/" $x) (regexMatch "(?i)^((0{1,4}:)*|(0{1,4}:)*::(0{1,4}:)*)ffff:" $x) }}
 {{- if or $mapped (not (or $v4 $v6)) }}{{ fail (printf "console.trustedProxies entry %v is not an address or a CIDR (for example 192.0.2.0/24), is shorter than /8 (IPv4) or /16 (IPv6), or is an IPv4-mapped IPv6 range (write the IPv4 range)" $x) }}{{ end }}
 {{- end }}
 {{- if hasKey $c "hsts" }}{{ if and (not (kindIs "invalid" $c.hsts)) (not (kindIs "bool" $c.hsts)) }}{{ fail "console.hsts must be true or false" }}{{ end }}{{ end }}
+{{- $drain := include "oa.drainSeconds" (dict "v" $c.drainSeconds "path" "console.drainSeconds" "def" 120) | int }}
 {{- $ingNS := $c.ingressNamespaces | default list }}
 {{- if not (kindIs "slice" $ingNS) }}{{ fail "console.ingressNamespaces must be a list of namespace names" }}{{ end }}
 {{- range $x := $ingNS }}
@@ -135,6 +139,12 @@ rules:
   - apiGroups: [api.kagent.dev]
     resources: [agents, agenttemplates, harnesses, modelconfigs]
     verbs: [list]
+  {{- if include "oa.aaOn" . }}
+  # AgentAccess (ADR 0016): the Access page and the Playground's list read the rules. Read only, whatever console.viewer says: the console never writes a rule.
+  - apiGroups: [openagentix.io]
+    resources: [agentaccesses]
+    verbs: [get, list]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -247,8 +257,12 @@ spec:
       {{- end }}
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: true   # its own token talks to the API server
+      {{- if $drain }}
+      # the preStop sleep (5 s), the drain (console.drainSeconds: new turns are refused, the turns in flight run on, then they end with server_shutdown) and 10 s of margin
+      {{- else }}
       # the preStop sleep (5 s) plus the 10 s drain of the server on SIGTERM (services/console/cmd/console/main.go)
-      terminationGracePeriodSeconds: 30
+      {{- end }}
+      terminationGracePeriodSeconds: {{ if $drain }}{{ add $drain 15 }}{{ else }}30{{ end }}
       {{- with include "oa.spread" (dict "root" $ "app" "console" "replicas" $replicas) }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -278,6 +292,14 @@ spec:
             {{- if include "oa.a2aGateOn" . }}
             - {name: CONSOLE_GATE_NAMESPACE, value: {{ .Values.governance.a2a.namespace | quote }}}
             {{- end }}
+            {{- if include "oa.aaOn" . }}
+            # AgentAccess (ADR 0016): the Access page also lists the AgentAccess resources of the agents namespace
+            - {name: CONSOLE_ACCESS_RESOURCES, value: "1"}
+            {{- end }}
+            {{- if include "oa.aaConsoleOn" . }}
+            # the console's own identity: what accepted, ready rules give it is offered in the Playground next to console.playground.agents
+            - {name: CONSOLE_PLAYGROUND_GRANT_CALLER, value: {{ printf "serviceaccount:%s/%s" $ns $sa | quote }}}
+            {{- end }}
             {{- if $c.viewer }}
             - {name: CONSOLE_VIEWER, value: "1"}
             {{- end }}
@@ -302,6 +324,9 @@ spec:
             {{- end }}
             {{- if $mURL }}
             - {name: CONSOLE_METRICS_URL, value: {{ $mURL | quote }}}
+            {{- end }}
+            {{- if $drain }}
+            - {name: CONSOLE_DRAIN_SECONDS, value: {{ $drain | quote }}}
             {{- end }}
             {{- if $hosts }}
             - {name: CONSOLE_ALLOWED_HOSTS, value: {{ join "," $hosts | quote }}}

@@ -68,6 +68,8 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		ns   = cfg.Namespace
 		// the key of the Playground user ids comes from the token file (builtin.TokenAuth.PlaygroundKey): the same token gives the same ids on every replica
 		sessionKey func() []byte
+		// agents that AgentAccess resources give the console's caller, read when the session is asked for (nil: none)
+		grants func(context.Context) []string
 	)
 	if cfg.DevFake {
 		plat = platform.Static{Value: fake.Platform()}
@@ -115,7 +117,15 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 			sch = govern.KubeSchedules{C: kc, Namespace: cfg.SchedulesNamespace}
 		}
 		if cfg.GateNamespace != "" {
-			acc = govern.KubeAccess{C: kc, Namespace: cfg.GateNamespace}
+			ka := govern.KubeAccess{C: kc, Namespace: cfg.GateNamespace}
+			if cfg.AccessResources {
+				ka.AgentsNamespace = ns // the AgentAccess resources of the agents namespace (ADR 0016)
+			}
+			acc = ka
+		}
+		if cfg.AccessResources && cfg.PlaygroundGrantCaller != "" {
+			gc := &govern.GrantCache{Src: govern.KubeAccess{C: kc, AgentsNamespace: ns}, Caller: cfg.PlaygroundGrantCaller, TTL: 10 * time.Second}
+			grants = gc.Agents
 		}
 	}
 	var obs observe.Observability
@@ -148,7 +158,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	}
 	h := server.New(server.Options{
 		Knowledge:  know,
-		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout, PlaygroundAgents: playAgents(cfg),
+		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout, PlaygroundAgents: playAgents(cfg), PlaygroundGrants: grants,
 		PlaygroundStream: cfg.PlaygroundStream, PlaygroundMaxTurns: cfg.PlaygroundMaxTurns,
 		Observe: obs, Schedules: sch, Access: acc,
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},
@@ -172,14 +182,30 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
-		// open streamed turns end with a server_shutdown error event now, so they are done well inside the drain (ADR 0024: 10 s)
+		// ADR 0024 Amendment 2: no new turn from now on (BeginDrain), the turns in flight run on for up to the drain time
+		// (CONSOLE_DRAIN_SECONDS), then the ones still open end with server_shutdown (CutStreams) and the connections are closed.
 		h.BeginDrain()
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
+		done := make(chan struct{})
+		go func() { _ = srv.Shutdown(context.Background()); close(done) }() // closes the listener at once, returns when no request is active
+		timer := time.NewTimer(cfg.DrainTimeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			d.Log.Info("console drain time is over, ending the open turns", "open_streams", h.OpenStreams())
+			h.CutStreams()
+			select {
+			case <-done:
+			case <-time.After(cutWait): // the events and the audit lines of the cut turns are written within milliseconds; this stays inside the 10 s of margin of the grace period
+				_ = srv.Close()
+			}
+		}
 		return ctx.Err()
 	}
 }
+
+// cutWait is how long the console waits for the handlers of the cut turns (their last event and their audit line) before it closes the connections.
+const cutWait = 7 * time.Second
 
 // playAgents is the list the session carries: the configured one, or in demo mode the fake cluster's.
 func playAgents(cfg config.Config) []string {

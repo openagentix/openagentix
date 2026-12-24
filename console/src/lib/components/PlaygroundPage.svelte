@@ -251,6 +251,11 @@
                 conversationEnded(id, text, e.message);
             } else if (e instanceof ApiError && e.code === 'stream_broken') {
                 endTurn(id, text, e.code, e.message);
+            } else if (e instanceof ApiError && e.code === 'server_shutdown') {
+                // a plain turn that was sent and cut at the end of the console drain: the agent may have acted, so the text is not given back
+                turns = turns.map((t) => (t.id === id ? { ...t, ended: true } : t));
+                errorTitle = 'The turn did not finish';
+                error = `${e.message} The agent may have acted, so your message was not put back in the box. Check the trace before you send it again.`;
             } else {
                 // the turn did not happen: take it back and give the text back, so it can be sent again
                 turns = turns.filter((t) => t.id !== id);
@@ -317,7 +322,9 @@
                 The gate has no rule that lets the console call {notAllowed.join(', ')}
                 ({NOT_ALLOWED_REASON}). To allow one, add its name (a chart agent) or <code>namespace/name</code> (an
                 agent built in the console) to <code>console.playground.agents</code> in chart values, or set
-                <code>console.playground.allChartAgents=true</code> for every chart agent, then upgrade the chart.
+                <code>console.playground.allChartAgents=true</code> for every chart agent, then upgrade the chart. With
+                <code>controlPlane.agentAccess.consolePlayground</code> on, an <code>AgentAccess</code> resource for the console's
+                ServiceAccount adds an agent with no upgrade.
             </p>
         {/snippet}
         <div class="pg">
@@ -539,7 +546,7 @@
                                         >
                                     {/if}
                                 </div>
-                            {:else}
+                            {:else if !t.ended}
                                 <div class="msg agent waiting" aria-live="polite">
                                     <div class="who"><span class="mono">{agent}</span></div>
                                     <div class="txt t3" data-testid="pg-waiting">

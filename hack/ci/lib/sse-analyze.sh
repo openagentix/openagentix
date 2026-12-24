@@ -91,3 +91,10 @@ sse_end_state_new() {
   if [ "$(sse_get "$a" http)" = 503 ] && [ "$(sse_get "$a" jsoncode)" = shutting_down ] && [ "$(sse_get "$a" exit)" = 0 ]; then echo "ok retry (503 shutting_down)"; return; fi
   sse_end_state "$a"
 }
+
+# Timing checks of the drain (issue #336, ADR 0024 Amendment 2). A turn is judged against the SIGTERM time of the pod that holds it. All times are epoch seconds.
+# drain_in_window <end> <sigterm> <drain> <before> <after>: success when the turn ended no earlier than <before> s before the end of the drain (<sigterm> plus <drain>)
+# and no later than <after> s after it. A long turn that was cut at the end of the drain is in the window; one cut at the SIGTERM (no drain) or left to run on is not.
+drain_in_window() { awk -v e="$1" -v s="$2" -v d="$3" -v lo="$4" -v hi="$5" 'BEGIN{exit !(e + 0 >= s + d - lo && e + 0 <= s + d + hi)}'; }
+# ran_past_sigterm <end> <sigterm> <slack>: success when the turn ended at least <slack> s after the SIGTERM, so it was open when the pod was told to stop.
+ran_past_sigterm() { awk -v e="$1" -v s="$2" -v k="$3" 'BEGIN{exit !(e + 0 >= s + k)}'; }

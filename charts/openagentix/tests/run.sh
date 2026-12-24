@@ -3,6 +3,7 @@
 # Usage: charts/openagentix/tests/run.sh   (exit 1 on any failure)
 set -u
 CHART="$(cd "$(dirname "$0")/.." && pwd)"
+bash "$CHART/../../hack/helm-version.sh" || exit 1   # Helm 3.x only (issue #388): Helm 4 renders differently and breaks the installer
 PASS=0; FAIL=0
 
 # docs <helm args...> -> JSON array of all rendered documents ("[]" if helm fails)
@@ -2153,7 +2154,7 @@ eq "resources are set"                                 "$(q "$D" "$CNC|.resource
 eq "the three files are mounted read-only"             "$(q "$D" "$CNC|.volumeMounts|map(.name+\":\"+.mountPath+\":\"+(.readOnly|tostring))|sort|join(\" \")")" "catalog:/etc/console/catalog:true policy:/etc/console/policy:true token:/etc/console/token:true"
 eq "volumes: the two control plane ConfigMaps and the token Secret" "$(q "$D" "$CNP|.volumes|map(.name+\":\"+(.configMap.name//.secret.secretName))|sort|join(\" \")")" "catalog:openagentix-control-plane-catalog policy:openagentix-control-plane-policy token:console-token"
 eq "the token volume mounts the one key, nothing else" "$(q "$D" "$CNP|.volumes[]|select(.name==\"token\")|.secret.items|map(.key+\"->\"+.path)|join(\",\")")" "token->token"
-eq "env: the three files, the namespaces (agents, schedules, gate)"               "$(q "$D" "$CNC|.env|map(.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_CATALOG_FILE=/etc/console/catalog/catalog.json CONSOLE_GATE_NAMESPACE=openagentix-gateway CONSOLE_NAMESPACE=kagent CONSOLE_POLICY_FILE=/etc/console/policy/policy.json CONSOLE_SCHEDULES_NAMESPACE=openagentix-schedules CONSOLE_TOKEN_FILE=/etc/console/token/token"
+eq "env: the three files, the namespaces (agents, schedules, gate)"               "$(q "$D" "$CNC|.env|map(.name+\"=\"+.value)|sort|join(\" \")")" "CONSOLE_CATALOG_FILE=/etc/console/catalog/catalog.json CONSOLE_DRAIN_SECONDS=120 CONSOLE_GATE_NAMESPACE=openagentix-gateway CONSOLE_NAMESPACE=kagent CONSOLE_POLICY_FILE=/etc/console/policy/policy.json CONSOLE_SCHEDULES_NAMESPACE=openagentix-schedules CONSOLE_TOKEN_FILE=/etc/console/token/token"
 eq "no env var carries a secret (no valueFrom, no literal token)" "$(q "$D" "$CNC|[.env[]|select(has(\"valueFrom\"))]|length")" 0
 eq "the token Secret is optional: false (the pod waits for the installer's Secret)" "$(q "$D" "$CNP|.volumes[]|select(.name==\"token\")|(.secret.optional//false)|tostring")" false
 CNA="$CND|.spec.template.metadata.annotations"
@@ -2699,6 +2700,8 @@ done
 . "$(dirname "$0")/servers-namespace.sh"   # ADR 0031 Amendment 1: mcp.serversNamespace
 # shellcheck source=charts/openagentix/tests/playground-stream.sh
 . "$(dirname "$0")/playground-stream.sh"   # ADR 0007 Amendment 3: console.playground.stream
+# shellcheck source=charts/openagentix/tests/agent-access.sh
+. "$(dirname "$0")/agent-access.sh"   # ADR 0016, slice 3b: AgentAccess (controlPlane.agentAccess)
 
 echo
 echo "passed=$PASS failed=$FAIL"

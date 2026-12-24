@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/openagentix/openagentix/services/a2a-gate/internal/access"
 	"github.com/openagentix/openagentix/services/a2a-gate/internal/auth"
 	"github.com/openagentix/openagentix/services/a2a-gate/internal/config"
 	"github.com/openagentix/openagentix/services/a2a-gate/internal/gate"
@@ -72,10 +73,24 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	if err != nil {
 		return err
 	}
+	// Grants of AgentAccess resources (ADR 0016): a directory the controller writes. Unset: nothing changes. The source starts with
+	// the list it can read now (none, when the directory or the list is not usable) and checks the mount every A2A_GATE_ACCESS_POLL (2 s) and reads it when its version changed.
+	var grants auth.Grants
+	if cfg.AccessDir != "" {
+		ac := access.Config{AgentsNamespace: cfg.AccessAgentsNamespace, CallerNamespaces: cfg.AccessCallerNamespaces, Grantees: cfg.AccessGrantees, AllowedMethods: cfg.AccessAllowedMethods, Chart: rl}
+		if err := ac.Check(); err != nil {
+			return fmt.Errorf("invalid access configuration: %w", err)
+		}
+		src := access.NewSource(cfg.AccessDir, ac, d.Log)
+		src.Reload()
+		go src.Run(ctx, cfg.AccessPoll)
+		grants = src
+		d.Log.Info("access list: resource grants are on", "grants", src.Len(), "agents_namespace", cfg.AccessAgentsNamespace)
+	}
 	h, err := gate.New(gate.Options{
 		UpstreamURL: cfg.Upstream,
 		Auth: auth.New(auth.Options{
-			Rules: rl, Audience: cfg.Audience, Reviewer: rv,
+			Rules: rl, Access: grants, Audience: cfg.Audience, Reviewer: rv,
 			Keys: &auth.DirKeys{Dir: cfg.KeysDir, TTL: 10 * time.Second, OnProblem: func(name, why string) {
 				d.Log.Warn("key hash file unusable: that caller cannot authenticate with a key", "caller", name, "why", why)
 			}},
@@ -113,9 +128,13 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		// ADR 0024 Amendment 2: the requests and streams in flight run on for up to the drain time (A2A_GATE_DRAIN_SECONDS)
+		sctx, cancel := context.WithTimeout(context.Background(), cfg.DrainTimeout)
 		defer cancel()
-		_ = srv.Shutdown(sctx)
+		if err := srv.Shutdown(sctx); err != nil {
+			d.Log.Info("a2a-gate drain time is over, closing the open connections")
+			_ = srv.Close()
+		}
 		return ctx.Err()
 	}
 }

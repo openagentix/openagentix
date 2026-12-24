@@ -99,6 +99,9 @@ type Options struct {
 	// PlaygroundAgents are the namespace/name entries of the agents the A2A gate lets the console call (the chart's list for the console's gate rule).
 	// The session carries them so the page offers only those. nil: not known, the page offers every Ready agent and the gate decides.
 	PlaygroundAgents []string
+	// PlaygroundGrants adds the agents that AgentAccess resources give the console's own caller (ADR 0016), read when the session is asked for.
+	// It is used only when PlaygroundAgents is not nil. nil: the list is the chart's alone.
+	PlaygroundGrants func(ctx context.Context) []string
 	// PlaygroundStream turns on the streamed turn (ADR 0007 Amendment 3): a message request with Accept: text/event-stream is answered as a stream of
 	// the console's own events, when Playground can stream (playground.Streamer). Off: the Accept header changes nothing.
 	PlaygroundStream bool
@@ -146,8 +149,10 @@ type Server struct {
 	sidKey   []byte        // key of the playground user ids when o.SessionKey gives none, made at start
 
 	open      atomic.Int64  // open streamed turns
-	drain     chan struct{} // closed by BeginDrain
+	drain     chan struct{} // closed by BeginDrain: no new turn is taken
 	drainOnce sync.Once
+	cut       chan struct{} // closed by CutStreams: the turns still open end now
+	cutOnce   sync.Once
 	sessMu    sync.Mutex
 	sess      map[string]int // open streamed turns per session
 }
@@ -174,6 +179,7 @@ func New(o Options) *Server {
 	}
 	s.turns = make(chan struct{}, turns)
 	s.drain = make(chan struct{})
+	s.cut = make(chan struct{})
 	s.sess = map[string]int{}
 	s.sidKey = make([]byte, 32)
 	if _, err := rand.Read(s.sidKey); err != nil {

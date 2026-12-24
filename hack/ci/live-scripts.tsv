@@ -71,6 +71,7 @@ hack/ci/events-live.sh	guard	EVENTS_LIVE=1	EVENTS_CI_CONTEXT	bank on
 hack/ci/gateway-service-type-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/guard-first-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/guard-probe.sh	user	-	-		read-only diagnostic: a server-side dry run, creates nothing
+hack/ci/helm-guard-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/image-tag-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/images-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/release-install-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
@@ -123,6 +124,8 @@ hack/gke/lib.sh	user	-	-		GKE tools for a person's own project and cluster (own 
 hack/gke/tests/run.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/gke/up.sh	user	-	-		GKE tools for a person's own project and cluster (own rules: project, cost cap, login)
 hack/guard-first.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
+hack/helm-pending.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
+hack/helm-version.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/image-tag.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/images.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
 hack/kb-graph-canary.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
@@ -165,6 +168,7 @@ install.sh	user	-	-		the installer, runs on a person's cluster; its own rules (n
 uninstall.sh	user	-	-		the uninstaller, keep policy and context rules of its own
 hack/ci/live-sweep-test.sh	offline	-	-		this test
 hack/ci/kb-access-ci-setup.sh	guard	KB_ACCESS=1	KB_ACCESS_CI_CONTEXT		
+hack/ci/agent-access-live.sh	guard	AGENT_ACCESS_LIVE=1	AGENT_ACCESS_CI_CONTEXT		
 hack/ci/kb-access-live.sh	guard	KB_ACCESS=1	KB_ACCESS_CI_CONTEXT		
 hack/ci/kb-callers-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/kb-callers.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given

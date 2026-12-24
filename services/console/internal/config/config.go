@@ -13,6 +13,7 @@ import (
 	"time"
 )
 
+var grantCallerRE = regexp.MustCompile(`^serviceaccount:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
 var nsRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 const (
@@ -53,8 +54,13 @@ type Config struct {
 	TracesURL           string // CONSOLE_TRACES_URL: base URL of the Jaeger query API; empty: no traces
 	SchedulesNamespace  string // CONSOLE_SCHEDULES_NAMESPACE: where the chart's schedule CronJobs are; empty: the Schedules page says so
 	GateNamespace       string // CONSOLE_GATE_NAMESPACE: where the A2A gate's rules ConfigMap is; empty: the Access page says so
-	ListMax             int    // most objects of one kind a list reads (default 500)
-	AllowInsecureKube   bool   // dev only: accept an http:// Kubernetes API address
+	// AccessResources (CONSOLE_ACCESS_RESOURCES) makes the Access page list the AgentAccess resources of the agents namespace next to the gate's rules (ADR 0016).
+	// PlaygroundGrantCaller (CONSOLE_PLAYGROUND_GRANT_CALLER, serviceaccount:<namespace>/<name>) is the identity whose accepted, ready rules also add agents to
+	// the Playground's list. Both off by default.
+	AccessResources       bool
+	PlaygroundGrantCaller string
+	ListMax               int  // most objects of one kind a list reads (default 500)
+	AllowInsecureKube     bool // dev only: accept an http:// Kubernetes API address
 
 	// The Playground (ADR 0007): both empty means off. A2AURL is the A2A gate's base URL; A2ATokenFile is the console's projected
 	// ServiceAccount token for the gate, read again on every call.
@@ -68,6 +74,9 @@ type Config struct {
 	// (ADR 0007 Amendment 3). PlaygroundMaxTurns (CONSOLE_PLAYGROUND_MAX_TURNS, 1 to 1000) is the most open turns of this process; 0: the code's 4.
 	PlaygroundStream   bool
 	PlaygroundMaxTurns int
+	// DrainTimeout is how long the console lets the turns in flight run on after SIGTERM before it ends them (CONSOLE_DRAIN_SECONDS, 1 to 600, default 10).
+	// New turns are refused from the first moment of the drain.
+	DrainTimeout time.Duration
 
 	// The Knowledge page (ADR 0007, Amendment 2): both empty means off. KBURL is the knowledge base's base URL; KBTokenFile is the console's
 	// own reader value for GET /v1/stats, read again on every call. It reads counts and times only.
@@ -186,6 +195,13 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.PlaygroundAgents = append(c.PlaygroundAgents, e)
 	}
+	c.AccessResources = truthy(getenv("CONSOLE_ACCESS_RESOURCES"))
+	if v := strings.TrimSpace(getenv("CONSOLE_PLAYGROUND_GRANT_CALLER")); v != "" {
+		if !grantCallerRE.MatchString(v) {
+			return c, errors.New("CONSOLE_PLAYGROUND_GRANT_CALLER must be serviceaccount:<namespace>/<name>")
+		}
+		c.PlaygroundGrantCaller = v
+	}
 	c.PlaygroundTimeout = 2 * time.Minute
 	if v := getenv("CONSOLE_PLAYGROUND_TIMEOUT"); v != "" {
 		d, err := time.ParseDuration(v)
@@ -194,6 +210,11 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.PlaygroundTimeout = d
 	}
+	drain, err := intEnv(getenv, "CONSOLE_DRAIN_SECONDS", 10, 1, 600)
+	if err != nil {
+		return c, err
+	}
+	c.DrainTimeout = time.Duration(drain) * time.Second
 	c.PlaygroundStream = truthy(getenv("CONSOLE_PLAYGROUND_STREAM"))
 	if c.PlaygroundMaxTurns, err = intEnv(getenv, "CONSOLE_PLAYGROUND_MAX_TURNS", 0, 1, 1000); err != nil {
 		return c, err

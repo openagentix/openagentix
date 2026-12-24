@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -73,7 +74,22 @@ func (s *Server) playgroundInfo(r *http.Request, c *call, allowed bool) playgrou
 	if s.o.Playground == nil || !allowed {
 		return playgroundInfo{}
 	}
-	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c), Agents: s.o.PlaygroundAgents, Stream: s.streams()}
+	return playgroundInfo{Enabled: true, Caller: PlaygroundCaller, UserID: userIDPrefix + s.userSuffix(r, c), Agents: s.playgroundAgents(r), Stream: s.streams()}
+}
+
+// playgroundAgents is the chart's list plus what AgentAccess resources grant the console's caller. nil stays nil (not known: the page offers every
+// Ready agent and the gate decides), so a grant never turns "unknown" into a short list.
+func (s *Server) playgroundAgents(r *http.Request) []string {
+	if s.o.PlaygroundAgents == nil || s.o.PlaygroundGrants == nil {
+		return s.o.PlaygroundAgents
+	}
+	out := slices.Clone(s.o.PlaygroundAgents)
+	for _, a := range s.o.PlaygroundGrants(r.Context()) {
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 type messageIn struct {
@@ -135,6 +151,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c *call) {
 		writeErr(w, http.StatusConflict, "not_ready", name+" is not Ready ("+why+"). Messages are sent once it is.")
 		return
 	}
+	if s.draining() {
+		shuttingDown(w)
+		return
+	}
 	select {
 	case s.turns <- struct{}{}:
 		defer func() { <-s.turns }()
@@ -147,8 +167,24 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c *call) {
 		s.streamTurn(w, r, c, st, playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID}, name, user)
 		return
 	}
-	rep, err := s.o.Playground.Send(r.Context(), playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID})
+	// a plain turn that was sent ends with 503 server_shutdown when CutStreams is called (the end of the drain)
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	go func() {
+		select {
+		case <-s.cut:
+			cancel(errDraining)
+		case <-ctx.Done():
+		}
+	}()
+	rep, err := s.o.Playground.Send(ctx, playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID})
 	if err != nil {
+		if context.Cause(ctx) == errDraining {
+			// the turn was sent: the agent may have acted, so this is not the answer for a turn that was never sent (shutting_down)
+			c.outcome = outcomeShutdown
+			writeErr(w, http.StatusServiceUnavailable, "server_shutdown", shutdownMessage)
+			return
+		}
 		s.playgroundErr(w, r, c, err)
 		return
 	}

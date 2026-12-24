@@ -62,6 +62,16 @@ psfail "an IPv4-mapped IPv6 range is refused (it never matches)" "console.truste
 psfail "an IPv4 range shorter than /8 is refused" "console.trustedProxies entry" --set 'console.trustedProxies={0.0.0.0/1}'
 psfail "an IPv6 range shorter than /16 is refused" "console.trustedProxies entry" --set 'console.trustedProxies={fe00::/8}'
 eq "narrow entries are accepted (/8, /32, a host, /16 IPv6, /128)" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set 'console.trustedProxies={10.0.0.0/8,192.0.2.7/32,198.51.100.4,2001:db8::/32,fd00::5/128,::1}')" ] && echo rendered || echo failed)" rendered
+# One shared list with the console Go test: accepted by both or refused by both.
+TPLIST="$(dirname "${BASH_SOURCE[0]}")/../../../services/console/internal/config/testdata/trusted-proxies.txt"
+while read -r verb entry; do
+  case "$verb" in accept|refuse) ;; *) continue ;; esac
+  if [ "$verb" = refuse ]; then
+    psfail "shared list: $entry is refused" "console.trustedProxies entry" --set-json "console.trustedProxies=[\"$entry\"]"
+  else
+    eq "shared list: $entry is accepted" "$(render_err "${RCDEMO[@]}" $GKAPI --set-json "console.trustedProxies=[\"$entry\"]" | /usr/bin/grep -c 'console.trustedProxies')" 0
+  fi
+done < "$TPLIST"
 psfail "a comma inside an entry is refused" "console.trustedProxies entry" --set 'console.trustedProxies={10.0.0.0/8\,11.0.0.0/8}'
 psfail "a string instead of a list is refused" "console.trustedProxies must be a list" --set-string console.trustedProxies=10.0.0.0/8
 psfail "more than 64 entries are refused" "console.trustedProxies has more than 64" --set "console.trustedProxies={$(for i in $(seq 1 65); do printf '10.0.%d.0/24,' "$i"; done | sed 's/,$//')}"

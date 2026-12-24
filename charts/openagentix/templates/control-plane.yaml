@@ -9,6 +9,7 @@ of built agents are created by the controller, never by the installer.
 */ -}}
 {{- $cpRaw := .Values.controlPlane | default dict }}
 {{- if hasKey $cpRaw "enabled" }}{{ if not (kindIs "bool" $cpRaw.enabled) }}{{ fail "controlPlane.enabled must be true or false" }}{{ end }}{{ end }}
+{{- $_ := include "oa.aaCheck" . }}
 {{- if include "oa.cpOn" . }}
 {{- $_ := include "oa.cpCheck" . }}
 {{- $c := .Values.controlPlane }}
@@ -27,6 +28,28 @@ of built agents are created by the controller, never by the installer.
 # The CRD is a byte copy of services/control-plane/crd/agentdefinition.yaml (files/agentdefinition-crd.yaml; tests/run.sh fails when they differ).
 # Only the annotation is added: the CRD stays when the release is uninstalled, because deleting a CRD deletes every definition.
 {{ $crd | toYaml }}
+{{- if include "oa.aaOn" . }}
+{{- $acrd := .Files.Get "files/agentaccess-crd.yaml" | fromYaml }}
+{{- if not $acrd.metadata }}{{ fail "files/agentaccess-crd.yaml is missing from the chart (it is a copy of services/control-plane/crd/agentaccess.yaml)" }}{{ end }}
+{{- $_ := set $acrd.metadata "annotations" (dict "helm.sh/resource-policy" "keep") }}
+---
+# AgentAccess (ADR 0016), a byte copy of services/control-plane/crd/agentaccess.yaml (files/agentaccess-crd.yaml; tests/run.sh fails when they differ). Kept on uninstall.
+{{ $acrd | toYaml }}
+---
+# A hard stop in front of the controller: at most controlPlane.agentAccess.maxObjects AgentAccess objects in the agents namespace. A rule the controller refuses is
+# still an object and counts here; policy.access.maxGrants limits only the accepted ones.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: openagentix-agentaccesses
+  namespace: {{ $kns }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  hard:
+    count/agentaccesses.openagentix.io: {{ int .Values.controlPlane.agentAccess.maxObjects | quote }}
+{{- end }}
 ---
 # The key ConfigMap of the controller at the model gateway. The gateway's key policy selects ConfigMaps by the label below, so this one is read next to
 # the installer's `llm-api-keys` (install.sh never touches this one, the controller never touches that one). It has NO data on purpose:
@@ -123,6 +146,15 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create, delete]
+  {{- if include "oa.aaOn" . }}
+  # AgentAccess (ADR 0016): read the rules and patch their status. No create, update or delete, no finalizer: the controller never edits a rule.
+  - apiGroups: [openagentix.io]
+    resources: [agentaccesses]
+    verbs: [get, list, watch]
+  - apiGroups: [openagentix.io]
+    resources: [agentaccesses/status]
+    verbs: [patch]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -190,6 +222,63 @@ rules:
   - apiGroups: [openagentix.io]
     resources: [agentdefinitions, agentdefinitions/status]
     verbs: [get, list, watch]
+{{- if include "oa.aaOn" . }}
+---
+# AgentAccess (ADR 0016), for people, rendered WITHOUT bindings. Building an agent and granting access to it are separate rights: openagentix-agent-builder does NOT
+# get agentaccesses. Whoever may create an AgentAccess lets a ServiceAccount of an allowed namespace call any agent of this namespace, so bind this Role with care.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openagentix-access-admin
+  namespace: {{ $kns }}
+  labels: {{- include "oa.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [openagentix.io]
+    resources: [agentaccesses]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [openagentix.io]
+    resources: [agentaccesses/status]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openagentix-access-viewer
+  namespace: {{ $kns }}
+  labels: {{- include "oa.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [openagentix.io]
+    resources: [agentaccesses, agentaccesses/status]
+    verbs: [get, list, watch]
+---
+# The one ConfigMap of the access list, at the gate: get, watch and patch (single keys). No update, create, delete or list: a full PUT is never sent and the chart
+# renders the ConfigMap. The watch is limited to this name by resourceNames (the controller sends a field selector on metadata.name).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openagentix-control-plane-access
+  namespace: {{ .Values.governance.a2a.namespace }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [a2a-gate-access]
+    verbs: [get, watch, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openagentix-control-plane-access
+  namespace: {{ .Values.governance.a2a.namespace }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: openagentix-control-plane-access}
+subjects:
+  - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
+{{- end }}
 ---
 {{- include "oa.pdb" (dict "root" $ "name" $sa "app" "control-plane" "ns" $ns) }}
 # One replica, strategy Recreate, no leader election (ADR 0007). Hardened like the A2A gate.

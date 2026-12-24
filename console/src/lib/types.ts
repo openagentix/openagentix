@@ -359,13 +359,17 @@ export interface KnowledgeOverview {
 /** GET /api/v1/access. The user id value, keys and hashes are never in it. */
 export interface Caller {
     name: string;
-    source: 'chart' | 'values';
+    source: 'chart' | 'values' | 'resource';
     serviceAccount: string;
     key: boolean;
     agents: string[];
     userIdRule: 'exact' | 'prefix' | 'fixed' | '';
     methods: string[];
     memory: boolean;
+    /** Only for source "resource" (an AgentAccess, ADR 0016): the resource, where it stands and the controller's reason word. */
+    resource?: string;
+    state?: 'ready' | 'pending' | 'refused';
+    reason?: string;
 }
 export interface AccessList {
     configured: boolean;
