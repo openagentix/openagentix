@@ -91,6 +91,8 @@ P2=$(grep -o 'OA_PROBE made-up-token [A-Za-z0-9_]* [^ ]*' <<<"$OUT" | head -1)
 if [ -z "$P1" ] || [ -z "$P2" ]; then
   bad "the probe output has both lines (is the scenario installed: STUB_SCENARIOS=components/runtime/tests/identity-probe ./install.sh ?)" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"
 else
+  BODY2=$(grep -o 'OA_BODY made-up-token .*' <<<"$OUT" | head -1 | cut -c1-240)
+  [ -z "$BODY2" ] || printf '       (the sandbox saw: %s)\n' "$BODY2"
   S1=$(awk '{print $3}' <<<"$P1"); S2=$(awk '{print $3}' <<<"$P2"); X2=$(awk '{print $4}' <<<"$P2")
   case "$S1" in 401|403) ok "a request from the sandbox with no identity token is refused ($S1)";; *) bad "a request from the sandbox with no identity token is refused" "status $S1";; esac
   ok "the request from the sandbox with a made-up identity token ended with status $S2 (what matters is whose scope it had: next check)"
