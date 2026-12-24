@@ -68,7 +68,7 @@ func put(t *testing.T, dir, name, content string) {
 
 func TestAccessGrantLetsAResourceCallerReachItsAgentOnly(t *testing.T) {
 	dir := t.TempDir()
-	put(t, dir, "smoke.helper", "caller=ci/smoke user=exact:ci:smoke methods=SendMessage")
+	put(t, dir, "smoke.helper", "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage")
 	r, _ := accessRig(t, dir)
 	h := map[string]string{"Content-Type": "application/json"}
 
@@ -76,7 +76,7 @@ func TestAccessGrantLetsAResourceCallerReachItsAgentOnly(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("granted agent: %d", resp.StatusCode)
 	}
-	if got := r.upstreamCalls()[0].Header.Get("X-User-Id"); got != "ci:smoke" {
+	if got := r.upstreamCalls()[0].Header.Get("X-User-Id"); got != "access:ci:smoke:ci:smoke" {
 		t.Fatalf("the gate sets the user id of the grant, got %q", got)
 	}
 	if resp, _ := r.do("POST", "/agents/kagent/assistant", tokSmoke, h, msg("c1")); resp.StatusCode != 403 {
@@ -113,7 +113,7 @@ func TestAccessGrantLetsAResourceCallerReachItsAgentOnly(t *testing.T) {
 
 func TestAccessResourceCallerHasNoMemoryAndTheBodyIsNotRead(t *testing.T) {
 	dir := t.TempDir()
-	put(t, dir, "smoke.helper", "caller=ci/smoke user=exact:ci:smoke methods=SendMessage")
+	put(t, dir, "smoke.helper", "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage")
 	r, _ := accessRig(t, dir)
 	resp, _ := r.do("POST", "/kagent.runtime.v1.MemoryService/List", tokSmoke, map[string]string{"Content-Type": "application/grpc-web+proto"}, "x")
 	if resp.StatusCode != 403 {
@@ -130,7 +130,7 @@ func TestAccessResourceCallerHasNoMemoryAndTheBodyIsNotRead(t *testing.T) {
 func TestAccessChartRuleWinsForAServiceAccountItNames(t *testing.T) {
 	dir := t.TempDir()
 	// the bridge is named by a chart rule: a grant for it (even in an allowed namespace) is never used
-	put(t, dir, "sneak.helper", "caller=gw/bridge user=prefix:telegram: methods=SendMessage")
+	put(t, dir, "sneak.helper", "caller=gw/bridge user=prefix:access:gw:bridge:telegram: methods=SendMessage")
 	r, src := accessRig(t, dir)
 	if src.Identity("gw", "bridge") != nil {
 		t.Fatal("a grant for a chart ServiceAccount must be ignored")
@@ -175,7 +175,7 @@ func TestAccessGranteeConsoleGainsAgentsAndKeepsItsChartRule(t *testing.T) {
 
 func TestAccessRemovedGrantIsRefusedAfterReload(t *testing.T) {
 	dir := t.TempDir()
-	put(t, dir, "smoke.helper", "caller=ci/smoke user=exact:ci:smoke methods=SendMessage")
+	put(t, dir, "smoke.helper", "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage")
 	r, src := accessRig(t, dir)
 	h := map[string]string{"Content-Type": "application/json"}
 	if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke, h, msg("c1")); resp.StatusCode != 200 {
@@ -247,8 +247,8 @@ func upstreamContext(t *testing.T, r *rig, i int) string {
 
 func TestAccessGrantedCallerGetsTheConversationBinding(t *testing.T) {
 	dir := t.TempDir()
-	put(t, dir, "one.helper", "caller=ci/smoke user=exact:ci:smoke methods=SendMessage")
-	put(t, dir, "two.helper", "caller=ci/smoke2 user=exact:ci:smoke2 methods=SendMessage")
+	put(t, dir, "one.helper", "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage")
+	put(t, dir, "two.helper", "caller=ci/smoke2 user=exact:access:ci:smoke2:ci:smoke2 methods=SendMessage")
 	r := accessRig2(t, dir, nil)
 	k := newKagentFake()
 	r.handle = func(w http.ResponseWriter, req *http.Request) {
@@ -291,8 +291,8 @@ func TestAccessGrantedCallerGetsTheConversationBinding(t *testing.T) {
 
 func TestAccessGrantedCallerHasItsOwnInFlightCap(t *testing.T) {
 	dir := t.TempDir()
-	put(t, dir, "one.helper", "caller=ci/smoke user=exact:ci:smoke methods=SendMessage")
-	put(t, dir, "two.helper", "caller=ci/smoke2 user=exact:ci:smoke2 methods=SendMessage")
+	put(t, dir, "one.helper", "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage")
+	put(t, dir, "two.helper", "caller=ci/smoke2 user=exact:access:ci:smoke2:ci:smoke2 methods=SendMessage")
 	r := accessRig2(t, dir, func(o *Options) { o.MaxInFlight = 4 }) // a grant has no maxInFlight: three of the four, as a chart caller without one
 	release := holdUpstream(r)
 	defer release()

@@ -42,6 +42,11 @@ var (
 	errRefused = errors.New("access list refused")
 )
 
+// UserIDPrefix is what every user id of a grant starts with: it names the caller, so the user ids of two callers can never
+// meet, and no id of the chart, of a runtime default or of a person who calls the runtime directly can be taken. A chart caller
+// that takes grants (a grantee) keeps its own user id rule instead.
+func UserIDPrefix(ns, sa string) string { return "access:" + ns + ":" + sa + ":" }
+
 // Config says what a list may contain.
 type Config struct {
 	// AgentsNamespace is the one namespace whose agents a grant may name.
@@ -302,6 +307,11 @@ func parseEntry(key, val string, c Config, grantee map[identity]*rules.Caller) (
 	}
 	if kind == "prefix" && !strings.HasSuffix(v, ":") {
 		return e, errors.New("a user id prefix must end with ':'")
+	}
+	if grantee[e.id] == nil {
+		if want := UserIDPrefix(ns, sa); !strings.HasPrefix(v, want) || (kind != "prefix" && len(v) == len(want)) {
+			return e, errors.New("the user id must start with access:<namespace>:<serviceaccount>: of its own caller")
+		}
 	}
 	e.user = space{kind, v}
 	ms := strings.Split(methV, ",")

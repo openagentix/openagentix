@@ -32,10 +32,10 @@ func parse(t *testing.T, e map[string]string) (*Snapshot, error) {
 
 func TestParseAcceptsAGoodList(t *testing.T) {
 	s, err := parse(t, map[string]string{
-		"smoke.assistant":    "caller=ci/smoke user=exact:ci:smoke methods=SendMessage",
-		"smoke.researcher":   "caller=ci/smoke user=exact:ci:smoke methods=SendMessage,GetTask",
-		"team-a.assistant":   "caller=teams/a user=prefix:team-a: methods=SendMessage,SendStreamingMessage",
-		"fixedone.assistant": "caller=teams/b user=fixed:team-b:bot methods=SendMessage",
+		"smoke.assistant":    "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage",
+		"smoke.researcher":   "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage,GetTask",
+		"team-a.assistant":   "caller=teams/a user=prefix:access:teams:a:team-a: methods=SendMessage,SendStreamingMessage",
+		"fixedone.assistant": "caller=teams/b user=fixed:access:teams:b:team-b:bot methods=SendMessage",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +54,7 @@ func TestParseAcceptsAGoodList(t *testing.T) {
 	if !g.AllowsMethod("GetTask") || g.AllowsMethod("CancelTask") {
 		t.Fatalf("methods %+v", g.Methods)
 	}
-	if v, ok := g.ResolveUser(nil); !ok || v != "ci:smoke" {
+	if v, ok := g.ResolveUser(nil); !ok || v != "access:ci:smoke:ci:smoke" {
 		t.Fatalf("exact user: %q %v", v, ok)
 	}
 	if s.Identity("ci", "other") != nil || s.Identity("kagent", "smoke") != nil {
@@ -66,7 +66,7 @@ func TestParseAcceptsAGoodList(t *testing.T) {
 }
 
 func TestParseRefusesWholeListOnAnyBadEntry(t *testing.T) {
-	good := "caller=ci/smoke user=exact:ci:smoke methods=SendMessage"
+	good := "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage"
 	bad := map[string]map[string]string{
 		"key is not two labels":             {"smoke": good},
 		"key has three labels":              {"a.b.c": good},
@@ -77,35 +77,34 @@ func TestParseRefusesWholeListOnAnyBadEntry(t *testing.T) {
 		"two spaces":                        {"a.b": "caller=ci/smoke  user=exact:ci:smoke methods=SendMessage"},
 		"tab":                               {"a.b": "caller=ci/smoke\tuser=exact:ci:smoke methods=SendMessage"},
 		"trailing newline":                  {"a.b": good + "\n"},
-		"a url":                             {"a.b": "caller=ci/smoke user=exact:https://x methods=SendMessage"},
-		"method unknown":                    {"a.b": "caller=ci/smoke user=exact:ci:smoke methods=ListTasks"},
-		"method push config":                {"a.b": "caller=ci/smoke user=exact:ci:smoke methods=CreateTaskPushNotificationConfig"},
-		"method memory":                     {"a.b": "caller=ci/smoke user=exact:ci:smoke methods=SendMessage,memory"},
-		"methods twice":                     {"a.b": "caller=ci/smoke user=exact:ci:smoke methods=SendMessage,SendMessage"},
-		"methods empty":                     {"a.b": "caller=ci/smoke user=exact:ci:smoke methods="},
-		"nine methods":                      {"a.b": "caller=ci/smoke user=exact:ci:smoke methods=" + strings.Repeat("SendMessage,", 8) + "x"},
+		"a url":                             {"a.b": "caller=ci/smoke user=exact:access:ci:smoke:https://x methods=SendMessage"},
+		"method unknown":                    {"a.b": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=ListTasks"},
+		"method push config":                {"a.b": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=CreateTaskPushNotificationConfig"},
+		"method memory":                     {"a.b": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage,memory"},
+		"methods twice":                     {"a.b": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage,SendMessage"},
+		"methods empty":                     {"a.b": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods="},
+		"nine methods":                      {"a.b": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=" + strings.Repeat("SendMessage,", 8) + "x"},
 		"user kind unknown":                 {"a.b": "caller=ci/smoke user=regex:ci:.* methods=SendMessage"},
-		"user upper case":                   {"a.b": "caller=ci/smoke user=exact:CI:smoke methods=SendMessage"},
+		"user upper case":                   {"a.b": "caller=ci/smoke user=exact:access:ci:smoke:CI:smoke methods=SendMessage"},
 		"user empty value":                  {"a.b": "caller=ci/smoke user=exact: methods=SendMessage"},
 		"user too long":                     {"a.b": "caller=ci/smoke user=exact:" + strings.Repeat("a", 129) + " methods=SendMessage"},
-		"user prefix not ending in colon":   {"a.b": "caller=ci/smoke user=prefix:ci- methods=SendMessage"},
-		"caller namespace not allowed":      {"a.b": "caller=prod/smoke user=exact:x methods=SendMessage"},
+		"user prefix not ending in colon":   {"a.b": "caller=ci/smoke user=prefix:access:ci:smoke:ci- methods=SendMessage"},
+		"caller namespace not allowed":      {"a.b": "caller=prod/smoke user=exact:access:prod:smoke:x methods=SendMessage"},
 		"caller is a chart namespace":       {"a.b": "caller=oa/smoke user=exact:x methods=SendMessage"},
 		"caller without slash":              {"a.b": "caller=smoke user=exact:x methods=SendMessage"},
 		"caller upper case":                 {"a.b": "caller=ci/Smoke user=exact:x methods=SendMessage"},
 		"value over 512 bytes":              {"a.b": good + strings.Repeat(",SendMessage", 60)},
-		"same identity and agent twice":     {"a.x": good, "b.x": "caller=ci/smoke user=exact:ci:smoke methods=GetTask"},
-		"exact user shared by two callers":  {"a.x": good, "b.y": "caller=teams/b user=exact:ci:smoke methods=SendMessage"},
-		"prefix covers another exact":       {"a.x": good, "b.y": "caller=teams/b user=prefix:ci: methods=SendMessage"},
-		"prefix inside another prefix":      {"a.x": "caller=ci/a user=prefix:team: methods=SendMessage", "b.y": "caller=teams/b user=prefix:team:x: methods=SendMessage"},
-		"overlaps a chart prefix":           {"a.x": "caller=ci/a user=exact:telegram:7 methods=SendMessage"},
-		"overlaps a chart exact":            {"a.x": "caller=ci/a user=exact:schedule:nightly methods=SendMessage"},
-		"overlaps a chart fixed (key)":      {"a.x": "caller=ci/a user=exact:kourier:b methods=SendMessage"},
-		"overlaps the console prefix":       {"a.x": "caller=ci/a user=prefix:console: methods=SendMessage"},
+		"same identity and agent twice":     {"a.x": good, "b.x": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=GetTask"},
+		"user id not bound to the caller":   {"a.x": "caller=ci/a user=exact:x:y methods=SendMessage"},
+		"user id of another caller":         {"a.x": "caller=ci/a user=exact:access:teams:b:x methods=SendMessage"},
+		"user id of a longer name":          {"a.x": "caller=ci/a user=exact:access:ci:a.b:x methods=SendMessage"},
+		"user id of a default runtime user": {"a.x": "caller=ci/a user=exact:admin@kagent.dev methods=SendMessage"},
+		"bound exact with nothing after":    {"a.x": "caller=ci/a user=exact:access:ci:a: methods=SendMessage"},
+		"bound fixed with nothing after":    {"a.x": "caller=ci/a user=fixed:access:ci:a: methods=SendMessage"},
 		"grantee with another prefix":       {"a.x": "caller=oa/openagentix-console user=prefix:other: methods=SendMessage"},
 		"grantee with an exact user":        {"a.x": "caller=oa/openagentix-console user=exact:console:x methods=SendMessage"},
 		"grantee with a wider method":       {"a.x": "caller=oa/openagentix-console user=prefix:console: methods=SendMessage,GetTask"},
-		"a chart namespace but not grantee": {"a.x": "caller=gw/bridge user=prefix:telegram: methods=SendMessage"},
+		"a chart namespace but not grantee": {"a.x": "caller=gw/bridge user=prefix:access:gw:bridge:telegram: methods=SendMessage"},
 	}
 	for name, e := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -124,8 +123,8 @@ func TestParseRefusesWholeListOnAnyBadEntry(t *testing.T) {
 
 func TestSameIdentityDifferentAgentsMayOverlap(t *testing.T) {
 	_, err := parse(t, map[string]string{
-		"a.x": "caller=ci/a user=prefix:ci: methods=SendMessage",
-		"a.y": "caller=ci/a user=exact:ci:one methods=SendMessage",
+		"a.x": "caller=ci/a user=prefix:access:ci:a:ci: methods=SendMessage",
+		"a.y": "caller=ci/a user=exact:access:ci:a:ci:one methods=SendMessage",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -134,14 +133,14 @@ func TestSameIdentityDifferentAgentsMayOverlap(t *testing.T) {
 
 func TestShadowedByChartRuleIsIgnoredByTheGate(t *testing.T) {
 	// the schedule's ServiceAccount is named by a chart rule: a resource grant for it is accepted by the list and never used
-	s, err := parse(t, map[string]string{"nightly.other": "caller=sch/schedule-nightly user=exact:schedule:nightly methods=SendMessage"})
+	s, err := parse(t, map[string]string{"nightly.other": "caller=sch/schedule-nightly user=exact:access:sch:schedule-nightly:schedule:nightly methods=SendMessage"})
 	// sch is not in the caller namespaces, so the list is refused (the controller never writes it)
 	if err == nil {
 		t.Fatalf("want refusal, got %+v", s)
 	}
 	c := cfg(t)
 	c.CallerNamespaces = append(c.CallerNamespaces, "sch")
-	s, err = Parse(map[string]string{"nightly.other": "caller=sch/schedule-nightly user=exact:schedule:nightly methods=SendMessage"}, c)
+	s, err = Parse(map[string]string{"nightly.other": "caller=sch/schedule-nightly user=exact:access:sch:schedule-nightly:schedule:nightly methods=SendMessage"}, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,12 +175,12 @@ func TestGranteeKeepsItsChartRuleAndGainsGrants(t *testing.T) {
 func TestLimits(t *testing.T) {
 	big := map[string]string{}
 	for i := 0; i < MaxEntries; i++ {
-		big[fmt.Sprintf("r%d.a%d", i, i)] = fmt.Sprintf("caller=ci/c%d user=exact:u%d methods=SendMessage", i, i)
+		big[fmt.Sprintf("r%d.a%d", i, i)] = fmt.Sprintf("caller=ci/c%d user=exact:access:ci:c%d:u methods=SendMessage", i, i)
 	}
 	if _, err := parse(t, big); err != nil {
 		t.Fatalf("500 entries must fit: %v", err)
 	}
-	big["one.more"] = "caller=ci/more user=exact:more methods=SendMessage"
+	big["one.more"] = "caller=ci/more user=exact:access:ci:more:more methods=SendMessage"
 	if _, err := parse(t, big); err == nil {
 		t.Fatal("501 entries must be refused")
 	}
@@ -193,7 +192,7 @@ func TestLimits(t *testing.T) {
 
 func TestOnlyKnownMethodsOfTheGate(t *testing.T) {
 	for _, m := range []string{"SendMessage", "SendStreamingMessage", "GetTask", "CancelTask", "SubscribeToTask"} {
-		if _, err := parse(t, map[string]string{"a.b": "caller=ci/a user=exact:x methods=" + m}); err != nil {
+		if _, err := parse(t, map[string]string{"a.b": "caller=ci/a user=exact:access:ci:a:x methods=" + m}); err != nil {
 			t.Errorf("%s: %v", m, err)
 		}
 	}
@@ -203,9 +202,9 @@ func TestOnlyKnownMethodsOfTheGate(t *testing.T) {
 // fields, defaults and refusals (maxInFlight, method names, taskIds, memory, event).
 func TestEveryGrantPassesTheChartRuleValidation(t *testing.T) {
 	s, err := parse(t, map[string]string{
-		"smoke.assistant": "caller=ci/smoke user=exact:ci:smoke methods=SendMessage,SendStreamingMessage,GetTask,CancelTask,SubscribeToTask",
-		"team.assistant":  "caller=teams/a user=prefix:team-a: methods=SendMessage",
-		"fix.assistant":   "caller=teams/b user=fixed:team-b:bot methods=SendMessage",
+		"smoke.assistant": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage,SendStreamingMessage,GetTask,CancelTask,SubscribeToTask",
+		"team.assistant":  "caller=teams/a user=prefix:access:teams:a:team-a: methods=SendMessage",
+		"fix.assistant":   "caller=teams/b user=fixed:access:teams:b:team-b:bot methods=SendMessage",
 		"console.helper":  "caller=oa/openagentix-console user=prefix:console: methods=SendMessage",
 	})
 	if err != nil {
@@ -247,9 +246,9 @@ func TestGrantMethodsAreAlwaysSupportedByTheRuleModel(t *testing.T) {
 // key, and no grant can take the name of a chart caller (the key of a conversation id holds the caller name and the user id).
 func TestGrantCallerNamesAreDistinctAndNeverAChartName(t *testing.T) {
 	s, err := parse(t, map[string]string{
-		"a.assistant": "caller=ci/smoke user=exact:ci:smoke methods=SendMessage",
-		"b.assistant": "caller=teams/smoke user=exact:teams:smoke methods=SendMessage",
-		"c.assistant": "caller=ci/other user=exact:ci:other methods=SendMessage",
+		"a.assistant": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage",
+		"b.assistant": "caller=teams/smoke user=exact:access:teams:smoke:teams:smoke methods=SendMessage",
+		"c.assistant": "caller=ci/other user=exact:access:ci:other:ci:other methods=SendMessage",
 		"d.helper":    "caller=oa/openagentix-console user=prefix:console: methods=SendMessage",
 	})
 	if err != nil {
@@ -274,11 +273,11 @@ func TestGrantCallerNamesAreDistinctAndNeverAChartName(t *testing.T) {
 	}
 }
 
-// The longest entry the gate accepts is still a valid caller rule after the new rule fields (ADR 0016: 496 pairs of at most 507 bytes).
+// The longest entry the gate accepts is still a valid caller rule after the new rule fields (a user id starts with its caller, so the caller and the id share the 128 bytes of the id).
 func TestTheLongestEntryIsStillAValidRule(t *testing.T) {
 	ns := strings.Repeat("a", 63)
-	sa := strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 63) + "." + strings.Repeat("e", 61)
-	val := "caller=" + ns + "/" + sa + " user=prefix:" + strings.Repeat("u", 96) + ": methods=CancelTask,GetTask,SendMessage,SendStreamingMessage,SubscribeToTask"
+	sa := strings.Repeat("b", 50)
+	val := "caller=" + ns + "/" + sa + " user=prefix:" + UserIDPrefix(ns, sa) + " methods=CancelTask,GetTask,SendMessage,SendStreamingMessage,SubscribeToTask"
 	if len(val) > MaxValueBytes {
 		t.Fatalf("test value is %d bytes, over the limit %d", len(val), MaxValueBytes)
 	}
@@ -314,15 +313,35 @@ func TestParseIgnoresOverlapBetweenTwoChartCallers(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci"}, Chart: rl}
-	s, err := Parse(map[string]string{"smoke.assistant": "caller=ci/smoke user=exact:ci:smoke methods=SendMessage"}, c)
+	s, err := Parse(map[string]string{"smoke.assistant": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage"}, c)
 	if err != nil {
 		t.Fatalf("an unrelated grant must be accepted: %v", err)
 	}
 	if s.Identity("ci", "smoke") == nil {
 		t.Fatal("grant not in the list")
 	}
-	// a grant that overlaps one of the chart callers is still refused
-	if _, err := Parse(map[string]string{"a.assistant": "caller=ci/a user=exact:telegram:9 methods=SendMessage"}, c); err == nil {
+
+}
+
+// The bound user id makes a meeting of two callers impossible. The overlap check stays as a second line: it still refuses a
+// grant whose id is also held by a chart caller (a chart that itself uses the access: namespace).
+func TestParseRefusesAGrantThatOverlapsAChartCallerInTheAccessNamespace(t *testing.T) {
+	rl, err := rules.Parse([]byte(`{"callers":[
+ {"name":"odd","serviceAccount":{"namespace":"gw","name":"odd"},"agents":["kagent/assistant"],"userId":{"prefix":"access:ci:a:"},"methods":["SendMessage"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci"}, Chart: rl}
+	if _, err := Parse(map[string]string{"a.assistant": "caller=ci/a user=exact:access:ci:a:x methods=SendMessage"}, c); err == nil {
 		t.Fatal("a grant that overlaps a chart caller must be refused")
+	}
+}
+
+func TestUserIDPrefixNamesTheCaller(t *testing.T) {
+	if got := UserIDPrefix("ci", "smoke"); got != "access:ci:smoke:" {
+		t.Fatal(got)
+	}
+	if !overlap(space{"prefix", "a:"}, space{"exact", "a:b"}) || overlap(space{"exact", "a"}, space{"exact", "b"}) {
+		t.Fatal("overlap")
 	}
 }

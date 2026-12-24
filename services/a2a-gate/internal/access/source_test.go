@@ -26,7 +26,7 @@ func source(t *testing.T, dir string) (*Source, *bytes.Buffer) {
 	return NewSource(dir, cfg(t), slog.New(slog.NewTextHandler(&logs, nil))), &logs
 }
 
-const smoke = "caller=ci/smoke user=exact:ci:smoke methods=SendMessage"
+const smoke = "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage"
 
 func TestSourceMissingDirectoryMeansNoGrants(t *testing.T) {
 	s, _ := source(t, filepath.Join(t.TempDir(), "absent"))
@@ -61,7 +61,7 @@ func TestSourceRefusedListDropsAllResourceGrants(t *testing.T) {
 	if s.Identity("ci", "smoke") == nil {
 		t.Fatal("setup")
 	}
-	write(t, dir, "bad.assistant", "caller=ci/smoke user=exact:SECRET-ish methods=SendMessage extra")
+	write(t, dir, "bad.assistant", "caller=ci/smoke user=exact:access:ci:smoke:SECRET-ish methods=SendMessage extra")
 	s.Reload()
 	if s.Identity("ci", "smoke") != nil || s.Len() != 0 {
 		t.Fatal("a refused update must drop every resource grant, the old list must not stay")
@@ -105,7 +105,7 @@ func TestSourceReadsThroughTheKubeletDataLink(t *testing.T) {
 	if err := os.Mkdir(v2, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, v2, "other.assistant", "caller=ci/other user=exact:ci:other methods=SendMessage")
+	write(t, v2, "other.assistant", "caller=ci/other user=exact:access:ci:other:ci:other methods=SendMessage")
 	if err := os.Remove(filepath.Join(dir, "..data")); err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestReadDirTakesNamesAndContentFromOneVersion(t *testing.T) {
 	dir := t.TempDir()
 	kubeletLayout(t, dir, map[string]map[string]string{
 		"..v1": {"smoke.assistant": smoke},
-		"..v2": {"smoke.assistant": smoke, "other.assistant": "caller=ci/other user=exact:ci:other methods=SendMessage"},
+		"..v2": {"smoke.assistant": smoke, "other.assistant": "caller=ci/other user=exact:access:ci:other:ci:other methods=SendMessage"},
 	}, "..v1")
 	// the top level already shows the keys of the next version, while ..data still points at the old one
 	for _, k := range []string{"smoke.assistant", "other.assistant"} {
