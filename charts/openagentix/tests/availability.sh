@@ -4,7 +4,7 @@ echo "# availability: two replicas of the gate and the console (ADR 0024, issue 
 AV_GATE='.[]|select(.kind=="Deployment" and .metadata.name=="a2a-gate")'
 AV_CON='.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-console")'
 AV_FULL=$(docs "${RCDEMO[@]}" $GKAPI)
-for W in "a2a-gate:$AV_GATE:35" "openagentix-console:$AV_CON:30"; do
+for W in "a2a-gate:$AV_GATE:165" "openagentix-console:$AV_CON:135"; do
   N=${W%%:*}; REST=${W#*:}; SEL=${REST%:*}; GRACE=${REST##*:}
   eq "full demo: $N has 2 replicas"                    "$(q "$AV_FULL" "$SEL|.spec.replicas")" 2
   eq "full demo: $N updates by RollingUpdate, maxSurge 1, maxUnavailable 0" "$(q "$AV_FULL" "$SEL|.spec.strategy|[.type,.rollingUpdate.maxSurge,.rollingUpdate.maxUnavailable]|map(tostring)|join(\",\")")" RollingUpdate,1,0
@@ -42,3 +42,35 @@ eq "knowledge.kb.replicas=1 (the default) renders no spread constraint on the kb
 echo "# availability: the Playground user id needs no extra Secret (ADR 0024, two replicas)"
 AV_CP="$AV_CON|.spec.template.spec"
 eq "playground on: no session key env, no key volume or mount and no Secret object (the key is derived from the console token)" "$(q "$AV_FULL" "$AV_CP|[(.containers[0].env[]|select(.name|test(\"SESSION|PLAYGROUND_KEY\"))),(.volumes[]|select(.name|test(\"key\"))),(.containers[0].volumeMounts[]|select(.name|test(\"key\")))]|length")+$(count "$AV_FULL" '.kind=="Secret"')" "0+0"
+echo "# drain: console.drainSeconds, governance.a2a.drainSeconds, and the hard spread"
+envv() { q "$1" "$2|[.spec.template.spec.containers[0].env[]|select(.name==\"$3\")|.value]|join(\",\")"; }
+eq "default: the console drains for 120 s (CONSOLE_DRAIN_SECONDS) and the grace period is drain + 15 s" "$(envv "$AV_FULL" "$AV_CON" CONSOLE_DRAIN_SECONDS)+$(q "$AV_FULL" "$AV_CON|.spec.template.spec.terminationGracePeriodSeconds")" "120+135"
+eq "default: the gate drains for 150 s (A2A_GATE_DRAIN_SECONDS) and the grace period is drain + 15 s" "$(envv "$AV_FULL" "$AV_GATE" A2A_GATE_DRAIN_SECONDS)+$(q "$AV_FULL" "$AV_GATE|.spec.template.spec.terminationGracePeriodSeconds")" "150+165"
+AV_DR=$(docs "${RCDEMO[@]}" $GKAPI --set console.drainSeconds=60 --set governance.a2a.drainSeconds=90)
+eq "the values are used: console 60 s (grace 75), gate 90 s (grace 105)" "$(envv "$AV_DR" "$AV_CON" CONSOLE_DRAIN_SECONDS) $(q "$AV_DR" "$AV_CON|.spec.template.spec.terminationGracePeriodSeconds") $(envv "$AV_DR" "$AV_GATE" A2A_GATE_DRAIN_SECONDS) $(q "$AV_DR" "$AV_GATE|.spec.template.spec.terminationGracePeriodSeconds")" "60 75 90 105"
+eq "null values give the defaults" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI --set console.drainSeconds=null --set governance.a2a.drainSeconds=null 2>&1 | shasum -a 256)" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI 2>&1 | shasum -a 256)"
+eq "the gate may drain for exactly the console's time plus 10 s" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set console.drainSeconds=60 --set governance.a2a.drainSeconds=70)" ] && echo rendered || echo failed)" rendered
+E=$(render_err "${RCDEMO[@]}" $GKAPI --set console.drainSeconds=100 --set governance.a2a.drainSeconds=105)
+eq "a gate drain below the console's plus 10 s fails the render, with the numbers" "$(printf '%s' "$E" | /usr/bin/grep -c 'governance.a2a.drainSeconds (105) must be at least console.drainSeconds (100) plus 10')" 1
+for P in console.drainSeconds governance.a2a.drainSeconds; do
+  for BAD in -1 601 1.5; do
+    eq "$P=$BAD fails the render and names the range" "$(render_err "${RCDEMO[@]}" $GKAPI --set "$P=$BAD" | /usr/bin/grep -c "$P must be 0 or a whole number from 1 to 600")" 1
+  done
+  eq "$P=long fails the render and names the range" "$(render_err "${RCDEMO[@]}" $GKAPI --set-string "$P=long" | /usr/bin/grep -c "$P must be 0 or a whole number from 1 to 600")" 1
+done
+AV_OLD=$(docs "${RCDEMO[@]}" $GKAPI --set console.drainSeconds=0 --set governance.a2a.drainSeconds=0)
+eq "drainSeconds 0 on both gives back the earlier render: no drain variable, grace periods 30 s (console) and 35 s (gate)" "$(envv "$AV_OLD" "$AV_CON" CONSOLE_DRAIN_SECONDS)|$(envv "$AV_OLD" "$AV_GATE" A2A_GATE_DRAIN_SECONDS)|$(q "$AV_OLD" "$AV_CON|.spec.template.spec.terminationGracePeriodSeconds")|$(q "$AV_OLD" "$AV_GATE|.spec.template.spec.terminationGracePeriodSeconds")" "||30|35"
+eq "drainSeconds 0 equals the default render with the two variables removed and the old grace periods, document by document" "$(jq -c 'map(if (.kind=="Deployment" and (.metadata.name=="a2a-gate" or .metadata.name=="openagentix-console")) then (.spec.template.spec.containers[0].env |= map(select(.name!="CONSOLE_DRAIN_SECONDS" and .name!="A2A_GATE_DRAIN_SECONDS"))) else . end)' <<<"$AV_FULL" | jq -c --argjson c 30 --argjson g 35 'map(if .kind=="Deployment" and .metadata.name=="openagentix-console" then .spec.template.spec.terminationGracePeriodSeconds=$c elif .kind=="Deployment" and .metadata.name=="a2a-gate" then .spec.template.spec.terminationGracePeriodSeconds=$g else . end)' | shasum -a 256)" "$(jq -c . <<<"$AV_OLD" | shasum -a 256)"
+eq "drainSeconds 0 on only one of the two renders no relation check (the gate may drain less than the console)" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set console.drainSeconds=100 --set governance.a2a.drainSeconds=0)" ] && echo rendered || echo failed)" rendered
+eq "the preStop sleep stays 5 s" "$(q "$AV_DR" "$AV_CON|.spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds")" 5
+eq "the quick start renders the same drain values (it only runs one replica)" "$(envv "$AV_QS" "$AV_CON" CONSOLE_DRAIN_SECONDS) $(envv "$AV_QS" "$AV_GATE" A2A_GATE_DRAIN_SECONDS)" "120 150"
+eq "default spread is soft (ScheduleAnyway) on both keys" "$(q "$AV_FULL" "$AV_GATE|.spec.template.spec.topologySpreadConstraints|map(.whenUnsatisfiable)|join(\",\")")" "ScheduleAnyway,ScheduleAnyway"
+AV_HARD=$(docs "${RCDEMO[@]}" $GKAPI --set availability.topologySpread.whenUnsatisfiable=DoNotSchedule)
+SPR='.spec.template.spec.topologySpreadConstraints'
+eq "DoNotSchedule makes only the hostname key hard on the gate and the console; the zone key stays soft" "$(q "$AV_HARD" "[($AV_GATE),($AV_CON)|$SPR|map((.topologyKey|split(\"/\")|last)+\"=\"+.whenUnsatisfiable)|join(\",\")]|join(\" \")")" "hostname=DoNotSchedule,zone=ScheduleAnyway hostname=DoNotSchedule,zone=ScheduleAnyway"
+eq "the hard hostname key honors node taints (a cordoned node does not count as a domain)" "$(q "$AV_HARD" "[($AV_GATE),($AV_CON)|$SPR|map(select(.topologyKey==\"kubernetes.io/hostname\")|.nodeTaintsPolicy)|.[]]|join(\",\")")" "Honor,Honor"
+eq "the zone key has no nodeTaintsPolicy and the soft default render has none at all" "$(q "$AV_HARD" "[($AV_GATE),($AV_CON)|$SPR|map(select(.topologyKey==\"topology.kubernetes.io/zone\")|has(\"nodeTaintsPolicy\"))|.[]]|join(\",\")") $(q "$AV_FULL" "[$AV_GATE|$SPR|map(has(\"nodeTaintsPolicy\"))|.[]]|join(\",\")")" "false,false false,false"
+eq "the hard spread changes nothing but the spread constraints" "$(diff <(echo "$AV_FULL" | jq -c 'walk(if type=="object" then del(.whenUnsatisfiable,.nodeTaintsPolicy) else . end)') <(echo "$AV_HARD" | jq -c 'walk(if type=="object" then del(.whenUnsatisfiable,.nodeTaintsPolicy) else . end)') >/dev/null && echo same || echo different)" same
+eq "null gives the default (soft)" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI --set availability.topologySpread.whenUnsatisfiable=null 2>&1 | shasum -a 256)" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI 2>&1 | shasum -a 256)"
+eq "an unknown value fails the render and says why" "$(render_err "${RCDEMO[@]}" $GKAPI --set availability.topologySpread.whenUnsatisfiable=Maybe | /usr/bin/grep -c 'availability.topologySpread.whenUnsatisfiable must be ScheduleAnyway or DoNotSchedule')" 1
+eq "the hard spread is not rendered for one replica (the quick start)" "$(q "$(docs -f "$RC/quickstart/values.yaml" --set availability.topologySpread.whenUnsatisfiable=DoNotSchedule)" "[($AV_GATE),($AV_CON)|select(.spec.template.spec|has(\"topologySpreadConstraints\"))]|length")" 0

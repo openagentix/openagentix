@@ -278,6 +278,7 @@ func TestShutdownDuringTheFallbackCall(t *testing.T) {
 	defer resp.Body.Close()
 	inSend.Wait()
 	r.srv.BeginDrain()
+	r.srv.CutStreams() // the end of the drain
 	evs, _ := readAll(t, resp.Body)
 	if names(evs) != "started,error" || !strings.Contains(evs[1].Data, `"code":"server_shutdown"`) {
 		t.Fatalf("events = %s", names(evs))
