@@ -345,3 +345,8 @@ A second independent review of the same pull request led to three more changes (
 - The notes name three behaviour changes: Bedrock native endpoints, the default user identity (the JWT email comes first), and `passthrough` on a model. We use none of them: our access log and metrics name the caller with the explicit expression `apiKey.user_id`, we set no `passthrough`, and we have no Bedrock model.
 - What CI showed is in the row "Model gateway on agentgateway v1.8.1" in [what works](./what-works.md).
 
+## 2026-12-25: a gate test that failed about once in 32 runs
+
+- `TestAccessGrantedCallerGetsTheConversationBinding` (A2A gate, AgentAccess) failed now and then with a 200 where it wanted 403 `context`. The cause was in the test. The runtime id was random, and the gate's shape check refuses a foreign conversation id only 31 times in 32, as ADR 0006 Amendment 3 says: the other ids reach the runtime and get "not found". 4000 tries in one run sent 121 such ids to the runtime (3.0 percent, 1 in 32 is 3.1), and none of them was the owner's id.
+- The test now picks the runtime id for each case: one where the gate refuses the foreign id and one where the runtime does. Both cases check that the owner's conversation gets no turn from the other identity. 500 runs with `-race` passed. A change that gives two identities one key fails both cases.
+- What was learned: a test that asserts a check that holds "31 times in 32" fails about 3 percent of the time. Pin the input when a property is probabilistic.
