@@ -59,7 +59,16 @@ func TestLoadCatalogRefusals(t *testing.T) {
 		"top-level adapter fields are gone": {`"models"`, `"harnessImage": "x", "models"`, "unknown field"},
 		"bad gateway url":                   {`"gatewayBaseUrl": "http`, `"gatewayBaseUrl": "ftp`, "gatewayBaseUrl"},
 		"profile no server":                 {`"toolServer": "toolhive-vmcp-lookup"`, `"toolServer": ""`, "toolServer"},
-		"memory no model config":            {`"memoryModelConfig": "gateway-embed-memory"`, `"memoryModelConfig": ""`, "runtime.kagent.memoryModelConfig"},
+		"virtual server without backends": {`"backends": [
+            "knowledge",
+            "osv"
+          ],`, ``, "set together"},
+		"backends without virtual server": {`"virtualServer": "tools-lookup",`, ``, "set together"},
+		"bad backend name": {`"knowledge",
+            "osv"`, `"a/b",
+            "osv"`, "not a valid object name"},
+		"bad virtual server name": {`"virtualServer": "tools-lookup"`, `"virtualServer": "../x"`, "not a valid object name"},
+		"memory no model config":  {`"memoryModelConfig": "gateway-embed-memory"`, `"memoryModelConfig": ""`, "runtime.kagent.memoryModelConfig"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

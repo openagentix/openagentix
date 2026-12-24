@@ -17,7 +17,7 @@ availability:
                            # two budgets cannot be evicted at all. The account that runs Helm needs create, update and
                            # delete on poddisruptionbudgets (group policy) in each platform namespace. Needs Kubernetes 1.30 or newer.
   topologySpread:
-    whenUnsatisfiable: ScheduleAnyway   # ScheduleAnyway (soft, the default) or DoNotSchedule: hard for the HOSTNAME key only (nodeTaintsPolicy Honor); the zone key always stays soft. Hard means a replica that cannot go on a node without a replica of its own ReplicaSet stays Pending: on a ONE-node cluster the second replica never starts, with more replicas than nodes the extra replicas stay Pending, and a node drain needs a spare node to take the evicted replica
+    whenUnsatisfiable: ScheduleAnyway   # ScheduleAnyway (soft, the default) or DoNotSchedule: hard for the HOSTNAME key only (nodeTaintsPolicy Honor); the zone key always stays soft. Hard means a replica that cannot go on a node without a replica of its own ReplicaSet stays Pending: on a ONE-node cluster the second replica never starts. More replicas than nodes still run (3 replicas on 2 nodes are 2 and 1). The spread is applied only when a pod is scheduled, so after a node drain both replicas can sit on one node until a pod is restarted
     enabled: true          # a soft spread (ScheduleAnyway) over nodes and zones, only for a workload with more than one replica (the gate, the console, the kb when
                            # you raise its count). It is a score, never a filter: on one node every replica still schedules.
   priorityClassName: ""    # an existing PriorityClass for the pods of every Deployment and StatefulSet of this chart; empty: none.

@@ -115,9 +115,39 @@ type ToolhiveProfile struct {
 	ToolServer string   `json:"toolServer"` // name of the tool-server object an agent with this profile uses
 	CodeMode   bool     `json:"codeMode"`
 	Tools      []string `json:"tools"` // agent-side names the profile offers, the code-mode tool included when codeMode
+	// VirtualServer is the name of the profile's own tool server object, in namespaces.tools, and Backends the names of the backends the
+	// profile draws its tools from (issue 389). Together they let the adapter say whether the profile's tool server is ready without the
+	// runtime's list of discovered tools. Both are absent in an older catalog (the adapter then has no source of its own).
+	VirtualServer string   `json:"virtualServer,omitempty"`
+	Backends      []string `json:"backends,omitempty"`
 	// Workload is set only for a profile the operator opened to container agents (ADR 0019): the second tool server of the
 	// profile, which accepts a Kubernetes ServiceAccount token of the workload namespace.
 	Workload *WorkloadAccess `json:"workload,omitempty"`
+}
+
+var objectName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
+
+// validateVirtual checks virtualServer and backends: both or neither, valid object names, and a tools namespace to read in.
+func (p ToolhiveProfile) validateVirtual(at, toolsNS string) []error {
+	if p.VirtualServer == "" && len(p.Backends) == 0 {
+		return nil
+	}
+	var errs []error
+	if p.VirtualServer == "" || len(p.Backends) == 0 {
+		return []error{fmt.Errorf("%s: virtualServer and backends are set together", at)}
+	}
+	if !objectName.MatchString(p.VirtualServer) {
+		errs = append(errs, fmt.Errorf("%s: virtualServer %q is not a valid object name", at, p.VirtualServer))
+	}
+	for _, b := range p.Backends {
+		if !objectName.MatchString(b) {
+			errs = append(errs, fmt.Errorf("%s: backend %q is not a valid object name", at, b))
+		}
+	}
+	if toolsNS == "" {
+		errs = append(errs, fmt.Errorf("%s: virtualServer needs namespaces.tools", at))
+	}
+	return errs
 }
 
 // WorkloadAccess is how a container agent reaches the tools of a profile (ADR 0019): the URL it calls, the audience of the
@@ -303,6 +333,7 @@ func (c *Catalog) validate() error {
 				if p.Workload != nil {
 					errs = append(errs, p.Workload.validate(fmt.Sprintf("tools.toolhive.profiles[%d] (%s): workload", i, p.Name), c.Namespaces.Tools)...)
 				}
+				errs = append(errs, p.validateVirtual(fmt.Sprintf("tools.toolhive.profiles[%d] (%s)", i, p.Name), c.Namespaces.Tools)...)
 			}
 			for i, p := range t.ChartProfiles {
 				if p.Name == "" || seen[p.Name] {

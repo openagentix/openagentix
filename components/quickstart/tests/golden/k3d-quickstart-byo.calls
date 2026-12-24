@@ -74,12 +74,14 @@ kubectl annotate role.rbac.authorization.k8s.io openagentix-console -n kagent me
 kubectl annotate role.rbac.authorization.k8s.io openagentix-console-gate -n openagentix-gateway meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate role.rbac.authorization.k8s.io openagentix-control-plane -n agentgateway-system meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate role.rbac.authorization.k8s.io openagentix-control-plane -n kagent meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
+kubectl annotate role.rbac.authorization.k8s.io openagentix-control-plane -n mcp-tools meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate role.rbac.authorization.k8s.io openagentix-control-plane -n openagentix-workloads meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate role.rbac.authorization.k8s.io openagentix-control-plane-routes -n openagentix-gateway meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate rolebinding.rbac.authorization.k8s.io openagentix-console -n kagent meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate rolebinding.rbac.authorization.k8s.io openagentix-console-gate -n openagentix-gateway meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n agentgateway-system meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n kagent meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
+kubectl annotate rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n mcp-tools meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n openagentix-workloads meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate rolebinding.rbac.authorization.k8s.io openagentix-control-plane-routes -n openagentix-gateway meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
 kubectl annotate service a2a-gate -n openagentix-gateway meta.helm.sh/release-name=openagentix meta.helm.sh/release-namespace=openagentix-system --overwrite
@@ -206,6 +208,8 @@ kubectl get role.rbac.authorization.k8s.io openagentix-control-plane -n agentgat
 kubectl get role.rbac.authorization.k8s.io openagentix-control-plane -n agentgateway-system -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
 kubectl get role.rbac.authorization.k8s.io openagentix-control-plane -n kagent
 kubectl get role.rbac.authorization.k8s.io openagentix-control-plane -n kagent -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
+kubectl get role.rbac.authorization.k8s.io openagentix-control-plane -n mcp-tools
+kubectl get role.rbac.authorization.k8s.io openagentix-control-plane -n mcp-tools -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
 kubectl get role.rbac.authorization.k8s.io openagentix-control-plane -n openagentix-workloads
 kubectl get role.rbac.authorization.k8s.io openagentix-control-plane -n openagentix-workloads -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
 kubectl get role.rbac.authorization.k8s.io openagentix-control-plane-routes -n openagentix-gateway
@@ -218,6 +222,8 @@ kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n a
 kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n agentgateway-system -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
 kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n kagent
 kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n kagent -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
+kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n mcp-tools
+kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n mcp-tools -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
 kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n openagentix-workloads
 kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n openagentix-workloads -o jsonpath={.metadata.annotations.meta\.helm\.sh/release-name}
 kubectl get rolebinding.rbac.authorization.k8s.io openagentix-control-plane-routes -n openagentix-gateway
@@ -301,12 +307,14 @@ kubectl label role.rbac.authorization.k8s.io openagentix-console -n kagent app.k
 kubectl label role.rbac.authorization.k8s.io openagentix-console-gate -n openagentix-gateway app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label role.rbac.authorization.k8s.io openagentix-control-plane -n agentgateway-system app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label role.rbac.authorization.k8s.io openagentix-control-plane -n kagent app.kubernetes.io/managed-by=Helm --overwrite
+kubectl label role.rbac.authorization.k8s.io openagentix-control-plane -n mcp-tools app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label role.rbac.authorization.k8s.io openagentix-control-plane -n openagentix-workloads app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label role.rbac.authorization.k8s.io openagentix-control-plane-routes -n openagentix-gateway app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label rolebinding.rbac.authorization.k8s.io openagentix-console -n kagent app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label rolebinding.rbac.authorization.k8s.io openagentix-console-gate -n openagentix-gateway app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n agentgateway-system app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n kagent app.kubernetes.io/managed-by=Helm --overwrite
+kubectl label rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n mcp-tools app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label rolebinding.rbac.authorization.k8s.io openagentix-control-plane -n openagentix-workloads app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label rolebinding.rbac.authorization.k8s.io openagentix-control-plane-routes -n openagentix-gateway app.kubernetes.io/managed-by=Helm --overwrite
 kubectl label service a2a-gate -n openagentix-gateway app.kubernetes.io/managed-by=Helm --overwrite

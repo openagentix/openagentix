@@ -147,6 +147,18 @@ t "a medium turn that ended 20 s after the SIGTERM ran past it" "$(ran_past_sigt
 t "a medium turn that ended before the SIGTERM proves nothing" "$(ran_past_sigterm 995 1000 2 && echo yes || echo no)" no
 t "a medium turn that ended 1 s after the SIGTERM is not counted (slack 2 s)" "$(ran_past_sigterm 1001 1000 2 && echo yes || echo no)" no
 
+# New turns started during a rollout (the strict check of part B). Old pods deleted at 1010 and 1012, preStop 5, drain 70: the SIGTERMs are 1015 and 1017, the drain ends at 1085 and 1087.
+v(){ new_turn_verdict "$@"; }
+t "a new turn that reached final is fine" "$(v 'ok final' 1000 1050 1010 1012 5 70)" ""
+t "a turn started before the deletion and cut at the end of the drain is fine (the run of 2026-12-24: new-3 cut at 79 s)" "$(v 'ok server_shutdown' 1002 1086 1010 1012 5 70)" ""
+t "a turn cut at the end of the drain of the other pod is fine" "$(v 'ok server_shutdown' 1011 1088 1010 1012 5 70)" ""
+t "a turn started after the last old pod was deleted and cut is a failure" "$(v 'ok server_shutdown' 1013 1086 1010 1012 5 70 | /usr/bin/grep -c 'a pod took a turn after its deletion')" 1
+t "a turn cut long before the end of any drain is a failure" "$(v 'ok server_shutdown' 1002 1040 1010 1012 5 70 | /usr/bin/grep -c 'not within the end of the drain')" 1
+t "a turn cut long after the end of the drain is a failure" "$(v 'ok server_shutdown' 1002 1150 1010 1012 5 70 | /usr/bin/grep -c 'not within the end of the drain')" 1
+t "a 503 shutting_down after a pod was deleted is fine (nothing ran)" "$(v 'ok retry (503 shutting_down)' 1011 1011 1010 1012 5 70)" ""
+t "a 503 shutting_down before any pod was deleted is a failure" "$(v 'ok retry (503 shutting_down)' 1005 1005 1010 1012 5 70 | /usr/bin/grep -c 'before any old pod was deleted')" 1
+t "a bad end state is a failure" "$(v 'BAD curl exit code 56 (no event)' 1002 1086 1010 1012 5 70 | /usr/bin/grep -c 'end state: BAD')" 1
+
 # The live script refuses a context that is not a throwaway cluster, before it calls anything else.
 mkdir -p "$D/bin"
 cat > "$D/bin/kubectl" <<EOS
