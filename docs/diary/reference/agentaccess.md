@@ -44,7 +44,7 @@ spec:
   agents:
     - name: assistant
   userId:
-    exact: "ci:smoke"
+    exact: "access:ci:smoke:smoke"
   methods: [SendMessage]
 ```
 
@@ -109,7 +109,7 @@ How the rules read:
 | `status.controller.agentUIDs[].uid` | string | no | max length 64 |  |
 <!-- generated:end aa-status-controller -->
 
-**`Ready=True` means this rule is in the published access list as written for `status.observedGeneration`. It does not mean the gate has loaded it yet.** The gate checks the mounted list every 10 seconds, after the kubelet has refreshed it, which can take about a minute (not yet measured on a cluster). A client that needs certainty polls the agent. Deleting or narrowing a rule works the same way: a request that is already running keeps running until it ends.
+**`Ready=True` means this rule is in the published access list as written for `status.observedGeneration`. It does not mean the gate has loaded it yet.** Every gate replica checks its mounted list every 2 seconds (`A2A_GATE_ACCESS_POLL`), but the kubelet refreshes a mounted ConfigMap only on its own sync of the pod. A new rule, a narrowed rule and a deleted rule are in force on every replica within **120 seconds** on default kubelet settings. See "How long a change takes" below. A client that needs certainty polls the agent. A request that is already running keeps running until it ends.
 
 ### Conditions and reasons
 
@@ -152,6 +152,32 @@ How the rules read:
 | Ready | string | `.status.conditions[?(@.type=="Ready")].status` |
 | Age | date | `.metadata.creationTimestamp` |
 <!-- generated:end aa-printer-columns -->
+
+## User ids
+
+A user id is what the agent runtime keys its sessions and memory by. The user id of a rule starts with `access:<namespace>:<serviceaccount>:` of its own caller. For `exact` and `fixed` something must follow that text; a `prefix` may be exactly that text. So two callers can never hold the same id, and no id that belongs to someone else (a chart caller, a person who calls the runtime directly, a runtime default) can be taken through a rule. The controller refuses a rule that does not follow this (`PolicyViolation`, the sentence names the text it must start with), the admission policy of the list refuses the entry, and the gate refuses the list.
+
+The one exception is a chart caller that takes rules (the console's Playground). It keeps its own user id rule, and a rule for it must repeat that rule. Chart callers may not use the `access:` namespace for their own ids when AgentAccess is on (the render fails).
+
+The name and namespace of the caller share the 128 bytes of an id. A caller whose own prefix leaves no room for an id cannot have a rule.
+
+## The agent behind a name
+
+A rule names agents. The controller remembers which object (uid) stood behind each name when it took the rule up. If an agent is deleted and created again under the same name, the rule does not follow the name: the entry for that agent is left out of the list, and the rule says `Ready=False`, reason `AgentChanged`. Edit the rule (any change of the spec) to confirm the agent that stands there now. Limits: an agent that did not exist when the rule was taken up is remembered when it first appears, and an agent that is gone keeps its memory.
+
+## How long a change takes
+
+| Part | Time | Set by |
+|---|---|---|
+| the controller's pass | at most 1 s plus the API write | the controller |
+| the kubelet refreshes the mounted list | up to one sync period with jitter; 1 minute by default | `syncFrequency` in the kubelet configuration (the operator of the cluster) |
+| each gate replica notices the new mount and swaps its list | at most 2 s | `A2A_GATE_ACCESS_POLL` on the gate (200 ms to 60 s) |
+
+**The stated bound: a created, narrowed or deleted rule is in force on every gate replica within 120 seconds on default kubelet settings.** The replicas do not change at the same moment: each node's kubelet has its own sync. The live job `hack/ci/agent-access-live.sh` asks every gate pod itself and prints the time until all of them refuse a revoked caller; the measured numbers are in the diary (`what-works.md`). A faster path is tracked in issue #398.
+
+## Turning the switch off and on again
+
+With `controlPlane.agentAccess.enabled=false` the CRD and the `AgentAccess` objects stay in the cluster (`helm.sh/resource-policy: keep`); the access list and the controller go away, so no grant is in force. **When the switch is turned on again the controller takes up every rule that is still there**, and the gate uses them after its next load. To start with no grant, delete the objects first: `kubectl delete agentaccess --all -n kagent`.
 
 ## Conflicts
 
@@ -199,7 +225,7 @@ The switches, under `controlPlane.agentAccess`:
 The controller writes the accepted rules into the ConfigMap `a2a-gate-access` in the gate's namespace, one key per rule and agent. The key is `<rule name>.<agent name>`. The value is one line:
 
 ```
-caller=ci/smoke user=exact:ci:smoke methods=SendMessage
+caller=ci/smoke user=exact:access:ci:smoke:smoke methods=SendMessage
 ```
 
 | Limit | Value |
@@ -212,7 +238,7 @@ caller=ci/smoke user=exact:ci:smoke methods=SendMessage
 
 A rule that would pass a limit gets `LimitReached`. Older rules keep their place.
 
-The gate checks the list again before it uses it: strict parse, caller namespaces, agents of the agents namespace, a repeated pair, overlap of user id rules, size. If the list is refused, the gate drops every resource grant (never keeps the old list) and keeps the chart callers. A removed rule disappears at the next load. The audit line gets one more field, `access`, with `<namespace>/<name>` of the rule that allowed the request. It still holds no message text.
+The gate checks the list again before it uses it: strict parse, caller namespaces, agents of the agents namespace, a repeated pair, overlap of user id rules, size. If the list is refused, the gate drops every resource grant (never keeps the old list) and keeps the chart callers. A removed rule disappears at the next load (see "How long a change takes"). The gate also checks the methods against the operator's `allowedMethods` (`A2A_GATE_ACCESS_ALLOWED_METHODS`); a chart caller that takes rules keeps the methods of its chart rule. It reads the key names and the contents from the same version of the mount. The audit line gets one more field, `access`, with `<namespace>/<name>` of the rule that allowed the request. It still holds no message text.
 
 If the controller cannot write the list because the admission guard or the API server refuses it, it writes the empty list and says so in `Ready` (`PublishFailed`). If it cannot write at all, the old list stays and the status says that.
 

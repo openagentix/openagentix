@@ -51,7 +51,7 @@ spec:
   agents:                      # 1..16, names of agents in this namespace
     - name: assistant
   userId:                      # exactly one of exact, prefix, fixed
-    exact: "ci:smoke"
+    exact: "access:ci:smoke:smoke"   # starts with access:<namespace>:<serviceaccount>: (Amendment 1)
   methods: [SendMessage]       # required, 1..8 entries
 status:
   observedGeneration: 1
@@ -93,7 +93,7 @@ Not in the kind: `memory` (the two kagent MemoryService calls of ADR 0006 round 
 
 Public fields follow `docs/api-conventions.md`: `conditions`, `observedGeneration`, `caller` (the identity as the gate will match it, `serviceaccount:<ns>/<name>`, an opaque string), `agents` and `methods` as published, `violations` (one sentence per refused rule). `status.controller` holds the hash of the access list that was last written, and may change without notice.
 
-`Ready=True` means: **this rule is in the gate's access list as written for `status.observedGeneration`**. It does not mean the gate has already loaded it. The gate checks the mount every 10 s, after the kubelet has refreshed the mounted ConfigMap, which can take about a minute (*unverified*, measured in slice 2). A client that needs certainty polls the agent.
+`Ready=True` means: **this rule is in the gate's access list as written for `status.observedGeneration`**. It does not mean the gate has already loaded it. Every gate replica checks the mount every 2 s, after the kubelet has refreshed the mounted ConfigMap. The kubelet's refresh is the longer part: a rule is in force on every replica within 120 s on default kubelet settings (Amendment 1). A client that needs certainty polls the agent.
 
 | Condition | Reason | Status | Meaning |
 |---|---|---|---|
@@ -137,14 +137,14 @@ The controller never reads a Secret and the gate gets no new API rights.
 4. **Shape: one ConfigMap key per grant.** The key is `<access name>.<agent name>` (two DNS labels, at most 127 characters). The value is one short line of fields separated by single spaces, in a fixed order:
 
    ```
-   caller=ci/smoke user=exact:ci:smoke methods=SendMessage
+   caller=ci/smoke user=exact:access:ci:smoke:smoke methods=SendMessage
    ```
 
    One key per (rule, agent) pair. No URL, host, key or secret. A value is at most 512 bytes. Small values with simple fields let the admission policy check each one cheaply (see below).
 5. **Ceilings.** The gate accepts at most 500 entries and 512 KiB in total. The controller counts both before it accepts a rule and stops below them: at most 500 entries and 448 KiB, and `maxGrants`. A rule that would pass any of them gets `LimitReached`. So a list the controller writes always fits the gate and the guard.
 6. **Fail closed on a failed publish.** When a write is refused (by the guard or the API server), the controller next writes the empty list: every grant key removed. The empty list is always valid for the guard and the gate. An old list is never left in place on purpose. If the controller cannot write at all (the API server is down), the old list stays, and status says `PublishFailed`; see "Revocation" below.
 7. The chart renders the ConfigMap once with no keys. It is **not** kept on uninstall (unlike the route list): a re-install must start with no grants and wait for the controller, never with a stale list. Helm's three-way merge leaves the controller's keys alone on upgrade while the chart's start value does not change (the same open point as the route list in ADR 0015).
-8. The gate mounts the ConfigMap as a directory (not `subPath`), one file per key. It reads the directory through the kubelet's `..data` link, which the kubelet swaps atomically, so one read sees one consistent version. It checks every 10 s and swaps its in-memory list atomically.
+8. The gate mounts the ConfigMap as a directory (not `subPath`), one file per key. It reads the directory through the kubelet's `..data` link, which the kubelet swaps atomically, so one read sees one consistent version. It checks the version of the mount every 2 s (`A2A_GATE_ACCESS_POLL`, 200 ms to 60 s), reads the list only when that version changed, and swaps its in-memory list atomically (Amendment 1).
 
 **Gate settings.** Set by the chart only when the switch is on: `A2A_GATE_ACCESS_DIR` (the mount), `A2A_GATE_ACCESS_AGENTS_NAMESPACE` (the agents namespace) and `A2A_GATE_ACCESS_CALLER_NAMESPACES` (the same list as the policy). With `A2A_GATE_ACCESS_DIR` unset the gate behaves exactly as it does today.
 
@@ -227,10 +227,10 @@ Decided now: **the user creates the `AgentAccess`** for a schedule's ServiceAcco
 ## Security considerations
 
 - **Who can grant.** Anyone who may create `AgentAccess` in the agents namespace can let an allowed-namespace ServiceAccount call any agent there. That right is its own Role and nothing binds it by default.
-- **Caller spoofing.** The identity is a projected ServiceAccount token checked by TokenReview with the gate's own audience. Anyone who can create pods with that ServiceAccount, or create tokens for it, in the caller's namespace acts as the caller. The boundary is RBAC in the caller's namespace (as ADR 0006 said for schedules), which is why `callerNamespaces` is an explicit operator list and every chart namespace is refused. A ServiceAccount deleted and created again with the same name keeps the grant, as a RoleBinding would: the rule follows the name, not the UID, because the controller cannot read ServiceAccounts in other namespaces. The same holds for agent names.
+- **Caller spoofing.** The identity is a projected ServiceAccount token checked by TokenReview with the gate's own audience. Anyone who can create pods with that ServiceAccount, or create tokens for it, in the caller's namespace acts as the caller. The boundary is RBAC in the caller's namespace (as ADR 0006 said for schedules), which is why `callerNamespaces` is an explicit operator list and every chart namespace is refused. A ServiceAccount deleted and created again with the same name keeps the grant, as a RoleBinding would: the rule follows the name, not the UID, because the controller cannot read ServiceAccounts in other namespaces. For agent names the controller remembers the object (uid) behind each name and holds a grant back when another object stands there (Amendment 1).
 - **User id spoofing.** Handled by the overlap rule (in the controller and again in the gate), lower-case-only values, the same character set for sent values, and the gate setting `X-User-Id` itself, as today. A container agent still receives `X-User-Id` as information, not proof (ADR 0015).
 - **Rule ordering.** No ordering exists to exploit: at most one rule applies per (identity, agent), chart rules win over resource rules for the same identity, and the older resource wins a conflict.
-- **Revocation.** Deleting or narrowing a rule takes effect when the gate loads the new list: the kubelet refresh plus up to 10 s. A stream opened before that keeps running until it ends. An over-size or refused list never blocks revocation: the controller writes the empty list instead. While the controller cannot write at all, a deleted rule stays in the list; an operator can remove the keys by hand (`kubectl patch` the ConfigMap; the guard binds only the controller) or turn the switch off.
+- **Revocation.** Deleting or narrowing a rule takes effect on a replica when it loads the new list: the kubelet refresh plus up to 2 s, so on every replica within 120 s on default kubelet settings (Amendment 1). A stream opened before that keeps running until it ends. An over-size or refused list never blocks revocation: the controller writes the empty list instead. While the controller cannot write at all, a deleted rule stays in the list; an operator can remove the keys by hand (`kubectl patch` the ConfigMap; the guard binds only the controller) or turn the switch off.
 - **Tampering with the list.** Only the controller's Role may patch it, the guard checks each value, and the gate checks the whole list again. An administrator can still edit it; the controller sees the change and rewrites it.
 - **Audit.** One line per request as today, plus the `access` field. Never message text.
 - **What leaves the cluster.** Nothing new.
@@ -312,7 +312,7 @@ The ADR decided option A: the controller writes the list and the gate reads a mo
 
 - The gate gets no API right and no API client, and no request ever waits for the API server.
 - Policy is applied in one place that can write status (the controller), and checked again in the gate (the parser).
-- The price is the reload delay: the kubelet refresh plus up to 10 s. This is **unverified on a cluster**; the live proof measures it. Option B is the next step if the number is too long.
+- The price is the reload delay: the kubelet refresh plus up to 2 s, stated as 120 s on default kubelet settings and measured by the live job (Amendment 1). A faster path is tracked in issue #398.
 
 Numbers of the list (in code: `services/a2a-gate/internal/access` and `services/control-plane/internal/access`):
 
@@ -364,3 +364,50 @@ The ADR settles who may grant (the access-admin Role, in the namespace of the ag
 ### Still unverified
 
 The kubelet refresh delay and the `..data` swap on kind and k3s. That a Helm upgrade leaves the controller's keys in `a2a-gate-access` alone. That the largest list passes the real API server's own admission (the cost above comes from the Kubernetes CEL code run in a test, not from a cluster). Kagent's scoping of tasks and sessions. The A2A method names for task listing and push settings. `make test-apiserver` applies the CRD and checks its refusals and the guard on a real API server in CI; it was not run on the machine that wrote this.
+
+## Amendment 1: hardening after the first review and the first live run (2026-12-24)
+
+Status: accepted. It changes the build of slice 1; the resource, its fields and the reasons keep their meaning, with one added reason and one added rule for user ids.
+
+### 1. How long a revoke takes, and what the bound depends on
+
+The first live run (two gate replicas, GKE, 2026-12-19) showed that the replicas do not refuse at the same moment: each picks up the mounted list on its own schedule. The ADR said "the kubelet refresh plus up to 10 s" and called the refresh *unverified*. This is now stated and measured.
+
+- **The part the gate controls.** Every replica checks the target of the kubelet's `..data` link every `A2A_GATE_ACCESS_POLL` (default 2 s, range 200 ms to 60 s). The check is one `readlink`. The list is read and parsed only when the target changed, and the new list replaces the old one in one atomic step. A test swaps the link the way the kubelet does and sees the change within one poll (`TestRunNoticesASwappedMountWithinOnePoll`).
+- **The part the gate does not control.** The kubelet refreshes the files of a mounted ConfigMap on its own sync of the pod. Its setting is `syncFrequency` in the kubelet configuration (default 1 minute); with the default change detection (`Watch`) the kubelet's cache already holds the new object, and the files change at the next sync. This is the delay that two replicas on two nodes see at different times.
+- **The stated bound.** A rule that is created, narrowed or deleted is in force on every replica within **120 s** on default kubelet settings: up to one kubelet sync period with its jitter, plus the controller's pass (at most 1 s plus the API write) and the gate's poll (2 s). The bound is a statement about a default cluster. A cluster with a larger `syncFrequency` has a larger bound; the operator can lower `syncFrequency` and `A2A_GATE_ACCESS_POLL` to lower it.
+- **What it is not.** Not a guarantee that a request already running stops. A stream that was opened before the refusal runs until it ends.
+- **Proof.** `hack/ci/agent-access-live.sh` asks every gate pod itself (not the Service), prints the time to the first 403 on each pod and the time until all refuse, and fails above the bound (`REVOKE_BOUND`, default 120). The run id and the measured times are in `docs/diary/what-works.md`.
+- **At scale.** The poll costs one `readlink` per replica per interval whatever the number of grants. A reload reads at most 500 small files, once per change of the mount. Many replicas each do their own: no shared state, no call to the API server.
+- **A faster path.** The old promise was "within seconds" only for Option B (the gate watches the resources). It is not given up. Issue #398 tracks "revoke in force within 10 seconds on every replica" with three ways to weigh (a watch on the one list object, a version stamp from the controller, a shorter kubelet sync). Until then the bound above is the promise.
+
+### 2. User ids belong to the caller
+
+A user id is what the runtime keys its sessions and memory by. Every user id of a grant now starts with `access:<namespace>:<serviceaccount>:` of its own caller. For `exact` and `fixed` something must follow it; a `prefix` may be exactly that text. The controller refuses a rule that does not (`PolicyViolation`), the admission policy of the list refuses the entry, and the gate refuses the list. The one exception is a chart caller that takes grants (the console's Playground): it keeps its own user id rule, as before.
+
+- Two callers can no longer hold the same id, and no id of the chart, of a person who calls the runtime directly, or of a runtime default can be taken through a grant.
+- The chart refuses a chart caller whose user id rule is in the `access:` namespace, or is a prefix that covers it, when AgentAccess is on.
+- A ServiceAccount name and namespace share the 128 bytes of an id, so a caller whose own prefix leaves no room for an id cannot have a rule (the sentence says so).
+- At scale: the check is a string prefix test per entry, in the controller, the guard (a measured cost, in `make test-guard`) and the gate. No per-identity state.
+- The check that two user id spaces do not overlap stays as a second line.
+
+### 3. The gate checks the operator's allowed methods
+
+`A2A_GATE_ACCESS_ALLOWED_METHODS` carries `controlPlane.policy.access.allowedMethods` to the gate. A grant of a plain caller may list only those methods; a chart caller that takes grants keeps the methods of its own chart rule. The admission policy of the list now judges the caller and the methods together: one alternative for the plain callers and one per chart caller that takes grants, so a method that only the console holds cannot be given to another caller. Unset, the list is empty and no grant of a plain caller is valid (deny by default).
+
+### 4. One consistent version, and chart callers among themselves
+
+- The gate reads the key names and the contents from the same version of the mount (the directory behind `..data`).
+- Chart callers that overlap each other are the operator's own configuration. They no longer affect which grants are valid; the overlap check still applies between a grant and a chart caller.
+
+### 5. A grant follows an agent name only for the object it was taken up for
+
+The controller remembers, in `status.controller.agentUIDs`, the object (uid) behind each agent name of a rule. When another object stands behind a name (the agent was deleted and created again), the entry for it is not in the list and the rule says `Ready=False`, reason `AgentChanged`, with the agent names. Editing the rule (any change of the spec) confirms the agent that stands there now. An agent that did not exist when the rule was taken up is remembered when it first appears; this is a stated limit, because an access admin often creates the rule first. An agent that is gone keeps its memory. At scale: one list of the agents of the namespace per pass, used only when the list holds a grant. The guard allows the one new status key.
+
+### 6. Turning the switch off and on again
+
+With `controlPlane.agentAccess.enabled=false` the CRD and the `AgentAccess` objects stay (`helm.sh/resource-policy: keep`). When the switch is turned on again the controller takes up every rule that is still there, and the gate uses them after its next load. Point 7 of "How the rules reach the gate" says that the access list starts empty on a re-install: that holds for the list, not for the objects. An operator who wants no grant to come back deletes the objects before turning the switch on (`kubectl delete agentaccess --all -n <agents namespace>`). This is written in the reference page and the guide.
+
+### 7. The first rule after an install
+
+Kubernetes learns a new kind of object for a quota at its next discovery pass, and until then refuses the object with "status unknown for quota". `install.sh` already waited for the quota on definitions (issue #210). `hack/quota-ready.sh` now waits for the quota on `AgentAccess` objects too (when it exists) and nudges it in the same way. A test with a fake `kubectl` covers it, and the live job applies the first rule once, right after the install.

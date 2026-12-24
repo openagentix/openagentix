@@ -63,7 +63,7 @@ The rule has to use the user id prefix `console:` and the methods the console al
 
 ## Check it
 
-1. `kubectl get oaa console-hello -n kagent` shows `Accepted True` and `Ready True`. `Ready` means the controller wrote the rule into the list. The gate loads the list within about a minute.
+1. `kubectl get oaa console-hello -n kagent` shows `Accepted True` and `Ready True`. `Ready` means the controller wrote the rule into the list. Every gate replica has it within 120 seconds on default kubelet settings: the kubelet refreshes a mounted list on its own sync, and the gate checks it every 2 seconds.
 2. In the console, open **Access**. The rule is listed with the tag `AgentAccess` and the words "In force". A refused rule is listed too, with the reason.
 3. Open **Playground**. Reload the page after a minute if the agent is not in the list. The agent has to be Ready as well.
 4. Send a message. The audit line of the gate has `caller` `console` and `access` `kagent/console-hello`. It never holds the message.
@@ -74,7 +74,13 @@ The rule has to use the user id prefix `console:` and the methods the console al
 kubectl delete oaa console-hello -n kagent
 ```
 
-The controller removes the entry at its next pass and the gate drops it at its next load, about a minute. A conversation that is already open keeps running until it ends. The gate then answers 403 for that agent.
+The controller removes the entry at its next pass and every gate replica drops it within 120 seconds on default kubelet settings (the replicas do not change at the same moment). A conversation that is already open keeps running until it ends. The gate then answers 403 for that agent.
+
+## Good to know
+
+- **A rule follows one agent object, not only a name.** If the agent is deleted and created again under the same name, the rule says `Ready False` with the reason `AgentChanged` and the entry for that agent is left out. Edit the rule (any change of the spec) to confirm the agent that stands there now.
+- **Turning the switch off keeps the rules.** `controlPlane.agentAccess.enabled=false` keeps the CRD and the `AgentAccess` objects. If you turn the switch on again, every rule that is still there is taken up again. To start with none, run `kubectl delete oaa --all -n kagent` first.
+- **Any console user can reach a granted agent.** A rule for the console lets every person who can use the Playground send messages to that agent. Grant only agents that all of them may use.
 
 ## If it does not work
 

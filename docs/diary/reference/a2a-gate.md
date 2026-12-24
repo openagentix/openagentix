@@ -373,7 +373,7 @@ A 401 also has the header `WWW-Authenticate: Bearer realm="a2a-gate"`. Otherwise
 | `A2A_GATE_ROUTES_FILE` | empty | Path of the routes file the controller writes. Empty: container agents are off and the gate acts as without them |
 | `A2A_GATE_WORKLOAD_NAMESPACE` | none, required with the routes file | A DNS label: the namespace the container agents run in |
 | `A2A_GATE_WORKLOAD_PORT` | `8080` | Port of the container agents. 1 to 65535 |
-| `A2A_GATE_ACCESS_DIR` | empty | Directory of the access list that the controller writes, one file per grant (ADR 0016). Empty: `AgentAccess` is off and the gate acts as without it. The gate reloads it every 10 s |
+| `A2A_GATE_ACCESS_DIR` | empty | Directory of the access list that the controller writes, one file per grant (ADR 0016). Empty: `AgentAccess` is off and the gate acts as without it. Every replica checks the version of the mount every `A2A_GATE_ACCESS_POLL` (2 s) and reads it when it changed; the kubelet refreshes the mount on its own sync, so a change is in force on every replica within 120 s on default kubelet settings. Also needs `A2A_GATE_ACCESS_ALLOWED_METHODS` (the methods a grant of a plain caller may list; none when empty) |
 | `A2A_GATE_ACCESS_AGENTS_NAMESPACE` | none, required with the access directory | A DNS label: the one namespace whose agents a grant may name |
 | `A2A_GATE_ACCESS_CALLER_NAMESPACES` | empty | Comma separated namespaces whose ServiceAccounts a grant may name |
 | `A2A_GATE_ACCESS_CHART_GRANTEES` | empty | Comma separated names of chart callers that also take grants for agents their chart rule does not name (the console). Each must be a chart caller with a ServiceAccount |
