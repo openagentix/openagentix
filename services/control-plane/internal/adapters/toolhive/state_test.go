@@ -243,7 +243,7 @@ func TestToolServerStateDoesNotRememberACanceledRead(t *testing.T) {
 func TestToolServerStateTrueSaysWhatWasChecked(t *testing.T) {
 	a := NewWithReader(settings(), getter{objs: map[string]kube.Object{"tools-lookup": vmcp("True", "osv", "ready", "records", "ready")}})
 	s, _, _ := a.ToolServerState(context.Background(), "toolhive-vmcp-lookup")
-	if s.Message != "the profile's tool server and its backends report ready (tool names are not checked)" {
+	if s.Message != ReadyMessage {
 		t.Fatalf("message %q", s.Message)
 	}
 }

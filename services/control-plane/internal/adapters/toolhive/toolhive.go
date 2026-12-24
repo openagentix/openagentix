@@ -108,7 +108,7 @@ const (
 	msgNoBackends  = "the tool server of the profile reports no list of backends"
 	msgNotReady    = "the tool server of the profile is not ready"
 	msgStale       = "the status of the tool server of the profile is older than its spec, or has no generation"
-	msgReady       = "the profile's tool server and its backends report ready (tool names are not checked)"
+	ReadyMessage   = "the profile's tool server and its backends report ready (tool names are not checked)"
 	maxMissingName = 64
 	maxMissing     = 5
 )
@@ -223,7 +223,7 @@ func (a *Adapter) ToolServerState(ctx context.Context, backend string) (plan.Too
 		}
 		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: msg}, true, nil
 	}
-	return plan.ToolState{Status: "True", Reason: "ToolsAvailable", Message: msgReady}, true, nil
+	return plan.ToolState{Status: "True", Reason: "ToolsAvailable", Message: ReadyMessage}, true, nil
 }
 
 // server reads one VirtualMCPServer and keeps its summary. A result, an error too, is reused for stateCacheTTL, and concurrent misses

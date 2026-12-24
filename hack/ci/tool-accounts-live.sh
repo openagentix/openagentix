@@ -143,6 +143,12 @@ TA_KNS=${KAGENT_NAMESPACE:-kagent}
 ta_cond() { $K get agentdefinition quickstart -n "$TA_KNS" -o json 2>/dev/null | jq -r '[.status.conditions[]?|select(.type=="ToolsAvailable")|"\(.status) \(.reason)"][0] // "none"'; }
 for _ in $(seq 1 24); do [ "$(ta_cond)" = "True ToolsAvailable" ] && break; sleep 5; done
 check "ToolsAvailable of the definition quickstart is True (reason ToolsAvailable)" "$(ta_cond)" "True ToolsAvailable"
+# The runtime fallback also says True with the reason ToolsAvailable, so the message tells which source spoke: this one is the fixed text of the tool server adapter. It is read from the
+# Go source (the constant ReadyMessage, which the offline test uses too), so it is not written down twice.
+TA_MSG=$(sed -n 's/^[[:space:]]*ReadyMessage[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$(dirname "$0")/../../services/control-plane/internal/adapters/toolhive/toolhive.go")
+check "the Go source has the message of the tool server adapter" "$([ -n "$TA_MSG" ] && echo yes || echo no)" yes
+TA_GOT=$($K get agentdefinition quickstart -n "$TA_KNS" -o json 2>/dev/null | jq -r '[.status.conditions[]?|select(.type=="ToolsAvailable")|.message][0] // "none"')
+check "ToolsAvailable says it was the profile's own tool server that reported ready (message: $TA_GOT)" "$TA_GOT" "$TA_MSG"
 
 echo "# as each account: no right on Secrets, none to create a pod, a StatefulSet or a Deployment"
 for n in $SERVERS; do
