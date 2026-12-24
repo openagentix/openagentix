@@ -85,9 +85,9 @@ The full demo needs `ANTHROPIC_API_KEY` and, with the Telegram bridge, `TELEGRAM
 - `main` is protected. Every change is a branch and a pull request with `ci-ok` and `DCO` green. Squash merge. Never push to `main`, never force-push.
 - One pull request per issue where possible. Branch name `<type>/<issue>-<short-words>`; the description starts with `Closes #N` or `Refs #N`.
 - Commit with `git commit -s` (DCO) every time. Titles are conventional commits with the area: `feat(chart): ...`, `fix(bridge): ...`, `docs: ...`.
-- A user-visible change adds a line under `[Unreleased]` in `CHANGELOG.md`, in the same pull request.
+- A user-visible change adds a fragment under `changelog.d/` (`<issue-or-slug>.<added|changed|fixed|security|docs>.md`, see `changelog.d/README.md`), in the same pull request. Do not edit `[Unreleased]` in `CHANGELOG.md` by hand any more (it makes parallel pull requests conflict). Nobody sees the change (test, CI, refactor): say `No changelog: <reason>` in the description.
 - A change that teaches something (a design thrown away, a measured surprise, a failure found by a test) gets a timeline entry in `docs/diary/timeline.md` in the same pull request and, when it makes a story, a post under `docs/blog` (copy `docs/blog/_template.md`). Posts follow the public-claims rule and the no-unfixed-security rule; see [docs/contributing/workflow.md](docs/contributing/workflow.md), "Diary and engineering notes".
-- Releases: semantic version tags (`vX.Y.Z`), and the changelog section is written before the tag.
+- Releases: semantic version tags (`vX.Y.Z`), and the changelog section is written before the tag (`hack/changelog.sh collect X.Y.Z YYYY-MM-DD`).
 - Test first. Write the failing test, run it, see it fail for the right reason, then write the smallest code that passes. A bug fix starts with a test that reproduces the bug.
 - Verify before you claim. Run the command and show the output. Never write "should work".
 - Root cause before fixes. Read the error, reproduce, trace back, then change one thing. After three failed fixes, question the design.
@@ -138,5 +138,5 @@ The full demo needs `ANTHROPIC_API_KEY` and, with the Telegram bridge, `TELEGRAM
 
 - Issues are the single backlog. Milestones are releases (0.3 to 0.6 and Backlog); each has a tracking issue.
 - Labels (`.github/labels.yml`): one `kind/...`, at least one `area/...`, a `priority/p0..p2`, and `status/...`; plus `good first issue`, `help wanted`, `adapter`.
-- Decisions: `docs/decisions` (ADRs). History and proof: `docs/diary` (`timeline.md`, `features/`, `what-works.md`). Changes: `CHANGELOG.md`.
+- Decisions: `docs/decisions` (ADRs). History and proof: `docs/diary` (`timeline.md`, `features/`, `what-works.md`). Changes: `changelog.d/` (until release) and `CHANGELOG.md`.
 - Maintainers: [MAINTAINERS.md](MAINTAINERS.md). Decisions follow [GOVERNANCE.md](GOVERNANCE.md).

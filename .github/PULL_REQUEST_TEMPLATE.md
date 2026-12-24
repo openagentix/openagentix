@@ -19,7 +19,7 @@ Closes #
 - [ ] The pull request title is a conventional commit with the area, for example `fix(chart): ...` or `docs: ...`.
 - [ ] A test fails without this change and passes with it.
 - [ ] Docs updated (README, `docs/`, or the diary) where behaviour changed.
-- [ ] `CHANGELOG.md` updated under `[Unreleased]` for anything a user can see.
+- [ ] A user-visible change adds a fragment under `changelog.d/` (`<issue-or-slug>.<added|changed|fixed|security|docs>.md`). If nobody can see the change, the description has a line `No changelog: <reason>`.
 - [ ] A new feature is off by default, and the default render is unchanged (chart changes).
 - [ ] An ADR is added or updated if this changes a public resource, a dependency, or a security default.
 - [ ] No secrets, tokens or personal data in the change, the description, or the logs. No `@`-mentions of people.
