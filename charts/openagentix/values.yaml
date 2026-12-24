@@ -831,6 +831,15 @@ console:
   # platform: openshift only. A Route to the console (edge TLS, plain HTTP redirected). host is required; it is added to the allowed hosts
   # by the chart, and the NetworkPolicy admits the OpenShift router namespaces (label network.openshift.io/policy-group=ingress) on 8080.
   route: {enabled: false, host: ""}
+  # The proxies that talk to the console, for example the address of your ingress controller (ADR 0007 Amendment 3, second note of 2026-12-10). Empty (the default): the
+  # console never reads X-Forwarded-For, so behind an ingress every client has the address of the proxy and the failed-login limit (10 per address, back-off up to
+  # 15 minutes) is shared by all of them. With addresses here, a request whose connection comes from one of them is counted under the client address that
+  # X-Forwarded-For names (read from the right: the first address that is not itself a proxy; IPv6 clients per /64); from any other peer the header is ignored.
+  # Every entry must be a proxy that appends the real client address: name the controller pods or nodes, for example [192.0.2.10/32], never a whole pod range
+  # (any pod in it that can reach port 8080 could choose its address). The global failure cap still applies to all clients of a replica, and the limit is per replica.
+  # At most 64 entries; an IPv4 range shorter than /8, an IPv6 range shorter than /16 and an IPv4-mapped IPv6 range are refused.
+  trustedProxies: []
+  hsts: false                         # true: the console sends Strict-Transport-Security with includeSubDomains and one year (CONSOLE_HSTS). Set it when an ingress serves the console over TLS for good: a browser that saw it keeps asking for HTTPS
   # Namespaces whose pods may reach the console on port 8080, for example the namespace of your ingress controller (ADR 0007 Amendment 3, note of 2026-12-10). Empty (the
   # default): the NetworkPolicy admits no ingress. Add the host of the Ingress to allowedHosts too. The console still asks for its token.
   ingressNamespaces: []

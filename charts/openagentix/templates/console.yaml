@@ -17,6 +17,20 @@
 {{- if not (and (kindIs "string" $rt.host) (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?$" $rt.host)) }}{{ fail "console.route.host must be a host name (no scheme, port or path): the console answers only the hosts on its list" }}{{ end }}
 {{- $routeOn = true }}
 {{- end }}
+{{- $tp := $c.trustedProxies | default list }}
+{{- if not (kindIs "slice" $tp) }}{{ fail "console.trustedProxies must be a list of CIDRs or addresses" }}{{ end }}
+{{- if gt (len $tp) 64 }}{{ fail "console.trustedProxies has more than 64 entries" }}{{ end }}
+{{- range $x := $tp }}
+{{- $oct := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" }}
+{{- $v4 := and (kindIs "string" $x) (regexMatch (printf "^(%s[.]){3}%s(/([89]|[12][0-9]|3[0-2]))?$" $oct $oct) $x) }}
+{{- $h := "[0-9a-fA-F]{1,4}" }}
+{{- $ls := printf "(%s:%s|(%s[.]){3}%s)" $h $h $oct $oct }}
+{{- $v6alts := list (printf "(%s:){6}%s" $h $ls) (printf "::(%s:){5}%s" $h $ls) (printf "(%s)?::(%s:){4}%s" $h $h $ls) (printf "((%s:){0,1}%s)?::(%s:){3}%s" $h $h $h $ls) (printf "((%s:){0,2}%s)?::(%s:){2}%s" $h $h $h $ls) (printf "((%s:){0,3}%s)?::(%s:)%s" $h $h $h $ls) (printf "((%s:){0,4}%s)?::%s" $h $h $ls) (printf "((%s:){0,5}%s)?::%s" $h $h $h) (printf "((%s:){0,6}%s)?::" $h $h) (printf "(%s:){7}%s" $h $h) }}
+{{- $v6 := and (kindIs "string" $x) (regexMatch (printf "^(%s)(/(1[6-9]|[2-9][0-9]|1[01][0-9]|12[0-8]))?$" (join "|" $v6alts)) $x) }}
+{{- $mapped := and (kindIs "string" $x) (contains "/" $x) (regexMatch "(?i)^((0{1,4}:)*|(0{1,4}:)*::(0{1,4}:)*)ffff:" $x) }}
+{{- if or $mapped (not (or $v4 $v6)) }}{{ fail (printf "console.trustedProxies entry %v is not an address or a CIDR (for example 192.0.2.0/24), is shorter than /8 (IPv4) or /16 (IPv6), or is an IPv4-mapped IPv6 range (write the IPv4 range)" $x) }}{{ end }}
+{{- end }}
+{{- if hasKey $c "hsts" }}{{ if and (not (kindIs "invalid" $c.hsts)) (not (kindIs "bool" $c.hsts)) }}{{ fail "console.hsts must be true or false" }}{{ end }}{{ end }}
 {{- $drain := include "oa.drainSeconds" (dict "v" $c.drainSeconds "path" "console.drainSeconds" "def" 120) | int }}
 {{- $ingNS := $c.ingressNamespaces | default list }}
 {{- if not (kindIs "slice" $ingNS) }}{{ fail "console.ingressNamespaces must be a list of namespace names" }}{{ end }}
@@ -316,6 +330,12 @@ spec:
             {{- end }}
             {{- if $hosts }}
             - {name: CONSOLE_ALLOWED_HOSTS, value: {{ join "," $hosts | quote }}}
+            {{- end }}
+            {{- if $tp }}
+            - {name: CONSOLE_TRUSTED_PROXIES, value: {{ join "," $tp | quote }}}
+            {{- end }}
+            {{- if $c.hsts }}
+            - {name: CONSOLE_HSTS, value: "1"}
             {{- end }}
           volumeMounts:
             - {name: token, mountPath: /etc/console/token, readOnly: true}
