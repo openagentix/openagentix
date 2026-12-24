@@ -45,6 +45,7 @@ test-chart: ## Render tests over `helm template` plus helm lint (needs helm, jq,
 	$(call need,jq)
 	$(call need,yq,the Python jq wrapper: pip install yq==3.4.3; NOT mikefarah/yq)
 	@yq --version 2>&1 | grep -q '^yq 3\.' || { echo "ERROR: yq must be the Python wrapper (kislyuk/yq 3.x), found: $$(yq --version 2>&1 | head -1)" >&2; exit 1; }
+	@bash hack/helm-version.sh
 	helm lint charts/openagentix
 	charts/openagentix/tests/run.sh
 	examples/use-cases/bank/tests/run.sh
@@ -76,6 +77,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/release-install-test.sh
 	hack/ci/preflight-test.sh
 	hack/ci/pdb-check-test.sh
+	hack/ci/helm-guard-test.sh
 	hack/ci/upstream-probes-resources-test.sh
 	hack/ci/guard-first-test.sh
 	hack/ci/release-values-diff-test.sh
