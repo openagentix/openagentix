@@ -285,8 +285,16 @@ func urlEnv(getenv func(string) string, name string) (string, error) {
 	return v, nil
 }
 
-// parseTrustedProxies reads CONSOLE_TRUSTED_PROXIES: at most 64 entries, each a CIDR or a single address. A range that holds every address is refused
-// (trusting the whole internet would let any client choose its address). A repeat is dropped.
+// minTrustedBits is the shortest prefix that a trusted proxy entry may have: /8 for IPv4 and /16 for IPv6.
+func minTrustedBits(a netip.Addr) int {
+	if a.Is4() {
+		return 8
+	}
+	return 16
+}
+
+// parseTrustedProxies reads CONSOLE_TRUSTED_PROXIES: at most 64 entries, each a CIDR or a single address. A range shorter than /8 (IPv4) or /16 (IPv6) is refused
+// (trusting a large part of the internet would let a client choose its address), and so is an IPv4-mapped IPv6 range (it matches nothing). A repeat is dropped.
 func parseTrustedProxies(v string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	n := 0
@@ -305,8 +313,11 @@ func parseTrustedProxies(v string) ([]netip.Prefix, error) {
 			}
 			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
 		}
-		if p.Bits() == 0 {
-			return nil, fmt.Errorf("CONSOLE_TRUSTED_PROXIES entry %q holds every address: name the proxies, not the internet", e)
+		if p.Addr().Is4In6() {
+			return nil, fmt.Errorf("CONSOLE_TRUSTED_PROXIES entry %q is an IPv4-mapped IPv6 range, which matches nothing: write the IPv4 range (for example 10.0.0.0/24)", e)
+		}
+		if min := minTrustedBits(p.Addr()); p.Bits() < min {
+			return nil, fmt.Errorf("CONSOLE_TRUSTED_PROXIES entry %q is too wide (at least /%d for %s): name the proxies, not a large part of the internet", e, min, map[bool]string{true: "IPv4", false: "IPv6"}[p.Addr().Is4()])
 		}
 		p = p.Masked()
 		if !slices.Contains(out, p) {

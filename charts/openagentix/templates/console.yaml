@@ -21,9 +21,11 @@
 {{- if not (kindIs "slice" $tp) }}{{ fail "console.trustedProxies must be a list of CIDRs or addresses" }}{{ end }}
 {{- if gt (len $tp) 64 }}{{ fail "console.trustedProxies has more than 64 entries" }}{{ end }}
 {{- range $x := $tp }}
-{{- $v4 := and (kindIs "string" $x) (regexMatch "^([0-9]{1,3}[.]){3}[0-9]{1,3}(/([1-9]|[12][0-9]|3[0-2]))?$" $x) }}
-{{- $v6 := and (kindIs "string" $x) (regexMatch "^[0-9a-fA-F:]*:[0-9a-fA-F:.]*(/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?$" $x) }}
-{{- if not (or $v4 $v6) }}{{ fail (printf "console.trustedProxies entry %v is not a CIDR (for example 10.244.0.0/16) or an address; a range that holds every address (/0) is refused" $x) }}{{ end }}
+{{- $oct := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" }}
+{{- $v4 := and (kindIs "string" $x) (regexMatch (printf "^(%s[.]){3}%s(/([89]|[12][0-9]|3[0-2]))?$" $oct $oct) $x) }}
+{{- $v6 := and (kindIs "string" $x) (regexMatch "^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*:[0-9a-fA-F:.]*(/(1[6-9]|[2-9][0-9]|1[01][0-9]|12[0-8]))?$" $x) (not (contains ":::" $x)) (le (len (splitList ":" (first (splitList "/" $x)))) 8) }}
+{{- $mapped := and (kindIs "string" $x) (regexMatch "(?i)^::ffff:[0-9a-f.:]*/" $x) }}
+{{- if or $mapped (not (or $v4 $v6)) }}{{ fail (printf "console.trustedProxies entry %v is not an address or a CIDR (for example 192.0.2.0/24), is shorter than /8 (IPv4) or /16 (IPv6), or is an IPv4-mapped IPv6 range (write the IPv4 range)" $x) }}{{ end }}
 {{- end }}
 {{- if hasKey $c "hsts" }}{{ if and (not (kindIs "invalid" $c.hsts)) (not (kindIs "bool" $c.hsts)) }}{{ fail "console.hsts must be true or false" }}{{ end }}{{ end }}
 {{- $ingNS := $c.ingressNamespaces | default list }}

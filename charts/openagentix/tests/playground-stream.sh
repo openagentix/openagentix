@@ -47,14 +47,21 @@ echo "# console.trustedProxies and console.hsts"
 TP_ENV() { q "$1" "$PS_CON|[.env[]|select(.name==\"$2\")|.value]|join(\",\")"; }
 eq "trustedProxies and hsts null render byte-identical to the default" "$(helm template openagentix "$CHART" -n openagentix-system "${RCDEMO[@]}" $GKAPI --set 'console.trustedProxies=null' --set 'console.hsts=null' 2>&1 | shasum -a 256)" "$H_OFF"
 eq "default: no CONSOLE_TRUSTED_PROXIES and no CONSOLE_HSTS" "$(TP_ENV "$PS_OFF" CONSOLE_TRUSTED_PROXIES)|$(TP_ENV "$PS_OFF" CONSOLE_HSTS)" "|"
-TP_ON=$(docs "${RCDEMO[@]}" $GKAPI --set 'console.trustedProxies={10.244.0.0/16,192.0.2.7,fd00::/8}' --set console.hsts=true)
-eq "trustedProxies is passed as a comma list" "$(TP_ENV "$TP_ON" CONSOLE_TRUSTED_PROXIES)" "10.244.0.0/16,192.0.2.7,fd00::/8"
+TP_ON=$(docs "${RCDEMO[@]}" $GKAPI --set 'console.trustedProxies={10.244.0.0/16,192.0.2.7,fd00::/16}' --set console.hsts=true)
+eq "trustedProxies is passed as a comma list" "$(TP_ENV "$TP_ON" CONSOLE_TRUSTED_PROXIES)" "10.244.0.0/16,192.0.2.7,fd00::/16"
 eq "hsts=true sets CONSOLE_HSTS=1" "$(TP_ENV "$TP_ON" CONSOLE_HSTS)" 1
 eq "trustedProxies changes no object other than the console Deployment" "$(diff <(echo "$PS_OFF" | jq -c '.[]|select(.kind!="Deployment" or .metadata.name!="openagentix-console")') <(echo "$TP_ON" | jq -c '.[]|select(.kind!="Deployment" or .metadata.name!="openagentix-console")') >/dev/null && echo same || echo different)" same
 psfail "a trusted proxy that is not a CIDR is refused" "console.trustedProxies entry" --set 'console.trustedProxies={ingress}'
 psfail "a prefix length above 32 is refused" "console.trustedProxies entry" --set 'console.trustedProxies={10.0.0.0/33}'
 psfail "0.0.0.0/0 is refused (it trusts every address)" "console.trustedProxies entry" --set 'console.trustedProxies={0.0.0.0/0}'
 psfail "::/0 is refused" "console.trustedProxies entry" --set 'console.trustedProxies={::/0}'
+psfail "an IPv4 octet above 255 is refused" "console.trustedProxies entry" --set 'console.trustedProxies={999.1.1.1}'
+psfail "a lone colon is refused" "console.trustedProxies entry" --set 'console.trustedProxies={:}'
+psfail "three colons in a row are refused" "console.trustedProxies entry" --set 'console.trustedProxies={2001:::1}'
+psfail "an IPv4-mapped IPv6 range is refused (it never matches)" "console.trustedProxies entry" --set 'console.trustedProxies={::ffff:10.0.0.0/104}'
+psfail "an IPv4 range shorter than /8 is refused" "console.trustedProxies entry" --set 'console.trustedProxies={0.0.0.0/1}'
+psfail "an IPv6 range shorter than /16 is refused" "console.trustedProxies entry" --set 'console.trustedProxies={fe00::/8}'
+eq "narrow entries are accepted (/8, /32, a host, /16 IPv6, /128)" "$([ -z "$(render_err "${RCDEMO[@]}" $GKAPI --set 'console.trustedProxies={10.0.0.0/8,192.0.2.7/32,198.51.100.4,2001:db8::/32,fd00::5/128,::1}')" ] && echo rendered || echo failed)" rendered
 psfail "a comma inside an entry is refused" "console.trustedProxies entry" --set 'console.trustedProxies={10.0.0.0/8\,11.0.0.0/8}'
 psfail "a string instead of a list is refused" "console.trustedProxies must be a list" --set-string console.trustedProxies=10.0.0.0/8
 psfail "more than 64 entries are refused" "console.trustedProxies has more than 64" --set "console.trustedProxies={$(for i in $(seq 1 65); do printf '10.0.%d.0/24,' "$i"; done | sed 's/,$//')}"

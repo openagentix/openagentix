@@ -286,36 +286,56 @@ func forwardedAddr(e string) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-// clientAddr is the address that the per-address accounting (the failed-login throttle) uses. It is the address of the connection, except when that
-// address is inside a trusted proxy range: then it is the first address, walking X-Forwarded-For from the RIGHT, that is not itself a trusted proxy.
-// The leftmost entry is never used (a client can write anything there). A malformed entry is skipped, and when nothing usable is left the address of the
-// connection is used. From any other peer the header is not read at all, so a client cannot choose its address. Only the last maxForwardedEntries entries
-// are looked at. The header is never logged.
+// addrKey is the key that the throttle uses for a client address: an IPv4 address as it is, an IPv6 address as its /64 (one subscriber or
+// one host network holds a whole /64, so the addresses inside it are one client).
+func addrKey(a netip.Addr) string {
+	if a.Is6() {
+		return netip.PrefixFrom(a, 64).Masked().String()
+	}
+	return a.String()
+}
+
+// lastEntries returns the last n entries of the X-Forwarded-For header lines (all lines are one list), the last one first. It walks from the right and
+// stops after n entries, so the cost does not depend on the length of the header.
+func lastEntries(lines []string, n int) []string {
+	var out []string
+	for li := len(lines) - 1; li >= 0 && len(out) < n; li-- {
+		l := lines[li]
+		for len(out) < n {
+			k := strings.LastIndexByte(l, ',')
+			out = append(out, l[k+1:])
+			if k < 0 {
+				break
+			}
+			l = l[:k]
+		}
+	}
+	return out
+}
+
+// clientAddr is the key that the per-address accounting (the failed-login throttle) uses for the client of a request (see addrKey). The client is
+// the peer of the connection, except when the peer is inside a trusted proxy range: then it is the first address, walking X-Forwarded-For from the
+// RIGHT, that is not itself a trusted proxy. An entry to the left of that one is never used (a client can write anything there). A malformed entry is
+// skipped, and when nothing usable is left the peer is used. From any other peer the header is not read at all, so a client cannot choose its address.
+// Only the last maxForwardedEntries entries are looked at. The header is never logged.
 func clientAddr(r *http.Request, trusted []netip.Prefix) string {
 	peer := peerAddr(r)
 	fallback := r.RemoteAddr
 	if peer.IsValid() {
-		fallback = peer.String()
+		fallback = addrKey(peer)
 	} else if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		fallback = h
 	}
 	if len(trusted) == 0 || !peer.IsValid() || !inAny(peer, trusted) {
 		return fallback
 	}
-	var entries []string
-	for _, v := range r.Header.Values("X-Forwarded-For") {
-		entries = append(entries, strings.Split(v, ",")...)
-	}
-	if len(entries) > maxForwardedEntries {
-		entries = entries[len(entries)-maxForwardedEntries:]
-	}
-	for i := len(entries) - 1; i >= 0; i-- {
-		a, ok := forwardedAddr(entries[i])
+	for _, e := range lastEntries(r.Header.Values("X-Forwarded-For"), maxForwardedEntries) {
+		a, ok := forwardedAddr(e)
 		if !ok {
 			continue
 		}
 		if !inAny(a, trusted) {
-			return a.String()
+			return addrKey(a)
 		}
 	}
 	return fallback

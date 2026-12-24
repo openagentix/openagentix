@@ -11,7 +11,7 @@ func TestTrustedProxies(t *testing.T) {
 		t.Fatalf("none by default: %+v %v", c.TrustedProxies, err)
 	}
 	m := playRealEnv()
-	m["CONSOLE_TRUSTED_PROXIES"] = "10.244.0.0/16, 192.0.2.7 ,fd00::/8, 10.244.0.0/16"
+	m["CONSOLE_TRUSTED_PROXIES"] = "10.244.0.0/16, 192.0.2.7 ,fd00::/16, 10.244.0.0/16"
 	c, err = Load(env(m))
 	if err != nil {
 		t.Fatal(err)
@@ -20,10 +20,10 @@ func TestTrustedProxies(t *testing.T) {
 	for _, p := range c.TrustedProxies {
 		got = append(got, p.String())
 	}
-	if strings.Join(got, ",") != "10.244.0.0/16,192.0.2.7/32,fd00::/8" {
+	if strings.Join(got, ",") != "10.244.0.0/16,192.0.2.7/32,fd00::/16" {
 		t.Fatalf("got %v (a bare address is a single-host range, and a repeat is dropped)", got)
 	}
-	for _, v := range []string{"10.0.0.0/33", "not-a-cidr", "10.0.0.0/8 extra", "0.0.0.0/0", "::/0", "10.0.0.0/8;", "1.2.3.4/8/9"} {
+	for _, v := range []string{"10.0.0.0/33", "not-a-cidr", "10.0.0.0/8 extra", "0.0.0.0/0", "::/0", "10.0.0.0/8;", "1.2.3.4/8/9", "::ffff:10.0.0.0/104", "::ffff:10.0.0.0/120", "0.0.0.0/1", "128.0.0.0/7", "8000::/1", "fe00::/8"} {
 		m["CONSOLE_TRUSTED_PROXIES"] = v
 		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "CONSOLE_TRUSTED_PROXIES") {
 			t.Fatalf("%q: err = %v", v, err)
