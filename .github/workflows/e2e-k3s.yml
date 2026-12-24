@@ -126,6 +126,7 @@ jobs:
           QUICKSTART_BYO: "1"
           AGENT_WAIT: 300s
           VALUES_FILE: components/tools/servers-namespace-values.yaml
+          STUB_SCENARIOS: components/runtime/tests/identity-probe   # the same values as the step before: Helm replaces the release values on every run
           SERVERS_NAMESPACE_LIVE: "1"
           SMOKE_BYO: "1"
         run: |

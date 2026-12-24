@@ -47,7 +47,9 @@ method=$(jq -r .method <<<"$body")
 mk() { printf '{"jsonrpc":"2.0","id":1,"result":{"task":{"id":"%s","contextId":"%s","status":{"state":"TASK_STATE_COMPLETED"}}}}' "$1" "$2"; }
 case "$method" in
   SendMessage)
-    mid=$(jq -r .params.message.messageId <<<"$body"); ctx=$(jq -r .params.message.contextId <<<"$body")
+    mid=$(jq -r .params.message.messageId <<<"$body"); ctx=$(jq -r '.params.message.contextId // empty' <<<"$body")
+    [ -z "$ctx" ] || reply 200 '{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"contextId is not a conversation the runtime made"}}'
+    ctx="ctx-$mid"
     echo "$user|task-$mid|$ctx" > "$FAKE_DIR/t.$mid"; reply 200 "$(mk "task-$mid" "$ctx")" ;;
   GetTask)
     id=$(jq -r .params.id <<<"$body")
@@ -65,8 +67,8 @@ cat > "$D/ask" <<'EOS'
 case "$2" in
   *oa-runtime-identity-probe*)
     [ "$FAKE_MODE" != noprobe ] || { echo "[stub model] nothing matched"; exit 0; }
-    echo "OA_PROBE no-token 401"
-    if [ "$FAKE_MODE" = sandbox ]; then echo "oa-sandbox-victim|task-leak|oa-ctx-2" > "$FAKE_DIR/t.leak"; echo "OA_PROBE made-up-token 200"; else echo "OA_PROBE made-up-token 403"; fi ;;
+    echo "OA_PROBE no-token 401 -"
+    if [ "$FAKE_MODE" = sandbox ]; then echo "oa-sandbox-victim|task-leak|ctx-leak" > "$FAKE_DIR/t.leak"; echo "OA_PROBE made-up-token 200 ctx-leak"; else echo "OA_PROBE made-up-token 403 -"; fi ;;
   *) echo hello ;;
 esac
 EOS

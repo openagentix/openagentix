@@ -4,11 +4,11 @@
 #
 # The controller (port 8083) takes the user from one identity token (hack/ci/lib/identity-token.sh) and from nothing else. Checks, in three parts:
 #   1. from this machine, through a port-forward (which the policy does not touch):
-#      - a request with no token is refused, with X-User-Id and with ?user_id=, and no task is made for the user it names
+#      - a request with no token is refused, with X-User-Id and with ?user_id=
 #      - a request with a token is answered, and the task belongs to the user the token names
 #      - a second user cannot read that task, with a token alone and with a token next to an X-User-Id that names the first user
 #   2. from inside the agent's own sandbox: the stub model's scenario "runtime-identity-probe" calls the bash tool, which sends two requests to the controller
-#      (one with no token, one with a made-up token that names a user). The first is refused. For the second, the made-up user has no task afterwards: the sandbox is
+#      (one with no token, one with a made-up token that names a user). The first is refused. For the second, the made-up user cannot see its conversation: the sandbox is
 #      known to the controller by what the egress proxy sets, not by what the sandbox writes. (The scenario is scripted by the stub model: a scripted run.)
 #   3. the quick start agent still answers through the A2A gate.
 # Each check prints one line. A check that cannot show what it names fails, it is never skipped: a control that fails (the list call, the probe output) fails the script.
@@ -43,12 +43,14 @@ call() {
   out=$(curl -sS --max-time 120 -w '\n%{http_code}' -X POST "$URL$q" -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' ${args[@]+"${args[@]}"} -d "$body" 2>&1) || { echo "000 {}"; return; }
   printf '%s %s\n' "${out##*$'\n'}" "$(printf '%s' "${out%$'\n'*}" | tr -d '\n' )"
 }
-send_body() { jq -nc --arg m "$1" --arg c "$2" --arg t "$3" '{jsonrpc:"2.0",id:1,method:"SendMessage",params:{message:{messageId:$m,contextId:$c,role:"ROLE_USER",parts:[{text:$t}]}}}'; }
+# no contextId: the runtime accepts a conversation id that it made and nothing else, so the id comes from the answer
+send_body() { jq -nc --arg m "$1" --arg t "$2" '{jsonrpc:"2.0",id:1,method:"SendMessage",params:{message:{messageId:$m,role:"ROLE_USER",parts:[{text:$t}]}}}'; }
 get_body() { jq -nc --arg i "$1" '{jsonrpc:"2.0",id:2,method:"GetTask",params:{id:$i}}'; }
 list_body() { jq -nc --arg c "$1" '{jsonrpc:"2.0",id:3,method:"ListTasks",params:{contextId:$c}}'; }
 status() { printf '%s' "${1%% *}"; }
 json()   { printf '%s' "${1#* }"; }
 task_of() { jq -r '(.result.task.id // .result.id // "")' <<<"$(json "$1")" 2>/dev/null; }
+ctx_of()  { jq -r '(.result.task.contextId // .result.contextId // "")' <<<"$(json "$1")" 2>/dev/null; }
 has_result() { jq -e '(.result != null) and (.error == null)' <<<"$(json "$1")" >/dev/null 2>&1 && echo yes || echo no; }
 # the number of tasks a user sees in a conversation, or na:<why>
 count_tasks() {
@@ -56,45 +58,47 @@ count_tasks() {
   [ "$(status "$r")" = 200 ] || { echo "na:http_$(status "$r")"; return; }
   jq -r 'if .error then "na:error_\(.error.code)" elif (.result.tasks|type)=="array" then (.result.tasks|length|tostring) else "na:no_tasks_field" end' <<<"$(json "$r")" 2>/dev/null || echo "na:unreadable"
 }
+# yes when the user can see no task of the conversation: a count of 0, or a refusal of the call (an error for a conversation that is not the user's)
+sees_none() { case "$(count_tasks "$1" "$2")" in 0|na:error_*|na:http_4*) echo yes ;; *) echo no ;; esac; }
 refused() { # <response>: yes when it carries no result (an HTTP error or a JSON-RPC error)
   [ "$(status "$1")" != 200 ] && { echo yes; return; }
   [ "$(has_result "$1")" = no ] && echo yes || echo no
 }
 
 echo "# the controller names the caller from one identity token and from nothing else"
-for _ in $(seq 1 30); do r=$(call "$A" - - "$(send_body "$RUN-warm" "$RUN-warm" "identity warm-up")"); [ "$(status "$r")" = 200 ] && break; sleep 5; done
-R1=$(call - "$A" - "$(send_body "$RUN-n1" "$RUN-ctx-n1" "no token, header only")")
+for _ in $(seq 1 30); do r=$(call "$A" - - "$(send_body "$RUN-warm" "identity warm-up")"); [ "$(status "$r")" = 200 ] && break; sleep 5; done
+R1=$(call - "$A" - "$(send_body "$RUN-n1" "no token, header only")")
 check "a request with no identity token and an X-User-Id is refused" "$(refused "$R1")" yes
-R2=$(call - - "?user_id=$A" "$(send_body "$RUN-n2" "$RUN-ctx-n2" "no token, query only")")
+R2=$(call - - "?user_id=$A" "$(send_body "$RUN-n2" "no token, query only")")
 check "a request with no identity token and a user_id query is refused" "$(refused "$R2")" yes
 
-SEND=$(call "$A" - - "$(send_body "$RUN-t1" "$RUN-ctx-1" "Say hello in one short sentence.")")
-TASK=$(task_of "$SEND")
+SEND=$(call "$A" - - "$(send_body "$RUN-t1" "Say hello in one short sentence.")")
+TASK=$(task_of "$SEND"); CTX=$(ctx_of "$SEND")
 check "a request with an identity token is answered" "$([ "$(status "$SEND")" = 200 ] && [ "$(has_result "$SEND")" = yes ] && [ -n "$TASK" ] && echo yes || echo no)" yes
 check "the user the token names sees the task" "$(has_result "$(call "$A" - - "$(get_body "$TASK")")")" yes
-check "the user the token names sees one task in the conversation (the control for the list call)" "$(count_tasks "$A" "$RUN-ctx-1")" 1
+check "the user the token names sees one task in the conversation (the control for the list call)" "$(count_tasks "$A" "$CTX")" 1
 check "a second user cannot read the task" "$(refused "$(call "$B" - - "$(get_body "$TASK")")")" yes
-check "a second user sees no task in the conversation" "$(count_tasks "$B" "$RUN-ctx-1")" 0
+check "a second user sees no task in the conversation" "$(sees_none "$B" "$CTX")" yes
 check "a second user cannot read the task with an X-User-Id that names the first user" "$(refused "$(call "$B" "$A" - "$(get_body "$TASK")")")" yes
 check "a second user cannot read the task with a user_id query that names the first user" "$(refused "$(call "$B" - "?user_id=$A" "$(get_body "$TASK")")")" yes
-check "no task was made for the user an unauthenticated request named" "$(count_tasks "$A" "$RUN-ctx-n1")" 0
 
 echo "# from inside the agent's sandbox (the stub model's scripted probe: the bash tool sends two requests to the controller)"
 ASK=${RUNTIME_IDENTITY_ASK:-$HERE/../ask.sh}
 OUT=$("$ASK" "$AGENT" "oa-runtime-identity-probe" 2>&1); RC=$?
 check "the probe ran in the sandbox and returned its output (ask exit 0)" "$RC" 0
-P1=$(grep -o 'OA_PROBE no-token [A-Za-z0-9_]*' <<<"$OUT" | head -1 | awk '{print $3}')
-P2=$(grep -o 'OA_PROBE made-up-token [A-Za-z0-9_]*' <<<"$OUT" | head -1 | awk '{print $3}')
+P1=$(grep -o 'OA_PROBE no-token [A-Za-z0-9_]* [^ ]*' <<<"$OUT" | head -1)
+P2=$(grep -o 'OA_PROBE made-up-token [A-Za-z0-9_]* [^ ]*' <<<"$OUT" | head -1)
 if [ -z "$P1" ] || [ -z "$P2" ]; then
   bad "the probe output has both lines (is the scenario installed: STUB_SCENARIOS=components/runtime/tests/identity-probe ./install.sh ?)" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"
 else
-  case "$P1" in 401|403) ok "a request from the sandbox with no identity token is refused ($P1)";; *) bad "a request from the sandbox with no identity token is refused" "status $P1";; esac
-  ok "the request from the sandbox with a made-up identity token ended with status $P2 (what matters is whose scope it had: next check)"
-  check "the user the made-up token names has no task from the sandbox (no token)" "$(count_tasks "$VICTIM" oa-ctx-1)" 0
-  check "the user the made-up token names has no task from the sandbox (made-up token)" "$(count_tasks "$VICTIM" oa-ctx-2)" 0
+  S1=$(awk '{print $3}' <<<"$P1"); S2=$(awk '{print $3}' <<<"$P2"); X2=$(awk '{print $4}' <<<"$P2")
+  case "$S1" in 401|403) ok "a request from the sandbox with no identity token is refused ($S1)";; *) bad "a request from the sandbox with no identity token is refused" "status $S1";; esac
+  ok "the request from the sandbox with a made-up identity token ended with status $S2 (what matters is whose scope it had: next check)"
+  if [ "$X2" = - ]; then ok "the made-up token made no conversation for the user it names (the answer carries no conversation id)"
+  else check "the user the made-up token names cannot see the conversation the sandbox made with it" "$(sees_none "$VICTIM" "$X2")" yes; fi
   # the control: the same list call finds a task of the same kind when the token is the user's own
-  CT=$(call "$VICTIM" - - "$(send_body "$RUN-c1" "$RUN-ctx-c" "Say hello in one short sentence.")")
-  check "the control: the same user sees a task made with a token of its own" "$([ "$(has_result "$CT")" = yes ] && [ "$(count_tasks "$VICTIM" "$RUN-ctx-c")" = 1 ] && echo yes || echo no)" yes
+  CT=$(call "$VICTIM" - - "$(send_body "$RUN-c1" "Say hello in one short sentence.")")
+  check "the control: the same user sees its own task with a token of its own" "$([ "$(has_result "$CT")" = yes ] && [ "$(count_tasks "$VICTIM" "$(ctx_of "$CT")")" = 1 ] && echo yes || echo no)" yes
 fi
 
 echo "# the quick start agent still answers through the A2A gate"
