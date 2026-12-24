@@ -20,6 +20,12 @@ harnesses:
 config:
   server:
     grpcReflection: false
+    auth:
+      # ADR 0006 Amendment 6. The controller accepts a caller only with one "Authorization: Bearer <token>" header and takes the user id from the
+      # token's "sub". It does not read X-User-Id or ?user_id=. A sandbox request with no Authorization header is refused; one with the header gets
+      # the Substrate egress proxy's actor token in its place. The mode does not check a token's signature: the network policy on port 8083 decides which
+      # pods may send one. Our callers (the A2A gate, the Telegram bridge, a2a-call) send an identity token. The kagent UI needs an authenticating proxy now.
+      mode: trusted-proxy
   database:
     # Long-term agent memory (Harness spec.kagent.memory) stores vectors in kagent's PostgreSQL. pgvector must be
     # installed in vectorSchema first: pgvector.sh does that (up.sh runs it; install.sh runs it for existing clusters).
