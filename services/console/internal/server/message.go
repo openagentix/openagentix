@@ -151,7 +151,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c *call) {
 		s.streamTurn(w, r, c, st, playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID}, name, user)
 		return
 	}
-	// a plain turn ends with 503 shutting_down when CutStreams is called (the end of the drain)
+	// a plain turn that was sent ends with 503 server_shutdown when CutStreams is called (the end of the drain)
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	go func() {
@@ -164,7 +164,9 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c *call) {
 	rep, err := s.o.Playground.Send(ctx, playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID})
 	if err != nil {
 		if context.Cause(ctx) == errDraining {
-			shuttingDown(w)
+			// the turn was sent: the agent may have acted, so this is not the answer for a turn that was never sent (shutting_down)
+			c.outcome = outcomeShutdown
+			writeErr(w, http.StatusServiceUnavailable, "server_shutdown", shutdownMessage)
 			return
 		}
 		s.playgroundErr(w, r, c, err)

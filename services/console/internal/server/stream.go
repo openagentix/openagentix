@@ -44,6 +44,7 @@ const (
 	outcomeFailed     = "failed"
 	outcomeClientGone = "client_gone"
 	outcomeFallback   = "fallback"
+	outcomeShutdown   = "server_shutdown" // the turn was sent and cut at the end of the console drain
 )
 
 // wantsStream reports whether the request asks for the event stream: an Accept header that lists text/event-stream, in any case, with a quality above 0
@@ -70,7 +71,7 @@ func wantsStream(r *http.Request) bool {
 func (s *Server) OpenStreams() int { return int(s.open.Load()) }
 
 // BeginDrain makes every new turn, streamed or plain, answer 503 shutting_down with a Retry-After. The turns that are already open are NOT touched: they run
-// on until they end, and the binary waits for them up to the drain time (console.drainSeconds, ADR 0024 amendment of 2026-12-10). It is safe to call more than once.
+// on until they end, and the binary waits for them up to the drain time (console.drainSeconds, ADR 0024 Amendment 2). It is safe to call more than once.
 func (s *Server) BeginDrain() { s.drainOnce.Do(func() { close(s.drain) }) }
 
 // CutStreams ends the turns that are still open when the drain time is over: a stream ends with a server_shutdown error event, a plain turn with 503
@@ -300,6 +301,7 @@ func (s *Server) streamTurn(w http.ResponseWriter, r *http.Request, c *call, st 
 		s.streamFallback(ctx, sw, &t, emit, req, playground.FallbackReason(err), c.RID)
 	case err == nil:
 	case cause == errDraining:
+		outcome = outcomeShutdown
 		s.endWith(sw, &t, emit, "server_shutdown", shutdownMessage)
 	case sw.err() != nil || cause == errClientGone || errors.Is(r.Context().Err(), context.Canceled):
 		outcome = outcomeClientGone
@@ -313,6 +315,7 @@ func (s *Server) streamTurn(w http.ResponseWriter, r *http.Request, c *call, st 
 	switch {
 	case outcome == outcomeClientGone || sw.err() != nil:
 		outcome = outcomeClientGone
+	case outcome == outcomeShutdown:
 	case t.errSet || !t.finalSet:
 		outcome = outcomeFailed
 	}

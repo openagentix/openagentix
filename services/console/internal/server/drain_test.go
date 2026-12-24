@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// ADR 0024 amendment of 2026-12-10 (issue #336): BeginDrain stops NEW turns and lets the turns in flight run on; CutStreams ends what is still open.
+// ADR 0024 Amendment 2 (issue #336): BeginDrain stops NEW turns and lets the turns in flight run on; CutStreams ends what is still open.
 
 // A streamed turn that is in flight when the drain starts runs to its final event. A new turn is refused with 503 shutting_down and a Retry-After.
 func TestDrainLetsAnOpenStreamFinishAndRefusesNewTurns(t *testing.T) {
@@ -76,9 +76,13 @@ func TestCutStreamsEndsAnOpenStreamWithServerShutdown(t *testing.T) {
 	if names(evs) != "started,error" || !strings.Contains(last.Data, `"code":"server_shutdown"`) {
 		t.Fatalf("events = %s %s", names(evs), last.Data)
 	}
+	if a := r.auditOutcome(t); a["outcome"] != "server_shutdown" {
+		t.Fatalf("a cut stream is audited as server_shutdown, not as a failure: %v", a)
+	}
 }
 
-// A plain JSON turn that is still waiting for the agent when the drain ends is answered 503 shutting_down, not cut off.
+// A plain JSON turn that was sent and is still waiting for the agent when the drain ends is answered 503 server_shutdown (the agent may have acted),
+// not shutting_down (which means the turn was never sent).
 func TestCutStreamsEndsAJSONTurnWith503(t *testing.T) {
 	g := newFakeGate(t, slowSSE("", 0))
 	entered := make(chan struct{})
@@ -119,8 +123,11 @@ func TestCutStreamsEndsAJSONTurnWith503(t *testing.T) {
 	r.srv.CutStreams()
 	select {
 	case o := <-out:
-		if o.code != 503 || errCode(t, []byte(o.body)) != "shutting_down" {
+		if o.code != 503 || errCode(t, []byte(o.body)) != "server_shutdown" || !strings.Contains(o.body, "may still be working") {
 			t.Fatalf("%d %s", o.code, o.body)
+		}
+		if a := r.auditOutcome(t); a["outcome"] != "server_shutdown" {
+			t.Fatalf("a cut plain turn is audited as server_shutdown: %v", a)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the JSON turn was not ended by CutStreams")

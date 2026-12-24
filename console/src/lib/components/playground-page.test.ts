@@ -225,6 +225,55 @@ describe('Playground', () => {
         expect(within(screen.getByTestId('pg-log')).queryByText('hello')).toBeNull();
     });
 
+    it('a plain turn cut at the end of the console drain keeps the text out of the box and says the agent may have acted', async () => {
+        world({
+            replies: [
+                json(
+                    {
+                        error: {
+                            code: 'server_shutdown',
+                            message:
+                                'The console is restarting. The agent may still be working. Send the message again in a moment.',
+                        },
+                    },
+                    503,
+                ),
+            ],
+        });
+        const user = userEvent.setup();
+        await open();
+        await user.type(screen.getByLabelText('Message'), 'hello{Enter}');
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('The agent may have acted');
+        expect(alert).toHaveTextContent('was not put back in the box');
+        expect(screen.getByLabelText('Message')).toHaveValue('');
+        const log = screen.getByTestId('pg-log');
+        expect(within(log).getByText('hello')).toBeInTheDocument();
+        expect(within(log).queryByTestId('pg-waiting')).toBeNull();
+    });
+
+    it('a turn refused before it was sent (shutting_down) gives the text back', async () => {
+        world({
+            replies: [
+                json(
+                    {
+                        error: {
+                            code: 'shutting_down',
+                            message: 'The console is restarting. Send the message again in a moment.',
+                        },
+                    },
+                    503,
+                ),
+            ],
+        });
+        const user = userEvent.setup();
+        await open();
+        await user.type(screen.getByLabelText('Message'), 'hello{Enter}');
+        await screen.findByRole('alert');
+        expect(screen.getByLabelText('Message')).toHaveValue('hello');
+        expect(within(screen.getByTestId('pg-log')).queryByText('hello')).toBeNull();
+    });
+
     it('after a refused conversation id it forgets the id, says the conversation ended, gives the text back and starts a new one on the next send', async () => {
         const w = world({
             replies: [

@@ -9,7 +9,7 @@ import (
 )
 
 // SIGTERM during a streamed turn that is longer than the drain (1 s here): the stream is not cut at once; at the end of the drain it ends with an error event
-// (server_shutdown), not with a cut connection (ADR 0024 amendment of 2026-12-10, ADR 0007 Amendment 3).
+// (server_shutdown), not with a cut connection (ADR 0024 Amendment 2, ADR 0007 Amendment 3).
 func TestStopEndsAnOpenStreamWithAShutdownEvent(t *testing.T) {
 	addr, _, stop := start(t, map[string]string{"CONSOLE_DEV_FAKE": "1", "CONSOLE_ADDR": "127.0.0.1:0", "CONSOLE_DEV_FAKE_SETTLE": "0", "CONSOLE_PLAYGROUND_STREAM": "1", "CONSOLE_DRAIN_SECONDS": "1"})
 	req, _ := http.NewRequest("POST", "http://"+addr+"/api/v1/agents/researcher/messages", strings.NewReader(`{"message":"hello"}`))

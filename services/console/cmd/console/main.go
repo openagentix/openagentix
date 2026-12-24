@@ -172,7 +172,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
-		// ADR 0024, amendment of 2026-12-10: no new turn from now on (BeginDrain), the turns in flight run on for up to the drain time
+		// ADR 0024 Amendment 2: no new turn from now on (BeginDrain), the turns in flight run on for up to the drain time
 		// (CONSOLE_DRAIN_SECONDS), then the ones still open end with server_shutdown (CutStreams) and the connections are closed.
 		h.BeginDrain()
 		done := make(chan struct{})
@@ -186,13 +186,16 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 			h.CutStreams()
 			select {
 			case <-done:
-			case <-time.After(3 * time.Second): // the events of the cut turns are written within milliseconds
+			case <-time.After(cutWait): // the events and the audit lines of the cut turns are written within milliseconds; this stays inside the 10 s of margin of the grace period
 				_ = srv.Close()
 			}
 		}
 		return ctx.Err()
 	}
 }
+
+// cutWait is how long the console waits for the handlers of the cut turns (their last event and their audit line) before it closes the connections.
+const cutWait = 7 * time.Second
 
 // playAgents is the list the session carries: the configured one, or in demo mode the fake cluster's.
 func playAgents(cfg config.Config) []string {

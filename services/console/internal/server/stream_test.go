@@ -660,7 +660,7 @@ func TestShutdownEndsOpenStreamsWithAnError(t *testing.T) {
 		t.Fatalf("events = %s %s", names(evs), last.Data)
 	}
 	waitFor(t, "the upstream to close", 2*time.Second, func() bool { return g.ended.Load() == 1 })
-	if a := r.auditOutcome(t); a["outcome"] != "failed" {
+	if a := r.auditOutcome(t); a["outcome"] != "server_shutdown" {
 		t.Fatalf("audit = %v", a)
 	}
 	// a new turn while draining is refused with a plain 503
