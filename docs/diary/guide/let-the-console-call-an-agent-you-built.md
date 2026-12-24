@@ -78,7 +78,7 @@ The controller removes the entry at its next pass and every gate replica drops i
 
 ## Good to know
 
-- **A rule follows one agent object, not only a name.** If the agent is deleted and created again under the same name, the rule says `Ready False` with the reason `AgentChanged` and the entry for that agent is left out. Edit the rule (any change of the spec) to confirm the agent that stands there now.
+- **A rule follows one agent object, not only a name.** If the agent is deleted and created again under the same name, the rule says `Ready False` with the reason `AgentChanged` and the entry for that agent leaves the list at the controller's next pass (a second or so after the change, because the controller watches the agents that rules name), and each gate replica drops it within 120 seconds on default kubelet settings. Until then a replica can still serve the old entry. Edit the rule (any change of the spec) to confirm the agent that stands there now.
 - **Turning the switch off keeps the rules.** `controlPlane.agentAccess.enabled=false` keeps the CRD and the `AgentAccess` objects. If you turn the switch on again, every rule that is still there is taken up again. To start with none, run `kubectl delete oaa --all -n kagent` first.
 - **Any console user can reach a granted agent.** A rule for the console lets every person who can use the Playground send messages to that agent. Grant only agents that all of them may use.
 
@@ -97,5 +97,5 @@ The controller removes the entry at its next pass and every gate replica drops i
 
 - It does not let any other caller in: for that, add its namespace to `controlPlane.policy.access.callerNamespaces` and make a rule for its ServiceAccount. See the [reference](../reference/agentaccess.md).
 - Everyone who signs in to the console with the console token can send a message to the agent, as the one user id `console:<session>`. Think about that before you let the console call an agent that can act.
-- A rule follows the agent's name. If the agent is deleted and created again under that name, the rule still applies.
+- A rule is for one agent object. If the agent is deleted, or deleted and created again under that name, the rule stops applying to it at the next pass and the rule shows `Ready False`. The gate's load time (up to 120 seconds) still applies.
 - One namespace holds at most 496 (rule, agent) pairs.

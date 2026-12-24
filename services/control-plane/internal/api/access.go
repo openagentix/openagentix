@@ -190,7 +190,7 @@ var accessReasons = map[string][]Reason{
 		{"Ready", "True", "the rule is in the published access list, as written for status.observedGeneration; every gate replica loads it within 120 seconds on default kubelet settings"},
 		{"NotAccepted", "False", "the rule is refused; it is not in the list"},
 		{"PublishFailed", "False", "writing the access list failed; the message says whether the controller then wrote the empty list"},
-		{"AgentChanged", "False", "an agent named by the rule is another object now (deleted and created again under the same name); its grant is not in the list until the rule is edited"},
+		{"AgentChanged", "False", "an agent named by the rule is another object now (deleted, or deleted and created again under the same name); its grant is not in the list until the rule is edited"},
 		{"NotSynced", "False", "the controller has not finished reading all rules since it started; nothing is published yet"},
 	},
 	CondSynced: {

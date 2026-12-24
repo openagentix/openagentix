@@ -69,7 +69,7 @@ Short name `oaa`. `kubectl get oaa` shows Caller, Agents, Accepted, Ready and Ag
 
 **Scope.** An `AgentAccess` grants access only to agents in its own namespace. The caller may live in another namespace. This is the Kubernetes rule for RoleBindings: whoever controls the agents' namespace decides who calls them, and a team in one namespace cannot grant itself access to another's agents. In 0.3 the controller serves one agents namespace (ADR 0012, change 2). An admission policy for all users refuses an `AgentAccess` in any other namespace, so an object that would do nothing cannot be created.
 
-**Agents are named.** Any agent of the namespace counts: an `AgentDefinition`, a container agent or a chart agent. A grant for a name with no agent yet is published and takes effect when the agent exists. Grants follow the name: an agent deleted and created again under the same name, even by another person or from another image, keeps every grant. Agent names are DNS labels (lower case letters, digits and `-`, at most 63, no dots), as in the gate's route list. An agent whose name has a dot cannot be granted by a resource; a chart caller can still reach it.
+**Agents are named.** Any agent of the namespace counts: an `AgentDefinition`, a container agent or a chart agent. A grant for a name with no agent yet is published and takes effect when the agent exists. ~~Grants follow the name: an agent deleted and created again under the same name, even by another person or from another image, keeps every grant.~~ Changed by Amendment 1, point 5: a grant is for the object it was taken up for; another object under the name does not keep it. Agent names are DNS labels (lower case letters, digits and `-`, at most 63, no dots), as in the gate's route list. An agent whose name has a dot cannot be granted by a resource; a chart caller can still reach it.
 
 **Fields.**
 
@@ -358,7 +358,7 @@ The kind and its fields, one caller per object, the namespace rule, the status t
 The ADR settles who may grant (the access-admin Role, in the namespace of the agents) and what a compromised controller can write. Three points it leaves open, each with the most restrictive choice made here:
 
 - **The console as a grantee (above).** Whoever may create an `AgentAccess` can make an agent callable from the Playground. Every person who signs in to the console with the console token can then send messages to it, as the one user id `console:<session>` (one token is one user id, ADR 0007). `console.viewer` still refuses the Playground. Most restrictive choice: off by default, one identity, its own user id rule and its own methods only.
-- **A grant follows a name, not an object.** Kept from the ADR. An agent or a ServiceAccount that is deleted and created again keeps the grants. The console's grant follows the agent name the same way.
+- **A grant follows a name, not an object.** ~~Kept from the ADR. An agent or a ServiceAccount that is deleted and created again keeps the grants. The console's grant follows the agent name the same way.~~ Changed by Amendment 1, point 5, for agents: the console's grant is for one agent object like any other. A ServiceAccount that is deleted and created again under the same name still keeps its grants (the same boundary as a RoleBinding).
 - **The access-admin Role covers every agent of the namespace.** There is no per-agent right. Kept from the ADR: the namespace is the unit of consent.
 
 ### Still unverified
@@ -402,7 +402,9 @@ A user id is what the runtime keys its sessions and memory by. Every user id of 
 
 ### 5. A grant follows an agent name only for the object it was taken up for
 
-The controller remembers, in `status.controller.agentUIDs`, the object (uid) behind each agent name of a rule. When another object stands behind a name (the agent was deleted and created again), the entry for it is not in the list and the rule says `Ready=False`, reason `AgentChanged`, with the agent names. Editing the rule (any change of the spec) confirms the agent that stands there now. An agent that did not exist when the rule was taken up is remembered when it first appears; this is a stated limit, because an access admin often creates the rule first. An agent that is gone keeps its memory. At scale: one list of the agents of the namespace per pass, used only when the list holds a grant. The guard allows the one new status key.
+The controller remembers, in `status.controller.agentUIDs`, the object (uid) behind each agent name of a rule. When another object stands behind a name (the agent was deleted and created again), the entry for it is not in the list and the rule says `Ready=False`, reason `AgentChanged`, with the agent names. Editing the rule (any change of the spec) confirms the agent that stands there now. An agent that did not exist when the rule was taken up is remembered when it first appears; this is a stated limit, because an access admin often creates the rule first. An agent that is gone keeps its memory and is not confirmed, so its entry leaves the list at the next pass, and a new object under that name is held back as well.
+
+**When it is noticed.** The controller watches the agents and starts a pass only for an agent that an accepted rule names (a set lookup per event, no re-list). The resync every 5 minutes remains as the safety net for a lost event. The window in which an old entry can still be in force is the controller's pass (about a second after the event) plus the gate's load bound of 120 seconds on default kubelet settings (point 1). It is not zero. When the controller cannot list the agents, it still writes every removal, adds nothing it cannot confirm, and sets `Synced=False` (`TransientError`) on the rules, so a revoke never waits on this read. At scale: one list of the agents of the namespace per pass, used only when the list holds a grant, and one watch for all rules, whatever their number. The guard allows the one new status key.
 
 ### 6. Turning the switch off and on again
 
@@ -411,3 +413,7 @@ With `controlPlane.agentAccess.enabled=false` the CRD and the `AgentAccess` obje
 ### 7. The first rule after an install
 
 Kubernetes learns a new kind of object for a quota at its next discovery pass, and until then refuses the object with "status unknown for quota". `install.sh` already waited for the quota on definitions (issue #210). `hack/quota-ready.sh` now waits for the quota on `AgentAccess` objects too (when it exists) and nudges it in the same way. A test with a fake `kubectl` covers it, and the live job applies the first rule once, right after the install.
+
+### 8. The admission guard pins the console's grant
+
+The gate already required a grant for a chart caller that takes grants (the console) to repeat that caller's own user id rule. The admission guard on the access list now checks the same thing: an entry for the console must carry exactly the console's rule (`user=prefix:console:`) and only its own methods, and the guard's other user id check (the `access:<namespace>:<serviceaccount>:` start) applies to every other caller with no exception. The guard stays a key allowlist, it is executed in `hack/ci/guardtest` (three new refused cases) and the cost of the largest list is still measured. The guard now bounds a controller on its own, without relying on the gate's check.
