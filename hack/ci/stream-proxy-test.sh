@@ -17,6 +17,8 @@ K=${KUBECTL:-kubectl}
 KUBECTL=$K; export KUBECTL
 require_ci_context stream-proxy-test STREAM_CI_CONTEXT
 . "$(cd "$(dirname "$0")" && pwd)/lib/sse-analyze.sh"
+# shellcheck source=hack/ci/lib/wait-hosts.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib/wait-hosts.sh"
 RELEASE_NS=${RELEASE_NS:-openagentix-system}; GATE_NS=${GATE_NS:-openagentix-gateway}
 CI_NS=stream-ci
 ING_NS=ingress-nginx
@@ -185,6 +187,10 @@ for i in 1 2 3 4 5 6; do
   sleep 5
 done
 if [ "$(printf '%s' "$sess" | jq -r '.playground.stream // false' 2>/dev/null)" = true ]; then ok "GET /api/v1/session through the ingress: playground.stream is true"; else bad "GET /api/v1/session through the ingress: playground.stream is true" "$(printf '%s' "$sess" | cut -c1-300)"; fi
+
+# Each Ingress host is waited for before it is used: the controller loads the two Ingresses one after the other, and the second host answered 404 on the first try of a run.
+ing_code() { $K exec -n "$CI_NS" stream-client -- curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H @/hdr/header -H "Host: $1" "$ING_URL_BASE/api/v1/session" 2>/dev/null; }
+if wait_hosts_answer ing_code 30 2 "$HOST_PLAIN" "$HOST_HELD"; then ok "both Ingress hosts answer (not 404) before the turns start"; else bad "both Ingress hosts answer (not 404) before the turns start" "see the line above"; fi
 
 echo
 echo "# A. one slow turn through each Ingress, at the same time (about 50 s: a tool after 25 s, the answer after 25 s more)"
