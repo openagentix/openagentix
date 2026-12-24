@@ -68,6 +68,8 @@ Run `hack/ci/smoke.sh`, `hack/ci/netpol-test.sh` and `hack/demo.sh` with the sam
 
 - The four roles go to the default compute service account, which is also the node identity. So pods on the node can push to the project's Artifact Registry and read its buckets. That is acceptable for a throwaway project with only this install in it; do not reuse the project.
 - The budget lives on the billing account and stays after `down.sh`.
+- The budget API is enabled seconds before the budget is made, and the first call can be refused. `up.sh` tries up to `BUDGET_TRIES` times (default 5, 1 to 10) and waits `BUDGET_RETRY_DELAY` seconds (default 5, 0 to 60), doubling, never more than 60. If every try is refused it stops, says that the new project is empty and prints the `hack/gke/down.sh <state file>` command that deletes it. It deletes nothing itself.
+- `install.sh` needs `docker` (with `buildx`) only when it builds an image. With `RELEASE_VERSION` or the images that `up.sh` built in Cloud Build, it needs none.
 
 ## Optional settings
 

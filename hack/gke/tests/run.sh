@@ -24,6 +24,8 @@ case "\$*" in
     esac;;
   "projects create "*) touch "$D/created"; ls "$D"/state/*/state.env >/dev/null 2>&1 && touch "$D/state-before-create";;
   "billing projects link "*) if [ "\${FAKE_LINK_FAIL:-0}" = 1 ]; then echo "ERROR: (gcloud) cannot link \$*" >&2; exit 1; fi;;
+  "billing budgets create "*) bn=\$(( \$(cat "$D/budget-n" 2>/dev/null || echo 0) + 1 )); echo "\$bn" > "$D/budget-n"
+    if [ "\$bn" -le "\${FAKE_BUDGET_FAILS:-0}" ]; then echo "ERROR: (gcloud.billing.budgets.create) PERMISSION_DENIED: the caller does not have permission (billing account 0A0A0A-1B1B1B-2C2C2C)" >&2; exit 1; fi;;
   "projects delete "*) [ "\${FAKE_DELETE_NOOP:-0}" = 1 ] || touch "$D/deleted";;
   "container clusters create "*) [ "\${FAKE_CLUSTER_FAIL:-0}" = 1 ] && exit 1;;
   "container clusters get-credentials "*) [ -n "\${KUBECONFIG:-}" ] && touch "\$KUBECONFIG";;
@@ -44,11 +46,16 @@ env | grep -E '^(CLUSTER_TYPE|PROFILE|KUBE_CONTEXT|KUBECONFIG|NODE_SETTINGS|SET_
 if [ -z "\${ANTHROPIC_API_KEY+x}" ]; then echo none > "$D/key-seen"; elif [ "\$ANTHROPIC_API_KEY" = "\${FAKE_EXPECT_KEY:-}" ]; then echo yes > "$D/key-seen"; else echo no > "$D/key-seen"; fi
 echo "\$*" > "$D/install-args"
 EOS
+# sleep: recorded, never waits (the budget retry of up.sh sleeps between tries)
+cat > "$D/bin/sleep" <<EOS
+#!/usr/bin/env bash
+echo "\$*" >> "$D/sleeps"
+EOS
 chmod +x "$D/bin/"* "$D/fake-install.sh"
 calls(){ cat "$D/calls" 2>/dev/null; }
 verbs(){ calls | awk '{print $2,$3}' | sort | tr '\n' ';'; }   # the first two words of every gcloud call, sorted (the cluster create and the build run at the same time)
 mode(){ stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }   # GNU stat first, then BSD stat
-reset(){ : > "$D/calls"; rm -f "$D/created" "$D/deleted" "$D/state-before-create"; }
+reset(){ : > "$D/calls"; : > "$D/sleeps"; rm -f "$D/created" "$D/deleted" "$D/state-before-create" "$D/budget-n"; }
 BA=0A0A0A-1B1B1B-2C2C2C; ORG=987654321098
 OK_ENV=(PROJECT_PREFIX=oa-test "ORG_ID=$ORG" "BILLING_ACCOUNT=$BA" MAX_HOURS=2 AUTHORIZED_CIDR=192.0.2.10/32)
 # up <VAR=value>...: up.sh with only these variables and the fakes first on PATH; prints its output and exit=<code>
@@ -130,6 +137,28 @@ OUT=$(up GKE_IMAGES=installer "${OK_ENV[@]}")
 t "GKE_IMAGES=installer: up.sh exit 0, no Cloud Build, cluster still created" "$(grep -c '^exit=0$' <<<"$OUT")/$(calls | grep -c '^gcloud builds submit ')/$(calls | grep -c '^gcloud container clusters create ')" 1/0/1
 OUT=$(up GKE_IMAGES=bogus "${OK_ENV[@]}")
 t "GKE_IMAGES=bogus: up.sh refuses before any call" "$(grep -c 'GKE_IMAGES must be' <<<"$OUT")/$(calls | wc -l | tr -d ' ')" 1/0
+echo "# up.sh: the budget is created seconds after its API is enabled and can be refused (issue #388)"
+OUT=$(up FAKE_BUDGET_FAILS=2 "${OK_ENV[@]}")
+t "two refusals, then success: exit 0, three budget calls, the rest of the run follows" "$(grep -c '^exit=0$' <<<"$OUT")/$(calls | grep -c '^gcloud billing budgets create ')/$(calls | grep -c '^gcloud container clusters create ')" 1/3/1
+t "waits 5 then 10 seconds, and says it is retrying" "$(tr '\n' ' ' < "$D/sleeps")/$(grep -c 'trying again' <<<"$OUT")" "5 10 /2"
+t "the gcloud error text (it can carry the billing account) is not printed" "$(grep -c "$BA" <<<"$OUT")" 0
+OUT=$(up FAKE_BUDGET_FAILS=99 "${OK_ENV[@]}")
+SF=$(sed -n 's/^To delete it: hack\/gke\/down.sh //p' <<<"$OUT")
+t "always refused: five tries, waits 5 10 20 40, then exit 1" "$(calls | grep -c '^gcloud billing budgets create ')/$(tr '\n' ' ' < "$D/sleeps")/$(grep -c '^exit=1$' <<<"$OUT")" "5/5 10 20 40 /1"
+t "it says the new project is empty, names it, and prints the command that deletes it" "$(grep -c 'is empty' <<<"$OUT")/$([ -f "$SF" ] && grep -c '^PROJECT=oa-test-' "$SF")" 1/1
+t "it does not delete the project and goes no further (no cluster, no build)" "$(calls | grep -c '^gcloud projects delete ')/$(calls | grep -c '^gcloud container clusters create \|^gcloud builds submit ')" 0/0
+t "no billing account and no organisation id in the output" "$(grep -c "$BA\|$ORG" <<<"$OUT")" 0
+OUT=$(up FAKE_BUDGET_FAILS=99 BUDGET_TRIES=2 BUDGET_RETRY_DELAY=1 "${OK_ENV[@]}")
+t "BUDGET_TRIES=2 BUDGET_RETRY_DELAY=1: two calls, one wait of 1 second" "$(calls | grep -c '^gcloud billing budgets create ')/$(tr '\n' ' ' < "$D/sleeps")" "2/1 "
+OUT=$(up FAKE_BUDGET_FAILS=99 BUDGET_TRIES=8 BUDGET_RETRY_DELAY=20 "${OK_ENV[@]}")
+t "the wait doubles but never passes 60 seconds" "$(tr '\n' ' ' < "$D/sleeps")" "20 40 60 60 60 60 60 "
+for bad in BUDGET_TRIES=0 BUDGET_TRIES=11 BUDGET_TRIES=x BUDGET_RETRY_DELAY=-1 BUDGET_RETRY_DELAY=61 BUDGET_RETRY_DELAY=x; do
+  OUT=$(up "$bad" "${OK_ENV[@]}")
+  t "$bad refused before any call" "$(grep -c "${bad%%=*}" <<<"$OUT")/$(calls | wc -l | tr -d ' ')" 1/0
+done
+OUT=$(up "${OK_ENV[@]}")
+t "no refusal: one budget call, no wait" "$(calls | grep -c '^gcloud billing budgets create ')/$(wc -l < "$D/sleeps" | tr -d ' ')" 1/0
+
 echo "# up.sh: NODES"
 for n in 0 6 abc 2.5 -1; do
   OUT=$(up NODES=$n "${OK_ENV[@]}")
