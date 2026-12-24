@@ -93,7 +93,7 @@ func readDir(dir string) (map[string]string, error) {
 	if t, err := os.Readlink(filepath.Join(dir, "..data")); err == nil {
 		base = filepath.Join(dir, t)
 	}
-	ents, err := os.ReadDir(dir)
+	ents, err := os.ReadDir(base) // names and content come from the same version
 	if err != nil {
 		return nil, errors.New("access list refused: the directory cannot be read")
 	}

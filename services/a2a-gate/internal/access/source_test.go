@@ -182,3 +182,41 @@ func TestSourceUnsetDirectoryIsNotConfigured(t *testing.T) {
 		t.Fatal("no directory, no grants")
 	}
 }
+
+// kubeletLayout builds what the kubelet writes for a mounted ConfigMap: versioned directories, a "..data" link to the live one,
+// and one link per key at the top that points through "..data".
+func kubeletLayout(t *testing.T, dir string, versions map[string]map[string]string, live string) {
+	t.Helper()
+	for v, files := range versions {
+		if err := os.MkdirAll(filepath.Join(dir, v), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for k, c := range files {
+			write(t, filepath.Join(dir, v), k, c)
+		}
+	}
+	if err := os.Symlink(live, filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadDirTakesNamesAndContentFromOneVersion(t *testing.T) {
+	dir := t.TempDir()
+	kubeletLayout(t, dir, map[string]map[string]string{
+		"..v1": {"smoke.assistant": smoke},
+		"..v2": {"smoke.assistant": smoke, "other.assistant": "caller=ci/other user=exact:ci:other methods=SendMessage"},
+	}, "..v1")
+	// the top level already shows the keys of the next version, while ..data still points at the old one
+	for _, k := range []string{"smoke.assistant", "other.assistant"} {
+		if err := os.Symlink(filepath.Join("..data", k), filepath.Join(dir, k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := readDir(dir)
+	if err != nil {
+		t.Fatalf("one consistent version must be readable: %v", err)
+	}
+	if len(got) != 1 || got["smoke.assistant"] != smoke {
+		t.Fatalf("want exactly the keys of ..v1, got %v", got)
+	}
+}
