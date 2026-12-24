@@ -51,11 +51,14 @@ type kagentFake struct {
 	mu       sync.Mutex
 	sessions map[string]int // id -> turns
 	refused  []string
+	next     []string // ids for the next new sessions, in order; a random version 7 id when empty
 }
 
 func newKagentFake() *kagentFake { return &kagentFake{sessions: map[string]int{}} }
 
 func (k *kagentFake) sessionCount() int { k.mu.Lock(); defer k.mu.Unlock(); return len(k.sessions) }
+
+func (k *kagentFake) turns(id string) int { k.mu.Lock(); defer k.mu.Unlock(); return k.sessions[id] }
 
 func rpcErr(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
@@ -100,6 +103,9 @@ func (k *kagentFake) handle(w http.ResponseWriter, req *http.Request, body []byt
 	k.mu.Lock()
 	if ctx == nil || *ctx == "" {
 		id = newV7()
+		if len(k.next) > 0 {
+			id, k.next = k.next[0], k.next[1:]
+		}
 		k.sessions[id] = 0
 	} else {
 		if !runtimeUUIDForms.MatchString(*ctx) {
