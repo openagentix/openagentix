@@ -302,10 +302,20 @@ Status: Accepted. Owner delegated the decision, 2026-12-10.
 ### Decisions (owner, 2026-11-27)
 
 1. Should the quick start on a remote cluster (`CLUSTER_TYPE=remote PROFILE=quickstart`) run two gate replicas? Decided: yes, only when the installer's preflight sees two or more Ready, schedulable nodes; otherwise one, so a drain is never blocked by our default.
-2. Should the gate replicas share one audit hash salt (a Secret made by install.sh)? Decided: not in this ADR. It changes what the audit record lets a reader link over time, so it needs its own security ADR.
+2. Should the gate replicas share one audit hash salt (a Secret made by install.sh)? Decided: not in this ADR. It changes what the audit record lets a reader link over time, so it needs its own security ADR. **Done in [ADR 0006 Amendment 2](0006-governance.md) (2026-12-10, issue #335):** a shared key from a Secret made by `install.sh`, with the per-process key kept only as a marked fallback.
 3. Should the kb run two replicas in the full demo? Decided: no. The extraction budget is per process, and its database and embedding server stay single.
 4. Should stateless single replicas get shorter not-ready tolerations than 300 s? Decided: decide after #204 gives numbers, and never for a workload on a ReadWriteOnce volume.
 5. Should the embedding model caches become `emptyDir`, so the embedding servers can move on a node failure at the cost of a download (about 120 MB for the memory model)? Decided: decide in #206 (volume keep policy), and only as an opt-in value.
 6. A priority class per workload? Decided: no. One value for all chart pods until a platform team asks with a reason.
 
 Also open, outside this ADR: replicas and budgets for the upstream workloads, above all the model gateway proxy (#211).
+
+## Amendment 1 (2026-12-19): the gate has a Go memory limit by default
+
+Status: Accepted. Owner delegated the decision, 2026-12-10 (the rule of ADR 0006 Amendment 3).
+
+The A2A gate changes the request body of a message and holds it whole (ADR 0006 Amendment 3), and its pod limit is small (64Mi by default). So the gate now gets a Go memory limit: `GOMEMLIMIT` is set to 80 percent of `governance.a2a.resources.limits.memory` when that limit is written in Mi or Gi (`51MiB` for the default 64Mi). The Go runtime then collects garbage harder before the pod reaches its limit and is killed.
+
+- The default render of the gate Deployment gains that one environment variable. This is a second recorded exception to a byte-identical default render, after the PodDisruptionBudgets. It does not turn a feature on: it limits what a process may hold.
+- To change it: `governance.a2a.memoryLimitPercent` (default 80). To turn it off: `governance.a2a.memoryLimitPercent: 0`, which gives back the earlier render byte for byte. A limit in other units (for example `500M`) gets no variable. Chart tests check the default, a limit in Gi, a changed percent, zero and other units.
+- Not measured on a cluster: whether the limit changes the number of requests the gate holds under load.

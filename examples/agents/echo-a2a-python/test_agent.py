@@ -6,6 +6,7 @@ service with `go build` and skips itself when Go is not installed.
 import asyncio
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -102,6 +103,13 @@ class TestSendMessage:
         assert body["id"] == 1
         assert result_text(body) == "model fake-1 answered: four"
         assert model.asked == ["what is 2+2?"]
+
+    def test_a_context_id_in_the_answer_is_a_canonical_uuid(self):
+        # Through the A2A gate a conversation continues only when the agent returns its context id as a canonical, hyphenated, lower-case UUID
+        # (the gate changes that form; any other form passes as it is and the next turn is refused). This sample sets none, or one in that form.
+        body = client_for(FakeModel()).post("/", json=send(), headers=HEADERS).json()
+        ctx = body["result"]["message"].get("contextId")
+        assert ctx is None or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", ctx)
 
     def test_role_is_agent(self):
         body = client_for(FakeModel()).post("/", json=send(), headers=HEADERS).json()

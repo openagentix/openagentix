@@ -393,7 +393,10 @@ func TestPerSessionCapOnStreamedTurns(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		open = append(open, r.post(t, ctx, "hold"))
 	}
-	waitFor(t, "two open streams", 3*time.Second, func() bool { return r.srv.OpenStreams() == 2 })
+	// OpenStreams counts a turn before it calls the gate: wait for both calls, or the check of what the gate saw races them
+	waitFor(t, "two open streams at the gate", 3*time.Second, func() bool {
+		return r.srv.OpenStreams() == 2 && g.seen() == "SendStreamingMessage,SendStreamingMessage"
+	})
 	resp := r.post(t, context.Background(), "third")
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -408,13 +411,36 @@ func TestPerSessionCapOnStreamedTurns(t *testing.T) {
 		o.Body.Close()
 	}
 	waitFor(t, "the slots", 3*time.Second, func() bool { return r.srv.OpenStreams() == 0 })
-	g.stream = slowSSE(fixtureSSE(t, "stream-no-tool.sse"), 0)
+	g.setStream(slowSSE(fixtureSSE(t, "stream-no-tool.sse"), 0))
 	resp = r.post(t, context.Background(), "again")
 	evs, _ := readAll(t, resp.Body)
 	resp.Body.Close()
 	if evs[len(evs)-1].Name != "final" {
 		t.Fatalf("after the first two ended: %s", names(evs))
 	}
+}
+
+// OpenStreams reaching 0 must mean the session slots are free: a client that sees the count drop (or the stream end) sends the next turn at once
+func TestOpenStreamsDropsAfterTheSessionSlotIsFree(t *testing.T) {
+	g := newFakeGate(t, hangAfter(frames(fixtureSSE(t, "stream-no-tool.sse"))[0]))
+	r := newStreamRig(t, g)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := r.post(t, ctx, "hold")
+	defer first.Body.Close()
+	waitFor(t, "one open stream", 3*time.Second, func() bool { return r.srv.OpenStreams() == 1 })
+	unlock := r.srv.HoldSessionLock() // the stream cannot give its session slot back while the test holds this
+	cancel()
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if n := r.srv.OpenStreams(); n != 1 {
+			unlock()
+			t.Fatalf("OpenStreams = %d while the session slot is still held", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	unlock()
+	waitFor(t, "the stream to end", 3*time.Second, func() bool { return r.srv.OpenStreams() == 0 })
 }
 
 func TestPerSessionCapIsAtLeastOne(t *testing.T) {

@@ -142,7 +142,7 @@
 # only waits for the extra vMCP of each profile; there is nothing else to create, and no Secret.
 # The A2A gate (ADR 0006, round 1) is opt-in too: the ONE switch is the chart value governance.a2a.enabled (components/governance/demo-values.yaml).
 # When the chart renders the gate, this script builds and loads its image, creates one static key per Kourier binding (Secret a2a-key-<binding> in the
-# channels namespace, only when absent, random, never printed) and writes the SHA-256 of each key into the gate's hash Secret (a2a-gate-keys), all
+# channels namespace, only when absent, random, never printed) and writes the SHA-256 of each key into the gate's hash Secret (a2a-gate-keys) and makes the key of the audit user id hash (Secret a2a-gate-audit-key, only when absent), all
 # BEFORE the single helm upgrade that also moves the callers to the gate, so no caller is ever cut off.
 # The control plane (ADR 0007, slice 1) is opt-in too: the ONE switch is the chart value controlPlane.enabled (components/control-plane/demo-values.yaml,
 # which needs components/governance/profiles-demo-values.yaml). When the chart renders the controller, this script builds and loads its image, passes
@@ -201,6 +201,15 @@ log(){ printf '\n=== %s (+%ss)\n' "$*" "$(( $(date +%s) - t0 ))"; }
 . hack/gateway-service-type.sh
 GW_CHECK_ON_DIE=0   # set to 1 just before the chart is applied: from then on a failed remote install also reports LoadBalancer and NodePort Services
 die(){ printf '\nERROR: %s\n' "$*" >&2; [ "$GW_CHECK_ON_DIE" != 1 ] || { GW_CHECK_ON_DIE=0; gw_exposure_check "$K" "$CTX" || true; }; exit 1; }
+gate_audit_key_check(){  # ns secret required(true|false): a Secret without the data key `key` stops the install when the gate requires the key
+  local ns=$1 sec=$2 req=$3
+  $K get secret -n "$ns" "$sec" -o json | jq -e '(.data // {}) | has("key")' >/dev/null && return 0
+  if [ "$req" = true ]; then
+    die "Secret $ns/$sec has no data key \"key\", and the gate refuses to start without the key (more than one replica, or governance.a2a.audit.requireKey=true). Add it before the install: $K create secret generic $sec -n $ns --from-file=key=<(openssl rand -hex 32) --dry-run=client -o yaml | $K apply -f -   (or set governance.a2a.audit.requireKey=false on a single replica)"
+  fi
+  echo "WARN: Secret $ns/$sec has no data key \"key\": the gate will use its own random key in each pod, so a conversation that lands on another pod starts again. Add the key ($K create secret generic $sec -n $ns --from-file=key=<(openssl rand -hex 32) --dry-run=client -o yaml | $K apply -f -) and run: $K rollout restart deploy/a2a-gate -n $ns"
+}
+
 
 # --- 0. preflight: tools and env, before anything is changed ----------------------------------------------
 need=(docker "$CLUSTER_TYPE" kubectl helm jq yq openssl shasum)
@@ -710,9 +719,24 @@ put_secret $GW_NS quickstart-model-key Authorization MODEL_API_KEY
 put_secret $BRIDGE_NS $BRIDGE_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_BOT_TOKEN
 put_secret $BRIDGE_NS $BRIDGE_SECRET TELEGRAM_ALLOWED_CHAT_IDS TELEGRAM_ALLOWED_CHAT_IDS
 
-mk_random_secret(){  # ns name key [bytes]: created only if absent, value from openssl, never printed
-  $K get secret -n "$1" "$2" >/dev/null 2>&1 && { echo "secret $1/$2: kept"; return 0; }
-  $K create secret generic "$2" -n "$1" --from-file="$3"=<(printf '%s' "$(openssl rand -hex "${4:-24}")") >/dev/null && echo "secret $1/$2 key $3: generated"
+mk_random_secret(){  # ns name key [bytes]: created only if absent, value from openssl (hex, 2 digits per byte), never printed, never traced. A missing or odd value is refused
+  local val="" rc=0 xt=0 n="${4:-24}"
+  case $- in *x*) xt=1; set +x ;; esac   # the value must not reach a `bash -x` trace
+  if $K get secret -n "$1" "$2" >/dev/null 2>&1; then
+    echo "secret $1/$2: kept"
+  else
+    val=$(openssl rand -hex "$n") || val=""
+    if [[ ! "$val" =~ ^[0-9a-f]+$ ]] || [ "${#val}" -ne $((2 * n)) ]; then
+      echo "ERROR: openssl gave no usable value for the secret $1/$2" >&2; rc=1
+    elif $K create secret generic "$2" -n "$1" --from-file="$3"=<(printf '%s' "$val") >/dev/null; then
+      echo "secret $1/$2 key $3: generated"
+    else
+      rc=1
+    fi
+  fi
+  val=""
+  [ "$xt" = 0 ] || set -x
+  return $rc
 }
 
 # Knowledge base Secrets: each is created only if absent (so re-runs never rotate a password or token), values come
@@ -862,6 +886,15 @@ if [ -n "$A2A_GATE_DEP" ]; then
     unset gh; GATE_KEYS_N=$((GATE_KEYS_N+1))
   done < <(jq -r 'select(.kind=="Binding" and .spec.identity.tokenSecretRef!=null)|[.metadata.annotations["openagentix.io/a2a-caller"],.metadata.namespace,.spec.identity.tokenSecretRef.name,(.spec.identity.tokenSecretRef.key//"token")]|@tsv' <<<"$RENDERED")
   echo "Secret $GATE_NS/$GATE_KEYS_S: $GATE_KEYS_N key hash(es) (one per Kourier binding)"
+  # The key of the audit user id hash (ADR 0006, Amendment 2): one random value, only when absent, so a re-run keeps it and every replica and
+  # restart gives one hash per user. Rotating it on purpose is in the gate guide. The chart mounts it only in hash mode.
+  GATE_AUDIT_S=$(jq -r '.spec.template.spec.volumes[]|select(.name=="audit-key")|.secret.secretName' <<<"$A2A_GATE_DEP")
+  if [ -n "$GATE_AUDIT_S" ]; then
+    mk_random_secret "$GATE_NS" "$GATE_AUDIT_S" key 32
+    # a Secret that exists without the data key `key` (made by hand) is not replaced. Only the key names are read, never a value.
+    GATE_KEY_REQ=$(jq -r '[.spec.template.spec.containers[0].env[]|select(.name=="A2A_GATE_AUDIT_KEY_REQUIRED")|.value]|first // "false"' <<<"$A2A_GATE_DEP")
+    gate_audit_key_check "$GATE_NS" "$GATE_AUDIT_S" "$GATE_KEY_REQ"
+  fi
 fi
 
 # --- 4e. console login token (only when the chart renders the console) ----------------------------------------------------
@@ -1317,6 +1350,11 @@ if [ -n "$CH_CM" ]; then
   $K wait bindings.agentkourier.dev --all -n "$CH_NS" --for=condition=Ready --timeout=180s || echo "WARN: a Binding is not Ready yet: $K get bindings.agentkourier.dev -n $CH_NS"
   $K get bindings.agentkourier.dev -n "$CH_NS"
 fi
+
+# The first AgentDefinition of a user (kubectl, console) is refused with "status unknown for quota" until the quota on definitions has a status
+# (issue #210). Wait for it before the install says DONE; no silent pass.
+log "waiting for the quota on definitions to report its count"
+KUBECTL=$K NS=$KAGENT_NS bash hack/quota-ready.sh || die "the quota on definitions has no status yet (see above): a definition created now would be refused. Wait and check: $K describe resourcequota openagentix-agentdefinitions -n $KAGENT_NS"
 
 if [ "$QS" = 1 ]; then
   log "quick start agent"

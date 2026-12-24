@@ -236,7 +236,7 @@ service refuses to start when `CONSOLE_DEV_FAKE` is set together with `CONSOLE_K
 `CONSOLE_POLICY_FILE`, `CONSOLE_KUBE_TOKEN_FILE`, `CONSOLE_KUBE_CA_FILE` or `KUBERNETES_SERVICE_HOST`.
 
 ```sh
-./build-web.sh                                 # builds ../../console and copies it to web/dist (needs Node 22 and pnpm)
+./build-web.sh                                 # builds ../../console and copies it to web/dist (needs Node 26 and pnpm)
 CONSOLE_DEV_FAKE=1 go run ./cmd/console        # open http://127.0.0.1:8080 and sign in with demo-token
 ```
 

@@ -70,7 +70,7 @@ New behaviour comes with a test, and the test is written first.
 2. Write the smallest change that makes it pass. Run all tests.
 3. Clean up. Keep the tests green.
 
-For a bug fix, write a test that reproduces the bug before you fix it. Chart changes need render assertions in `charts/openagentix/tests/run.sh`. A change that is off by default must leave the default render byte-identical to before, and the tests check that.
+For a bug fix, write a test that reproduces the bug before you fix it. Chart changes need render assertions in `charts/openagentix/tests/run.sh`. A change that is off by default must leave the default render byte-identical to before, and the tests check that. One recorded exception ([ADR 0024](docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render.
 
 Do not claim "it works" without showing the command and its output. In the pull request, paste what you ran.
 

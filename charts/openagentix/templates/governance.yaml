@@ -8,13 +8,22 @@ renders a Secret. How the callers reach the gate is in bridge.yaml, schedules.ya
 {{- $g := .Values.governance.a2a }}
 {{- if not .Values.kagent.enabled }}{{ fail "governance.a2a.enabled needs kagent.enabled=true (the gate stands in front of the kagent controller)" }}{{ end }}
 {{- if not (has (toString $g.audit.userId) (list "hash" "raw")) }}{{ fail (printf "governance.a2a.audit.userId must be hash or raw, got %q" (toString $g.audit.userId)) }}{{ end }}
-{{- $ns := $g.namespace }}
+{{- /* ADR 0006 Amendment 2 (issue #335): the key of the audit user id hash, a Secret made by install.sh (never rendered here), mounted as a file only in hash mode */}}
+{{- $ak := $g.audit.keySecret | default "" }}
+{{- /* the key also keys the conversation ids (ADR 0006 Amendment 3), so it is mounted in raw audit mode too */}}
+{{- $akOn := true }}
 {{- $replicas := include "oa.replicas" (dict "v" $g.replicas "path" "governance.a2a.replicas") | int }}
 {{- $drain := include "oa.drainSeconds" (dict "v" $g.drainSeconds "path" "governance.a2a.drainSeconds" "def" 150) | int }}
 {{- if and .Values.console.enabled .Values.console.playground.enabled }}
 {{- $cdrain := include "oa.drainSeconds" (dict "v" .Values.console.drainSeconds "path" "console.drainSeconds" "def" 120) | int }}
 {{- if lt $drain (add $cdrain 10) }}{{ fail (printf "governance.a2a.drainSeconds (%d) must be at least console.drainSeconds (%d) plus 10: the Playground turns of the console run through the gate, so the gate must outlast the console's drain" $drain $cdrain) }}{{ end }}
 {{- end }}
+{{- /* requireKey: "auto" (the default) is true when the gate has more than one replica, because every replica must derive the same ids; true or false forces it */}}
+{{- $akReqV := "auto" }}{{ if hasKey $g.audit "requireKey" }}{{ $akReqV = $g.audit.requireKey }}{{ end }}
+{{- if not (or (kindIs "bool" $akReqV) (eq (toString $akReqV) "auto")) }}{{ fail "governance.a2a.audit.requireKey must be true, false or \"auto\"" }}{{ end }}
+{{- $akReq := false }}{{ if kindIs "bool" $akReqV }}{{ $akReq = $akReqV }}{{ else }}{{ $akReq = gt $replicas 1 }}{{ end }}
+{{- if and $akOn (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $ak)) }}{{ fail "governance.a2a.audit.keySecret must be a Secret name" }}{{ end }}
+{{- $ns := $g.namespace }}
 {{- $rules := include "oa.a2aRules" . }}
 ---
 apiVersion: v1
@@ -114,7 +123,22 @@ spec:
             - {name: A2A_GATE_KEYS_DIR, value: /etc/a2a-gate/keys}
             - {name: A2A_GATE_AUDIT_USER_ID, value: {{ $g.audit.userId | quote }}}
             - {name: A2A_GATE_DRAIN_SECONDS, value: {{ $drain | quote }}}
+            {{- if $akOn }}
+            - {name: A2A_GATE_AUDIT_KEY_FILE, value: /etc/a2a-gate/audit-key/key}
+            - {name: A2A_GATE_AUDIT_KEY_SECRET, value: {{ $ak | quote }}}   # names the Secret in the message of a refusal to start
+            - {name: A2A_GATE_NAMESPACE, value: {{ $ns | quote }}}
+            {{- if $akReq }}
+            - {name: A2A_GATE_AUDIT_KEY_REQUIRED, value: "true"}   # no Secret, no start (governance.a2a.audit.requireKey)
+            {{- end }}
+            {{- end }}
             - {name: A2A_GATE_MAX_INFLIGHT, value: {{ $g.maxInFlight | default 128 | quote }}}
+            {{- /* the Go runtime keeps its heap under 80 percent of the pod's memory limit (a limit in Mi or Gi), so a burst of large bodies is collected before the pod is killed */ -}}
+            {{- $lim := toString (dig "limits" "memory" "" $g.resources) }}
+            {{- $pct := ternary (int $g.memoryLimitPercent) 80 (hasKey $g "memoryLimitPercent") }}
+            {{- if and (gt $pct 0) (regexMatch "^[0-9]+(Mi|Gi)$" $lim) }}
+            {{- $mi := mul (int (regexFind "^[0-9]+" $lim)) (ternary 1024 1 (hasSuffix "Gi" $lim)) }}
+            - {name: GOMEMLIMIT, value: {{ printf "%dMiB" (div (mul $mi $pct) 100) | quote }}}
+            {{- end }}
             {{- if include "oa.caOn" . }}
             # bring your own agent (ADR 0015): the controller-written route list, the workload namespace and how clients reach the gate
             - {name: A2A_GATE_ROUTES_FILE, value: /etc/a2a-gate/routes/routes.json}
@@ -126,6 +150,9 @@ spec:
           volumeMounts:
             - {name: rules, mountPath: /etc/a2a-gate/rules, readOnly: true}
             - {name: keys, mountPath: /etc/a2a-gate/keys, readOnly: true}
+            {{- if $akOn }}
+            - {name: audit-key, mountPath: /etc/a2a-gate/audit-key, readOnly: true}
+            {{- end }}
             {{- if include "oa.caOn" . }}
             # a directory mount, not subPath: the kubelet refreshes it in place when the controller changes the list
             - {name: routes, mountPath: /etc/a2a-gate/routes, readOnly: true}
@@ -155,6 +182,13 @@ spec:
             secretName: {{ $g.keysSecret | quote }}
             optional: true   # no Kourier binding, no keys: the gate starts without the Secret
             defaultMode: 0440
+        {{- if $akOn }}
+        - name: audit-key
+          secret:
+            secretName: {{ $ak | quote }}
+            optional: true   # no Secret: with more than one replica (requireKey auto) the gate refuses to start; with one it warns and uses a random key per process
+            defaultMode: 0440
+        {{- end }}
         {{- if include "oa.caOn" . }}
         - name: routes
           configMap: {name: a2a-gate-routes}

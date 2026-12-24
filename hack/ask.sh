@@ -5,7 +5,8 @@
 # allows this caller to ask the agent `quickstart` only. Prints the agent's answer, then one line with the elapsed time.
 # Needs: kubectl, jq, curl. Env: KUBECTL, KUBE_CONTEXT (default: the current context), ASK_NAMESPACE (agents namespace, default kagent),
 # ASK_TIMEOUT (seconds, default 300), ASK_SA (default openagentix-system/quickstart-ask), ASK_USER (default quickstart:ask),
-# ASK_PORT (local port, default a free one).
+# ASK_PORT (local port, default a free one). To continue a conversation: ASK_CONTEXT=<contextId> sends that id, and ASK_CONTEXT_FILE=<path>
+# writes the contextId of the answer there (a UUID; with the gate on, the one the gate shows, not the runtime's own).
 set -euo pipefail
 [ $# -eq 2 ] || { echo 'usage: hack/ask.sh <agent> "<question>"' >&2; exit 2; }
 AGENT=$1; Q=$2
@@ -26,12 +27,17 @@ $K port-forward -n "$GATE_NS" "${ASK_TARGET:-svc/a2a-gate}" "$PORT:8080" >/dev/n
 PF=$!; trap 'kill $PF 2>/dev/null || true' EXIT
 for _ in $(seq 1 50); do curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null && break; sleep 0.2; done
 
-BODY=$(jq -nc --arg q "$Q" --arg id "ask-$(date +%s)-$$" --argjson hist "${ASK_HISTORY:-0}" '{jsonrpc:"2.0",id:1,method:"SendMessage",params:({message:{messageId:$id,role:"ROLE_USER",parts:[{text:$q}]}} + (if $hist > 0 then {configuration:{historyLength:$hist}} else {} end))}')
+BODY=$(jq -nc --arg q "$Q" --arg id "ask-$(date +%s)-$$" --argjson hist "${ASK_HISTORY:-0}" --arg ctx "${ASK_CONTEXT:-}" '{jsonrpc:"2.0",id:1,method:"SendMessage",params:({message:({messageId:$id,role:"ROLE_USER",parts:[{text:$q}]} + (if $ctx != "" then {contextId:$ctx} else {} end))} + (if $hist > 0 then {configuration:{historyLength:$hist}} else {} end))}')
 t0=$(date +%s)
 RESP=$(curl -sS --max-time "$TIMEOUT" -w '\n%{http_code}' -X POST "http://127.0.0.1:$PORT/agents/$NS/$AGENT" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H "X-User-Id: $USER_ID" -d "$BODY") || { echo "ask.sh: the request failed" >&2; exit 1; }
 CODE=${RESP##*$'\n'}; RESP=${RESP%$'\n'*}
-if [ "$CODE" != 200 ]; then echo "ask.sh: HTTP $CODE from the gate: $RESP" >&2; exit 1; fi
+if [ "$CODE" != 200 ]; then
+  echo "ask.sh: HTTP $CODE from the gate: $RESP" >&2
+  [ -z "${ASK_CONTEXT:-}" ] || [ "$CODE" != 403 ] || echo "ask.sh: the gate cannot continue that conversation (a changed key, or a restart without the key Secret, ends conversations); ask again without ASK_CONTEXT to start a new one" >&2
+  exit 1
+fi
+if [ -n "${ASK_CONTEXT_FILE:-}" ]; then jq -r '.result.task.contextId // .result.message.contextId // empty' <<<"$RESP" >"$ASK_CONTEXT_FILE"; fi
 # ASK_SHAPE=1 (a debugging aid for the console Playground, issue #1): print the field names of the answer and the values of a few
 # harmless keys (state, role, tool names, part types), never the text, to see where an agent runtime puts its tool calls.
 if [ "${ASK_SHAPE:-0}" = 1 ]; then

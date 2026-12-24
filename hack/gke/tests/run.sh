@@ -39,10 +39,14 @@ exit 0
 EOS
 cat > "$D/fake-install.sh" <<EOS
 #!/usr/bin/env bash
-env | grep -E '^(CLUSTER_TYPE|PROFILE|KUBE_CONTEXT|KUBECONFIG|NODE_SETTINGS|SET_DEFAULT_STORAGECLASS|SKIP_[A-Z0-9_]+|VALUES_FILE|IMAGE_[A-Z]+)=' | sort > "$D/install-env"
+env | grep -E '^(CLUSTER_TYPE|PROFILE|KUBE_CONTEXT|KUBECONFIG|NODE_SETTINGS|SET_DEFAULT_STORAGECLASS|SKIP_[A-Z0-9_]+|VALUES_FILE|IMAGE_[A-Z]+|RELEASE_VERSION)=' | sort > "$D/install-env"
+# the key is checked, never written: yes when it equals what the test expects, no when it is set and different, none when unset
+if [ -z "\${ANTHROPIC_API_KEY+x}" ]; then echo none > "$D/key-seen"; elif [ "\$ANTHROPIC_API_KEY" = "\${FAKE_EXPECT_KEY:-}" ]; then echo yes > "$D/key-seen"; else echo no > "$D/key-seen"; fi
+echo "\$*" > "$D/install-args"
 EOS
 chmod +x "$D/bin/"* "$D/fake-install.sh"
 calls(){ cat "$D/calls" 2>/dev/null; }
+verbs(){ calls | awk '{print $2,$3}' | sort | tr '\n' ';'; }   # the first two words of every gcloud call, sorted (the cluster create and the build run at the same time)
 mode(){ stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }   # GNU stat first, then BSD stat
 reset(){ : > "$D/calls"; rm -f "$D/created" "$D/deleted" "$D/state-before-create"; }
 BA=0A0A0A-1B1B1B-2C2C2C; ORG=987654321098
@@ -126,6 +130,61 @@ OUT=$(up GKE_IMAGES=installer "${OK_ENV[@]}")
 t "GKE_IMAGES=installer: up.sh exit 0, no Cloud Build, cluster still created" "$(grep -c '^exit=0$' <<<"$OUT")/$(calls | grep -c '^gcloud builds submit ')/$(calls | grep -c '^gcloud container clusters create ')" 1/0/1
 OUT=$(up GKE_IMAGES=bogus "${OK_ENV[@]}")
 t "GKE_IMAGES=bogus: up.sh refuses before any call" "$(grep -c 'GKE_IMAGES must be' <<<"$OUT")/$(calls | wc -l | tr -d ' ')" 1/0
+echo "# up.sh: NODES"
+for n in 0 6 abc 2.5 -1; do
+  OUT=$(up NODES=$n "${OK_ENV[@]}")
+  t "NODES=$n refused before any call" "$(grep -c 'NODES must be' <<<"$OUT")/$(calls | wc -l | tr -d ' ')" 1/0
+done
+for n in 1 3 5; do
+  OUT=$(up NODES=$n "${OK_ENV[@]}")
+  t "NODES=$n: exit 0, --num-nodes=$n, Spot still on" "$(grep -c '^exit=0$' <<<"$OUT")/$(calls | grep '^gcloud container clusters create ' | grep -c -- " --num-nodes=$n \(.*\)--spot")" 1/1
+done
+OUT=$(up "${OK_ENV[@]}"); t "NODES not set: one node" "$(calls | grep '^gcloud container clusters create ' | grep -c -- ' --num-nodes=1 ')" 1
+OUT=$(up NODES=3 SPOT=0 "${OK_ENV[@]}"); t "NODES=3 SPOT=0: three nodes, no --spot" "$(calls | grep '^gcloud container clusters create ' | grep -c -- ' --num-nodes=3 ')/$(calls | grep -c -- ' --spot')" 1/0
+OUT=$(up NODES=3 "${OK_ENV[@]}")
+S3=$(sed -n "s/^new project: .* (state: \(.*\))$/\1/p" <<<"$OUT")
+t "state records NODES=3 and the default image mode" "$(grep -cx NODES=3 "$S3")/$(grep -cx IMAGE_MODE=cloudbuild "$S3")" 1/1
+# the recorded gcloud calls (verb words only, in order) for three nodes equal those of one node: only a flag differs
+V3=$(verbs)
+up "${OK_ENV[@]}" >/dev/null; V1=$(verbs)
+t "NODES=3: same call sequence as one node" "$V3" "$V1"
+t "call sequence (default)" "$V1" "artifacts repositories;billing budgets;billing projects;builds submit;container clusters;container clusters;projects add-iam-policy-binding;projects add-iam-policy-binding;projects add-iam-policy-binding;projects add-iam-policy-binding;projects create;projects describe;projects describe;services enable;"
+
+echo "# up.sh: image modes (quickstart images, IMAGES=all, RELEASE_VERSION)"
+for bad in IMAGES=bogus IMAGES= RELEASE_VERSION=0.3.0 RELEASE_VERSION=v0.3 "RELEASE_VERSION=v0.3.0;x" RELEASE_VERSION=latest; do
+  OUT=$(up "$bad" "${OK_ENV[@]}")
+  t "bad $bad refused before any call" "$(grep -c '^exit=1$' <<<"$OUT")/$(calls | wc -l | tr -d ' ')" 1/0
+done
+OUT=$(up IMAGES=all RELEASE_VERSION=v0.3.0 "${OK_ENV[@]}"); t "IMAGES=all with RELEASE_VERSION refused" "$(grep -c 'do not go together' <<<"$OUT")/$(calls | wc -l | tr -d ' ')" 1/0
+OUT=$(up GKE_IMAGES=installer RELEASE_VERSION=v0.3.0 "${OK_ENV[@]}"); t "GKE_IMAGES=installer with RELEASE_VERSION refused" "$(grep -c 'do not go together' <<<"$OUT")/$(calls | wc -l | tr -d ' ')" 1/0
+OUT=$(up IMAGES=all GKE_IMAGES=installer "${OK_ENV[@]}"); t "IMAGES=all with GKE_IMAGES=installer refused" "$(grep -c 'do not go together' <<<"$OUT")/$(calls | wc -l | tr -d ' ')" 1/0
+
+OUT=$(up IMAGES=all "${OK_ENV[@]}")
+SA=$(sed -n "s/^new project: .* (state: \(.*\))$/\1/p" <<<"$OUT"); PA=$(sed -n 's/^PROJECT=//p' "$SA"); VA="$(dirname "$SA")/gke-images.yaml"
+t "IMAGES=all: exit 0, state says cloudbuild-all" "$(grep -c '^exit=0$' <<<"$OUT")/$(grep -cx IMAGE_MODE=cloudbuild-all "$SA")" 1/1
+t "IMAGES=all: one Cloud Build with cloudbuild-all.yaml" "$(calls | grep '^gcloud builds submit ' | grep -- '--config=hack/gke/cloudbuild-all.yaml' | grep -c -- "--substitutions=_REPO=us-central1-docker.pkg.dev/$PA/oa,_TAG=gke1")" 1
+t "IMAGES=all: same call sequence as the default" "$(verbs)" "$V1"
+for k in .governance.a2a .gateway.stubModel .controlPlane .console .bridge .scheduling .knowledge.kb .notify .diagnostics; do
+  t "IMAGES=all values: $k from Artifact Registry" "$(yq -r "$k.image | .repository + \":\" + .tag" "$VA" | grep -cE "^us-central1-docker.pkg.dev/$PA/oa/[a-z0-9-]+:gke1$")" 1
+done
+# every image of cloudbuild-all.yaml is one the installer can build, and the file matches the values file
+CB=hack/gke/cloudbuild-all.yaml
+t "cloudbuild-all.yaml: nine images pushed" "$(yq -r '.images | length' $CB)" 9
+t "cloudbuild-all.yaml: nine build steps, all start at once" "$(yq -r '[.steps[] | select(.waitFor == ["-"])] | length' $CB)" 9
+t "cloudbuild.yaml: still four images" "$(yq -r '.images | length' hack/gke/cloudbuild.yaml)" 4
+for img in a2a-gate stub-model control-plane console telegram a2a-call kb notify diagnostics; do
+  t "cloudbuild-all.yaml pushes $img" "$(yq -r '.images[]' $CB | grep -c "/$img:")" 1
+done
+
+OUT=$(up RELEASE_VERSION=v0.3.0 "${OK_ENV[@]}")
+SR=$(sed -n "s/^new project: .* (state: \(.*\))$/\1/p" <<<"$OUT"); PR=$(sed -n 's/^PROJECT=//p' "$SR")
+t "RELEASE_VERSION: exit 0, state says release and the version" "$(grep -c '^exit=0$' <<<"$OUT")/$(grep -cx IMAGE_MODE=release "$SR")/$(grep -cx RELEASE_VERSION=v0.3.0 "$SR")" 1/1/1
+t "RELEASE_VERSION: no Cloud Build, no repository, no build API, no source archive" "$(calls | grep -c '^gcloud builds ')/$(calls | grep -c '^gcloud artifacts ')/$(calls | grep -c 'cloudbuild.googleapis.com')/$(calls | grep -c 'artifactregistry.googleapis.com')/$(find "$(dirname "$SR")" -name source.tgz | wc -l | tr -d ' ')" 0/0/0/0/0
+t "RELEASE_VERSION: cluster created, project label, budget, grant for the nodes" "$(c '^gcloud container clusters create ')/$(c "^gcloud projects create $PR .*created-by=openagentix-gke-up")/$(c '^gcloud billing budgets create ')/$(c 'role=roles/container.defaultNodeServiceAccount ')" 1/1/1/1
+t "RELEASE_VERSION: no image values file, no REPO in the state" "$([ -e "$(dirname "$SR")/gke-images.yaml" ] && echo yes || echo no)/$(grep -c '^REPO=' "$SR")" no/0
+t "RELEASE_VERSION: call sequence" "$(verbs)" "billing budgets;billing projects;container clusters;container clusters;projects add-iam-policy-binding;projects create;projects describe;projects describe;services enable;"
+t "no billing account or organisation id in that output" "$(grep -c -e "$BA" -e "$ORG" <<<"$OUT")" 0
+OUT=$(up RELEASE_VERSION=v0.3.0-rc.2 NODES=3 "${OK_ENV[@]}"); t "a pre-release version and three nodes are accepted" "$(grep -c '^exit=0$' <<<"$OUT")" 1
 OUT=$(up FAKE_CLUSTER_FAIL=1 "${OK_ENV[@]}")
 t "cluster create fails: exit 1 and the teardown is printed again" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'hack/gke/down.sh' <<<"$OUT")" 1/2
 
@@ -155,6 +214,49 @@ inst FAKE_SC="$D/sc-none.json" GKE_KEEP_STORAGECLASS=1 >/dev/null
 t "GKE_KEEP_STORAGECLASS=1: SET_DEFAULT_STORAGECLASS not set" "$(grep -c '^SET_DEFAULT_STORAGECLASS=' "$D/install-env")" 0
 inst FAKE_SC="$D/sc-ok.json" NODE_SETTINGS=none >/dev/null
 t "NODE_SETTINGS=none reaches install.sh as empty (the installer skips the DaemonSet; for the A/B run)" "$(grep -cx NODE_SETTINGS= "$D/install-env")" 1
+echo "# install.sh: profile, values files, the model key file, image modes"
+KEY=sk-ant-TESTKEY-0123456789abcdefXYZ
+OUT=$(inst FAKE_SC="$D/sc-ok.json")
+t "default: PROFILE=quickstart, no key seen by the installer (stub model)" "$(grep -cx PROFILE=quickstart "$D/install-env")/$(cat "$D/key-seen")" 1/none
+OUT=$(inst FAKE_SC="$D/sc-ok.json" PROFILE=minimal)
+t "PROFILE=minimal passed on" "$(grep -c '^exit=0$' <<<"$OUT")/$(grep -cx PROFILE=minimal "$D/install-env")" 1/1
+for bad in PROFILE=bogus "PROFILE=quickstart;x" PROFILE=; do
+  OUT=$(inst FAKE_SC="$D/sc-ok.json" "$bad"); t "bad $bad refused, installer not run" "$(grep -c '^exit=1$' <<<"$OUT")/$([ -f "$D/install-env" ] && echo ran || echo no)" 1/no
+done
+OUT=$(inst FAKE_SC="$D/sc-ok.json" "VALUES_FILE=hack/gke/values-two-replicas.yaml components/console/demo-values.yaml")
+t "VALUES_FILE list: after the image values, in order" "$(grep -cx "VALUES_FILE=$V hack/gke/values-two-replicas.yaml components/console/demo-values.yaml" "$D/install-env")" 1
+# shellcheck disable=SC2016  # the single quotes keep a command substitution literal on purpose
+for bad in "VALUES_FILE=no/such/file.yaml" "VALUES_FILE=hack/gke/values-two-replicas.yaml;id" 'VALUES_FILE=$(id).yaml' "VALUES_FILE=../../etc/passwd"; do
+  OUT=$(inst FAKE_SC="$D/sc-ok.json" "$bad"); t "bad $bad refused, installer not run" "$(grep -c '^exit=1$' <<<"$OUT")/$([ -f "$D/install-env" ] && echo ran || echo no)" 1/no
+done
+t "values-two-replicas.yaml: two replicas, requireKey, stream, spread off" "$(yq -r '[.governance.a2a.replicas, .console.replicas, .governance.a2a.audit.requireKey, .console.playground.stream, .availability.topologySpread.enabled] | map(tostring) | join(",")' hack/gke/values-two-replicas.yaml)" 2,2,true,true,false
+# the key file
+printf '%s\n' "$KEY" > "$D/key600"; chmod 600 "$D/key600"
+printf '%s' "$KEY" > "$D/key400"; chmod 400 "$D/key400"
+cp "$D/key600" "$D/key644"; chmod 644 "$D/key644"
+cp "$D/key600" "$D/key640"; chmod 640 "$D/key640"
+: > "$D/keyempty"; chmod 600 "$D/keyempty"
+OUT=$(inst FAKE_SC="$D/sc-ok.json" ANTHROPIC_API_KEY_FILE="$D/key600" FAKE_EXPECT_KEY=$KEY)
+t "key file (600): the installer gets the key in its environment, once, without the newline" "$(grep -c '^exit=0$' <<<"$OUT")/$(cat "$D/key-seen")" 1/yes
+t "key file: nothing with the key anywhere in the run's files or output" "$( (printf '%s\n' "$OUT"; cat "$D/install-args" "$D/calls" "$STATE" "$D/install-env"; find "$(dirname "$STATE")" -type f ! -name 'key*' -exec cat {} +) | grep -c -e "$KEY")" 0
+t "key file: the output says a real model is used, not the value" "$(grep -c 'model key read from ANTHROPIC_API_KEY_FILE' <<<"$OUT")" 1
+OUT=$(inst FAKE_SC="$D/sc-ok.json" ANTHROPIC_API_KEY_FILE="$D/key400" FAKE_EXPECT_KEY=$KEY); t "key file (400) accepted" "$(grep -c '^exit=0$' <<<"$OUT")/$(cat "$D/key-seen")" 1/yes
+for f in key644 key640 nokey keyempty; do
+  rm -f "$D/key-seen"; OUT=$(inst FAKE_SC="$D/sc-ok.json" ANTHROPIC_API_KEY_FILE="$D/$f" FAKE_EXPECT_KEY=$KEY)
+  t "key file $f refused, installer not run" "$(grep -c '^exit=1$' <<<"$OUT")/$([ -f "$D/install-env" ] && echo ran || echo no)/$(grep -c -e "$KEY" <<<"$OUT")" 1/no/0
+done
+OUT=$(inst FAKE_SC="$D/sc-ok.json" ANTHROPIC_API_KEY_FILE="$D/key600" ANTHROPIC_API_KEY=other); t "a key file and ANTHROPIC_API_KEY together refused, nothing echoed" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c other <<<"$OUT" | tr -d ' ')" 1/0
+OUT=$(inst FAKE_SC="$D/sc-ok.json" ANTHROPIC_API_KEY_FILE="relative/key"); t "a relative key path refused" "$(grep -c '^exit=1$' <<<"$OUT")" 1
+ln -sf "$D/key600" "$D/keylink"; OUT=$(inst FAKE_SC="$D/sc-ok.json" ANTHROPIC_API_KEY_FILE="$D/keylink"); t "a symlink as key file refused" "$(grep -c '^exit=1$' <<<"$OUT")" 1
+# image modes from the state file
+instm(){ local st=$1; shift; : > "$D/calls"; rm -f "$D/install-env" "$D/key-seen"; env -i PATH="$D/bin:$PATH" HOME="$D/home" OA_INSTALL_SH="$D/fake-install.sh" FAKE_SC="$D/sc-ok.json" "$@" bash hack/gke/install.sh "$st" 2>&1; echo "exit=$?"; }
+OUT=$(instm "$SA")
+t "IMAGES=all state: nine SKIP_*_IMAGE and the image values file" "$(grep -c '^SKIP_[A-Z0-9_]*_IMAGE=1$' "$D/install-env")/$(grep -cx "VALUES_FILE=$VA" "$D/install-env")" 9/1
+OUT=$(instm "$SR")
+t "release state: RELEASE_VERSION passed, no image values, no SKIP_*_IMAGE, no IMAGE_REGISTRY" "$(grep -cx RELEASE_VERSION=v0.3.0 "$D/install-env")/$(grep -c 'gke-images' "$D/install-env")/$(grep -c '^SKIP_[A-Z0-9_]*_IMAGE=' "$D/install-env")/$(grep -c '^IMAGE_' "$D/install-env")" 1/0/0/0
+t "release state: still remote, quickstart, SKIP_SKILL" "$(grep -cx CLUSTER_TYPE=remote "$D/install-env")/$(grep -cx PROFILE=quickstart "$D/install-env")/$(grep -cx SKIP_SKILL=1 "$D/install-env")" 1/1/1
+OUT=$(instm "$SR" "VALUES_FILE=hack/gke/values-two-replicas.yaml"); t "release state with VALUES_FILE: only the user's files" "$(grep -cx "VALUES_FILE=hack/gke/values-two-replicas.yaml" "$D/install-env")" 1
+OUT=$(instm "$SR" GKE_IMAGES=installer); t "release state with GKE_IMAGES=installer refused" "$(grep -c '^exit=1$' <<<"$OUT")/$([ -f "$D/install-env" ] && echo ran || echo no)" 1/no
 cp "$STATE" "$D/past.env"; sed -i.bak 's/^DEADLINE=.*/DEADLINE=1000/' "$D/past.env"
 OUT=$(: > "$D/calls"; rm -f "$D/install-env"; env -i PATH="$D/bin:$PATH" HOME="$D/home" OA_INSTALL_SH="$D/fake-install.sh" bash hack/gke/install.sh "$D/past.env" 2>&1; echo "exit=$?")
 t "past the deadline: refused, teardown printed, install not run" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'hack/gke/down.sh' <<<"$OUT")/$([ -f "$D/install-env" ] && echo ran || echo no)" 1/1/no
@@ -179,12 +281,13 @@ rm -f "$D/deleted"; touch "$(dirname "$STATE")/kubeconfig"
 OUT=$(dn FAKE_NONE=1)
 t "exit 0" "$(grep -c '^exit=0$' <<<"$OUT")" 1
 t "project deleted, quietly, by id" "$(calls | grep -cx "gcloud projects delete $P --quiet")" 1
-t "state checked after the delete" "$(grep -c 'DELETE_REQUESTED' <<<"$OUT")" 1
+t "state checked after the delete" "$(grep -c 'DELETE_REQUESTED after' <<<"$OUT")" 1
+t "final verification line: the project is DELETE_REQUESTED" "$(grep -c "^verified: project $P is DELETE_REQUESTED" <<<"$OUT")/$(grep -n '^verified: ' <<<"$OUT" | tail -1 | cut -d: -f1)" "1/$(grep -c '' <<<"$OUT" | awk '{print $1-1}')"
 t "the separate kubeconfig removed" "$([ -e "$(dirname "$STATE")/kubeconfig" ] && echo still || echo gone)" gone
 t "state file records the deletion" "$(grep -c '^DELETED_AT=' "$STATE")" 1
 t "no kubectl call (only the project is deleted)" "$(calls | grep -c '^kubectl ')" 0
 OUT=$(dn FAKE_NONE=1)
-t "second run: already deleted, exit 0, no second delete" "$(grep -c '^exit=0$' <<<"$OUT")/$(calls | grep -c '^gcloud projects delete ')" 1/0
+t "second run: already deleted, exit 0, no second delete, still verified" "$(grep -c '^exit=0$' <<<"$OUT")/$(calls | grep -c '^gcloud projects delete ')/$(grep -c '^verified: ' <<<"$OUT")" 1/0/1
 
 echo "# shellcheck"
 if command -v shellcheck >/dev/null; then

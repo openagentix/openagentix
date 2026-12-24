@@ -222,9 +222,11 @@ func (s *Server) streamTurn(w http.ResponseWriter, r *http.Request, c *call, st 
 		tooMany(w, "busy", "You already have several turns running. Wait for one to finish.", 5*time.Second)
 		return
 	}
-	defer release()
+	// deferred calls run last in, first out: the stream is counted as closed only after its session slot is free, so a client
+	// (or a test) that sees OpenStreams drop can send its next turn at once and is not refused as busy
 	s.open.Add(1)
 	defer s.open.Add(-1)
+	defer release()
 
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)

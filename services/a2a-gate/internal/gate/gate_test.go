@@ -27,6 +27,8 @@ const rulesJSON = `{"callers":[
  {"name":"bridge","serviceAccount":{"namespace":"gw","name":"bridge"},"agents":["kagent/assistant"],"userId":{"prefix":"telegram:"}},
  {"name":"bridge-mem","serviceAccount":{"namespace":"gw","name":"bridge-mem"},"agents":["kagent/assistant"],"userId":{"prefix":"telegram:"},"memory":true,"methods":["SendMessage"]},
  {"name":"schedule-x","serviceAccount":{"namespace":"sch","name":"schedule-x"},"agents":["kagent/assistant"],"userId":{"exact":"schedule:x"},"methods":["SendMessage"]},
+ {"name":"reader","serviceAccount":{"namespace":"gw","name":"reader"},"agents":["kagent/assistant"],"userId":{"prefix":"telegram:"},"methods":["SendMessage"],"maxInFlight":2},
+ {"name":"tasks","serviceAccount":{"namespace":"gw","name":"tasks"},"agents":["kagent/assistant"],"userId":{"prefix":"telegram:"},"taskIds":true},
  {"name":"kourier-b","key":true,"agents":["kagent/assistant"],"userId":{"fixed":"kourier:b"},"methods":["SendMessage","SendStreamingMessage","GetTask","SubscribeToTask","CancelTask"]}
 ]}`
 
@@ -40,6 +42,8 @@ var (
 	tokBridge    = jwt("bridge", time.Now().Add(time.Hour), "aud")
 	tokSchedule  = jwt("schedule", time.Now().Add(time.Hour), "aud")
 	tokBridgeMem = jwt("bridge-mem", time.Now().Add(time.Hour), "aud")
+	tokTasks     = jwt("tasks", time.Now().Add(time.Hour), "aud")
+	tokReader    = jwt("reader", time.Now().Add(time.Hour), "aud")
 	tokExpired   = jwt("expired", time.Now().Add(-time.Hour), "aud")
 	tokOtherAud  = jwt("other", time.Now().Add(time.Hour), "other")
 )
@@ -61,6 +65,10 @@ func (fakeReviewer) Review(_ context.Context, token, _ string) (string, error) {
 		return "system:serviceaccount:gw:bridge", nil
 	case tokBridgeMem:
 		return "system:serviceaccount:gw:bridge-mem", nil
+	case tokReader:
+		return "system:serviceaccount:gw:reader", nil
+	case tokTasks:
+		return "system:serviceaccount:gw:tasks", nil
 	case tokSchedule:
 		return "system:serviceaccount:sch:schedule-x", nil
 	}
@@ -119,7 +127,7 @@ func newRig(t *testing.T, mut func(*Options)) *rig {
 		Auth:        auth.New(auth.Options{Rules: rl, Audience: "aud", Keys: fakeKeys{"kourier-b": sum(keyKourier)}, Reviewer: fakeReviewer{}}),
 		Audit:       slog.New(slog.NewJSONHandler(r.audit, nil)),
 		AuditUserID: "hash",
-		Salt:        []byte("test-salt"),
+		UserKey:     func() *UserKey { k, _ := NewUserKey([]byte(strings.Repeat("t", 32))); return k }(),
 		SniffBytes:  1024,
 		MaxBody:     1 << 20,
 	}
@@ -147,14 +155,19 @@ func (r *rig) do(method, path, token string, hdr map[string]string, body string)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := testClient.Do(req)
 	if err != nil {
-		r.t.Fatal(err)
+		// a request that does not finish fails the test; it never hangs it (a held request is the usual cause)
+		r.t.Errorf("%s %s: %v", method, path, err)
+		return &http.Response{StatusCode: 0, Header: http.Header{}}, ""
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return resp, string(b)
 }
+
+// testClient has a timeout, so a test whose runtime never answers fails instead of hanging.
+var testClient = &http.Client{Timeout: 5 * time.Second}
 
 func (r *rig) upstreamCalls() []seen {
 	r.mu.Lock()
@@ -196,7 +209,15 @@ func (r *rig) auditLines() []map[string]any {
 	return out
 }
 
+// msg is a message that starts a conversation (the runtime makes the id; the gate refuses an id that is not a UUID). ctx names
+// the case for the reader of the test and is not sent.
 func msg(ctx string) string {
+	_ = ctx
+	return `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"` + canary + `"}]}}}`
+}
+
+// msgIn is a message that continues the conversation with the id ctx.
+func msgIn(ctx string) string {
 	return `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m1","contextId":"` + ctx + `","role":"ROLE_USER","parts":[{"text":"` + canary + `"}]}}}`
 }
 
@@ -375,7 +396,11 @@ func TestAgentCardAndRESTSubpaths(t *testing.T) {
 		}
 	}
 	for _, p := range []string{agentPath + "/message:send", agentPath + "/message:stream", agentPath + "/v1/message:send", agentPath + "/"} {
-		resp, _ := r.do("POST", p, tokBridge, map[string]string{"X-User-Id": "telegram:1"}, msg("c"))
+		body := msg("c")
+		if strings.Contains(p, "message:") {
+			body = `{"message":{"messageId":"m1","parts":[]}}` // the REST body is a message, not a JSON-RPC request
+		}
+		resp, _ := r.do("POST", p, tokBridge, map[string]string{"X-User-Id": "telegram:1"}, body)
 		if resp.StatusCode != 200 {
 			t.Errorf("POST %s: %d", p, resp.StatusCode)
 		}
@@ -434,10 +459,10 @@ func TestSSEIsFlushedPerEvent(t *testing.T) {
 }
 
 func TestAuditLine(t *testing.T) {
-	r := newRig(t, nil)
+	r, _ := runtimeRig(t, nil)
 	r.do("POST", agentPath, tokBridge, map[string]string{
 		"X-User-Id": "telegram:424242", "Traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-	}, msg("ctx-abc_1"))
+	}, msg("a message that starts a conversation"))
 	r.do("POST", agentPath, "bad.token.x", map[string]string{"X-User-Id": "telegram:424242"}, msg("c"))
 	r.do("POST", agentPath, tokBridge, map[string]string{"X-User-Id": "telegram:424242"}, `{"method":"SendMessage","params":{"message":{"contextId":"`+strings.Repeat("a", 500)+`"}}}`)
 	r.waitLines(3)
@@ -452,14 +477,21 @@ func TestAuditLine(t *testing.T) {
 		t.Fatalf("audit lines = %d:\n%s", len(lines), raw)
 	}
 	a := lines[0]
-	want := map[string]any{"msg": "audit", "caller": "bridge", "agent": "kagent/assistant", "context_id": "ctx-abc_1", "trace_id": "0af7651916cd43dd8448eb211c80319c", "status": float64(200)}
+	want := map[string]any{"msg": "audit", "caller": "bridge", "agent": "kagent/assistant", "trace_id": "0af7651916cd43dd8448eb211c80319c", "status": float64(200)}
 	for k, v := range want {
 		if a[k] != v {
 			t.Errorf("%s = %v, want %v", k, a[k], v)
 		}
 	}
-	h := sha256.Sum256(append([]byte("test-salt"), []byte("telegram:424242")...))
-	if a["user_id"] != "h:"+hex.EncodeToString(h[:])[:8] {
+	// the message started a conversation: the ids come from the answer (the client's, and the one the runtime holds)
+	if c, _ := a["context_id"].(string); !canonicalUUID.MatchString(c) {
+		t.Errorf("context_id = %v", a["context_id"])
+	}
+	if s, _ := a["session_id"].(string); !canonicalUUID.MatchString(s) || s == a["context_id"] {
+		t.Errorf("session_id = %v", a["session_id"])
+	}
+	tk, _ := NewUserKey([]byte(strings.Repeat("t", 32)))
+	if a["user_id"] != tk.Hash("telegram:424242") || a["user_key"] != tk.ID() {
 		t.Errorf("user_id = %v", a["user_id"])
 	}
 	for _, k := range []string{"time", "duration_ms", "method"} {
@@ -538,9 +570,9 @@ func TestAuditNeverCarriesTheBody(t *testing.T) {
 	if strings.Contains(r.audit.String(), canary) {
 		t.Fatal("message text reached the audit line")
 	}
-	c := r.upstreamCalls()
-	if string(c[0].Body) != big {
-		t.Fatalf("a body larger than the sniff window must reach the agent whole (got %d bytes, want %d)", len(c[0].Body), len(big))
+	// a message is rewritten, so one that does not fit the window is refused (conversation_test.go)
+	if c := r.upstreamCalls(); len(c) != 0 {
+		t.Fatalf("a body the gate cannot bind reached the agent: %d bytes", len(c[0].Body))
 	}
 }
 
@@ -552,8 +584,8 @@ func TestContextIDBeyondSniffWindowIsNotRead(t *testing.T) {
 	if l := r.auditLines(); l[0]["context_id"] != "" {
 		t.Fatalf("context_id = %v", l[0]["context_id"])
 	}
-	if got := r.upstreamCalls()[0].Body; string(got) != body {
-		t.Fatal("body altered")
+	if len(r.upstreamCalls()) != 0 {
+		t.Fatal("a message that does not fit the window must not be forwarded unbound")
 	}
 }
 
@@ -711,8 +743,8 @@ func TestRESTRoutesUseTheMethodOfTheirPath(t *testing.T) {
 	if resp, _ := r.do("POST", agentPath+"/message:stream", tokBridge, map[string]string{"X-User-Id": "telegram:1"}, `{"message":{}}`); resp.StatusCode != 200 {
 		t.Errorf("message:stream for the default list: %d", resp.StatusCode)
 	}
-	// a JSON-RPC body sent to a REST route does not change its method
-	if resp, _ := r.do("POST", agentPath+"/message:send", tokSchedule, sched, rpc("CancelTask")); resp.StatusCode != 200 {
+	// a JSON-RPC body sent to a REST route does not change its method: the path decides, and the body is not a message
+	if resp, _ := r.do("POST", agentPath+"/message:send", tokSchedule, sched, rpc("CancelTask")); resp.StatusCode != 403 {
 		t.Errorf("REST route with a method in the body: %d (the path decides)", resp.StatusCode)
 	}
 }
@@ -740,20 +772,21 @@ func bridgeBody(contextID string) string {
 }
 
 func TestContextIDFromTheRealBridgeShape(t *testing.T) {
-	r := newRig(t, nil)
+	r, _ := runtimeRig(t, nil)
 	h := map[string]string{"X-User-Id": "telegram:1"}
-	r.do("POST", agentPath, tokBridge, h, bridgeBody(""))
-	r.do("POST", agentPath, tokBridge, h, bridgeBody("01a20200-256c-7d2a-bf1d-43900dfbbbb2"))
+	_, body := r.do("POST", agentPath, tokBridge, h, bridgeBody(""))
+	v := answerContext(t, body) // the bridge stores this id and sends it back
+	_, body = r.do("POST", agentPath, tokBridge, h, bridgeBody(v))
+	if answerContext(t, body) != v {
+		t.Errorf("the follow-up got another id: %s", body)
+	}
 	r.waitLines(2)
 	l := r.auditLines()
-	if l[0]["context_id"] != "" {
-		t.Errorf("first message has no context id, got %v", l[0]["context_id"])
+	if l[0]["context_id"] != v || l[1]["context_id"] != v {
+		t.Errorf("context_id = %v, %v; the bridge's id is %s", l[0]["context_id"], l[1]["context_id"], v)
 	}
-	if l[1]["context_id"] != "01a20200-256c-7d2a-bf1d-43900dfbbbb2" {
-		t.Errorf("follow-up context_id = %v", l[1]["context_id"])
-	}
-	if l[1]["rpc"] != "SendMessage" {
-		t.Errorf("rpc = %v", l[1]["rpc"])
+	if l[1]["rpc"] != "SendMessage" || l[1]["status"] != float64(200) {
+		t.Errorf("line = %v", l[1])
 	}
 }
 
@@ -763,8 +796,12 @@ func TestContextIDOnlyFromTheMessage(t *testing.T) {
 	body := `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"metadata":{"contextId":"decoy"},"message":{"messageId":"m","parts":[{"text":"\"contextId\":\"decoy2\""}]}}}`
 	r.do("POST", agentPath, tokBridge, map[string]string{"X-User-Id": "telegram:1"}, body)
 	r.waitLines(1)
-	if got := r.auditLines()[0]["context_id"]; got != "" {
+	got, _ := r.auditLines()[0]["context_id"].(string)
+	if got != "" {
 		t.Fatalf("context_id = %v", got)
+	}
+	if b := string(r.upstreamCalls()[0].Body); !strings.Contains(b, `"metadata":{"contextId":"decoy"}`) || !strings.Contains(b, `decoy2`) {
+		t.Fatalf("the decoys are content, not ids: %s", b)
 	}
 }
 
@@ -844,21 +881,19 @@ func TestSlowBodyIsCutDuringTheSniff(t *testing.T) {
 	}
 }
 
-func TestLongBodyStreamsAfterTheSniff(t *testing.T) {
-	// the read deadline covers the sniffed part only: once the proxy is running, a slow sender is not cut
+func TestLongMessageIsRefusedAtOnce(t *testing.T) {
+	// a message is rewritten, so it must fit the window: a long one is refused without waiting for the rest of it
 	r := newRig(t, func(o *Options) { o.SniffBytes = 64; o.SniffTimeout = 200 * time.Millisecond })
-	first, second := strings.Repeat("a", 200), strings.Repeat("b", 100)
+	first := strings.Repeat("a", 200)
 	c := rawConn(t, r.srv.URL)
 	io.WriteString(c, "POST "+agentPath+"/message:send HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+tokBridge+"\r\nX-User-Id: telegram:1\r\nContent-Length: 300\r\n\r\n"+first)
-	time.Sleep(600 * time.Millisecond)
-	io.WriteString(c, second)
 	c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	line, err := bufio.NewReader(c).ReadString('\n')
-	if err != nil || !strings.Contains(line, "200") {
+	if err != nil || !strings.Contains(line, "413") {
 		t.Fatalf("status line %q err %v", line, err)
 	}
-	if got := r.upstreamCalls()[0].Body; string(got) != first+second {
-		t.Fatalf("upstream body has %d bytes, want 300", len(got))
+	if len(r.upstreamCalls()) != 0 {
+		t.Fatal("a message the gate cannot bind reached the agent")
 	}
 }
 

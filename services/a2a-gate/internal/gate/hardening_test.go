@@ -74,11 +74,11 @@ func TestWorkloadHeaderTimeoutAppliesToStreamsToo(t *testing.T) {
 	sn := &slowNet{delay: 3 * time.Second}
 	r, _ := routedRig(t, `{"container":["kagent/echo-go"]}`, nil, func(o *Options) { o.Transport = sn; o.WorkloadHeaderTimeout = 100 * time.Millisecond })
 	start := time.Now()
-	resp, _ := r.do("POST", "/agents/kagent/echo-go/message:stream", tokBridge, nil, `{"message":{"contextId":"c1"}}`)
+	resp, _ := r.do("POST", "/agents/kagent/echo-go/message:stream", tokBridge, nil, `{"message":{"messageId":"m1"}}`)
 	if resp.StatusCode != 502 || time.Since(start) > 2*time.Second {
 		t.Fatalf("http stream route: status %d after %s, want 502 within the timeout", resp.StatusCode, time.Since(start))
 	}
-	body := `{"jsonrpc":"2.0","id":"1","method":"SendStreamingMessage","params":{"message":{"contextId":"c1"}}}`
+	body := `{"jsonrpc":"2.0","id":"1","method":"SendStreamingMessage","params":{"message":{"messageId":"m1"}}}`
 	resp, _ = r.do("POST", "/agents/kagent/echo-go", tokBridge, nil, body)
 	if resp.StatusCode != 502 {
 		t.Fatalf("json-rpc stream: status %d, want 502", resp.StatusCode)

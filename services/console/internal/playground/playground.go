@@ -177,7 +177,7 @@ func (g *Gate) Send(ctx context.Context, r Request) (Reply, error) {
 			"The console cannot reach the A2A gate. Check that the gate is running and that the console's network policy allows it (console.playground in chart values).", "connect")
 	}
 	defer resp.Body.Close()
-	if e := statusErr(resp.StatusCode); e != nil {
+	if e := statusErr(resp.StatusCode, resp.Header); e != nil {
 		return rep, e
 	}
 	limit := g.MaxResponse
@@ -306,14 +306,24 @@ func timeoutErr() *Error {
 	return fail(http.StatusGatewayTimeout, "timeout", "The agent did not answer in time. Try again, or ask for something smaller.", "deadline")
 }
 
+// gateReasonHeader is set by the A2A gate on a 403 that refuses the conversation id. ConversationEnded is the error code the page reads.
+const (
+	gateReasonHeader  = "X-A2A-Gate-Reason"
+	ConversationEnded = "conversation_ended"
+)
+
 // statusErr maps the gate's HTTP status to a sentence. nil for a 2xx. The gate's body is never read for this: it can echo input.
-func statusErr(code int) *Error {
+func statusErr(code int, h http.Header) *Error {
 	d := fmt.Sprintf("gate status %d", code)
 	switch {
 	case code >= 200 && code < 300:
 		return nil
 	case code == http.StatusUnauthorized:
 		return fail(http.StatusBadGateway, "gate_rejected_token", "The A2A gate did not accept the console's token. Check that the gate's audience matches the projected token (governance.a2a.audience).", d)
+	case code == http.StatusForbidden && h.Get(gateReasonHeader) == "context":
+		// the gate refused the conversation id: it was not made for this sender (a restart without the key, a key change, an old id).
+		// Nothing reached the agent. The page forgets the id and gives the text back.
+		return fail(http.StatusConflict, ConversationEnded, "This conversation can no longer be continued. A new one was started; send the message again.", d)
 	case code == http.StatusForbidden:
 		return fail(http.StatusForbidden, "gate_forbidden", "The gate has no rule that lets the console call this agent. An operator adds the agent to console.playground.agents in chart values.", d)
 	case code == http.StatusNotFound:

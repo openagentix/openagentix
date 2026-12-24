@@ -32,7 +32,7 @@ Current focus ([ADR 0013](docs/decisions/0013-focus-and-runtime-neutrality.md)):
 | `services/notify/` | Go MCP server that delivers to named destinations | same |
 | `services/stub-model/` | Go scripted model for tests and the quick start (no paid calls) | same |
 | `services/diagnostics/` | Go MCP server `cluster-read`: ten read-only cluster tools for diagnostic agents (ADR 0025) | same |
-| `console/` | Svelte single-page app (pnpm, Node 22) | vitest and Playwright in `console/` |
+| `console/` | Svelte single-page app (pnpm, Node 26) | vitest and Playwright in `console/` |
 | `bridges/telegram/` | Go Telegram bridge (optional) | `go test` in the module |
 | `bridges/ax-adapter/` | AX adapter experiment; needs a local AX checkout, skipped by CI | none in CI |
 | `tools/a2a-call/` | Go caller image used by schedules | `make -C tools/a2a-call test` |
@@ -51,7 +51,7 @@ Every Go service is its own module (Go 1.25 or newer). `hack/ci/go-modules.sh` d
 Run `make help` for the targets. Prerequisites that trip people up:
 
 - `yq` must be the Python jq wrapper (`pip install yq==3.4.3`), not mikefarah's Go `yq`. `make test-chart` checks this.
-- Go 1.25 or newer (each `go.mod` says). `pnpm` and Node 22 for `console/`. Docker for integration tests and installs (4 CPU, 8 GB for the full install).
+- Go 1.25 or newer (each `go.mod` says). `pnpm` and Node 26 for `console/`. Docker for integration tests and installs (4 CPU, 8 GB for the full install).
 - `helm`, `jq`, `shellcheck`, `gitleaks`, `kind` and `kubectl` for the targets that name them.
 
 ```sh
@@ -86,6 +86,7 @@ The full demo needs `ANTHROPIC_API_KEY` and, with the Telegram bridge, `TELEGRAM
 - One pull request per issue where possible. Branch name `<type>/<issue>-<short-words>`; the description starts with `Closes #N` or `Refs #N`.
 - Commit with `git commit -s` (DCO) every time. Titles are conventional commits with the area: `feat(chart): ...`, `fix(bridge): ...`, `docs: ...`.
 - A user-visible change adds a line under `[Unreleased]` in `CHANGELOG.md`, in the same pull request.
+- A change that teaches something (a design thrown away, a measured surprise, a failure found by a test) gets a timeline entry in `docs/diary/timeline.md` in the same pull request and, when it makes a story, a post under `docs/blog` (copy `docs/blog/_template.md`). Posts follow the public-claims rule and the no-unfixed-security rule; see [docs/contributing/workflow.md](docs/contributing/workflow.md), "Diary and engineering notes".
 - Releases: semantic version tags (`vX.Y.Z`), and the changelog section is written before the tag.
 - Test first. Write the failing test, run it, see it fail for the right reason, then write the smallest code that passes. A bug fix starts with a test that reproduces the bug.
 - Verify before you claim. Run the command and show the output. Never write "should work".
@@ -99,8 +100,8 @@ The full demo needs `ANTHROPIC_API_KEY` and, with the Telegram bridge, `TELEGRAM
 
 - Every configurable thing is an `openagentix.io` resource. No hidden config in a ConfigMap that users edit by hand.
 - Upstream projects live only behind adapters. No upstream vocabulary in core packages or in a spec; tests enforce it (see `services/control-plane/internal/core/vocabulary_test.go`).
-- Off by default, deny by default. With a feature off, the default chart render is byte-identical to before; the chart tests check this. One stated exception: the PodDisruptionBudgets are on by default ([ADR 0024](docs/decisions/0024-availability-defaults.md)), so the default render gains one budget per Deployment and StatefulSet. `availability.podDisruptionBudgets.enabled=false` gives back the old render byte for byte, and a chart test checks that.
-  One recorded exception ([ADR 0024](docs/decisions/0024-availability-defaults.md)): the PodDisruptionBudgets are on by default; `availability.podDisruptionBudgets.enabled=false` gives back the earlier render, and a chart test checks that. A new exception needs its own ADR.
+- Off by default, deny by default. With a feature off, the default chart render is byte-identical to before; the chart tests check this. Stated exceptions: the PodDisruptionBudgets are on by default ([ADR 0024](docs/decisions/0024-availability-defaults.md)), so the default render gains one budget per Deployment and StatefulSet (`availability.podDisruptionBudgets.enabled=false` gives back the old render byte for byte, and a chart test checks that); and the A2A gate gets `GOMEMLIMIT` at 80 percent of its memory limit (ADR 0024 Amendment 1; `governance.a2a.memoryLimitPercent: 0` gives back the old render).
+  Recorded exceptions ([ADR 0024](docs/decisions/0024-availability-defaults.md) and its Amendment 1): the PodDisruptionBudgets and the gate's `GOMEMLIMIT` are on by default; each has a value that gives back the earlier render, and a chart test checks that. A new exception needs its own ADR.
 - The controller never reads Secrets. It cannot read a key back, so design around that.
 - No secret values in files, argv, logs, status or reports. Audit lines never hold message text.
 - Admission guard policies are key allowlists (a field not listed is refused) and are executed in tests, not only rendered.

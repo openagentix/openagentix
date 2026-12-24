@@ -110,7 +110,7 @@ func (c *Client) Send(ctx context.Context, contextID, text string) (string, stri
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", "", fmt.Errorf("a2a: agent returned HTTP %d", resp.StatusCode)
+		return "", "", &HTTPError{Status: resp.StatusCode}
 	}
 	var out rpcResponse
 	raw, err := httpx.ReadBody(resp.Body)
@@ -140,12 +140,9 @@ func (c *Client) Send(ctx context.Context, contextID, text string) (string, stri
 			// FAILED, CANCELED, REJECTED and every non-terminal or unknown state
 			// (SUBMITTED, WORKING, UNSPECIFIED, ...) is an error. Never relay
 			// status text: it is provider/internal detail or a half-done answer.
-			// The caller logs this error and shows the user a generic reply.
-			var detail []string
-			if t.Status.Message != nil {
-				detail = partTexts(detail, t.Status.Message.Parts)
-			}
-			return "", ctxID, fmt.Errorf("a2a: task ended in %q: %s", t.Status.State, strings.Join(detail, " "))
+			// The error holds the state only, never the agent's words: the caller
+			// logs it and shows the user a generic reply.
+			return "", ctxID, fmt.Errorf("a2a: task ended in %q", t.Status.State)
 		}
 		for _, a := range t.Artifacts {
 			texts = partTexts(texts, a.Parts)
@@ -160,6 +157,11 @@ func (c *Client) Send(ctx context.Context, contextID, text string) (string, stri
 	return strings.Join(texts, "\n"), ctxID, nil
 }
 
+// HTTPError is a non-2xx answer of the agent (the A2A gate answers 403 for a conversation id it cannot use).
+type HTTPError struct{ Status int }
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("a2a: agent returned HTTP %d", e.Status) }
+
 // CodeInputNotAccepted is the A2A error "input was not accepted; retry after the session becomes available". The
 // runtime answers it while a session is not ready (for example a sandbox restore after a cold start). The message was
 // not accepted, so sending it again cannot duplicate it.
@@ -171,7 +173,9 @@ type RPCError struct {
 	Message string
 }
 
-func (e *RPCError) Error() string { return fmt.Sprintf("a2a: agent error %d: %s", e.Code, e.Message) }
+// Error holds the code only. Message is the agent's own text and may echo what the user wrote, so it stays out of
+// anything that is logged; it is kept in the struct for the callers that read it.
+func (e *RPCError) Error() string { return fmt.Sprintf("a2a: agent error %d", e.Code) }
 
 // IsWaking reports whether err is the agent's "input not accepted, retry later" answer (-32004), and nothing else.
 func IsWaking(err error) bool {

@@ -48,7 +48,7 @@ func TestRunDrainsInFlightRequestOnStop(t *testing.T) {
 	}
 	res := make(chan result, 1)
 	go func() {
-		req, _ := http.NewRequest("POST", "http://"+a+"/agents/kagent/assistant", strings.NewReader(`{"method":"SendMessage","params":{"message":{"contextId":"c1"}}}`))
+		req, _ := http.NewRequest("POST", "http://"+a+"/agents/kagent/assistant", strings.NewReader(`{"method":"SendMessage","params":{"message":{"messageId":"m1"}}}`))
 		req.Header.Set("Authorization", "Bearer the-key")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {

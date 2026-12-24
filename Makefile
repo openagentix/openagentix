@@ -60,6 +60,8 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/dashboard/tests/run.sh
 	hack/ci/image-tag-test.sh
 	hack/ci/key-entry-test.sh
+	hack/ci/gate-audit-key-check-test.sh
+	hack/ci/mk-random-secret-test.sh
 	hack/ci/phases-test.sh
 	hack/ci/flake-sweep-test.sh
 	hack/ci/green-streak-test.sh
@@ -74,11 +76,13 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/release-install-test.sh
 	hack/ci/preflight-test.sh
 	hack/ci/pdb-check-test.sh
+	hack/ci/upstream-probes-resources-test.sh
 	hack/ci/guard-first-test.sh
 	hack/ci/release-values-diff-test.sh
 	hack/ci/netpol-check-test.sh
 	hack/ci/compose-values-test.sh
 	hack/ci/default-storageclass-test.sh
+	hack/ci/quota-ready-test.sh
 	hack/ci/sa-issuer-test.sh
 	hack/ci/gateway-service-type-test.sh
 	hack/ci/uninstall-test.sh
@@ -145,11 +149,11 @@ secrets: ## gitleaks over the whole git history, honouring .gitleaksignore
 	$(call need,gitleaks)
 	gitleaks git --no-banner --redact $(GITLEAKS_ARGS) .
 
-test-console: ## Console: pnpm install --frozen-lockfile, lint, svelte-check, vitest (needs Node 22 and pnpm); not the browser tests
+test-console: ## Console: pnpm install --frozen-lockfile, lint, svelte-check, vitest (needs Node 26 and pnpm); not the browser tests
 	$(call need,pnpm)
 	cd console && pnpm install --frozen-lockfile && pnpm lint && pnpm check && pnpm test
 
-test-console-e2e: ## Console end-to-end in Chromium against the Go binary in demo mode (needs Node 22, pnpm, Go; installs Chromium)
+test-console-e2e: ## Console end-to-end in Chromium against the Go binary in demo mode (needs Node 26, pnpm, Go; installs Chromium)
 	$(call need,pnpm)
 	$(call need,go)
 	services/console/build-web.sh

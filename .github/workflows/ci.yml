@@ -151,6 +151,7 @@ jobs:
           hack/ci/release-install-test.sh
           hack/ci/preflight-test.sh
           hack/ci/pdb-check-test.sh
+          hack/ci/upstream-probes-resources-test.sh
           hack/ci/compose-values-test.sh
           hack/ci/default-storageclass-test.sh
           hack/ci/sa-issuer-test.sh
@@ -372,7 +373,7 @@ jobs:
           package_json_file: console/package.json      # the pnpm version is pinned by "packageManager"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
           cache-dependency-path: console/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
@@ -400,7 +401,7 @@ jobs:
           package_json_file: console/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 26
       - name: pnpm audit --prod (blocking)
         run: pnpm audit --prod
       - name: pnpm audit, the whole tree (report only)
@@ -429,7 +430,7 @@ jobs:
           package_json_file: console/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
           cache-dependency-path: console/pnpm-lock.yaml
       - name: build the web app and copy it into the Go service (go:embed)
@@ -476,10 +477,21 @@ jobs:
           DO_NOT_TRACK: '1'
 
   # ---------------------------------------------------------------------------------------------------------------
+  e2e:
+    # The keyless quick start on a kind cluster (issue #94): e2e.yml, called as a reusable workflow so that it counts in `ci-ok`.
+    # Skipped for a docs-only change, like the other heavy jobs (a skipped job passes in ci-ok). It runs in parallel with the
+    # others, so it adds wall time only where it is the longest job. Its own concurrency group is in e2e.yml.
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
+    uses: ./.github/workflows/e2e.yml
+    permissions:
+      contents: read
+
+  # ---------------------------------------------------------------------------------------------------------------
   ci-ok:
     # The one required status check. Skipped jobs (docs-only change) count as passing; failed or cancelled ones do not.
     if: always()
-    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, arm64, guard, apiserver, console, console-audit, console-e2e, docs]
+    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, arm64, guard, apiserver, console, console-audit, console-e2e, docs, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

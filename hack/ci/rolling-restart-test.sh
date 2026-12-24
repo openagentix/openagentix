@@ -223,7 +223,24 @@ phase(){
   if [ "$names_before" != "$names_after" ] && [ -n "$names_after" ]; then ok "$label: the pods were replaced"; else bad "$label: the pods were replaced" "before: $names_before / after: $names_after"; fi
 }
 
+# One conversation across the gate rollout (ADR 0006 Amendment 3): turn one before the restart, turn two after it with the id that turn one returned. The
+# new pods must show the same id for the conversation and the runtime must accept it, which holds only when every replica derives it from the one shared key.
+conv_turn(){   # conv_turn [contextId]: one A2A turn through the gate from the client pod; prints the answer body
+  local ctx=${1:-} extra=""
+  [ -z "$ctx" ] || extra=',"contextId":"'$ctx'"'
+  local body='{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"conv-'$RANDOM$RANDOM'"'$extra',"role":"ROLE_USER","parts":[{"text":"Look up known vulnerabilities of lodash 4.17.20 (npm)"}]}}}'
+  $K exec -n "$CI_NS" rolling-client -- curl -s --max-time 90 -X POST -H @/hdr-gate/header -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H 'X-User-Id: quickstart:ask' -d "$body" "$GATE_URL"
+}
+UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+echo "# one conversation: turn one, before the gate restart"
+T1=$(conv_turn); CONV1=$(jq -r '.result.task.contextId // empty' <<<"$T1" 2>/dev/null)
+if [[ "$CONV1" =~ $UUID_RE ]] && [ "$(jq -r '.error // empty' <<<"$T1")" = "" ]; then ok "turn one answered, with the conversation id $CONV1"; else bad "turn one answered with a conversation id" "$(printf '%s' "$T1" | cut -c1-300)"; fi
+
 phase "A2A gate" gate "$GATE_URL" "$GATE_NS" a2a-gate a2a-gate /hdr-gate 1 "http://a2a-gate.$GATE_NS.svc.cluster.local:8080/healthz"
+echo "# one conversation: turn two, after the gate restart, with the id of turn one"
+T2=$(conv_turn "$CONV1")
+if [ -n "$CONV1" ] && [ "$(jq -r '.result.task.status.state // empty' <<<"$T2" 2>/dev/null)" = TASK_STATE_COMPLETED ] && [ "$(jq -r '.error // empty' <<<"$T2")" = "" ]; then ok "turn two (after every gate pod was replaced) was accepted and completed"; else bad "turn two was accepted and completed" "$(printf '%s' "$T2" | cut -c1-300)"; fi
+if [ -n "$CONV1" ] && [ "$(jq -r '.result.task.contextId // empty' <<<"$T2" 2>/dev/null)" = "$CONV1" ]; then ok "turn two shows the same conversation id: every replica derives the same id from the shared key"; else bad "turn two shows the same conversation id" "$(printf '%s' "$T2" | cut -c1-300)"; fi
 session_ids "console before its restart"
 BEFORE_ID=$SESSION_ID
 phase "console API" console "$CONSOLE_URL" "$RELEASE_NS" openagentix-console console /hdr-console 5 "$CONSOLE_URL"
