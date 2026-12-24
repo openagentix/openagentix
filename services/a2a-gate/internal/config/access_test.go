@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAccessConfig(t *testing.T) {
@@ -39,6 +40,25 @@ func TestAccessConfig(t *testing.T) {
 		mut(m)
 		if _, err := Load(env(m)); err == nil {
 			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestAccessPollConfig(t *testing.T) {
+	m := map[string]string{"A2A_GATE_UPSTREAM": "http://x:1", "A2A_GATE_RULES": "/r.json", "A2A_GATE_ACCESS_DIR": "/access",
+		"A2A_GATE_ACCESS_AGENTS_NAMESPACE": "kagent", "A2A_GATE_ACCESS_CALLER_NAMESPACES": "ci"}
+	c, err := Load(env(m))
+	if err != nil || c.AccessPoll != 2*time.Second {
+		t.Fatalf("default poll is 2s: %v %v", c.AccessPoll, err)
+	}
+	m["A2A_GATE_ACCESS_POLL"] = "500ms"
+	if c, err = Load(env(m)); err != nil || c.AccessPoll != 500*time.Millisecond {
+		t.Fatalf("%v %v", c.AccessPoll, err)
+	}
+	for _, bad := range []string{"fast", "10ms", "5m", "-1s"} {
+		m["A2A_GATE_ACCESS_POLL"] = bad
+		if _, err := Load(env(m)); err == nil {
+			t.Errorf("%q must be refused (allowed: 200ms to 60s)", bad)
 		}
 	}
 }

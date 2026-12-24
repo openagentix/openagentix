@@ -14,8 +14,9 @@ import (
 	"github.com/openagentix/openagentix/services/a2a-gate/internal/rules"
 )
 
-// DefaultPoll is how often the directory is checked.
-const DefaultPoll = 10 * time.Second
+// DefaultPoll is how often the mount is checked. A check of an unchanged mount is one readlink; only a new version of the mount
+// is read and parsed. A short poll costs a few system calls a second per replica, so it does not grow with the number of grants.
+const DefaultPoll = 2 * time.Second
 
 // Source is the current access list of a directory. It never calls the API server.
 type Source struct {
@@ -24,6 +25,19 @@ type Source struct {
 	log  *slog.Logger
 	cur  atomic.Pointer[Snapshot]
 	last atomic.Pointer[string] // the last problem logged, so an unchanged fault is logged once
+
+	loads   atomic.Int64 // full reads, for tests
+	version string       // the "..data" target that the current list came from; only the Run goroutine touches it
+}
+
+// Loads is the number of full reads so far.
+func (s *Source) Loads() int64 { return s.loads.Load() }
+
+// mountVersion is the target of the kubelet's "..data" link: it changes whenever the mounted ConfigMap changes. ok is false for a
+// directory that has no such link (a plain directory), which is then always read.
+func mountVersion(dir string) (string, bool) {
+	t, err := os.Readlink(filepath.Join(dir, "..data"))
+	return t, err == nil
 }
 
 // NewSource builds a Source. dir empty: no grants, ever.
@@ -42,7 +56,7 @@ func (s *Source) Identity(ns, name string) *rules.Caller { return s.cur.Load().I
 // Len is the number of grants in the current list.
 func (s *Source) Len() int { return s.cur.Load().Len() }
 
-// Run reloads every poll until ctx is done.
+// Run checks the mount every poll until ctx is done, and reads it when its version changed (or when the last read failed).
 func (s *Source) Run(ctx context.Context, poll time.Duration) {
 	if poll <= 0 {
 		poll = DefaultPoll
@@ -54,6 +68,10 @@ func (s *Source) Run(ctx context.Context, poll time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if v, ok := mountVersion(s.dir); ok && v == s.version && s.last.Load() == nil {
+				continue
+			}
+			s.version, _ = mountVersion(s.dir)
 			s.Reload()
 		}
 	}
@@ -65,6 +83,7 @@ func (s *Source) Reload() {
 	if s.dir == "" {
 		return
 	}
+	s.loads.Add(1)
 	files, err := readDir(s.dir)
 	var snap *Snapshot
 	if err == nil {

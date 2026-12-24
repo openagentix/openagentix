@@ -30,10 +30,11 @@ type Config struct {
 	LogLevel       string
 
 	// AgentAccess resources (ADR 0016): all empty (feature off) unless AccessDir is set.
-	AccessDir              string   // A2A_GATE_ACCESS_DIR, the mounted ConfigMap the controller writes: one file per grant
-	AccessAgentsNamespace  string   // A2A_GATE_ACCESS_AGENTS_NAMESPACE, the one namespace whose agents a grant may name
-	AccessCallerNamespaces []string // A2A_GATE_ACCESS_CALLER_NAMESPACES, comma separated: namespaces whose ServiceAccounts a grant may name
-	AccessGrantees         []string // A2A_GATE_ACCESS_CHART_GRANTEES, comma separated: chart callers that also take grants (the console)
+	AccessDir              string        // A2A_GATE_ACCESS_DIR, the mounted ConfigMap the controller writes: one file per grant
+	AccessAgentsNamespace  string        // A2A_GATE_ACCESS_AGENTS_NAMESPACE, the one namespace whose agents a grant may name
+	AccessCallerNamespaces []string      // A2A_GATE_ACCESS_CALLER_NAMESPACES, comma separated: namespaces whose ServiceAccounts a grant may name
+	AccessGrantees         []string      // A2A_GATE_ACCESS_CHART_GRANTEES, comma separated: chart callers that also take grants (the console)
+	AccessPoll             time.Duration // A2A_GATE_ACCESS_POLL, how often the mount is checked for a new version (200ms to 60s, default 2s)
 
 	// Bring your own A2A agent: all empty/zero (feature off) unless RoutesFile is set.
 	RoutesFile        string // A2A_GATE_ROUTES_FILE, written by the controller
@@ -121,6 +122,14 @@ func Load(getenv func(string) string) (Config, error) {
 		c.AccessAgentsNamespace = getenv("A2A_GATE_ACCESS_AGENTS_NAMESPACE")
 		if !dnsLabel.MatchString(c.AccessAgentsNamespace) {
 			return c, errors.New("A2A_GATE_ACCESS_AGENTS_NAMESPACE must be a DNS label when A2A_GATE_ACCESS_DIR is set")
+		}
+		c.AccessPoll = 2 * time.Second
+		if v := getenv("A2A_GATE_ACCESS_POLL"); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < 200*time.Millisecond || d > time.Minute {
+				return c, errors.New("A2A_GATE_ACCESS_POLL must be a duration from 200ms to 60s")
+			}
+			c.AccessPoll = d
 		}
 		var err error
 		if c.AccessCallerNamespaces, err = dnsList("A2A_GATE_ACCESS_CALLER_NAMESPACES", getenv("A2A_GATE_ACCESS_CALLER_NAMESPACES"), true); err != nil {

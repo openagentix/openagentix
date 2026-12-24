@@ -219,3 +219,60 @@ func TestReadDirTakesNamesAndContentFromOneVersion(t *testing.T) {
 		t.Fatalf("want exactly the keys of ..v1, got %v", got)
 	}
 }
+
+// swapData does what the kubelet does: a new link next to the old one, then a rename over it (atomic).
+func swapData(t *testing.T, dir, target string) {
+	t.Helper()
+	tmp := filepath.Join(dir, "..data_tmp")
+	if err := os.Symlink(target, tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitFor(t *testing.T, limit time.Duration, what string, ok func() bool) time.Duration {
+	t.Helper()
+	start := time.Now()
+	for time.Since(start) < limit {
+		if ok() {
+			return time.Since(start)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("not within %s: %s", limit, what)
+	return 0
+}
+
+func TestRunNoticesASwappedMountWithinOnePoll(t *testing.T) {
+	dir := t.TempDir()
+	kubeletLayout(t, dir, map[string]map[string]string{
+		"..v1": {"smoke.assistant": smoke},
+		"..v2": {},
+	}, "..v1")
+	s, _ := source(t, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	poll := 20 * time.Millisecond
+	go s.Run(ctx, poll)
+	waitFor(t, 2*time.Second, "the grant is loaded", func() bool { return s.Identity("ci", "smoke") != nil })
+
+	swapData(t, dir, "..v2") // the revoke
+	took := waitFor(t, 20*poll+time.Second, "the revoked grant is gone", func() bool { return s.Identity("ci", "smoke") == nil })
+	t.Logf("revoke seen %s after the swap with a poll of %s", took, poll)
+}
+
+func TestRunDoesNotParseAgainWhileTheMountIsUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	kubeletLayout(t, dir, map[string]map[string]string{"..v1": {"smoke.assistant": smoke}}, "..v1")
+	s, _ := source(t, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Run(ctx, 5*time.Millisecond)
+	waitFor(t, 2*time.Second, "loaded", func() bool { return s.Identity("ci", "smoke") != nil })
+	time.Sleep(100 * time.Millisecond)
+	if n := s.Loads(); n != 1 {
+		t.Fatalf("an unchanged mount must be read once, got %d reads", n)
+	}
+}

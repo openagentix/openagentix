@@ -74,7 +74,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		return err
 	}
 	// Grants of AgentAccess resources (ADR 0016): a directory the controller writes. Unset: nothing changes. The source starts with
-	// the list it can read now (none, when the directory or the list is not usable) and reloads every 10 s.
+	// the list it can read now (none, when the directory or the list is not usable) and checks the mount every A2A_GATE_ACCESS_POLL (2 s) and reads it when its version changed.
 	var grants auth.Grants
 	if cfg.AccessDir != "" {
 		ac := access.Config{AgentsNamespace: cfg.AccessAgentsNamespace, CallerNamespaces: cfg.AccessCallerNamespaces, Grantees: cfg.AccessGrantees, Chart: rl}
@@ -83,7 +83,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		}
 		src := access.NewSource(cfg.AccessDir, ac, d.Log)
 		src.Reload()
-		go src.Run(ctx, access.DefaultPoll)
+		go src.Run(ctx, cfg.AccessPoll)
 		grants = src
 		d.Log.Info("access list: resource grants are on", "grants", src.Len(), "agents_namespace", cfg.AccessAgentsNamespace)
 	}
