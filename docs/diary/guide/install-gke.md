@@ -241,15 +241,24 @@ Do not run the installer from a laptop on a slow link. On 2026-12-19, 16 install
 
 ### DNS with NodeLocal DNSCache (issue #387)
 
-With NodeLocal DNSCache on, pods send DNS to a node-local address (169.254.20.10 by default) that a host-network DaemonSet serves. The DNS rules of the chart's egress NetworkPolicies admit the cluster DNS pods only, so on 2026-12-19 the console could not resolve names, its route to the gate answered 502, and 3 of 27 smoke checks failed. kind does not enforce egress, so CI did not see it.
+On 2026-12-19 the cluster ran Dataplane V2 with NodeLocal DNSCache. The DNS rules of the chart's egress NetworkPolicies admit the cluster DNS pods only, so the console could not resolve names, its route to the gate answered 502, and 3 of 27 smoke checks failed. A hand-made policy for each restricted workload that selected the `node-local-dns` pods made the run pass. kind does not enforce egress, so CI did not see it.
 
-The chart has one value for this, `networkPolicy.dnsExtraCIDRs` (a list of CIDRs, empty by default). When it is set, every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs and the per-agent policy of container agents) also allows UDP and TCP port 53, and only port 53, to those CIDRs. Any `/0` prefix is refused. On a cluster with NodeLocal DNSCache add the one-line values file:
+The chart has one value for a destination it does not know, `networkPolicy.dnsExtraCIDRs` (a list of CIDRs, empty by default). When it is set, every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs, Agent Kourier's broker and the per-agent policy of container agents) also allows UDP and TCP port 53, and only port 53, to those CIDRs. The list is narrow on purpose: at most 8 entries, an IPv4 prefix of /24 or longer, an IPv6 prefix of /120 or longer. **Port 53 to an address is a network path to whatever listens there, not only DNS: list only the DNS address of your cluster, never a range.**
+
+**This is not proven on GKE yet, and issue #387 stays open until a live run.** From Google's page on NodeLocal DNSCache: the cache pods do not use host networking on Dataplane V2 without Cloud DNS; the name server address in a pod's `/etc/resolv.conf` is `169.254.20.10` when the cluster uses Cloud DNS, and then the kube-dns Service address can differ; Google's example policy names the kube-dns Service address. So there are two candidates, and the right one for your cluster is not known in advance. Find it in a pod:
+
+```sh
+kubectl run dns-probe --rm -it --restart=Never --image=busybox:1.36 -- cat /etc/resolv.conf   # the nameserver line
+kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}'                          # the kube-dns Service address
+```
+
+Write the address from `/etc/resolv.conf` (or the Service address, or both) into `hack/gke/values-nodelocal-dns.yaml`, then:
 
 ```sh
 VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>
 ```
 
-Check the address first (`kubectl -n kube-system get cm node-local-dns -o yaml`, the `localIP` setting) and change the file if it is not 169.254.20.10. Pass the same list of values files on every run. This is checked by render tests only. It has not been run on GKE yet, so the next live run must confirm that `hack/ci/smoke.sh` passes with it and without the hand-made rule.
+Pass the same list of values files on every run. This is checked by render, Go and guard tests only. The next live run must show which destination works and that `hack/ci/smoke.sh` passes with it and without the hand-made rule.
 
 ### What the plan said
 

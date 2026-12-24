@@ -1,5 +1,7 @@
 {{- /* ADR 0031 Amendment 1: mcp.serversNamespace is checked on every render, also when no template that uses it is rendered */ -}}
 {{- $_ := include "oa.serversNs" . }}
+{{- /* networkPolicy.dnsExtraCIDRs is checked on every render too (issue #387) */ -}}
+{{- $_ := include "oa.dnsExtraCIDRs" . }}
 {{- /*
 Checks for the platform value (issue #32). Renders nothing. It runs in every render, so a wrong platform fails even when no feature that
 depends on it is on.

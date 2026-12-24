@@ -62,6 +62,12 @@ dxcat() { docs "${DXCA[@]}" "$@" | jq -r '.[]|select(.kind=="ConfigMap" and .met
 eq "catalog: no dnsExtraCIDRs for container agents by default" "$(dxcat)" null
 eq "catalog: dnsExtraCIDRs follows the value" "$(dxcat --set "$DXCIDRS")" '["169.254.20.10/32","fd00:10::a/128"]'
 
+# Agent Kourier's own policy has a DNS rule for the cluster DNS pods only; the chart hands it the extra rule in brokerEgress
+DXK=(--api-versions=agentkourier.dev/v1alpha1 -f "$RC/channels/demo-values.yaml")
+dxbe() { docs "${DXK[@]}" "$@" | jq -c '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-channels")|.data.brokerEgress|fromjson|[.[]|select(any(.ports[]?; .port==53))]|map([(.to|map(.ipBlock.cidr)|join(",")),([.ports[]|"\(.protocol)/\(.port)"]|sort|join(","))])'; }
+eq "channels: no DNS rule in the broker egress by default" "$(dxbe)" '[]'
+eq "channels: the broker egress gets the extra DNS rule (port 53 only)" "$(dxbe --set "$DXCIDRS")" '[["169.254.20.10/32,fd00:10::a/128","TCP/53,UDP/53"]]'
+
 echo "# DNS extra CIDRs: render-time failures"
 dxfail() { local d=$1 v=$2 s=$3; eq "$d" "$(render_err "${DXA[@]}" --set-json "networkPolicy.dnsExtraCIDRs=$v" | /usr/bin/grep -cF -- "$s")" 1; }
 dxfail "not an address is refused" '["not-a-cidr"]' "networkPolicy.dnsExtraCIDRs"
@@ -74,15 +80,47 @@ dxfail "any /0 prefix is refused" '["10.0.0.0/0"]' "must not be 0.0.0.0/0"
 dxfail "a list entry that is not a string is refused" '[5]' "networkPolicy.dnsExtraCIDRs"
 dxfail "a value that is not a list is refused" '"169.254.20.10/32"' "networkPolicy.dnsExtraCIDRs"
 dxfail "an IPv6 prefix above 128 is refused" '["fd00::/129"]' "networkPolicy.dnsExtraCIDRs"
+eq "a bad value fails the render even when nothing uses it (default values)" "$(render_err --set-json 'networkPolicy.dnsExtraCIDRs=["garbage"]' | /usr/bin/grep -cF networkPolicy.dnsExtraCIDRs)" 1
 eq "a valid IPv4 and a valid IPv6 CIDR render" "$([ -z "$(render_err "${DXA[@]}" --set "$DXCIDRS")" ] && echo rendered || echo failed)" rendered
 
 # Against main: with the value unset, the renders must be byte for byte those of main (OA_BASELINE_CHART, see servers-namespace.sh for how to make the copy).
+echo "# DNS extra CIDRs: the vectors shared with the Go loader (charts/openagentix/tests/dns-extra-vectors.txt)"
+# A throwaway chart that holds only the helper, so each vector costs one small render. The helper reads .Values.networkPolicy.dnsExtraCIDRs and nothing else.
+DXT=$(mktemp -d)
+mkdir -p "$DXT/templates"
+printf 'apiVersion: v2\nname: dxvec\nversion: 0.0.1\n' > "$DXT/Chart.yaml"
+cp "$CHART/templates/_helpers.tpl" "$DXT/templates/_helpers.tpl"
+printf '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"},"data":{"v":{{ include "oa.dnsExtraCIDRs" . | quote }}}}\n' > "$DXT/templates/t.yaml"
+DXVEC="$(dirname "$0")/dns-extra-vectors.txt"
+DXBAD=""; DXN=0
+while IFS=$'\t' read -r verdict value; do
+  case "$verdict" in ''|'#'*) continue;; esac
+  case "$verdict" in ok|bad) json=$(jq -cn --arg v "$value" '[$v]');; listok|listbad) json=$value;; *) DXBAD="$DXBAD [unknown verdict $verdict]"; continue;; esac
+  DXN=$((DXN+1))
+  if helm template x "$DXT" --set-json "networkPolicy.dnsExtraCIDRs=$json" >/dev/null 2>&1; then got=ok; else got=bad; fi
+  want=${verdict#list}
+  [ "$got" = "$want" ] || DXBAD="$DXBAD [$verdict '$value': the chart says $got]"
+done < "$DXVEC"
+rm -rf "$DXT"
+eq "every shared vector gets the same verdict from the chart as from the Go loader's file (read $DXN)" "$DXBAD" ""
+eq "the vectors file is not empty" "$([ "$DXN" -ge 50 ] && echo yes || echo no)" yes
+
+echo "# DNS extra CIDRs: the render without the value is the render of main (golden)"
+# Every DNS rule is a NetworkPolicy, so the claim "with the value unset nothing changes" is: the NetworkPolicy objects of these renders have not changed since main before
+# this feature. The golden hashes were made from main's chart (git archive of the commit before the change) and are kept by OA_UPDATE_GOLDEN=1 when a NetworkPolicy changes
+# for another reason. Quick start and the full demo with container agents are the two renders that carry every DNS rule.
+DXG="$(dirname "$0")/golden/dns-extra-networkpolicies.sha256"
+dnp() { docs "$@" | jq -S '[.[]|select(.kind=="NetworkPolicy")]|sort_by(.metadata.namespace,.metadata.name)' | shasum -a 256 | cut -d' ' -f1; }
+DXCT=(--set controlPlane.containerAgents.enabled=true --set 'controlPlane.policy.allowedRuntimes={builtin,container}' --set 'controlPlane.policy.runtimes.container.images={registry.local/oa/}')
+DXNOW="default $(dnp)
+quickstart $(dnp -f "$RC/quickstart/values.yaml")
+demo-container-agents $(dnp "${RCDEMO[@]}" $GKAPI "${DXCT[@]}")"
+if [ "${OA_UPDATE_GOLDEN:-0}" = 1 ]; then mkdir -p "$(dirname "$DXG")"; printf '%s\n' "$DXNOW" > "$DXG"; echo "  golden written: $DXG"; fi
+eq "NetworkPolicy objects of the default, quick start and full demo renders equal the golden (made from main)" "$DXNOW" "$(cat "$DXG" 2>/dev/null)"
+
 if [ -n "${OA_BASELINE_CHART:-}" ]; then
   bh() { local c=$1; shift; helm template openagentix "$c" -n openagentix-system "$@" 2>&1 | shasum -a 256; }
-  DXCT=(--set controlPlane.containerAgents.enabled=true --set 'controlPlane.policy.allowedRuntimes={builtin,container}' --set 'controlPlane.policy.runtimes.container.images={registry.local/oa/}')
-  eq "default render is byte for byte the render of main (OA_BASELINE_CHART)" "$(bh "$CHART")" "$(bh "$OA_BASELINE_CHART")"
-  eq "full demo with container agents is byte for byte the render of main (OA_BASELINE_CHART)" "$(bh "$CHART" "${RCDEMO[@]}" $GKAPI "${DXCT[@]}")" "$(bh "$OA_BASELINE_CHART" "${RCDEMO[@]}" $GKAPI "${DXCT[@]}")"
-else
-  echo "  skip the checks against the render of main: OA_BASELINE_CHART is not set"
+  eq "default render is byte for byte the render of the baseline chart (OA_BASELINE_CHART)" "$(bh "$CHART")" "$(bh "$OA_BASELINE_CHART")"
+  eq "full demo with container agents is byte for byte the render of the baseline chart (OA_BASELINE_CHART)" "$(bh "$CHART" "${RCDEMO[@]}" $GKAPI "${DXCT[@]}")" "$(bh "$OA_BASELINE_CHART" "${RCDEMO[@]}" $GKAPI "${DXCT[@]}")"
 fi
 rm -f "$DXV"

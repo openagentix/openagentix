@@ -738,33 +738,43 @@ So the first form (a client id, a dot and a tag) and the gate-made id of its ste
 
 ## Amendment 4 (2026-12-24, issue #387): extra DNS destinations for NodeLocal DNSCache
 
-Status: Accepted. Owner delegated the decision, 2026-12-24. An independent review comes before merge (the change touches network rules and the admission guard).
+Status: Accepted. Owner delegated the decision, 2026-12-24. An independent review came before merge; its fixes are in this text.
 
 ### Problem
 
-On a GKE cluster with NodeLocal DNSCache, pods send DNS to a node-local address (169.254.20.10 by default) served by a host-network DaemonSet. Every DNS egress rule of the chart selects only the cluster DNS pods (`kube-dns`, or `openshift-dns` on OpenShift), so a workload with a restricted egress policy could not resolve names. Seen live on 2026-12-19: the console could not reach the A2A gate, and 3 of 27 smoke checks failed. The workaround was one hand-made policy per restricted workload.
+On a GKE cluster with NodeLocal DNSCache the cluster's DNS traffic can end at a destination that the chart's DNS rules do not name. Every DNS egress rule of the chart selects only the cluster DNS pods (`kube-dns`, or `openshift-dns` on OpenShift). Seen live on 2026-12-19, on a cluster with Dataplane V2: the console could not reach the A2A gate, and 3 of 27 smoke checks failed. The workaround of that run was one hand-made policy per restricted workload that selected the `node-local-dns` pods by label, and it made the smoke run pass.
+
+What is known and what is not, from Google's page on NodeLocal DNSCache (read 2026-12-24):
+- The cache pods do not use host networking when the cluster uses Dataplane V2 and does not use Cloud DNS. In other setups they do.
+- The resolver address that pods use (`/etc/resolv.conf`) is `169.254.20.10` when the cluster uses Cloud DNS. Google says the kube-dns Service address can then differ from the name server address the pods use. Without Cloud DNS the page does not give the address.
+- Google's example policy for NodeLocal DNSCache is an `ipBlock` rule that names the kube-dns Service address, for clusters that use neither Cloud DNS nor Dataplane V2.
+- What is **not** known is which destination a Dataplane V2 policy has to name for the cluster of 2026-12-19. It was not measured. So this change gives the operator a way to name the destination, and does not claim to know it.
 
 ### Decision
 
-1. **One value, `networkPolicy.dnsExtraCIDRs`.** A list of CIDRs, default `[]`. With it empty, every render is byte for byte what it was (checked against `main` for the default, quick start, full demo, container agents and `platform=openshift`). The name sits with the other network policy values and says what it is: addresses, not pod labels.
-2. **Every DNS rule gets the same addition.** For each NetworkPolicy of the chart with a DNS rule (console, control plane, notify, schedules, the vMCPs of an endpoint group), one more egress rule: the listed CIDRs as `ipBlock` peers, UDP and TCP port 53, no other port, no `except`. It is one helper (`oa.dnsExtraRule`), so a new policy that includes it cannot differ. A chart test finds every policy that has a DNS rule and fails if one lacks the extra rule.
-3. **Container agents.** The controller writes the per-agent policy, so the value goes into the catalog (`runtime.container.dnsExtraCIDRs`, omitted when empty). The adapter adds the CIDRs as more peers of its one DNS rule, so the policy still has two egress rules. The admission guard pins exactly those peers in that order; a missing, extra or wider peer, another port or a third rule is refused. The guard test runs the Kubernetes CEL code.
-4. **Validation.** Each entry must be an IPv4 or IPv6 address with a prefix length. Any `/0` prefix (`0.0.0.0/0`, `::/0`) fails the render, and the catalog loader refuses the same in the controller. A value that is not a list, or an entry that is not a string, fails too. DNS is only ever opened to what the operator names, on port 53.
-5. **GKE.** `hack/gke/values-nodelocal-dns.yaml` sets the value to `169.254.20.10/32`. It is not on by default: a cluster without NodeLocal DNSCache has nothing at that address, and the default stays closed. The guide says how to read the address of a cluster.
+1. **One value, `networkPolicy.dnsExtraCIDRs`.** A list of CIDRs, default `[]`. With it empty, the NetworkPolicy objects of the default, quick start and full demo renders equal a golden made from `main` before this change (a chart test checks that on every run; the golden is kept with `OA_UPDATE_GOLDEN=1`). The name sits with the other network policy values and says what it is: addresses, not pod labels.
+2. **Every DNS rule gets the same addition.** For each NetworkPolicy of the chart with a DNS rule (console, control plane, notify, schedules, the vMCPs of an endpoint group), one more egress rule: the listed CIDRs as `ipBlock` peers, UDP and TCP port 53, no other port, no `except`. It is one helper (`oa.dnsExtraRule`), so a new policy that includes it cannot differ. A chart test finds every policy that has a DNS rule and fails if one lacks the extra rule. Agent Kourier's own policy (a separate chart) has its own DNS rule: the same rule is added to the `brokerEgress` that the platform hands to it.
+3. **Container agents.** The controller writes the per-agent policy, so the value goes into the catalog (`runtime.container.dnsExtraCIDRs`, omitted when empty). The adapter adds the CIDRs as more peers of its one DNS rule, so the policy still has two egress rules. The admission guard pins exactly those peers in that order; a missing, extra or wider peer, another port or a third rule is refused. The guard test runs the Kubernetes CEL code. The peers come from the Helm values, not from the live catalog, so editing the catalog widens nothing.
+4. **Validation, the same in the chart and in the controller.** Port 53 to an address is a network path to whatever listens there, not only DNS. So the list is narrow: at most 8 entries, no duplicate, each an IPv4 address with a prefix of /24 or longer or an IPv6 address with a prefix of /120 or longer. An unspecified address (`0.0.0.0/8`, `::`), a multicast address and an IPv4-mapped IPv6 address are refused, and so is any `/0`. A value that is not a list, or an entry that is not a string, fails too. The check runs on every render, also when no template uses the value. A link-local range is accepted when it is narrow: `169.254.20.10/32` is the use case. A wide one (`169.254.0.0/16`) is refused by the prefix rule. The chart checks the IPv6 syntax with a regular expression (Sprig has no CIDR parser) that is stricter than Go's parser, so an entry that renders is never refused by the controller. One file of test vectors (`charts/openagentix/tests/dns-extra-vectors.txt`) is run by the chart tests and by the Go tests, so the two cannot drift.
+5. **GKE.** `hack/gke/values-nodelocal-dns.yaml` is a template that names both candidates, the node-local address and the kube-dns Service address, and says how to find the right one: `cat /etc/resolv.conf` in a pod (the `nameserver` line), and `kubectl -n kube-system get svc kube-dns`. The operator keeps the one that applies. It is not on by default, and the PR for this change only refers to issue #387: the issue stays open until a live run shows which destination works.
 
 ### Why this source (options considered)
 
 | Option | Result |
 |---|---|
-| Add a rule for the `node-local-dns` pods (the issue's first idea) | Rejected. The cache is a host-network pod, and a NetworkPolicy does not select host-network pods by label on every dataplane; the address is what the pod uses. The 2026-12-19 workaround that selected the pods did work on Dataplane V2, but it ties the chart to one product's labels. |
-| Open port 53 to `0.0.0.0/0` or the link-local range | Rejected. It would let any workload send DNS anywhere (a tunnel out). Refused in the value. |
-| A value for the DNS pod labels | Rejected. It cannot name a host-network address and does not help OpenShift. |
-| CIDR list, off by default (chosen) | One value, the same rule everywhere, tested without a cluster. |
+| Add a rule for the `node-local-dns` pods by label (the issue's first idea) | Not chosen as the only way. On Dataplane V2 without Cloud DNS the cache pods are not host-network pods, so such a rule can match them, and it did pass the smoke run of 2026-12-19. It ties the chart to one product's labels and does not help a setup where the cache pods are host-network pods or where the address is a Service address. It can be added later as a second value if the live run shows it is the right one. |
+| Open port 53 to `0.0.0.0/0` or a wide range | Rejected. It would give every restricted workload a raw path out on port 53. Refused in the value. |
+| A value for the DNS pod labels | Rejected. It cannot name an address and does not help OpenShift. |
+| CIDR list, narrow, off by default (chosen) | One value, the same rule everywhere, tested without a cluster. |
 
 ### Enterprise scale
 
-The value is per release, so a fleet of clusters sets it in the values file of the cluster class that runs the cache. It adds one rule per restricted workload and nothing per agent: container agents add peers to a rule they already have, so a thousand agents add a thousand identical short peer lists, not a thousand more rules. The list is meant to hold a few addresses.
+The value is per release, so a fleet of clusters sets it in the values file of the cluster class that runs the cache. It adds one rule per restricted workload and nothing per agent: container agents add peers to a rule they already have, so a thousand agents add a thousand identical short peer lists, not a thousand more rules. The cap of 8 entries bounds the size of every policy and of the guard expression.
+
+### Upgrade
+
+The guard and the catalog change in the same Helm release. For a short time after a change of the value, the previous controller pod may still write the earlier policy shape, and the guard refuses those writes until the pod restarts with the new catalog. This is brief and the refusal is the safe side.
 
 ### Not verified
 
-Render, Go and guard tests only. The chart tests cannot show that a dataplane lets node-local traffic through with this rule. The live check (the GKE smoke run without the hand-made rule) is still to be done, and `what-works.md` says so. The standalone manifests in `services/notify/deploy` and `examples/use-cases` are not chart output and are unchanged.
+Render, Go and guard tests only. The chart tests cannot show that a dataplane lets the traffic through with this rule, and the right destination for Dataplane V2 is not known. The live check (the GKE smoke run without the hand-made rule) is still to be done, and `what-works.md` says so. Whether the API server refuses a CIDR with host bits set (`169.254.20.10/24`) was not checked; both sides accept it. Whether a dataplane matches an `ipBlock` for a Service address was not checked. The standalone manifests in `services/notify/deploy` and `examples/use-cases` are not chart output and are unchanged.
