@@ -13,8 +13,8 @@ Status of the licences:
 
 | Component | Pinned in this repo | Licence | Source | How verified |
 |---|---|---|---|---|
-| kagent (controller, UI, `golang-adk` harness image) | 1.0.1 (`components/runtime/kagent-helm.sh`, `values/kagent.yaml`; harness image by digest in `values.yaml`) | Apache-2.0 | https://github.com/kagent-dev/kagent | `LICENSE` at tag `v1.0.1` |
-| Agent Substrate (control plane, `kubectl-ate`, gVisor worker image `ateworker-gvisor`) | 1.0.1 (`components/runtime/up.sh`, `values/kagent.yaml`) | Apache-2.0 | https://github.com/kagent-dev/substrate | `LICENSE` at tag `v1.0.1` |
+| kagent (controller, UI, `golang-adk` harness image) | 1.1.1 (`components/runtime/versions.sh`; harness image by digest in `values.yaml`) | Apache-2.0 | https://github.com/kagent-dev/kagent | `LICENSE` at tag `v1.1.1`, read 2026-12-24 |
+| Agent Substrate (control plane, `kubectl-ate`, gVisor worker image `ateworker-gvisor`) | 1.1.0 (`components/runtime/versions.sh`, `values/kagent.yaml`). Its router and egress gateway run a pre-release `agentgateway` build (see the next row) | Apache-2.0 | https://github.com/kagent-dev/substrate | `LICENSE` at tag `v1.1.0`, read 2026-12-24 |
 | agentgateway | v1.7.0 (`components/model-gateway/install.sh`) | Apache-2.0 | https://github.com/agentgateway/agentgateway | `LICENSE` at tag `v1.7.0` |
 | Gateway API CRDs | 1.6.3 (`components/model-gateway/install.sh`) | Apache-2.0 | https://github.com/kubernetes-sigs/gateway-api | `LICENSE` at tag `v1.6.3` |
 | ToolHive (operator, vMCP) | 0.67.1 (`components/tools/install.sh`) | Apache-2.0 | https://github.com/stacklok/toolhive | `LICENSE` at tag `v0.67.1` |
@@ -34,8 +34,9 @@ Status of the licences:
 | llama.cpp server (image) | `server-b10088`, by digest (`values.yaml`) | MIT | https://github.com/ggml-org/llama.cpp | `LICENSE` at tag `b10088`. The image also holds an operating system layer I did not check |
 | Embedding model `bge-small-en-v1.5` (GGUF, Q8_0, via `CompendiumLabs/bge-small-en-v1.5-gguf`) | repo and quantisation, **no revision pinned** (`values.yaml`, `knowledge.embeddings.model.hf`) | MIT | https://huggingface.co/BAAI/bge-small-en-v1.5, https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf | model card metadata through the Hugging Face API (`license: mit` for both repositories). I did not read a licence file |
 | Embedding model `bge-base-en-v1.5` (GGUF, Q8_0, via `CompendiumLabs/bge-base-en-v1.5-gguf`) | same, no revision pinned (`memory.embeddings.model.hf`) | MIT | https://huggingface.co/BAAI/bge-base-en-v1.5, https://huggingface.co/CompendiumLabs/bge-base-en-v1.5-gguf | model card metadata, as above |
-| rustfs (object store used by Agent Substrate) | set by the Substrate chart 1.0.1, **not pinned here** | Apache-2.0 | https://github.com/rustfs/rustfs | licence metadata of the default branch only. **Version: unverified** |
-| gVisor (sandbox runtime, delivered with Substrate's worker image) | SandboxConfig release `gvisor-default` v7 (`components/runtime/NOTES.md`); the gVisor version inside the image is **not recorded here** | Apache-2.0 | https://github.com/google/gvisor | licence metadata of the default branch only. **Version: unverified** |
+| rustfs (object store used by Agent Substrate) | set by the Substrate chart 1.1.0 (`rustfs/rustfs:1.0.3` in its render of 2026-12-24), **not pinned here** | Apache-2.0 | https://github.com/rustfs/rustfs | licence metadata of the default branch only. **Version: unverified** |
+| agentgateway build inside Agent Substrate (`atenet-router` and `atenet-egress`) | `cr.agentgateway.dev/agentgateway:v0.0.0-alpha.9dcde506@sha256:73f8032edd52b7c9776e032f3e6663a74806eaf4974a9a193d034c85ea05d1e9`, set by the Substrate chart 1.1.0 (1.0.1 used v1.7.0). A pre-release build, **not our `agentgateway` pin above** | Apache-2.0 (the project's licence) | https://github.com/agentgateway/agentgateway | licence of the default branch only. **Version: unverified**; the commit behind the tag was not read |
+| gVisor (sandbox runtime, delivered with Substrate's worker image) | SandboxConfig release `gvisor-default` v9, gVisor release 20261207.3 (Substrate chart 1.1.0 `sandboxconfig-gvisor.yaml`; v7 and v8 are disabled in it; `components/runtime/NOTES.md`); the gVisor version inside the image is **not recorded here** | Apache-2.0 | https://github.com/google/gvisor | licence metadata of the default branch only. **Version: unverified** |
 
 ## Container images of our own services and tools
 

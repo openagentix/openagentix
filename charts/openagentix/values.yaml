@@ -45,7 +45,7 @@ networkPolicy:
     egressPodLabels: {app: atenet-egress}
     # The identity provider of Substrate (ate-idp-server): the vMCPs of a group of mcp.endpoints fetch the keys that check the callers' tokens from it, so their
     # egress policy admits exactly these pods on this pod port (a policy sees the pod port, not the Service port 443). The defaults are what the Substrate chart
-    # 1.0.1 deploys (label app: ate-idp-server, container port 8443, read from its manifests). Change them if your Substrate version differs.
+    # 1.1.0 deploys (the same in 1.0.1; label app: ate-idp-server, container port 8443, read from its manifests). Change them if your Substrate version differs.
     idp:
       podLabels: {app: ate-idp-server}
       port: 8443
@@ -946,7 +946,7 @@ memory:
     context; use them. When the user tells you something worth keeping across conversations (a preference, a
     project name, a codename, a standing instruction) or asks you to remember something, call the save_memory tool
     with one short, self-contained sentence. Never store passwords, tokens or other secrets.
-  # Memory governance (ADR 0006, round 3). kagent 1.0.1 has a function that deletes expired memories and nothing calls it, and
+  # Memory governance (ADR 0006, round 3). kagent (read at 1.0.1) has a function that deletes expired memories and nothing calls it, and
   # its search ignores `expires_at` (go/core/internal/database/memory.go lines 53-66 and 125-139): a memory never expires.
   # `expiry` is a CronJob in kagent.namespace that runs kagent's own two prune statements against kagent's PostgreSQL, with the
   # existing Secret `secret` (referenced, never copied). OFF by default: nothing below renders. With it on, a NetworkPolicy
@@ -1051,7 +1051,7 @@ kagent:
   gatewayBaseUrl: ""              # default: http://<gateway.name>.<gateway.namespace>.svc.cluster.local/v1
   workerPool: kagent-default
   snapshotLocation: s3://ate-snapshots/kagent/
-  harnessImage: ghcr.io/kagent-dev/kagent/golang-adk@sha256:d3b1151d39c529a6f921a58a995ff699963012001d2e5075f69bf613abebc24d
+  harnessImage: ghcr.io/kagent-dev/kagent/golang-adk@sha256:6dbe1c41417233d03f1b69d8ce6dd386c7aeeef0b10a0ff657e9b37fe20c2c28
   remoteMCPServer:
     enabled: true
     name: toolhive-vmcp

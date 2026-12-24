@@ -184,9 +184,11 @@ spec:
 {{- if .Values.kagent.enabled }}
 {{- $k := .Values.kagent }}
 ---
-# kagent controller: A2A and the REST API were open to every pod. Allowed on its port: the Telegram bridge pod
-# (by pod label), the kagent UI pods and the Substrate egress proxy that carries
-# the sandboxes' task-store calls. Any other port stays reachable, as before (the controller serves only this one).
+# kagent controller: denied by default. Allowed on its A2A port only, each from a named source: the Telegram bridge pod
+# (by pod label), the kagent UI pods, the controller itself and the Substrate egress proxy that carries the sandboxes' task-store calls (and the
+# gate, the schedules and extraA2ACallers that the rules below name). No other port is open to any pod, so the TLS port that kagent 1.1 adds
+# (8444) and the metrics port are not reachable from other pods; nothing in this install calls them (runtimes use the A2A port, there is no webhook, and
+# metrics are off). `kubectl port-forward` and the kubelet's probes are not affected (they connect inside the pod's network namespace or from the node).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -240,9 +242,6 @@ spec:
           {{- end }}
         {{- end }}
         {{- end }}
-    - ports:
-        - {protocol: TCP, port: 1, endPort: {{ sub (int $n.controllerPort) 1 }}}
-        - {protocol: TCP, port: {{ add (int $n.controllerPort) 1 }}, endPort: 65535}
 ---
 # kagent UI: closed to every pod. Its nginx forwards X-User-Id and proxies the controller's whole API (memory, sessions, A2A over
 # gRPC-Web), so an open UI is an open relay around the A2A gate. `kubectl port-forward` still works (the kubelet connects

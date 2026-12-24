@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Idempotent bring-up of kagent 1.0.1 + Agent Substrate 1.0.1 on a local kind cluster (pure Helm path).
+# Idempotent bring-up of kagent + Agent Substrate (versions.sh) on a local kind cluster (pure Helm path).
 # Reads GOOGLE_API_KEY from the environment; never writes it to disk.
 # Requires: docker, kind>=0.33, kubectl>=1.37, helm 3, jq, openssl, curl, shasum.
 set -euo pipefail
@@ -11,9 +11,10 @@ SKIP_FIRST_AGENT=${SKIP_FIRST_AGENT:-0}
 [ "$SKIP_FIRST_AGENT" = 1 ] || : "${GOOGLE_API_KEY:?export GOOGLE_API_KEY first (or SKIP_FIRST_AGENT=1)}"
 
 CLUSTER=${CLUSTER:-openagentix}
-VER=1.0.1                      # kagent + substrate charts (docs say 1.0.0; 1.0.1 is the latest patch)
-KAGENT_OCI=oci://ghcr.io/kagent-dev/kagent/helm
-SUB_OCI=oci://ghcr.io/kagent-dev/substrate/helm
+# shellcheck source=versions.sh
+. ./versions.sh           # KAGENT_VERSION and SUBSTRATE_VERSION: two products, two versions
+# shellcheck source=helm-releases.sh
+. ./helm-releases.sh      # rt_kagent_crds, rt_substrate_crds, rt_substrate_podcert, rt_substrate_atelet (shared with upgrade.sh)
 # shellcheck source=../../hack/cluster.sh
 . ../../hack/cluster.sh   # CLUSTER_TYPE=kind (default), k3d or remote (an existing cluster, KUBE_CONTEXT)
 cluster_check_type || exit 1
@@ -33,7 +34,7 @@ if ! command -v kubectl-ate >/dev/null; then
   BIN=${KUBECTL_ATE_DIR:-$HOME/.local/bin}; mkdir -p "$BIN"
   OS=$(uname -s | tr '[:upper:]' '[:lower:]'); ARCH=$(uname -m); case "$ARCH" in x86_64) ARCH=amd64;; aarch64) ARCH=arm64;; esac
   # Plain curl of the public release asset plus its .sha256: no GitHub login needed.
-  ASSET="kubectl-ate-$OS-$ARCH"; URL="https://github.com/kagent-dev/substrate/releases/download/v$VER/$ASSET"
+  ASSET="kubectl-ate-$OS-$ARCH"; URL="https://github.com/kagent-dev/substrate/releases/download/v$SUBSTRATE_VERSION/$ASSET"
   DL=$(mktemp -d)
   curl -fsSL -o "$DL/$ASSET" "$URL" && curl -fsSL -o "$DL/$ASSET.sha256" "$URL.sha256"
   [ "$(shasum -a 256 "$DL/$ASSET" | awk '{print $1}')" = "$(awk '{print $1}' "$DL/$ASSET.sha256")" ] \
@@ -51,19 +52,19 @@ cluster_node_settings ../..
 
 # --- 2. CRDs ----------------------------------------------------------------------------------
 log "CRDs"
-helm upgrade --install kagent-crds $KAGENT_OCI/kagent-crds --version $VER -n kagent --create-namespace --wait
-helm upgrade --install substrate-crds $SUB_OCI/substrate-crds --version $VER -n ate-system --create-namespace --wait
+rt_kagent_crds
+rt_substrate_crds
 
 # --- 3. identity pools (create only if missing; the command fails when the Secret exists) -----
 log "identity pools"
 $K create ns podcertificate-controller-system --dry-run=client -o yaml | $K apply -f - >/dev/null
 mkpool(){ # name namespace keytype
   $K -n "$2" get secret "$1" >/dev/null 2>&1 || kubectl-ate admin make-ca-pool --name="$1" --secret-namespace="$2" --ca-id=1 --key-type="$3"; }
-mkpool service-dns-ca-pool   podcertificate-controller-system ED25519
-mkpool postgres-ca-pool      podcertificate-controller-system ED25519
-mkpool pod-identity-ca-pool  podcertificate-controller-system ED25519
-mkpool actor-id-ca-pool      ate-system ED25519
-mkpool egress-mitm-ca-pool   ate-system ECDSAP256
+mkpool service-dns-ca-pool   podcertificate-controller-system ECDSAP384
+mkpool postgres-ca-pool      podcertificate-controller-system ECDSAP384
+mkpool pod-identity-ca-pool  podcertificate-controller-system ECDSAP384
+mkpool actor-id-ca-pool      ate-system ECDSAP384
+mkpool egress-mitm-ca-pool   ate-system ECDSAP384
 $K -n ate-system get secret actor-id-jwt-pool >/dev/null 2>&1 || \
   kubectl-ate admin make-jwt-pool --name=actor-id-jwt-pool --secret-namespace=ate-system --key-id=1
 
@@ -79,7 +80,7 @@ $K -n ate-system create configmap ate-api-authentication --from-file=authenticat
 
 # --- 5. pod-certificate controller ------------------------------------------------------------
 log "substrate-podcert"
-helm upgrade --install substrate-podcert $SUB_OCI/substrate-podcert --version $VER -n podcertificate-controller-system --create-namespace --wait --timeout 5m
+rt_substrate_podcert
 
 # --- 6. Substrate's bundled mTLS PostgreSQL (vendored upstream manifest, shrunk) --------------
 log "substrate postgres"
@@ -102,10 +103,10 @@ done
 log "substrate-atelet + substrate"
 $K -n ate-system create secret generic kagent-rustfs-credentials \
   --from-literal=AWS_ACCESS_KEY_ID=rustfsadmin --from-literal=AWS_SECRET_ACCESS_KEY=rustfsadmin --dry-run=client -o yaml | $K apply -f -
-helm upgrade --install substrate-atelet $SUB_OCI/substrate-atelet --version $VER -n ate-system --wait --timeout 10m -f values/substrate-atelet.yaml
+rt_substrate_atelet
 $K -n ate-system rollout status daemonset/atelet --timeout=5m
 # the post-renderer makes the API server wait for its PostgreSQL before it starts (issue #203, see substrate-postrender.sh)
-SUBSTRATE_VERSION=$VER bash substrate-helm.sh
+bash substrate-helm.sh
 
 # --- 8. kagent's own PostgreSQL (pgvector image, password auth; spike-only) -------------------
 log "kagent postgres"
@@ -124,7 +125,7 @@ if [ -n "$GOOGLE_API_KEY" ]; then
 fi
 $K label namespace kagent ate.dev/api-access=true --overwrite
 bash pgvector.sh                      # extension must exist before the controller starts with vectorEnabled=true
-KAGENT_VERSION=$VER bash kagent-helm.sh
+bash kagent-helm.sh
 
 [ "$SKIP_FIRST_AGENT" = 1 ] && { log "READY (first agent skipped)"; exit 0; }
 # --- 10. first agent --------------------------------------------------------------------------

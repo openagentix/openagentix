@@ -4,7 +4,7 @@ Date: 2026-11-22. Cluster `kind-openagentix` is left running (single node `kinde
 
 ## Verdict (short)
 
-- kagent 1.0.1 + Agent Substrate 1.0.1 **run on this laptop** via the pure Helm path. All pods Ready; the node uses ~2.3 GiB of the 7.7 GiB Docker VM.
+- kagent 1.0.1 + Agent Substrate 1.0.1 **ran on this laptop** (first bring-up on 2026-11-22; the pins have since moved to kagent 1.1.1 + Substrate 1.1.0, see the table below) via the pure Helm path. All pods Ready; the node uses ~2.3 GiB of the 7.7 GiB Docker VM.
 - gVisor **works** under Docker Desktop on arm64: the worker registered `sandbox_class=gvisor, architecture=arm64`, golden snapshots were taken, agent turns run inside sandboxes and resume from snapshots.
 - A2A works end to end (card, `SendMessage`, `SendStreamingMessage`, follow-up turn on the same `contextId`).
 - **Gemini answer NOT obtained**: the supplied `GOOGLE_API_KEY` belongs to a project with depleted prepaid credits. Google returns HTTP 402 `RESOURCE_EXHAUSTED` ("Your prepayment credits are depleted") for every model, including a direct `generateContent` call outside the cluster. The Gemini path inside kagent was proven up to the provider call (ModelConfig Accepted, secret resolved, sandbox reached Google, 402 relayed as a failed A2A task). The successful-response sample uses an in-cluster stub LLM (see "Stub LLM"). Needs a funded key to close.
@@ -14,11 +14,11 @@ Date: 2026-11-22. Cluster `kind-openagentix` is left running (single node `kinde
 | Item | Version |
 |---|---|
 | kind / node image | 0.33.0 / `kindest/node:v1.37.0` (k8s v1.37.0) |
-| kagent charts (`kagent-crds`, `kagent`) | 1.0.1 (docs say 1.0.0; 1.0.1 released 2026-11-12, used as latest patch) |
-| Substrate charts (`substrate-crds`, `substrate-podcert`, `substrate-atelet`, `substrate`) | 1.0.1 (app v1.0.1) |
-| Worker image | `ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.1` |
-| Agent runtime (Harness) image | `ghcr.io/kagent-dev/kagent/golang-adk@sha256:d3b1151d...` (1.0.1 digest; docs show the 1.0.0 digest) |
-| kubectl-ate | v1.0.1 darwin-arm64 from the substrate GitHub release (needed to mint pools) |
+| kagent charts (`kagent-crds`, `kagent`) | 1.1.1 (released 2026-12-23; the first bring-up used 1.0.1). Pinned in `versions.sh` |
+| Substrate charts (`substrate-crds`, `substrate-podcert`, `substrate-atelet`, `substrate`) | 1.1.0 (app v1.1.0). kagent 1.1.1 is built against Substrate 1.1.0; there is no Substrate 1.1.1. Pinned in `versions.sh` |
+| Worker image | `ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.1.0` (manifest digest `sha256:fe6bac98...`) |
+| Agent runtime (Harness) image | `ghcr.io/kagent-dev/kagent/golang-adk@sha256:6dbe1c41...` (the 1.1.1 digest, read from the chart's `builtin-harness-images.json` and from the registry; 1.0.1 was `d3b1151d...`) |
+| kubectl-ate | v1.1.0 from the substrate GitHub release (needed to mint pools; the asset names are the same as in v1.0.1) |
 | Model | `gemini-3.5-flash-lite` (chart default for provider `gemini`; exists in the API model list) |
 | gVisor release in SandboxConfig | `gvisor-default` v7 |
 
@@ -51,7 +51,7 @@ Values files are in `values/`. Key kagent values: `controller.substrateClientCer
 1. No kind feature gates / runtime-config needed: ClusterTrustBundle and PodCertificateRequest are served at `certificates.k8s.io/v1` on 1.37 (docs agree). Upstream charts' NOTES still print a warning about `certificates.k8s.io/v1beta1`; it is not enabled here and nothing broke. `kind-config.yaml` is therefore only a node image pin + name.
 2. Docs omit `postgres.clientCertificates.enabled=true` for the `substrate` chart when using the bundled mTLS Postgres. Without it ate-api-server crash-loops: `Failed to set up persistence backend ... parsing PostgreSQL connection string: invalid value` (the connection string references cert files that are never projected). Fixed by setting it (in `values/substrate.yaml`). That first helm run had to be killed and the release uninstalled (it was left `pending-install`).
 3. Docs' Helm path requires an external Postgres >= 15 with `verify-full`. I used the substrate dev Postgres for Substrate and a separate plain pgvector Postgres for kagent (docs: bundled CLI Postgres has no pgvector; `vectorEnabled=false` here).
-4. Used 1.0.1 instead of 1.0.0; used the 1.0.1 harness digest.
+4. Used 1.0.1 instead of 1.0.0; used the 1.0.1 harness digest (history: the pin has since moved to kagent 1.1.1 and Substrate 1.1.0).
 5. `kubectl ate install` exists and does steps 3-7 automatically (Helm charts embedded). I did not use it, per the "pure Helm" preference, but it is the best reference for what an umbrella chart must reproduce.
 
 ## Failures and root causes
@@ -138,9 +138,9 @@ What stays on the list, and why (the chart does not offer a value, and we do not
 
 | Container | Gap | Reason |
 |---|---|---|
-| `ate-system/ate-controller` | no probe | Substrate chart 1.0.1 `templates/ate-controller.yaml` has no probe and no probe value. Requests and limits are set (`ateController.resources`). |
-| `ate-system/rustfs` | no probe | Substrate chart 1.0.1 `templates/rustfs.yaml` has no probe and no probe value. Requests and limits are the chart defaults. |
-| `podcertificate-controller-system/podcertificate-controller` | no probe | The `substrate-podcert` chart 1.0.1 has no probe and no probe value. Requests and limits are set. |
+| `ate-system/ate-controller` | no probe | Substrate chart 1.1.0 `templates/ate-controller.yaml` (1.0.1 too) has no probe and no probe value. Requests and limits are set (`ateController.resources`). |
+| `ate-system/rustfs` | no probe | Substrate chart 1.1.0 `templates/rustfs.yaml` (1.0.1 too) has no probe and no probe value. Requests and limits are the chart defaults. |
+| `podcertificate-controller-system/podcertificate-controller` | no probe | The `substrate-podcert` chart 1.1.0 (1.0.1 too) has no probe and no probe value. Requests and limits are set. |
 | `mcp-tools/fetch`, `mcp-tools/osv` (container `mcp`, StatefulSets) | no probe, no requests | ToolHive builds the backend StatefulSet of an `MCPServer`. `spec.resources` (our `mcp.serverResources`) goes to the proxy runner only. The CRD offers `spec.podTemplateSpec` (container named `mcp`) for the backend, but our chart does not render it yet and the default render must stay byte-identical (ADR rule, issue #201 covers the chart). A follow-up, not done here. |
 | `rca-demo/*` (container `app`) | no probe | The planted broken workloads of the software organisation use case. They are ours, and a missing probe is part of what the agent diagnoses. Requests are set. |
 | `local-path-storage/local-path-provisioner`, `kube-system/kindnet`, `kube-system/kube-proxy` | no probe, some no requests | kind's own components, not installed by us. They do not exist on other clusters. |

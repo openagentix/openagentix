@@ -15,7 +15,7 @@
   ],
   "runtime": {
     "kagent": {
-      "harnessImage": "ghcr.io/kagent-dev/kagent/golang-adk@sha256:d3b1151d39c529a6f921a58a995ff699963012001d2e5075f69bf613abebc24d",
+      "harnessImage": "ghcr.io/kagent-dev/kagent/golang-adk@sha256:6dbe1c41417233d03f1b69d8ce6dd386c7aeeef0b10a0ff657e9b37fe20c2c28",
       "workerPool": "kagent-default",
       "snapshotLocation": "s3://ate-snapshots/kagent/",
       "harnessEnv": [],

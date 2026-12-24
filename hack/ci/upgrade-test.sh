@@ -111,8 +111,9 @@ old_install(){
   done
   return 1
 }
-new_install_a(){ env "${PLACEHOLDERS[@]}" VALUES_FILE="$VALUES_A" ./install.sh; }
-new_install_b(){ env "${PLACEHOLDERS[@]}" VALUES_FILE="$VALUES_A $VALUES_B" ./install.sh; }
+# The upgrade tests are the opt-in for moving an existing kagent + Substrate install in place (RUNTIME_UPGRADE=1, see install.sh).
+new_install_a(){ env RUNTIME_UPGRADE=1 "${PLACEHOLDERS[@]}" VALUES_FILE="$VALUES_A" ./install.sh; }
+new_install_b(){ env RUNTIME_UPGRADE=1 "${PLACEHOLDERS[@]}" VALUES_FILE="$VALUES_A $VALUES_B" ./install.sh; }
 OLD_INSTALL=${UPGRADE_OLD_INSTALL:-old_install}; NEW_INSTALL_A=${UPGRADE_NEW_INSTALL:-new_install_a}; NEW_INSTALL_B=${UPGRADE_NEW_INSTALL_B:-new_install_b}
 SMOKE=${UPGRADE_SMOKE:-}
 

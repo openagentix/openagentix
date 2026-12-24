@@ -14,8 +14,8 @@ Versions are the ones pinned in this repository on 2026-11-25. The full list wit
 
 | Project | Version | What OpenAgentix uses it for |
 |---|---|---|
-| [Agent Substrate](https://github.com/kagent-dev/substrate) | 1.0.1 | Runs each agent session in a gVisor sandbox with its own identity, takes snapshots of agent state, and denies outbound network access unless a rule allows it. |
-| [kagent](https://github.com/kagent-dev/kagent) | 1.0.1 | The agent runtime and controller. It answers A2A requests and talks to models and tools. |
+| [Agent Substrate](https://github.com/kagent-dev/substrate) | 1.1.0 | Runs each agent session in a gVisor sandbox with its own identity, takes snapshots of agent state, and denies outbound network access unless a rule allows it. |
+| [kagent](https://github.com/kagent-dev/kagent) | 1.1.1 | The agent runtime and controller. It answers A2A requests and talks to models and tools. |
 
 ## Model and tool gateways
 

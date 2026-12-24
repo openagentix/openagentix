@@ -1,4 +1,4 @@
-# Vendored from kagent-dev/substrate v1.0.1 manifests/ate-install/postgres/postgres.yaml,
+# Vendored from kagent-dev/substrate v1.0.1 manifests (not refreshed for v1.1.0: upstream added ssl_groups, automountServiceAccountToken false and a P-384 server certificate; none is needed here)/ate-install/postgres/postgres.yaml,
 # shrunk for an 8 GB laptop (upstream kind overlay only trims CPU).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
