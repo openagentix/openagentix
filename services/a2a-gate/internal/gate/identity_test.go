@@ -152,3 +152,11 @@ func TestCallerIdentityHeadersNeverReachTheRuntime(t *testing.T) {
 		}
 	}
 }
+
+// The bytes are fixed: hack/ci/identity-token-test.sh has the same literal for the shell helper, and the real controller code of kagent v1.1.1 was run with it.
+func TestTokenBytesAreFixed(t *testing.T) {
+	const want = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJvcGVuYWdlbnRpeCIsInN1YiI6InRlbGVncmFtOjQyIn0."
+	if got := identityToken("telegram:42"); got != want {
+		t.Errorf("token = %s", got)
+	}
+}
