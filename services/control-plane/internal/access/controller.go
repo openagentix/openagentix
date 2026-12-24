@@ -57,6 +57,8 @@ type Controller struct {
 	seen      map[string]int64 // generation of each rule at the last pass
 	published string           // hash of the list this controller believes is in the ConfigMap; "" when unknown
 	retry     bool             // the last pass could not publish: run again after the backoff
+	named     map[string]bool  // names of the agents that accepted rules name: an event for any other agent needs no pass
+	agentsRV  string           // resourceVersion of the agent list of the last pass, "" when it was not read
 }
 
 // New builds a controller.
@@ -124,7 +126,7 @@ func sleep(ctx context.Context, d time.Duration) {
 func (c *Controller) wait(ctx context.Context, rv, cmRV string, d time.Duration) {
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	trigger := make(chan struct{}, 2)
+	trigger := make(chan struct{}, 3)
 	fire := func() {
 		select {
 		case trigger <- struct{}{}:
@@ -183,6 +185,37 @@ func (c *Controller) wait(ctx context.Context, rv, cmRV string, d time.Duration)
 			}
 		}
 	}()
+	c.smu.Lock()
+	agentsRV := c.agentsRV
+	c.smu.Unlock()
+	if agentsRV != "" {
+		go func() { // the agents that rules name: a deleted or new object behind a name needs a pass, not the resync
+			st, err := c.cfg.Kube.Watch(wctx, agentRes, c.cfg.AgentsNamespace, agentsRV)
+			if err != nil {
+				if !errors.Is(err, kube.ErrGone) {
+					c.cfg.Log.Warn("agent watch failed", "outcome", "watch_failed", "err", err)
+					sleep(wctx, c.cfg.Backoff)
+				}
+				fire()
+				return
+			}
+			defer st.Close()
+			go func() { <-wctx.Done(); st.Close() }()
+			for {
+				e, err := st.Next()
+				if err != nil {
+					if wctx.Err() == nil {
+						fire()
+					}
+					return
+				}
+				if c.agentEvent(e) {
+					fire()
+					return
+				}
+			}
+		}()
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -206,6 +239,17 @@ func (c *Controller) ruleEvent(e kube.Event) bool {
 		return !ok || old != int64(g) || m.String("deletionTimestamp") != ""
 	}
 	return false
+}
+
+// agentEvent says whether an agent was created or deleted that an accepted rule names. One lookup in a set per event: the cost does
+// not grow with the number of agents or rules. A changed object (MODIFIED) keeps its uid, so it needs no pass.
+func (c *Controller) agentEvent(e kube.Event) bool {
+	if e.Type != "ADDED" && e.Type != "DELETED" {
+		return false
+	}
+	c.smu.Lock()
+	defer c.smu.Unlock()
+	return c.named[kube.Meta(e.Object).String("name")]
 }
 
 // listEvent says whether the list was changed to something other than what this controller wrote.
@@ -261,9 +305,20 @@ func (c *Controller) pass(ctx context.Context) (rv, cmRV string, err error) {
 	// read), adds nothing, keeps the remembered uids, and says so in the status.
 	held, recs := map[string][]string{}, map[string][]api.AgentUID{}
 	agentsErr := false
+	agentsRV := ""
+	named := map[string]bool{}
+	for _, v := range res.Verdicts {
+		if v.Accepted {
+			for _, full := range v.Agents {
+				named[strings.TrimPrefix(full, c.cfg.AgentsNamespace+"/")] = true
+			}
+		}
+	}
 	if len(res.Entries) > 0 {
-		defs, _, err := c.cfg.Kube.List(ctx, agentRes, c.cfg.AgentsNamespace, "")
+		defs, arv, err := c.cfg.Kube.List(ctx, agentRes, c.cfg.AgentsNamespace, "")
+		agentsRV = arv
 		if err != nil {
+			agentsRV = ""
 			c.cfg.Log.Warn("cannot list the agents; only removals are written", "outcome", "agents_unreadable", "err", err)
 			agentsErr = true
 			for name, v := range res.Verdicts {
@@ -293,6 +348,7 @@ func (c *Controller) pass(ctx context.Context) (rv, cmRV string, err error) {
 	pub.agentsErr = agentsErr
 	c.smu.Lock()
 	c.seen = seen
+	c.named, c.agentsRV = named, agentsRV
 	c.published = pub.hash
 	c.retry = pub.err != "" || agentsErr
 	c.smu.Unlock()
@@ -417,7 +473,7 @@ func (c *Controller) statusFor(a *api.AgentAccess, v *Verdict, pub published, no
 			Message: "the agents could not be read, so the list was only trimmed; a new or changed entry waits until they can be read"}, now, gen)
 	case len(held) > 0:
 		st.SetCondition(api.Condition{Type: api.CondReady, Status: "False", Reason: "AgentChanged",
-			Message: fmt.Sprintf("the agent %s is not the object this rule was taken up for (it was deleted and created again); its grant is not in the list. Edit the rule to confirm the agent that stands there now", strings.Join(held, ", "))}, now, gen)
+			Message: fmt.Sprintf("the agent %s is not the object this rule was taken up for (it was deleted, or deleted and created again); its grant is not in the list. Edit the rule to confirm the agent that stands there now", strings.Join(held, ", "))}, now, gen)
 	default:
 		st.SetCondition(api.Condition{Type: api.CondReady, Status: "True", Reason: "Ready",
 			Message: "the rule is in the published access list; the gate loads it within about a minute"}, now, gen)
@@ -457,7 +513,7 @@ func (c *Controller) confirmAgents(a *api.AgentAccess, v *Verdict, uids map[stri
 		cur := uids[name]
 		prev, had := old[name]
 		switch {
-		case had && cur != "" && cur != prev:
+		case had && cur != prev: // another object stands there, or none does any more
 			held = append(held, name)
 			recs = append(recs, api.AgentUID{Name: name, UID: prev})
 		case had:

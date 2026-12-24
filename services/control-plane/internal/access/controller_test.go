@@ -476,3 +476,80 @@ func TestFailedAgentListStillAppliesRemovals(t *testing.T) {
 	}
 	cond(t, e.status("late"), "Synced", "True", "Synced")
 }
+
+func TestADeletedAgentLeavesTheListAtOnce(t *testing.T) {
+	e := newEnv(t)
+	e.agent("helper")
+	e.seed("smoke", "ci/smoke", []string{"helper"}, ex("ci:smoke"), "SendMessage")
+	e.pass()
+	if len(e.list()) != 1 {
+		t.Fatal("setup")
+	}
+	if err := kube.New(e.srv.URL, e.srv.Client(), func() (string, error) { return "t", nil }).Delete(context.Background(), agentRes, "kagent", "helper"); err != nil {
+		t.Fatal(err)
+	}
+	e.pass()
+	if len(e.list()) != 0 {
+		t.Fatalf("an agent that is gone is not confirmed, so its entry is held back: %v", e.list())
+	}
+	cond(t, e.status("smoke"), "Ready", "False", "AgentChanged")
+}
+
+// waitReturns runs wait in the background and says whether it returned within d.
+func (e *env) waitReturns(rv, cmRV string, d time.Duration) bool {
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { e.c.wait(ctx, rv, cmRV, time.Hour); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+func TestAnAgentThatARuleNamesTriggersAPassWhenItIsDeletedOrCreated(t *testing.T) {
+	e := newEnv(t)
+	e.agent("helper")
+	e.seed("smoke", "ci/smoke", []string{"helper", "later"}, ex("ci:smoke"), "SendMessage")
+	rv, cmRV, err := e.c.pass(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// start the watches, then change things that no rule names: no pass
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { e.c.wait(ctx, rv, cmRV, time.Hour); close(done) }()
+	time.Sleep(200 * time.Millisecond)
+	e.agent("unrelated")
+	select {
+	case <-done:
+		t.Fatal("an agent that no rule names must not start a pass")
+	case <-time.After(300 * time.Millisecond):
+	}
+	e.agent("later") // a named agent appears
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a named agent that appears must start a pass")
+	}
+	// and a named agent that is deleted
+	rv, cmRV, err = e.c.pass(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.waitReturns(rv, cmRV, 300*time.Millisecond) {
+		t.Fatal("nothing changed")
+	}
+	del := make(chan bool)
+	go func() { del <- e.waitReturns(rv, cmRV, 3*time.Second) }()
+	time.Sleep(200 * time.Millisecond)
+	if err := kube.New(e.srv.URL, e.srv.Client(), func() (string, error) { return "t", nil }).Delete(context.Background(), agentRes, "kagent", "helper"); err != nil {
+		t.Fatal(err)
+	}
+	if !<-del {
+		t.Fatal("a named agent that is deleted must start a pass")
+	}
+}
