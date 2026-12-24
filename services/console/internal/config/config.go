@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -41,7 +42,10 @@ type Config struct {
 	DevFakeSettle time.Duration
 
 	// AllowedHosts are Host names accepted besides localhost, 127.0.0.1 and [::1] (CONSOLE_ALLOWED_HOSTS).
-	AllowedHosts        []string
+	AllowedHosts []string
+	// TrustedProxies are the address ranges of the proxies in front of the console (CONSOLE_TRUSTED_PROXIES, comma-separated CIDRs or single addresses).
+	// Empty (the default): X-Forwarded-For is never read.
+	TrustedProxies      []netip.Prefix
 	AuthFailLimit       int    // failed sign-ins per address per minute before 429 (default 10)
 	AuthFailLimitGlobal int    // the same over all addresses (default 100)
 	ValidatePerMinute   int    // POST /agents/validate per identity per minute (default 60)
@@ -225,6 +229,9 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.AllowedHosts = append(c.AllowedHosts, h)
 	}
+	if c.TrustedProxies, err = parseTrustedProxies(getenv("CONSOLE_TRUSTED_PROXIES")); err != nil {
+		return c, err
+	}
 	if v := getenv("CONSOLE_REQUEST_TIMEOUT"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d < time.Second || d > 5*time.Minute {
@@ -297,4 +304,46 @@ func urlEnv(getenv func(string) string, name string) (string, error) {
 		return "", fmt.Errorf("%s must be an http or https URL without credentials or query", name)
 	}
 	return v, nil
+}
+
+// minTrustedBits is the shortest prefix that a trusted proxy entry may have: /8 for IPv4 and /16 for IPv6.
+func minTrustedBits(a netip.Addr) int {
+	if a.Is4() {
+		return 8
+	}
+	return 16
+}
+
+// parseTrustedProxies reads CONSOLE_TRUSTED_PROXIES: at most 64 entries, each a CIDR or a single address. A range shorter than /8 (IPv4) or /16 (IPv6) is refused
+// (trusting a large part of the internet would let a client choose its address), and so is an IPv4-mapped IPv6 range (it matches nothing). A repeat is dropped.
+func parseTrustedProxies(v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	n := 0
+	for _, e := range strings.Split(v, ",") {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		if n++; n > 64 {
+			return nil, errors.New("CONSOLE_TRUSTED_PROXIES has more than 64 entries")
+		}
+		p, err := netip.ParsePrefix(e)
+		if err != nil {
+			a, aerr := netip.ParseAddr(e)
+			if aerr != nil || a.Zone() != "" {
+				return nil, fmt.Errorf("CONSOLE_TRUSTED_PROXIES entry %q is not a CIDR (for example 10.244.0.0/16) or an address", e)
+			}
+			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
+		}
+		if p.Addr().Is4In6() {
+			return nil, fmt.Errorf("CONSOLE_TRUSTED_PROXIES entry %q is an IPv4-mapped IPv6 range, which matches nothing: write the IPv4 range (for example 10.0.0.0/24)", e)
+		}
+		if min := minTrustedBits(p.Addr()); p.Bits() < min {
+			return nil, fmt.Errorf("CONSOLE_TRUSTED_PROXIES entry %q is too wide (at least /%d for %s): name the proxies, not a large part of the internet", e, min, map[bool]string{true: "IPv4", false: "IPv6"}[p.Addr().Is4()])
+		}
+		p = p.Masked()
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
