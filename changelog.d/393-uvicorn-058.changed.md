@@ -1,0 +1,1 @@
+The Python sample agent (`examples/agents/echo-a2a-python`) moves to `uvicorn` 0.58.0 (refs #393). The hash-pinned requirements were compiled again with `uv pip compile --generate-hashes --universal --python-version 3.11`, so the packages that 3.11 and 3.12 need (`culsans`, `aiologic`) stay in the lock. `make test-python-samples`: 21 passed.
