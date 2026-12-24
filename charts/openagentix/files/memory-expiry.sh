@@ -9,7 +9,7 @@
 #   SECRET_SCAN_DELETE   1: and delete them (needs SECRET_SCAN=1; default 0 = report only)
 #
 # The two prune statements are kagent's own, copied from PruneExpiredMemories in
-# go/core/internal/database/memory.go lines 125-139 (kagent v1.0.1, commit 558e3d7). Nothing in kagent calls that function and
+# go/core/internal/database/memory.go lines 125-139 (kagent v1.0.1, commit 558e3d7; the file is the same at v1.1.1). Nothing in kagent calls that function and
 # the search does not look at expires_at (memory.go lines 53-66), so without this job a memory never expires. Memories read
 # at least ten times since they expired are extended by fifteen days and their access count is reset; the other expired ones
 # are deleted. Memories without an expiry are left alone.

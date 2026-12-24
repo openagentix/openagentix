@@ -107,7 +107,7 @@ eq "no --from-literal is used" "$(grep -c -- '--from-literal' "$D/db-argv")" 0
 eq "up.sh uses the helpers" "$(grep -cE '^kagent_(pg_admin_secret|db_secrets)$' "$HERE/up.sh")" 2
 
 echo "# kagent controller waits for the Substrate API before it starts (issue #178)"
-# kagent 1.0.1 gives the Substrate API 10 s at start-up (substrate.Dial, not configurable) and exits when it does not answer.
+# kagent (1.0.1, and 1.1.1 by its source) gives the Substrate API 10 s at start-up (substrate.Dial, not configurable) and exits when it does not answer.
 # The helm post-renderer adds an init container that waits for the API Service first. The fixture is the shape of the chart's output.
 cat > "$D/rendered.yaml" <<'EOF'
 ---
@@ -351,6 +351,27 @@ mkreleases 1.0.1 1.0.1
 eq "upgrade.sh: SKIP_RUNTIME_UPGRADE=1 changes nothing and says so" "$(SKIP_RUNTIME_UPGRADE=1 runup)/$(upcalls)/$(grep -c 'SKIP_RUNTIME_UPGRADE' "$FK/out")" "0//1"
 eq "install.sh runs upgrade.sh when the releases exist and prerequisites are not skipped" "$(grep -c 'bash components/runtime/upgrade.sh' "$ROOT/install.sh")" 1
 eq "install.sh no longer names a runtime version of its own" "$(grep -c 'kagent 1\.0\.1\|Substrate 1\.0\.1' "$ROOT/install.sh")" 0
+
+echo "# kagent 1.1: the controller waits for its serving certificate on port 8444"
+# A fake kubectl whose rollout never finishes, and that lists the pod and the certificate requests.
+mkdir -p "$D/rb"
+cat > "$D/rb/kubectl" <<'EOS'
+#!/usr/bin/env bash
+case "$*" in
+  *"rollout status"*) echo "error: timed out" >&2; exit 1 ;;
+  *"get podcertificaterequests"*) echo "PCR-LIST-CALLED" ;;
+  *"get pods"*) echo "PODS-LIST-CALLED" ;;
+esac
+exit 0
+EOS
+cat > "$D/rb/helm" <<'EOS'
+#!/usr/bin/env bash
+exit 0
+EOS
+chmod +x "$D/rb/kubectl" "$D/rb/helm"
+(cd "$HERE" && PATH="$D/rb:$PATH" KUBECTL="$D/rb/kubectl" bash kagent-helm.sh) > "$D/rb/out" 2>&1; RBRC=$?
+eq "kagent-helm.sh: a controller that does not become ready makes the script fail" "$RBRC" 1
+eq "kagent-helm.sh: it names the serving certificate on 8444 as a cause and looks at the certificate requests" "$(grep -c 'PCR-LIST-CALLED' "$D/rb/out")/$(grep -c '8444' "$D/rb/out")/$(grep -q 'substrate-podcert' "$D/rb/out" && echo 1)" "1/1/1"
 
 echo
 echo "passed=$PASS failed=$FAIL"

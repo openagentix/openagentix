@@ -301,7 +301,7 @@ On one GKE Standard cluster (Kubernetes 1.37.2, one Spot `c3-standard-4`, Datapl
 
 These are two different things. Do not mix them up.
 
-- **Agent Substrate runs its own gVisor.** The atelet DaemonSet downloads a pinned gVisor release (`gs://gvisor/releases/release/20261026.0/...`, from the `substrate` chart's `sandboxconfig-gvisor.yaml`) and the worker pods (`ateworker-gvisor`) start sandboxes with it. Golden snapshots are taken and restored inside those workers. It needs no GKE feature.
+- **Agent Substrate runs its own gVisor.** The atelet DaemonSet downloads a pinned gVisor release (`gs://gvisor/releases/release/20261207.3/...` in Substrate 1.1.0; the GKE run of 2026-12-19 used Substrate 1.0.1 and release `20261026.0`; from the `substrate` chart's `sandboxconfig-gvisor.yaml`) and the worker pods (`ateworker-gvisor`) start sandboxes with it. Golden snapshots are taken and restored inside those workers. It needs no GKE feature.
 - **GKE Sandbox** is a node pool option (`--sandbox type=gvisor`). It installs gVisor as the RuntimeClass `gvisor` on that pool. It needs `COS_CONTAINERD`, and it cannot be the only node pool or the default pool.
 - **Where GKE Sandbox could fit:** only for bring-your-own container agents. The chart has `controlPlane.containerAgents.runtimeClassName` (empty by default). Setting it to `gvisor` on a cluster with a sandbox node pool would run container agents in GKE's gVisor. That needs a second node pool and is **not** part of the first run.
 - *Unverified:* whether Substrate's workers start at all on a GKE Sandbox node pool (gVisor inside gVisor). Keep the worker node pool a normal pool.

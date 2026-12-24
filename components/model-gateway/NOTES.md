@@ -7,7 +7,7 @@ Date: 2026-11-22. Agents -> agentgateway -> {mock-llm stub, Google Gemini}. Agen
 | Item | Version |
 |---|---|
 | agentgateway charts `agentgateway-crds`, `agentgateway` (`oci://cr.agentgateway.dev/charts`) | v1.7.0 (latest stable; GitHub also lists only rc/alpha newer-numbered pre-releases) |
-| Proxy/controller image | `cr.agentgateway.dev/agentgateway:v1.7.0` (same image Substrate's `atenet-router` runs) |
+| Proxy/controller image | `cr.agentgateway.dev/agentgateway:v1.7.0` (this was the same image Substrate 1.0.1's `atenet-router` ran; Substrate 1.1.0 runs a pre-release build, `v0.0.0-alpha.9dcde506`, so it is no longer the same image) |
 | Gateway API CRDs (standard channel) | v1.6.3 (docs value) |
 | Release/namespace | `agentgateway`, `agentgateway-crds` in `agentgateway-system` |
 
@@ -34,7 +34,7 @@ Field names were read from the agentgateway v1.7.0 CRD chart and its deployer te
 ## Collisions checked before install (none found)
 
 - Before install the cluster had zero Gateway API CRDs, no GatewayClass, no `*.agentgateway.dev` CRDs (CRDs present: kagent `*.api.kagent.dev` and `*.ate.dev` only).
-- Substrate's "agentgateway" is only the container image used by `ate-system/atenet-router` (`cr.agentgateway.dev/agentgateway:v1.7.0`). It is configured by Substrate, not by Gateway API objects, so nothing collides. Nothing in `ate-system`, `ax-system`, `openagentix-gateway`, `toolhive-system` or the existing agents was touched.
+- Substrate's "agentgateway" is only the container image used by `ate-system/atenet-router` (`v1.7.0` in Substrate 1.0.1, `v0.0.0-alpha.9dcde506` in Substrate 1.1.0). It is configured by Substrate, not by Gateway API objects, so nothing collides. Nothing in `ate-system`, `ax-system`, `openagentix-gateway`, `toolhive-system` or the existing agents was touched.
 - Future risk: another Gateway API implementation or ToolHive bundling its own Gateway API CRDs would share these cluster-scoped CRDs. `install.sh` skips applying them if `gateways.gateway.networking.k8s.io` already exists (override `FORCE_GATEWAY_API=1`).
 
 ## Deviations from the docs

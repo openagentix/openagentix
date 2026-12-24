@@ -8,7 +8,7 @@ description: Identity, network policies and the Telegram allowlist, and an hones
 
 ## What it is for
 
-This page states what is protected, what is not, and how each control was checked. It follows the README "Security" section, checked on kind with kagent 1.0.1, Substrate 1.0.1 and ToolHive 0.67.1. It is a development setup. Read the "not protected" list before you point anything real at it.
+This page states what is protected, what is not, and how each control was checked. It follows the README "Security" section, checked on kind with kagent 1.0.1, Substrate 1.0.1 and ToolHive 0.67.1. The runtime has since moved to kagent 1.1.1 and Substrate 1.1.0 (a pre-release agentgateway build in the router and egress, P-384 certificates, a new controller port 8444). The checks below were not all run again; `what-works.md` says which were. It is a development setup. Read the "not protected" list before you point anything real at it.
 
 ## How it works
 
