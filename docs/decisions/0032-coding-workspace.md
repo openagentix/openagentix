@@ -312,3 +312,39 @@ On a named throwaway kind cluster, with the scripted model first. Start on the c
 ### Relation to issue #348
 
 Issue #348 records that this ADR and [ADR 0020](0020-container-agent-egress-proxy.md) disagree: a `CONNECT` tunnel cannot add a key. On this engine the model key is added outside the sandbox by the gateway path the harness already uses (the runtime's credential injection), so the conflict does not arise for runtime sessions. This holds only if spike steps 2 and 7 pass. Engine (c) still has the conflict and still needs its own answer before it is built.
+
+### Spike result, 2026-12-19
+
+Status: a first run of the spike, on a real cluster (GKE Standard 1.37.3, three Spot nodes, a real model through the model gateway, kagent 1.0.1). The decision above is not changed. The spike was run once, by hand, and it bypassed our controller and our gate: the objects were applied to the runtime directly (not through an `AgentDefinition`), and the turns were sent to the runtime directly (not through the A2A gate). It used the quick start's template, which has no tools. Live record: [what works](/what-works), row "Coding agent on the runtime's Claude harness". Issue #373.
+
+What we saw:
+
+1. An Agent with `harnessRef: claude-default` and our OpenAI-style `ModelConfig` was blocked: "Claude does not support ModelConfig provider OpenAI".
+2. The model gateway serves the Anthropic Messages route with a per-agent virtual key: 200 with `Authorization: Bearer`, 401 with `x-api-key`.
+3. An Anthropic-provider `ModelConfig` with only `baseUrl` set to the gateway, and the agent's own key Secret, was accepted. With `maxTokens` set it said "Claude does not support Anthropic provider options beyond baseUrl yet". The Agent became Ready in 15 s on the claude-harness image.
+4. The first two turns failed after 174 s and 186 s with "401 authentication failed". Claude Code sends the key in `x-api-key`, and the gateway read only the Bearer header.
+5. With the gateway's key location changed to a CEL expression that reads `x-api-key` when it is present and the Bearer value otherwise, `x-api-key` gave 200, Bearer gave 200 and no key gave 401. This was done by hand on the cluster. It is not in the chart.
+6. Then it worked. Turn 1 created a file under `/data/workspace` and listed it (6 s). Turn 2 in the same conversation appended a line and repeated what the first message asked (5 s). The runtime suspended the session's actor right after the turn (a `SuspendActor` call in the runtime log). After 6 minutes with no traffic, turn 3 printed both lines of the file and counted the earlier messages (5 s). A new conversation of another user saw an empty `/data/workspace`. Another user who sent the first user's conversation id got "task not found". The gateway logged 7 requests on the Messages route.
+
+Spike steps, against the pass criteria above:
+
+| Step | State after this run |
+|---|---|
+| 1. Enable the harness, one turn through the A2A gate | **Partly met.** The agent was Ready and a turn was answered. The turn went to the runtime directly, not through the gate |
+| 2. A real model turn on the Anthropic route with a per-agent key and budget | **Partly met.** The request reached the provider through the gateway, and without a key it got 401. Not run: the 429 when a budget is spent, and tokens read back from the gateway log (only the count of requests was read) |
+| 3. A file written in turn 1 is read in a later turn after the suspend | **Met once.** The file and the Claude session were there after the suspend and a 6 minute idle wait. Processes across a suspend were not tested |
+| 4. Two `contextId` values on one agent | **Met once** for two users: the second conversation saw an empty directory. Two conversations of the same user were not tried |
+| 5. Checkpoint, then fork | Open |
+| 6. Expiry, and a restart of the controller and a worker | Open |
+| 7. Canary search for keys in the sandbox | Open. Whether the virtual key reached the sandbox as an environment value: **not checked** |
+| 8. Git with a credential held by the gateway path | Open |
+| 9. The controller's MCP route around the A2A gate | Not part of this spike. A separate check on the quick start cluster of the same day showed a pod in namespace `default` got no answer from the runtime controller on four URLs, `/mcp` included. The route from a sandbox was not checked |
+| 10. A prepared repository on kagent 1.1.0 | Open (this run used kagent 1.0.1) |
+
+What follows for the design:
+
+- The gateway's key rule must accept `x-api-key` as well as `Authorization: Bearer`. This is a chart change to the model gateway policy and a change to a public contract (how a key may be presented), so it needs its own decision line before it is built. The rule used in the spike is one way to do it. Whether it weakens anything else was not examined.
+- The controller must issue an Anthropic-style model config, with `baseUrl` only and no extra provider options, for an agent on this harness. Our current model config is OpenAI-style and the harness refuses it.
+- The turn that failed took about three minutes before it said why. A wrong key location is a silent cost, so the controller or the gate should report it early. How is not decided.
+- Step 7 must run before the claim "the model key never enters the sandbox" is made for this engine. Until then it is not claimed.
+- The decision in this amendment (the runtime's harness as the proposed default engine) is not yet confirmed. Steps 1, 2 and 7 still need a run through our gate and controller.
