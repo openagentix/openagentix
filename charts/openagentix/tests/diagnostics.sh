@@ -240,6 +240,7 @@ agent_file ". + [$RCAAGENT]"
 eq "the Telegram bridge may serve such an agent (it sends without link previews since PR 234)" "$([ -z "$(render_err -f "$DX2" -f "$DX" --set bridge.agent=rcaagent)" ] && echo rendered || echo failed)" rendered
 CHX="$(dirname "$0")/.diag-channel.yaml"
 cat > "$CHX" <<YAML
+governance: {a2a: {enabled: true}}
 channels:
   kourier: {enabled: true}
   connections:
@@ -267,6 +268,7 @@ BYP3='{name:"bypass", model:"claude-haiku", systemPrompt:"x", tools:[{server:"to
 agent_file ". + [$BYP3]"
 CHX2="$(dirname "$0")/.diag-channel2.yaml"
 cat > "$CHX2" <<YAML
+governance: {a2a: {enabled: true}}
 channels:
   kourier: {enabled: true}
   connections:

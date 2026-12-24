@@ -41,8 +41,8 @@ What it does for each request:
    `POST /kagent.runtime.v1.MemoryService/Delete` (content type `application/grpc-web` or `application/grpc-web+proto`; no native
    gRPC, no base64 text mode, no compression). Every other path, method, content type and RPC stays 403, `Search`, `AddSession` and
    `AddSessionBatch` included. Which user is meant is **not in the message**: kagent takes it from the authenticated principal, which in
-   `insecure` mode is `X-User-Id` (kagent `go/core/internal/service/memory/service.go` `managementScope`, `go/core/internal/grpcserver/interceptors.go`
-   forwards the `x-user-id` metadata). The gate therefore sets `X-User-Id` from the caller's rule exactly as for A2A (a user id outside
+   `trusted-proxy` mode is the `sub` claim of the one identity token (kagent `go/core/internal/service/memory/service.go` `managementScope`). The gate therefore
+   sends an identity token from the caller's rule exactly as for A2A (a user id outside
    the rule gets 403, `reason: user_id`). The message holds only `agent_name`; the gate reads the one frame (at most 600 bytes, within the sniff
    timeout), requires exactly one string field number 1 and nothing else (a second, repeated or unknown field, a trailer or compressed
    frame, a wrong length, bytes after the frame, invalid UTF-8 are all refused with `reason: frame`), requires the agent to be one the rule allows
@@ -50,8 +50,10 @@ What it does for each request:
    hashed user id and never any content. Without `memory: true`: 403, `reason: memory`.
    **Conversation ids (ADR 0006 Amendment 3).** The runtime accepts a UUID that it made and nothing else, so the gate does not make ids. For a message (`SendMessage`, `SendStreamingMessage`) of a plain caller the gate reads the whole body (it must fit in `A2A_GATE_SNIFF_BYTES`; a larger REST message is 413), deciphers the `contextId` of the request with AES-128 under a key derived from the key file of the audit hash, the caller and the user id, and sends the runtime that value. The id of the turn is enciphered the same way in the `contextId` members of the answer envelope (the task, the status message, the history) as the answer or the stream passes: same length, in place, nothing held. Other `contextId` values in an answer pass as they came. So every replica with the key file shows the same id for a conversation, a conversation continues on any replica, and the gate keeps no state. The id of another caller or user deciphers to a value that no conversation has. A message with no `contextId` is forwarded without one: the runtime starts the conversation. An id that is not a canonical UUID, a body that is not the expected shape, two spellings of one member, a member name that is not ASCII or a `Content-Encoding` is 403 with `reason: context`. A message that carries `taskId` or `referenceTaskIds` is 403 (`reason: task`) unless the caller's rule sets `taskIds: true`. Task ids are not changed: a caller whose rule allows `GetTask`, `CancelTask` or `SubscribeToTask` relies on the runtime for that. A rule may list only the supported method names (see the reference page); others do not parse. Event callers are not changed. The audit field `session_id` is the id the runtime holds. With more than one replica (the chart default) and no key file the gate refuses to start; the error names the Secret and the create command. With one replica it uses a random key per process.
 4. Removes `Authorization`, `Cookie`, `X-User-Id`, `X-Agent-Name`, `X-Share-Token`, `Baggage`, the `X-Forwarded-*`
-   headers and the whole query string (kagent reads `?user_id=` before `X-User-Id`), then sets `X-User-Id`
-   itself from the rule. The controller stays in `insecure` mode and never sees a caller credential.
+   headers and the whole query string, then sends the controller one `Authorization: Bearer` identity token whose `sub` is the user id from the rule (ADR 0006
+   Amendment 6; `identity.go`: unsigned, issuer `openagentix`, no `exp`; a request with no user, such as the agent card, gets the user `a2a-gate`) and no `X-User-Id`. The controller runs in
+   `trusted-proxy` mode, reads the user from that token only, and never sees a caller credential. A request to a container agent (bring your own agent) still carries `X-User-Id`,
+   because that workload is not the runtime.
 5. Streams the response with an immediate flush (SSE).
 6. Writes one JSON audit line to stdout: `time`, `caller`, `agent`, `user_id`, `context_id`, `trace_id`, `status`,
    `duration_ms`, `method` (HTTP), `rpc` (JSON-RPC method, only when there is one) and, for a refusal or failure, `reason`. The user id the caller claims is

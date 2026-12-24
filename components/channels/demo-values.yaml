@@ -4,6 +4,11 @@
 # install.sh creates the Secret `demo-webhook` (key webhookSecret) from random bytes when it is absent; it is never printed.
 # A made-up chat service "demo" signs the raw body with HMAC-SHA256 (hex) in the header X-Demo-Signature: sha256=<hex>.
 # README "Channels and triggers" shows how to send a signed test event.
+# Kourier calls the runtime through the A2A gate: the runtime takes a caller only with an identity token (ADR 0006 Amendment 6),
+# the gate sends one, Kourier cannot. The chart refuses channels.kourier.enabled with the gate off, so this file turns the gate on.
+governance:
+  a2a:
+    enabled: true
 channels:
   kourier:
     enabled: true

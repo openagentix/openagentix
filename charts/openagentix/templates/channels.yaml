@@ -6,6 +6,7 @@ Channels and triggers: Agent Kourier resources, rendered only when channels.kour
 {{- $c := .Values.channels }}
 {{- $k := $c.kourier }}
 {{- if not .Values.kagent.enabled }}{{ fail "channels.kourier.enabled needs kagent.enabled=true (Kourier talks to kagent agents)" }}{{ end }}
+{{- if not (include "oa.a2aGateOn" .) }}{{ fail "channels.kourier.enabled needs governance.a2a.enabled=true: the runtime takes a caller only with an identity token (ADR 0006 Amendment 6), the A2A gate sends it, and Kourier calls the runtime through the gate" }}{{ end }}
 {{- $agents := list }}{{ range .Values.agents }}{{ $agents = append $agents .name }}{{ end }}
 {{- $conns := dict }}
 {{- range $c.connections }}
