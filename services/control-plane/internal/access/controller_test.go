@@ -35,6 +35,7 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) seed(name, sa string, agents []string, user api.AccessUserID, methods ...string) {
 	e.t.Helper()
+	user = bind(sa, user)
 	ns, n, _ := strings.Cut(sa, "/")
 	var as []any
 	for _, a := range agents {
@@ -110,7 +111,7 @@ func TestAcceptedRuleIsPublishedAndReady(t *testing.T) {
 	e := newEnv(t)
 	e.seed("smoke", "ci/smoke", []string{"helper"}, ex("ci:smoke"), "SendMessage")
 	e.pass()
-	if got := e.list()["smoke.helper"]; got != "caller=ci/smoke user=exact:ci:smoke methods=SendMessage" || len(e.list()) != 1 {
+	if got := e.list()["smoke.helper"]; got != "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage" || len(e.list()) != 1 {
 		t.Fatalf("%v", e.list())
 	}
 	st := e.status("smoke")
@@ -164,7 +165,7 @@ func TestPolicyCannotDriftEntriesStayWhatTheRulesSay(t *testing.T) {
 	})
 	e.pass()
 	got := e.list()
-	if len(got) != 1 || got["smoke.helper"] != "caller=ci/smoke user=exact:ci:smoke methods=SendMessage" {
+	if len(got) != 1 || got["smoke.helper"] != "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage" {
 		t.Fatalf("drift must be written back: %v", got)
 	}
 }

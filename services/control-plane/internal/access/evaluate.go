@@ -237,6 +237,9 @@ func check(r Rule, p *catalog.PolicyAccess, agentsNS string, v *Verdict) (id ide
 		add("a userId prefix must end with ':'")
 	default:
 		sp = space{kind, val}
+		if want := catalog.AccessUserIDPrefix(id.ns, id.name); grantee == nil && id.ns != "" && (!strings.HasPrefix(val, want) || (kind != "prefix" && len(val) == len(want))) {
+			add("a userId of a rule must start with %q (access:<namespace>:<serviceaccount>:), so that the ids of two callers cannot meet; for an exact or fixed value something must follow it", want)
+		}
 		if grantee != nil {
 			if gk, gv := catalog.UserIDKind(grantee.UserID); gk != kind || gv != val {
 				add("a rule for the chart caller %q must use its own user id rule (prefix %q)", grantee.Name, gv)

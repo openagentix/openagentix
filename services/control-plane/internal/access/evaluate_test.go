@@ -29,8 +29,26 @@ func pol() *catalog.PolicyAccess {
 	}
 }
 
+// bind puts the caller's own prefix in front of a user id, as the policy demands, unless the id has it or the caller is a
+// chart caller that takes rules (it keeps its own user id rule).
+func bind(sa string, u api.AccessUserID) api.AccessUserID {
+	ns, n, _ := strings.Cut(sa, "/")
+	if pol().Grantee(ns, n) != nil {
+		return u
+	}
+	p := catalog.AccessUserIDPrefix(ns, n)
+	add := func(v string) string {
+		if v == "" || strings.HasPrefix(v, "access:") {
+			return v
+		}
+		return p + v
+	}
+	return api.AccessUserID{Exact: add(u.Exact), Prefix: add(u.Prefix), Fixed: add(u.Fixed)}
+}
+
 func rule(name, created, sa string, agents []string, user api.AccessUserID, methods ...string) Rule {
 	ns, n, _ := strings.Cut(sa, "/")
+	user = bind(sa, user)
 	var as []api.AccessAgent
 	for _, a := range agents {
 		as = append(as, api.AccessAgent{Name: a})
@@ -65,7 +83,7 @@ func TestAcceptedRulePublishesOneEntryPerAgentInAFixedShape(t *testing.T) {
 	if v.Caller != "serviceaccount:ci/smoke" || !slices.Equal(v.Agents, []string{"kagent/a", "kagent/b"}) || !slices.Equal(v.Methods, []string{"SendMessage", "SendStreamingMessage"}) {
 		t.Fatalf("%+v", v)
 	}
-	if r.Entries["smoke.a"] != "caller=ci/smoke user=exact:ci:smoke methods=SendMessage,SendStreamingMessage" || len(r.Entries) != 2 {
+	if r.Entries["smoke.a"] != "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage,SendStreamingMessage" || len(r.Entries) != 2 {
 		t.Fatalf("%v", r.Entries)
 	}
 }
@@ -175,30 +193,23 @@ func TestSameCreationTimeBreaksTheTieByName(t *testing.T) {
 	want(t, r, "b", false, "Conflict")
 }
 
+// The bound user id makes a meeting of two callers impossible. The overlap check stays as a second line: it refuses a rule whose id
+// is also held by a chart caller that uses the access: namespace.
 func TestUserIDSpacesOfDifferentCallersMayNotOverlap(t *testing.T) {
-	base := rule("base", "2026-01-01T00:00:00Z", "ci/a", []string{"x"}, pf("team:"), "SendMessage")
+	p := pol()
+	p.Reserved.UserIDs = append(p.Reserved.UserIDs, catalog.AccessReservedUserID{Owner: "gw/odd", Prefix: "access:teams:b:"})
 	cases := map[string]Rule{
-		"same exact":        rule("o", "2026-02-01T00:00:00Z", "teams/b", []string{"x"}, ex("team:1"), "SendMessage"),
-		"longer prefix":     rule("o", "2026-02-01T00:00:00Z", "teams/b", []string{"x"}, pf("team:x:"), "SendMessage"),
-		"same prefix":       rule("o", "2026-02-01T00:00:00Z", "teams/b", []string{"y"}, pf("team:"), "SendMessage"),
-		"chart prefix":      rule("o", "2026-02-01T00:00:00Z", "teams/b", []string{"x"}, ex("telegram:7"), "SendMessage"),
-		"chart exact":       rule("o", "2026-02-01T00:00:00Z", "teams/b", []string{"x"}, ex("schedule:n"), "SendMessage"),
-		"chart fixed (key)": rule("o", "2026-02-01T00:00:00Z", "teams/b", []string{"x"}, pf("kourier:"), "SendMessage"),
-		"console prefix":    rule("o", "2026-02-01T00:00:00Z", "teams/b", []string{"x"}, pf("console:s:"), "SendMessage"),
+		"chart prefix covers it": rule("o", "2026-02-01T00:00:00Z", "teams/b", []string{"x"}, ex("access:teams:b:1"), "SendMessage"),
+		"same chart prefix":      rule("o", "2026-02-01T00:00:00Z", "teams/b", []string{"x"}, pf("access:teams:b:"), "SendMessage"),
 	}
 	for name, o := range cases {
-		t.Run(name, func(t *testing.T) {
-			rs := []Rule{base, o}
-			if strings.HasPrefix(name, "chart") || name == "console prefix" {
-				rs = []Rule{o}
-			}
-			want(t, eval(pol(), rs...), "o", false, "Conflict")
-		})
+		t.Run(name, func(t *testing.T) { want(t, eval(p, o), "o", false, "Conflict") })
 	}
-	// same identity, different agents, overlapping spaces is allowed; disjoint spaces of different callers too
+	// a rule of another caller is disjoint by construction, and the same identity may hold overlapping spaces for different agents
+	a := rule("a", "2026-01-01T00:00:00Z", "ci/a", []string{"x"}, pf("team:"), "SendMessage")
 	same := rule("same", "2026-02-01T00:00:00Z", "ci/a", []string{"y"}, ex("team:1"), "SendMessage")
-	disjoint := rule("dis", "2026-02-02T00:00:00Z", "teams/b", []string{"x"}, pf("other:"), "SendMessage")
-	r := eval(pol(), base, same, disjoint)
+	other := rule("dis", "2026-02-02T00:00:00Z", "teams/b", []string{"x"}, pf("team:"), "SendMessage")
+	r := eval(pol(), a, same, other)
 	want(t, r, "same", true, "Accepted")
 	want(t, r, "dis", true, "Accepted")
 }
@@ -284,14 +295,14 @@ func TestLimits(t *testing.T) {
 }
 
 func TestAnEntryOverTheValueLimitIsRefusedNotTruncated(t *testing.T) {
-	// a long ServiceAccount name and a long user id together pass 512 bytes: the gate and the guard would refuse the whole list
+	// a caller whose own prefix leaves no room in the 128 bytes of a user id cannot have a rule; the value stays far under 512 bytes
 	ns := strings.Repeat("n", 60)
 	p := pol()
 	p.CallerNamespaces = []string{ns}
 	p.AllowedMethods = api.AccessMethods
 	long := rule("r", "2026-01-01T00:00:00Z", ns+"/"+strings.Repeat("s", 253), []string{"a"}, ex(strings.Repeat("u", 128)), api.AccessMethods...)
 	v := want(t, eval(p, long), "r", false, "PolicyViolation")
-	if !strings.Contains(strings.Join(v.Violations, " "), "512") {
+	if !strings.Contains(strings.Join(v.Violations, " "), "128") {
 		t.Fatalf("%v", v.Violations)
 	}
 }
@@ -320,5 +331,39 @@ func TestDeletingRulesAreAbsent(t *testing.T) {
 	want(t, r, "b", true, "Accepted")
 	if r.Verdicts["a"] != nil {
 		t.Fatal("a rule being deleted has no verdict and holds nothing")
+	}
+}
+
+func TestUserIDMustStartWithItsOwnCaller(t *testing.T) {
+	cases := map[string]struct {
+		sa   string
+		user api.AccessUserID
+		ok   bool
+	}{
+		"exact bound":          {"ci/smoke", ex("access:ci:smoke:alice"), true},
+		"prefix bound":         {"ci/smoke", pf("access:ci:smoke:"), true},
+		"prefix deeper":        {"ci/smoke", pf("access:ci:smoke:team-a:"), true},
+		"fixed bound":          {"ci/smoke", api.AccessUserID{Fixed: "access:ci:smoke:bot"}, true},
+		"not bound":            {"ci/smoke", ex("alice"), false},
+		"another caller":       {"ci/smoke", ex("access:teams:b:alice"), false},
+		"a longer name":        {"ci/smoke", ex("access:ci:smoke.x:alice"), false},
+		"exact with no rest":   {"ci/smoke", ex("access:ci:smoke:"), false},
+		"a runtime default id": {"ci/smoke", ex("admin@kagent.dev"), false},
+		"prefix of all":        {"ci/smoke", pf("access:"), false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			rl := rule("r", "2026-01-01T00:00:00Z", c.sa, []string{"a"}, api.AccessUserID{}, "SendMessage")
+			rl.Spec.UserID = c.user // as written, not bound by the helper
+			r := eval(pol(), rl)
+			if c.ok {
+				want(t, r, "r", true, "Accepted")
+				return
+			}
+			v := want(t, r, "r", false, "PolicyViolation")
+			if !strings.Contains(strings.Join(v.Violations, " "), "access:ci:smoke:") {
+				t.Fatalf("the sentence must say what the id starts with: %v", v.Violations)
+			}
+		})
 	}
 }

@@ -148,3 +148,8 @@ func (a *PolicyAccess) validate() []error {
 	}
 	return errs
 }
+
+// AccessUserIDPrefix is what every user id of a rule starts with (a chart caller that takes rules keeps its own user id rule).
+// It names the caller, so the user ids of two callers cannot meet, and no id of the chart or of the runtime can be taken. The gate
+// checks the same.
+func AccessUserIDPrefix(ns, sa string) string { return "access:" + ns + ":" + sa + ":" }
