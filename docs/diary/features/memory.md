@@ -73,7 +73,7 @@ Clear one user: `delete from kagent.memory where agent_name='kagent/assistant' a
 
 ## Known limits
 
-- `ttlDays` only sets `expires_at`. In kagent 1.0.1 nothing calls the prune function and search ignores `expires_at`, so memories do not expire unless you turn on `memory.expiry` (see "Memory governance" below) or delete them yourself.
+- `ttlDays` only sets `expires_at`. In kagent 1.0.1 (and in a code search of the upstream default branch on 2026-12-24) nothing calls the prune function and search ignores `expires_at`, so memories do not expire unless you turn on `memory.expiry` (see "Memory governance" below) or delete them yourself.
 - Memory is plain text and vectors in a development PostgreSQL (password auth, no TLS, no encryption at rest). The prompt advice not to store secrets is not a filter.
 - A turn fails if the memory backend errors, so keep pgvector on while an agent has memory on.
 - Anything that can reach controller port 8083 can claim any user id (with the A2A gate on, only the gate, the egress proxy and the UI pods can).

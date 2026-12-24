@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Helm post-renderer for the kagent release (kagent-helm.sh passes it on every install and upgrade). Issue #178.
 #
-# kagent 1.0.1 dials the Substrate API (api.ate-system.svc:443) once at start-up with a fixed 10 s deadline (substrate.Dial in
+# kagent (1.0.1; the 1.1.1 source has the same constant) dials the Substrate API (api.ate-system.svc:443) once at start-up with a fixed 10 s deadline (substrate.Dial in
 # go/core/internal/substrate/client.go; app.go sets no DialTimeout and the controller config has no field for it) and exits when
 # the API does not answer. After a node restart the Substrate API is often not serving for one to three minutes (its pod waits for
 # a pod certificate), so the controller exited and crash-looped, and the back-off added about 100 s to the recovery.

@@ -115,7 +115,7 @@ This path was proven live once for a signed test webhook (see "What was proven")
 - Slack is UNTESTED: no Slack tokens were available. The values follow Kourier's docs and CRD schema only.
 - A webhook has no reply route (`output: none`). The agent must deliver through a tool, see [notify](./notify.md).
 - One memory scope per binding (the binding's fixed `userId`). Anyone in a bound Slack channel can use the agent and spend its budget.
-- Kourier is 0.x with one maintainer. A Kourier restart mid-turn ends the turn recorded as `refused` on kagent 1.0.1, though the task completes.
+- Kourier is 0.x with one maintainer. A Kourier restart mid-turn ends the turn recorded as `refused` on kagent 1.0.1, though the task completes. Not measured again on 1.1.1.
 - Excess events are dropped, not queued, and the sender still gets 200. The dedupe key lives in memory.
 - Bridge: one replica, polling offset in memory (an update can be answered twice after a restart), conversations forgotten on restart.
 - Real webhooks need an Ingress you add yourself, with TLS, and the ingress pods listed in Kourier's `networkPolicy.chatFrom`.

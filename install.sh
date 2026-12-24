@@ -74,6 +74,9 @@
 #                        components/runtime/node-settings.yaml (its own namespace) instead of docker exec. Default: docker exec on kind and k3d,
 #                        nothing on remote. Not proven necessary, and not run on GKE.
 #   SKIP_PREREQS=1       never touch kagent/Substrate/agentgateway/ToolHive
+#   RUNTIME_UPGRADE=1    move an EXISTING kagent + Substrate install to the pinned versions in place (components/runtime/upgrade.sh). Off by default: without it the
+#                        installer stops when it finds a runtime that is not at the pinned versions and says that a reinstall is needed. One-way database migrations;
+#                        memory snapshots of suspended sessions are not restored.
 #   FORCE_PREREQS=1      re-run the upstream installers even if their Helm releases exist (this re-applies
 #                        components/runtime/values/substrate.yaml and DROPS any Substrate additions made by spikes/ax)
 #   SKIP_SKILL=1         do not build/push the example skill; use the digest in values.yaml
@@ -626,8 +629,15 @@ if want bash -c "$(declare -f helm_has); helm_has toolhive-operator toolhive-sys
   RUN_TH=1
 else echo "ToolHive: present or skipped"; RUN_TH=0; fi
 if want bash -c "$(declare -f helm_has); helm_has kagent $KAGENT_NS && helm_has substrate ate-system"; then
-  echo "-> kagent 1.0.1 + Agent Substrate 1.0.1 (components/runtime/up.sh)"
+  echo "-> kagent + Agent Substrate (components/runtime/up.sh; versions in components/runtime/versions.sh)"
   SKIP_FIRST_AGENT=1 bash components/runtime/up.sh
+elif [ "${SKIP_PREREQS:-0}" != 1 ]; then
+  # present: nothing to do when it is at the pinned versions. Moving an existing runtime is opt-in (RUNTIME_UPGRADE=1), see the header (issue #245).
+  if bash components/runtime/upgrade.sh --check; then :
+  elif [ "${RUNTIME_UPGRADE:-0}" = 1 ]; then bash components/runtime/upgrade.sh
+  else
+    die "an existing kagent + Agent Substrate install was found (above) and it is not at the versions this release pins. This change needs a reinstall (uninstall.sh, then install.sh again). To move the existing runtime in place instead, run again with RUNTIME_UPGRADE=1: kagent 1.1 runs database migrations that cannot be rolled back, and memory snapshots of suspended sessions from the old Substrate cannot be restored. Nothing was changed. SKIP_PREREQS=1 leaves the runtime alone."
+  fi
 else echo "kagent + Substrate: present or skipped"; fi
 if [ "$PARALLEL" = 1 ]; then
   prereq_wait

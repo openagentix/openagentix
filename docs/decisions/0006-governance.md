@@ -778,3 +778,37 @@ The guard and the catalog change in the same Helm release. For a short time afte
 ### Not verified
 
 Render, Go and guard tests only. The chart tests cannot show that a dataplane lets the traffic through with this rule, and the right destination for Dataplane V2 is not known. The live check (the GKE smoke run without the hand-made rule) is still to be done, and `what-works.md` says so. Whether the API server refuses a CIDR with host bits set (`169.254.20.10/24`) was not checked; both sides accept it. Whether a dataplane matches an `ipBlock` for a Service address was not checked. The standalone manifests in `services/notify/deploy` and `examples/use-cases` are not chart output and are unchanged.
+
+## Amendment 5 (2026-12-24): the controller's network policy denies by default
+
+### What changed and why
+
+The chart's `openagentix-kagent-controller` NetworkPolicy used to admit named peers on the A2A port (8083) and then admit every pod on all other ports. The second rule was written with the first policy (commit `e9ec84bc`, 2026-11-22) on the premise that the controller serves one port, so nothing else needed closing. kagent 1.1 breaks that premise: its chart always adds a TLS listener on port 8444 that serves the same API as 8083, and an optional metrics port exists. A pod in any namespace could then have reached the API without the A2A gate.
+
+The policy now has one kind of rule: the A2A port, each time from a named source. No other port is open to any pod. The rule for all other ports is removed.
+
+### Who calls the controller, and on which port
+
+Read from the 1.1.1 chart, our install and our policies:
+
+| Caller | Port | Allowed by |
+|---|---|---|
+| the A2A gate, or without the gate the Telegram bridge, the Kourier broker, the schedules and `extraA2ACallers` | 8083 | the named rules, as before |
+| the kagent UI pods | 8083 | the named rule, as before |
+| the controller itself (the `kagent-api` RemoteMCPServer) | 8083 | the named rule, as before |
+| the Substrate egress proxy (the sandboxes' task-store calls) | 8083 | the named rule, as before |
+| anything on 8444 (TLS) | 8444 | nothing. Runtimes use the A2A port unless `config.runtimeDefaults.controlPlaneUrl` is set to the TLS address, which this chart does not do |
+| a metrics scraper | the metrics port | nothing. Metrics are off in our values, and telemetry is pushed by OTLP |
+| an admission webhook | none | the kagent chart has no webhook |
+| the kubelet's probes | the A2A port | not subject to the policy on the cluster types we run (they come from the node) |
+
+A caller that is added later states its own rule. Any port that upstream adds later is closed until a rule names it.
+
+### Tests
+
+- Chart tests: no rule of the policy lacks a source, and the only port any rule admits is 8083 (gate off, gate on, extra callers).
+- Live, on k3s in CI (which enforces NetworkPolicy; kind's default plugin does not): `hack/ci/controller-netpol-live.sh` runs from a pod of the kagent UI labels (a named source) and from a pod in another namespace. The named source reaches 8083 and not 8444. The other namespace reaches neither. The agent still answers through the gate.
+
+### Limits
+
+The live check proves what the plugin of the cluster enforces. On a cluster whose plugin does not enforce policies, the chart renders the same policy and nothing is closed.

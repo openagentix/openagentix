@@ -82,4 +82,4 @@ The log is one line like `{"state":"TASK_STATE_COMPLETED","taskId":...,"duration
 - kindnet enforces the egress policy for cluster destinations but not for the internet: a labelled pod still reached example.com. Calico or Cilium enforce it fully.
 - With the A2A gate on, each schedule has its own ServiceAccount and token, but that does not keep a pod out: whoever can create pods in `openagentix-schedules` can mount the token of any schedule ServiceAccount there and act as that schedule (and without the gate, anyone who can create a pod with the schedule label can call any agent). The boundary is RBAC for creating pods in that namespace. A ValidatingAdmissionPolicy that ties each pod to its own ServiceAccount is a possible later step and is not built.
 - `X-User-Id` is an unauthenticated claim on port 8083.
-- ADR 0002 says to re-test kagent's own scheduler on versions newer than 1.0.1 and to open an upstream issue for the two problems it saw.
+- ADR 0002 says to re-test kagent's own scheduler on versions newer than 1.0.1 (the pin is now 1.1.1; not done yet) and to open an upstream issue for the two problems it saw.

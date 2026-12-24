@@ -1,6 +1,6 @@
 # Database roles for the runtime
 
-The runtime install (`components/runtime/up.sh`, run by `install.sh` in the step "kagent 1.0.1 + Agent Substrate 1.0.1") sets up two PostgreSQL databases. Each gets its roles and schema from a `psql` script in this directory.
+The runtime install (`components/runtime/up.sh`, run by `install.sh` in the step "kagent + Agent Substrate"; versions in `versions.sh`) sets up two PostgreSQL databases. Each gets its roles and schema from a `psql` script in this directory.
 
 | Database | Script | Applied by | Logins |
 |---|---|---|---|

@@ -1,4 +1,4 @@
-// Package kagent is the Runtime adapter for kagent 1.0.1 with Agent Substrate. It turns a Plan into the five objects
+// Package kagent is the Runtime adapter for kagent 1.1.1 with Agent Substrate 1.1.0 (written against 1.0.1). It turns a Plan into the five objects
 // that charts/openagentix/templates/kagent.yaml renders for a chart agent (ModelConfig, Harness, AgentTemplate, optional
 // EgressPolicy, Agent), field for field; a golden test compares it with `helm template`. Labels and owner references are
 // not set here: the core stamps them on every object. The adapter derives every object name from the definition's name
