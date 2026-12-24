@@ -28,6 +28,9 @@ import tempfile
 import time
 
 GATE_NS, EV_NS = "openagentix-gateway", "event-ci"
+# The runtime's controller reads the user from one unsigned identity token (ADR 0006 Amendment 6), not from X-User-Id: the token of the event caller's fixed user id.
+ID_TOKEN = ".".join(__import__("base64").urlsafe_b64encode(json.dumps(o, separators=(",", ":")).encode()).rstrip(b"=").decode()
+                    for o in ({"alg": "none", "typ": "JWT"}, {"iss": "openagentix", "sub": "event:ev-live"})) + "."
 OUT = os.environ.get("EVENT_OUT", "event-out")
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -233,13 +236,14 @@ def main():
             check(r0["body"] == forwarded("ev-live", mid, text), "the body is exactly the gate's own serialisation (caller name, message id, text hash, returnImmediately)",
                   "got %r" % r0["body"][:400])
             names = {n.lower(): v for n, v in r0["headers"].items()}
-            allowed = {"content-type", "a2a-version", "x-user-id", "traceparent", "content-length", "user-agent", "accept-encoding", "host"}
+            allowed = {"content-type", "a2a-version", "authorization", "traceparent", "content-length", "user-agent", "accept-encoding", "host"}
             check(set(names) <= allowed, "only allowlisted request headers reached the runtime side", "extra: %s" % sorted(set(names) - allowed))
-            check(names.get("x-user-id") == ["event:ev-live"], "the user id is the caller's fixed one, not the one the caller sent", "%r" % names.get("x-user-id"))
+            check(names.get("authorization") == ['identity-token {"iss":"openagentix","sub":"event:ev-live"}'], "the runtime is told the caller's fixed user id in one identity token, not the one the caller sent", "%r" % names.get("authorization"))
+            check("x-user-id" not in names, "no X-User-Id reaches the runtime side (it reads none)", "%r" % sorted(names))
             check(names.get("a2a-version") == ["1.0"] and names.get("content-type") == ["application/json"], "A2A-Version and Content-Type are the gate's own", "%r" % names)
             check(names.get("traceparent") == [tp] and "tracestate" not in names, "a well-formed Traceparent is passed on and Tracestate is dropped", "%r" % names)
-            check(not ({"cookie", "authorization", "x-agent-name", "baggage", "accept", "a2a-extensions", "x-custom"} & set(names)),
-                  "Cookie, Authorization, X-Agent-Name, Baggage, Accept, A2A-Extensions and a custom header are dropped, not forwarded", "%r" % sorted(names))
+            check(not ({"cookie", "x-agent-name", "baggage", "accept", "a2a-extensions", "x-custom"} & set(names)),
+                  "Cookie, X-Agent-Name, Baggage, Accept, A2A-Extensions and a custom header are dropped, not forwarded (the caller's own Authorization is replaced by the identity token)", "%r" % sorted(names))
             check(r0["length"] == len(r0["body"].encode()), "the length announced is the length of the gate's body", "%r" % r0["length"])
 
         # ---- 2. the run happens (read from the runtime's own port, with the user id the gate set)
@@ -248,7 +252,7 @@ def main():
         state = None
         for _ in range(60):
             s2, _, b2, _ = http_call(ctl.ports[0], "POST", AG, json.dumps({"jsonrpc": "2.0", "id": 9, "method": "GetTask", "params": {"id": task}}),
-                                     {"Content-Type": "application/json", "A2A-Version": "1.0", "X-User-Id": "event:ev-live"})
+                                     {"Content-Type": "application/json", "A2A-Version": "1.0", "Authorization": "Bearer " + ID_TOKEN})
             try:
                 j2 = json.loads(b2)
                 state = ((j2.get("result") or {}).get("task") or j2.get("result") or {}).get("status", {}).get("state")

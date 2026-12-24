@@ -3,9 +3,11 @@ Standard library only. It runs as a second container of the gate pod, so the gat
 
 The gate sends its requests to 127.0.0.1:18083 (A2A_GATE_UPSTREAM is patched by the live script). This process writes down every request exactly as it
 arrived (method, path, header names and values, body bytes) and passes it on to the controller unchanged, then returns the controller's answer. The
-records are served on 127.0.0.1:18084: GET /records, POST /reset. A header that can carry a credential (Authorization, Cookie) is recorded by name only.
+records are served on 127.0.0.1:18084: GET /records, POST /reset. A header that can carry a credential (Authorization, Cookie) is recorded by name only,
+except an identity token (ADR 0006 Amendment 6: unsigned, it names a user and is no credential), which is recorded as "identity-token <claims>".
 It holds no secret and logs nothing.
 """
+import base64
 import http.client
 import json
 import os
@@ -16,6 +18,23 @@ UP = os.environ.get("UPSTREAM", "kagent-controller.kagent.svc.cluster.local:8083
 REC, LOCK = [], threading.Lock()
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length"}
 SECRET = {"authorization", "cookie", "proxy-authorization"}
+
+
+def shown_value(k, v):
+    """What is written down for a header: its values, "<present>" for a credential, the claims for an unsigned identity token."""
+    if k.lower() not in SECRET:
+        return v
+    out = []
+    for x in v:
+        parts = x[7:].split(".") if x.startswith("Bearer ") else []
+        if k.lower() == "authorization" and len(parts) == 3 and parts[2] == "":
+            try:
+                out.append("identity-token " + base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)).decode())
+                continue
+            except Exception:  # noqa: BLE001
+                pass
+        out.append("<present>")
+    return out
 
 
 class Proxy(BaseHTTPRequestHandler):
@@ -30,7 +49,7 @@ class Proxy(BaseHTTPRequestHandler):
         hdrs = {}
         for k in self.headers.keys():
             hdrs.setdefault(k, []).extend(self.headers.get_all(k))
-        shown = {k: (["<present>"] if k.lower() in SECRET else v) for k, v in hdrs.items()}
+        shown = {k: shown_value(k, v) for k, v in hdrs.items()}
         with LOCK:
             REC.append({"method": self.command, "path": self.path, "headers": shown, "body": body.decode("utf-8", "replace"), "length": len(body)})
         fwd = {k: v[0] for k, v in hdrs.items() if k.lower() not in HOP}

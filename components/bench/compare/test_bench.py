@@ -67,6 +67,16 @@ def run_main(argv):
     return list(C.csv.DictReader(io.StringIO(out.getvalue())))
 
 
+def user_of(headers):
+    """The user id a request names: the sub claim of its identity token (None when it has no token)."""
+    import base64, json as _j
+    a = headers.get("authorization")
+    if not a:
+        return None
+    seg = a.removeprefix("Bearer ").split(".")[1]
+    return _j.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))["sub"]
+
+
 class Pure(unittest.TestCase):
     def test_traceparent_is_w3c_and_unique(self):
         tp, tid = C.make_traceparent()
@@ -82,6 +92,19 @@ class Pure(unittest.TestCase):
         h = C.parse_header_specs(["kagent:X-User-Id:bench:{backend}:{rid}"])
         self.assertEqual(C.headers_for("kagent", "r1-a2", h), {"X-User-Id": "bench:kagent:r1-a2"})
         self.assertEqual(C.headers_for("other", "r1-a2", h), {})
+
+    def test_identity_token_header_names_the_user_for_the_runtime(self):
+        # the runtime's controller reads the user from one identity token (ADR 0006 Amendment 6), not from X-User-Id
+        h = C.parse_header_specs(["kagent:Identity-Token:bench:{backend}:{rid}"])
+        got = C.headers_for("kagent", "r1-a2", h)
+        self.assertEqual(list(got), ["Authorization"])
+        parts = got["Authorization"].removeprefix("Bearer ").split(".")
+        self.assertEqual(len(parts), 3)
+        self.assertEqual(parts[2], "")
+        pad = lambda x: x + "=" * (-len(x) % 4)
+        import base64, json as _j
+        self.assertEqual(_j.loads(base64.urlsafe_b64decode(pad(parts[0]))), {"alg": "none", "typ": "JWT"})
+        self.assertEqual(_j.loads(base64.urlsafe_b64decode(pad(parts[1]))), {"iss": "openagentix", "sub": "bench:kagent:r1-a2"})
 
     def test_throttled_detection(self):
         self.assertTrue(C.is_throttled(429, "CLIENT_ERROR", ""))
@@ -105,7 +128,7 @@ class Sequential(unittest.TestCase):
         ok, thr = Fake("ok"), Fake("throttle-429")
         try:
             rows = run_main(["--backends", "good=%s,bad=%s" % (ok.url, thr.url), "--groups", "a,e", "--runs", "2",
-                             "--header", "good:X-User-Id:bench:{backend}:{rid}", "--run-id", "T1", "--load", "1.5"])
+                             "--header", "good:Identity-Token:bench:{backend}:{rid}", "--run-id", "T1", "--load", "1.5"])
         finally:
             ok.close(); thr.close()
         # good: a (1 turn) + e (2 turns) per run = 3 rows x 2 runs; bad: 1 row per group-run (stops after failure) = 4
@@ -123,11 +146,11 @@ class Sequential(unittest.TestCase):
         good = [r for r in rows if r["backend"] == "good"]
         self.assertTrue(all(r["correct"] == "1" and r["http_status"] == "200" for r in good))
         self.assertEqual(good[0]["total_tokens"], "12")
-        # distinct X-User-Id per (group, run); only the backend that has the header spec sends it
-        users = [q["headers"].get("x-user-id") for q in ok.requests]
+        # distinct user id (in the identity token) per (group, run); only the backend that has the header spec sends it
+        users = [user_of(q["headers"]) for q in ok.requests]
         self.assertEqual(users[0], "bench:good:T1-a1")
         self.assertEqual(len(set(users)), 4)                       # a1 a2 e1 e2 (two turns of one run share the id)
-        self.assertTrue(all(q["headers"].get("x-user-id") is None for q in thr.requests))
+        self.assertTrue(all(user_of(q["headers"]) is None for q in thr.requests))
         # traceparent header sent and equal to the recorded trace id
         tp = ok.requests[0]["headers"]["traceparent"]
         self.assertEqual(tp.split("-")[1], good[0]["trace_id"])
@@ -152,12 +175,12 @@ class Sequential(unittest.TestCase):
         f = Fake("ok")
         try:
             rows = run_main(["--backends", "k=%s" % f.url, "--groups", "a", "--runs", "1", "--warmup",
-                             "--header", "k:X-User-Id:bench:{backend}:{rid}", "--run-id", "W"])
+                             "--header", "k:Identity-Token:bench:{backend}:{rid}", "--run-id", "W"])
         finally:
             f.close()
         self.assertEqual(len(f.requests), 2)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(f.requests[0]["headers"]["x-user-id"], "bench:k:W-warmup")
+        self.assertEqual(user_of(f.requests[0]["headers"]), "bench:k:W-warmup")
 
     def test_header_row_can_be_suppressed(self):
         f = Fake("ok")
@@ -190,7 +213,7 @@ class Concurrency(unittest.TestCase):
         f = Fake("ok", delay=0.3)
         try:
             rows = run_main(["--backends", "k=%s" % f.url, "--concurrency", "4", "--rounds", "2",
-                             "--header", "k:X-User-Id:bench:{backend}:{rid}", "--run-id", "C"])
+                             "--header", "k:Identity-Token:bench:{backend}:{rid}", "--run-id", "C"])
         finally:
             f.close()
         self.assertEqual(len(rows), 8)
@@ -203,7 +226,7 @@ class Concurrency(unittest.TestCase):
             self.assertGreaterEqual(bw, 0.3)
             self.assertLess(bw, 1.0, "requests must overlap (4 x 0.3 s sequential would be 1.2 s)")
             self.assertTrue(all(float(r["wall_s"]) <= bw + 0.05 for r in rr))
-        self.assertEqual(len({q["headers"]["x-user-id"] for q in f.requests}), 8)
+        self.assertEqual(len({user_of(q["headers"]) for q in f.requests}), 8)
 
 
 if __name__ == "__main__":

@@ -188,9 +188,9 @@ backends_arg() { # backends... -> name=url,name=url
   echo "$out"
 }
 
-header_args() { # backends... -> --header ... for every kagent backend (distinct X-User-Id per run, so no memory or session carries over)
+header_args() { # backends... -> --header ... for every kagent backend (distinct user id per run, in an identity token, so no memory or session carries over)
   local b
-  for b in "$@"; do case $b in kagent*) printf -- '--header\n%s:X-User-Id:bench:{backend}:{rid}\n' "$b" ;; esac; done
+  for b in "$@"; do case $b in kagent*) printf -- '--header\n%s:Identity-Token:bench:{backend}:{rid}\n' "$b" ;; esac; done
 }
 
 harness() { # args... ; runs the harness inside the client pod, CSV on stdout
