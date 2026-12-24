@@ -2,6 +2,7 @@ package obs
 
 import (
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,33 @@ func TestEveryMetricAppearsWithItsLabels(t *testing.T) {
 	}
 }
 
+var labelValueRe = regexp.MustCompile(`="((?:[^"\\]|\\.)*)"`)
+
+// labelValuesContaining returns the label values in a text exposition that contain bad. It looks at label values only: the
+// sample values and the process start time (a Unix epoch) are not labels, and an epoch can contain any run of digits.
+func labelValuesContaining(out, bad string) []string {
+	var found []string
+	for _, m := range labelValueRe.FindAllStringSubmatch(out, -1) {
+		if strings.Contains(m[1], bad) {
+			found = append(found, m[1])
+		}
+	}
+	return found
+}
+
+// Issue #253: the check for an unbounded label value must not depend on the clock. A start time that holds the digits of
+// the folded status code is not a label value.
+func TestLabelValueCheckIgnoresAStartTimeThatHoldsTheDigits(t *testing.T) {
+	out := "# TYPE process_start_time_seconds gauge\nprocess_start_time_seconds 1.7997e+09\nprocess_start_time_seconds 1799712345\n" +
+		`x_total{code="other"} 1` + "\n"
+	if got := labelValuesContaining(out, "799"); len(got) != 0 {
+		t.Fatalf("a sample value was read as a label value: %q", got)
+	}
+	if got := labelValuesContaining(`x_total{code="799"} 1`+"\n", "799"); len(got) != 1 {
+		t.Fatalf("a label value that holds the digits must be found, got %q", got)
+	}
+}
+
 func TestUnknownLabelValuesAreFoldedNotExported(t *testing.T) {
 	m := New("dev")
 	m.ToolCall("my secret tool name", "weird", time.Millisecond)
@@ -81,8 +109,8 @@ func TestUnknownLabelValuesAreFoldedNotExported(t *testing.T) {
 	m.GraphJob("who knows")
 	out := scrape(t, m)
 	for _, bad := range []string{"secret", "weird", "surprise", "document title", "BREW", "799", "who knows"} {
-		if strings.Contains(out, bad) {
-			t.Errorf("unbounded value %q reached the output", bad)
+		if leaked := labelValuesContaining(out, bad); len(leaked) > 0 {
+			t.Errorf("unbounded value %q reached the output as a label value: %q", bad, leaked)
 		}
 	}
 	for _, want := range []string{

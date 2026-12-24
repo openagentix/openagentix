@@ -20,6 +20,18 @@ The source is `charts/openagentix/templates/control-plane-guard.yaml`.
 - On top of the keys, the values that matter are pinned to the [platform catalog](./platform-catalog.md): the model, the tool servers and each server's tools, the skills, the harness image, worker pool and snapshot location, the gateway URL, the key Secret and the names derived from the definition's name.
 - The controller's Roles say the same thing with RBAC. The guard holds even if a Role is widened by mistake.
 
+## Three more policies with AgentAccess
+
+With `controlPlane.agentAccess.enabled: true` the chart renders three more policies from `control-plane-guard-access.yaml` (the eight below are unchanged, except that `guard-configmaps` steps aside for the one ConfigMap `a2a-gate-access` and `guard-other` for `agentaccesses`):
+
+| Policy name | Judges | What it allows |
+|---|---|---|
+| `guard-access-list` | the ConfigMap `a2a-gate-access` at the gate | **Update only**, of `data` only (not labels, annotations, owner references, finalizers, binaryData, immutable). At most 500 keys. Every key is two DNS labels, `<rule>.<agent>`. Every value is at most 512 bytes and is split at single spaces into exactly three fields, each checked on its own: `caller=<namespace>/<serviceaccount>` (the namespace is one of `controlPlane.policy.access.callerNamespaces`, or the ServiceAccount is the console's when it is a grantee), `user=<exact\|prefix\|fixed>:<value>` of `a-z 0-9 . _ : @ + -`, and `methods=` a list of the methods the operator allows. No pattern runs over the whole ConfigMap |
+| `guard-access-status` | `agentaccesses` and `agentaccesses/status` | The **status** of a rule in the agents namespace, and nothing else: no create, no delete, no write of the spec, no finalizer. Only the status keys of the contract |
+| `agentaccess-namespace` | `agentaccesses` | For **every user**, not only the controller: a rule only in the agents namespace |
+
+The cost of the per-value checks is measured by `make test-guard`: the largest list (500 entries of 507 bytes) is judged within 1,000,000 cost units. What the guard cannot check is that a grant matches an existing rule, or the overlap of user ids across entries; the gate checks both again. A compromised controller can still grant any ServiceAccount of an allowed caller namespace any agent of the agents namespace with an allowed method. That is the blast radius, and the operator's own lists bound it. See [AgentAccess](./agentaccess.md).
+
 ## The eight policies
 
 Each policy has the name `openagentix-control-plane-guard-NAME` and a binding with the same name.

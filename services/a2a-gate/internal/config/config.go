@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds all settings.
@@ -28,6 +29,14 @@ type Config struct {
 	MaxBody        int64
 	MaxInFlight    int // requests handled at once; the next gets 503
 	LogLevel       string
+
+	// AgentAccess resources (ADR 0016): all empty (feature off) unless AccessDir is set.
+	AccessDir              string        // A2A_GATE_ACCESS_DIR, the mounted ConfigMap the controller writes: one file per grant
+	AccessAgentsNamespace  string        // A2A_GATE_ACCESS_AGENTS_NAMESPACE, the one namespace whose agents a grant may name
+	AccessCallerNamespaces []string      // A2A_GATE_ACCESS_CALLER_NAMESPACES, comma separated: namespaces whose ServiceAccounts a grant may name
+	AccessGrantees         []string      // A2A_GATE_ACCESS_CHART_GRANTEES, comma separated: chart callers that also take grants (the console)
+	AccessAllowedMethods   []string      // A2A_GATE_ACCESS_ALLOWED_METHODS, comma separated: the methods a grant of a plain caller may list (none when unset)
+	AccessPoll             time.Duration // A2A_GATE_ACCESS_POLL, how often the mount is checked for a new version (200ms to 60s, default 2s)
 
 	// Bring your own A2A agent: all empty/zero (feature off) unless RoutesFile is set.
 	RoutesFile        string // A2A_GATE_ROUTES_FILE, written by the controller
@@ -107,6 +116,34 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		c.MaxBody = n
 	}
+	if dir := getenv("A2A_GATE_ACCESS_DIR"); dir != "" {
+		if !strings.HasPrefix(dir, "/") {
+			return c, errors.New("A2A_GATE_ACCESS_DIR must be an absolute path")
+		}
+		c.AccessDir = dir
+		c.AccessAgentsNamespace = getenv("A2A_GATE_ACCESS_AGENTS_NAMESPACE")
+		if !dnsLabel.MatchString(c.AccessAgentsNamespace) {
+			return c, errors.New("A2A_GATE_ACCESS_AGENTS_NAMESPACE must be a DNS label when A2A_GATE_ACCESS_DIR is set")
+		}
+		c.AccessPoll = 2 * time.Second
+		if v := getenv("A2A_GATE_ACCESS_POLL"); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < 200*time.Millisecond || d > time.Minute {
+				return c, errors.New("A2A_GATE_ACCESS_POLL must be a duration from 200ms to 60s")
+			}
+			c.AccessPoll = d
+		}
+		var err error
+		if c.AccessCallerNamespaces, err = dnsList("A2A_GATE_ACCESS_CALLER_NAMESPACES", getenv("A2A_GATE_ACCESS_CALLER_NAMESPACES"), true); err != nil {
+			return c, err
+		}
+		if c.AccessAllowedMethods, err = methodList("A2A_GATE_ACCESS_ALLOWED_METHODS", getenv("A2A_GATE_ACCESS_ALLOWED_METHODS")); err != nil {
+			return c, err
+		}
+		if c.AccessGrantees, err = dnsList("A2A_GATE_ACCESS_CHART_GRANTEES", getenv("A2A_GATE_ACCESS_CHART_GRANTEES"), false); err != nil {
+			return c, err
+		}
+	}
 	if c.RoutesFile != "" {
 		if !dnsLabel.MatchString(c.WorkloadNamespace) {
 			return c, errors.New("A2A_GATE_WORKLOAD_NAMESPACE must be a DNS label when A2A_GATE_ROUTES_FILE is set")
@@ -141,6 +178,51 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	return c, nil
 }
+
+// dnsList reads a comma separated list of distinct names. labels: each must be a DNS label (a chart caller name is looser).
+func dnsList(name, v string, labels bool) ([]string, error) {
+	var out []string
+	for _, e := range strings.Split(v, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if (labels && !dnsLabel.MatchString(e)) || (!labels && !callerName.MatchString(e)) {
+			return nil, fmt.Errorf("%s has an entry that is not a valid name", name)
+		}
+		for _, o := range out {
+			if o == e {
+				return nil, fmt.Errorf("%s lists an entry twice", name)
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+var methodName = regexp.MustCompile(`^[A-Za-z]{1,40}$`)
+
+func methodList(name, v string) ([]string, error) {
+	var out []string
+	for _, e := range strings.Split(v, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if !methodName.MatchString(e) {
+			return nil, fmt.Errorf("%s has an entry that is not a method name", name)
+		}
+		for _, o := range out {
+			if o == e {
+				return nil, fmt.Errorf("%s lists an entry twice", name)
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+var callerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
 func or(v, d string) string {
 	if v != "" {

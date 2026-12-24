@@ -141,6 +141,7 @@ jobs:
           hack/ci/dco-test.sh
           hack/ci/image-tag-test.sh
           hack/ci/release-notes-test.sh
+          hack/ci/changelog-test.sh
           hack/ci/verify-release-test.sh
           hack/ci/kind-image-digest-test.sh
           hack/ci/flake-sweep-test.sh
@@ -151,6 +152,7 @@ jobs:
           hack/ci/release-install-test.sh
           hack/ci/preflight-test.sh
           hack/ci/pdb-check-test.sh
+          hack/ci/helm-guard-test.sh
           hack/ci/upstream-probes-resources-test.sh
           hack/ci/compose-values-test.sh
           hack/ci/default-storageclass-test.sh
@@ -488,10 +490,29 @@ jobs:
       contents: read
 
   # ---------------------------------------------------------------------------------------------------------------
+  changelog:
+    # A pull request that changes a path a user can see has a fragment in changelog.d/ (or a direct [Unreleased] edit until the cut-over,
+    # or the marker "no changelog"). See hack/changelog.sh. Dependabot pull requests are not checked; a release is checked in release.yml.
+    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: hack/changelog.sh check "$BASE" "$HEAD"
+
+  # ---------------------------------------------------------------------------------------------------------------
   ci-ok:
     # The one required status check. Skipped jobs (docs-only change) count as passing; failed or cancelled ones do not.
     if: always()
-    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, arm64, guard, apiserver, console, console-audit, console-e2e, docs, e2e]
+    needs: [changes, go, chart, shell, integration, python-samples, secrets, images, arm64, guard, apiserver, console, console-audit, console-e2e, docs, e2e, changelog]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

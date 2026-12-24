@@ -101,6 +101,7 @@ echo "kubectl \$*" >> "$RT/calls"
 case "\$*" in *"get --raw /version"*) [ "\${FAKE_API:-}" = up ] || exit 1; echo '{}';; *"get secret"*"-o jsonpath"*) echo ZmFrZQ==;; *"get secret"*"-o json") echo '{"data":{"key":"ZmFrZQ=="}}';; *"get secret"*) exit 1;;
   *"get storageclass -o json"*) [ -n "\${FAKE_SC:-}" ] || exit 1; echo "\$FAKE_SC";;
   *"get nodes -o json"*) echo "\${FAKE_NODES:-{\"items\":[]}}";;
+  *"get resourcequota openagentix-agentaccesses"*) echo 'Error from server (NotFound): resourcequotas "openagentix-agentaccesses" not found' >&2; exit 1;;   # AgentAccess is off in the quick start
   *"get resourcequota openagentix-agentdefinitions"*) echo '{"spec":{"hard":{"count/agentdefinitions.openagentix.io":"50"}},"status":{"hard":{"count/agentdefinitions.openagentix.io":"50"},"used":{"count/agentdefinitions.openagentix.io":"0"}}}';;   # the quota wait of issue #210
   *"get clustertrustbundle"*) echo FAKE-PUBLIC-CA;;
   *"apply -f "*byo.json*) cp "\${@: -1}" "$RT/byo-applied.json";; esac
@@ -122,8 +123,11 @@ EOS
 REAL_HELM=$(command -v helm); rm -f "$RT/bin/helm"
 cat > "$RT/bin/helm" <<EOS
 #!/usr/bin/env bash
-case "\$1" in template|lint|version) exec "$REAL_HELM" "\$@";; esac
+case "\$1" in template|lint) exec "$REAL_HELM" "\$@";; version) [ -z "\${FAKE_HELM_VERSION:-}" ] || { echo "\$FAKE_HELM_VERSION"; exit 0; }; exec "$REAL_HELM" "\$@";; esac
 echo "helm \$*" >> "$RT/calls"
+[ "\$1" = list ] && [ -n "\${FAKE_HELM_LIST:-}" ] && { cat "\$FAKE_HELM_LIST"; exit 0; }       # pending releases (issue #388)
+[ "\$1" = history ] && [ -n "\${FAKE_HELM_HIST_DIR:-}" ] && { cat "\$FAKE_HELM_HIST_DIR/\$2.json"; exit 0; }
+case "\$1" in rollback|uninstall) exit 0;; esac
 if [ "\$1" = upgrade ]; then n=0; prev=""; for a in "\$@"; do [ "\$prev" = -f ] && { n=\$((n+1)); cp "\$a" "$RT/values-\$n"; }; prev=\$a; done
   # the same arguments rendered by the real helm: the images the cluster would get
   a=(); skip=0; for x in "\${@:3}"; do [ \$skip = 1 ] && { skip=0; continue; }; case "\$x" in --wait|--create-namespace) ;; --timeout) skip=1;; *) a+=("\$x");; esac; done
@@ -254,6 +258,41 @@ else
   eq "remote, the operator's own images: one warning per image given by tag, none for the one with a digest" "$(/usr/bin/grep -c 'WARN: [a-zA-Z0-9.]* runs .*:gke1 by tag; set [a-zA-Z0-9.]*.image.digest to pin it' <<<"$OUT")/$(/usr/bin/grep -c 'WARN: console runs' <<<"$OUT")" 3/0
   OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up "${PUSH[@]}" SKIP_CONSOLE_IMAGE=1 IMAGE_REGISTRY=other.example/x VALUES_FILE="$RT/own-images.yaml")
   eq "remote with IMAGE_REGISTRY: an operator image outside it is refused before helm upgrade" "$(/usr/bin/grep -c "console: $REG/console:gke1@$DGB is not under IMAGE_REGISTRY=other.example/x/" <<<"$OUT")/$(/usr/bin/grep -c '^helm upgrade' "$RT/calls")" 1/0
+
+  echo "# install.sh: Helm 3 only, docker only when images are built, an interrupted Helm step (issue #388)"
+  OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up FAKE_HELM_VERSION=v4.2.1+gd591a19)
+  eq "Helm 4: stops with the supported version and the version found" "$(/usr/bin/grep -c 'Helm 3.x is required, found v4.2.1+gd591a19' <<<"$OUT")/$(/usr/bin/grep -c 'exit=1' <<<"$OUT")" 1/1
+  eq "Helm 4: stops before anything is read or changed (no kubectl, no helm call)" "$(cat "$RT/calls")" ""
+  OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up FAKE_HELM_VERSION=v3.22.0+g144ca65 IMAGE_REGISTRY=$REG "${PUSH[@]}")
+  eq "Helm 3: the install goes on (reaches helm upgrade)" "$(/usr/bin/grep -c '^helm upgrade --install openagentix' "$RT/calls")" 1
+  # a PATH with every tool of /usr/bin and /bin except docker (a runner may have a real one there), then the fakes
+  ND="$RT/nodocker"; mkdir -p "$ND"; for f in /usr/bin/* /bin/*; do b=${f##*/}; [ "$b" = docker ] || [ -e "$ND/$b" ] || ln -s "$f" "$ND/$b" 2>/dev/null; done
+  for f in "$RT"/bin/*; do b=${f##*/}; [ "$b" = docker ] || ln -sf "$f" "$ND/$b"; done
+  rnd() { : > "$RT/calls"; env -i PATH="$ND" HOME="$HOME" CLUSTER_TYPE=remote SKIP_PREFLIGHT=1 "$@" bash "$ROOT/install.sh" 2>&1; echo "exit=$?"; }
+  OUT=$(rnd PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up "${PUSH[@]}" IMAGE_REGISTRY=$REG)
+  eq "no docker, images to build: stops early and says why and what to do instead" "$(/usr/bin/grep -c 'needs docker to build and push the images' <<<"$OUT")/$(/usr/bin/grep -c 'RELEASE_VERSION' <<<"$OUT")/$(/usr/bin/grep -c 'exit=1' <<<"$OUT")" 1/1/1
+  eq "no docker, images to build: nothing was changed (no helm upgrade, uninstall or rollback, no kubectl write)" "$(/usr/bin/grep -cE '^helm (upgrade|uninstall|rollback)|^kubectl .*(apply|create|patch|annotate|label|delete)' "$RT/calls")" 0
+  OUT=$(rnd PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up "${PUSH[@]}" "${QSKIP[@]}" VALUES_FILE="$RT/own-images.yaml")
+  eq "no docker, every image already built (the GKE mode): the install goes on to helm upgrade" "$(/usr/bin/grep -c '^helm upgrade --install openagentix' "$RT/calls")/$(/usr/bin/grep -c 'needs docker' <<<"$OUT")" 1/0
+  OUT=$(rnd PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up "${PUSH[@]}" RELEASE_VERSION=v0.3.0)
+  eq "no docker, RELEASE_VERSION (images are pulled): the install goes on to helm upgrade" "$(/usr/bin/grep -c '^helm upgrade --install openagentix' "$RT/calls")/$(/usr/bin/grep -c 'needs docker' <<<"$OUT")" 1/0
+  # pending releases: the fake helm answers `helm list --pending` and `helm history` from files
+  mkdir -p "$RT/hist"
+  pl() { printf '[{"name":"%s","namespace":"%s","revision":"%s","status":"%s"}]' "$1" "$2" "$3" "$4" > "$RT/pending.json"; }
+  hh() { local ago; ago=$(python3 -I -c 'import datetime as d,sys;print((d.datetime.now(d.timezone.utc)-d.timedelta(minutes=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%S.000000000Z"))' "$3"); printf '[{"revision":1,"updated":"%s","status":"%s"}]' "$ago" "$2" > "$RT/hist/$1.json"; }
+  pl openagentix openagentix-system 1 pending-install; hh openagentix pending-install 45
+  OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up IMAGE_REGISTRY=$REG "${PUSH[@]}" FAKE_HELM_LIST="$RT/pending.json" FAKE_HELM_HIST_DIR="$RT/hist")
+  eq "pending-install of the release: the install stops before it builds or applies, and names release and state" "$(/usr/bin/grep -c 'Helm release openagentix in namespace openagentix-system is in state pending-install' <<<"$OUT")/$(/usr/bin/grep -c 'exit=1' <<<"$OUT")/$(/usr/bin/grep -cE '^helm (upgrade|uninstall|rollback)|^docker buildx build' "$RT/calls")" 1/1/0
+  eq "pending-install: the exact command is printed, and the opt-in is named" "$(/usr/bin/grep -c 'run: helm uninstall openagentix -n openagentix-system --kube-context gke_p_z_c' <<<"$OUT")/$(/usr/bin/grep -c 'HELM_CLEAR_PENDING_INSTALL=1' <<<"$OUT")" 1/1
+  OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up IMAGE_REGISTRY=$REG "${PUSH[@]}" FAKE_HELM_LIST="$RT/pending.json" FAKE_HELM_HIST_DIR="$RT/hist" HELM_CLEAR_PENDING_INSTALL=1)
+  eq "pending-install with HELM_CLEAR_PENDING_INSTALL=1: that release is uninstalled, then the install goes on" "$(/usr/bin/grep -c '^helm uninstall openagentix -n openagentix-system --kube-context gke_p_z_c$' "$RT/calls")/$(/usr/bin/grep -c '^helm upgrade --install openagentix' "$RT/calls")" 1/1
+  eq "the uninstall comes before the first build and before helm upgrade" "$(/usr/bin/grep -nE '^helm uninstall|^docker buildx build|^helm upgrade' "$RT/calls" | head -1 | /usr/bin/grep -c 'helm uninstall')" 1
+  pl openagentix openagentix-system 4 pending-upgrade; printf '[{"revision":3,"updated":"2020-01-01T00:00:00Z","status":"deployed"},{"revision":4,"updated":"%s","status":"pending-upgrade"}]' "$(python3 -I -c 'import datetime as d;print((d.datetime.now(d.timezone.utc)-d.timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" > "$RT/hist/openagentix.json"
+  OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up IMAGE_REGISTRY=$REG "${PUSH[@]}" FAKE_HELM_LIST="$RT/pending.json" FAKE_HELM_HIST_DIR="$RT/hist")
+  eq "pending-upgrade of the release with a deployed revision: rolled back to it on its own, then the install goes on" "$(/usr/bin/grep -c '^helm rollback openagentix 3 -n openagentix-system --kube-context gke_p_z_c$' "$RT/calls")/$(/usr/bin/grep -c 'rolling back to revision 3' <<<"$OUT")/$(/usr/bin/grep -c '^helm uninstall' "$RT/calls")/$(/usr/bin/grep -c '^helm upgrade --install openagentix' "$RT/calls")" 1/1/0/1
+  pl kagent kagent 4 pending-upgrade
+  OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up IMAGE_REGISTRY=$REG "${PUSH[@]}" FAKE_HELM_LIST="$RT/pending.json" FAKE_HELM_HIST_DIR="$RT/hist")
+  eq "SKIP_PREREQS=1: a pending release of a prerequisite is not looked at (only the release of this chart)" "$(/usr/bin/grep -cE '^helm (rollback|uninstall)' "$RT/calls")" 0
 
   echo "# install.sh: QUICKSTART_BYO=1 on remote (ADR 0022)"
   OUT=$(rinst PROFILE=quickstart KUBE_CONTEXT=gke_p_z_c FAKE_API=up "${PUSH[@]}" IMAGE_REGISTRY=$REG QUICKSTART_BYO=1)

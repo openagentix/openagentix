@@ -6,7 +6,7 @@ description: Resource kinds, fields and events that OpenAgentix has designed but
 
 # Reserved kinds and fields
 
-Everything on this page has the status **reserved (designed, not built)**. No CRD, controller or event exists for it on `main`. Do not write a manifest for it and do not depend on it.
+Everything on this page has the status **reserved (designed, not built)**. `AgentAccess` used to be here; it is built, see its [reference page](./agentaccess.md). No CRD, controller or event exists for it on `main`. Do not write a manifest for it and do not depend on it.
 
 :::caution Fields may change
 The shapes below are copied from the design records (ADR 0012 and ADR 0013). They show the plan. Names, fields and release numbers may change before anything is built. A kind that is built starts at `v1alpha1`, where the [API conventions](./api-conventions.md) allow changes.
@@ -18,7 +18,6 @@ The platform group is `openagentix.io`. Each kind will have its own version. The
 |---|---|---|---|---|
 | `AgentRun` | resource | 0.4 | reserved | [#11](https://github.com/openagentix/openagentix/issues/11) |
 | `ApprovalRequest` | resource | not before `AgentRun` and identity (ADR 0028) | reserved; approval stays in the system of record for now | [#12](https://github.com/openagentix/openagentix/issues/12) |
-| `AgentAccess` | resource | 0.3 | reserved | [#3](https://github.com/openagentix/openagentix/issues/3) |
 | `Schedule` | resource | 0.3 | reserved (schedules exist today only as chart values) | [#4](https://github.com/openagentix/openagentix/issues/4) |
 | `Trigger` | resource | 0.4 | reserved (channels exist today only as chart values) | [#16](https://github.com/openagentix/openagentix/issues/16) |
 | `CredentialGrant` | resource | 0.4 | reserved | [#14](https://github.com/openagentix/openagentix/issues/14) |
@@ -74,12 +73,6 @@ The text `"..."` is a placeholder, so this block is not a valid manifest. `statu
 Reserved. Created by the controller when a run reaches a tool that needs approval, or by a product for its own gate. It names what is to be approved, who may approve, when it expires and what happens then (deny, or escalate). The approver sets the decision and a reason. The controller records who decided. It is its own kind so that Kubernetes access rules can keep the person who starts a run apart from the person who approves.
 
 No field list is decided yet.
-
-## `AgentAccess`
-
-Reserved. The A2A gate's caller rules as a resource: callers, agents, the user id rule and the allowed methods. `Schedule` needs it, and a product's controller becomes a caller with the task methods (get, cancel, subscribe).
-
-Today the same rules are chart values, `governance.a2a.callers[]`. See the [A2A gate reference](./a2a-gate.md). A field list is proposed in [ADR 0016](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0016-agent-access.md) (status: Proposed, nothing built yet).
 
 ## `Schedule`
 

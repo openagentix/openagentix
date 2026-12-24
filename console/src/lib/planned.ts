@@ -44,7 +44,7 @@ export const READONLY: Record<string, ReadOnlyContent> = {
         title: 'Access',
         strip: 'A2A gate · ConfigMap a2a-gate-rules',
         noticeTitle: 'Owned by operators',
-        notice: 'The gate rules are not edited in the console. Change `governance.a2a.callers` in chart values or Git. This page shows names, agents and methods only.',
+        notice: 'The gate rules are not edited in the console. Change `governance.a2a.callers` in chart values or Git, or create an `AgentAccess` resource with kubectl (rules from resources are listed here too). This page shows names, agents and methods only.',
     },
     skills: {
         title: 'Skills',
