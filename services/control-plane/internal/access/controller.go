@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 var (
 	accessRes  = kube.Resource{Group: api.Group, Version: api.Version, Plural: api.AccessPlural, Kind: api.AccessKind, Namespaced: true}
+	agentRes   = kube.Resource{Group: api.Group, Version: api.Version, Plural: api.Plural, Kind: "AgentDefinition", Namespaced: true}
 	configMaps = kube.Resource{Version: "v1", Plural: "configmaps", Kind: "ConfigMap", Namespaced: true}
 )
 
@@ -254,6 +256,29 @@ func (c *Controller) pass(ctx context.Context) (rv, cmRV string, err error) {
 	}
 	res := Evaluate(rules, c.cfg.Policy, c.cfg.AgentsNamespace)
 
+	// A grant names an agent; it must not follow the name to another object. One read of the agents per pass (names and uids only are used).
+	held, recs := map[string][]string{}, map[string][]api.AgentUID{}
+	if len(res.Entries) > 0 {
+		defs, _, err := c.cfg.Kube.List(ctx, agentRes, c.cfg.AgentsNamespace, "")
+		if err != nil {
+			return "", "", fmt.Errorf("list AgentDefinition: %w", err)
+		}
+		uids := map[string]string{}
+		for _, d := range defs {
+			m := kube.Meta(d)
+			uids[m.String("name")] = m.String("uid")
+		}
+		for name, v := range res.Verdicts {
+			if !v.Accepted {
+				continue
+			}
+			recs[name], held[name] = c.confirmAgents(objs[name], v, uids)
+			for _, a := range held[name] {
+				delete(res.Entries, name+"."+a)
+			}
+		}
+	}
+
 	pub := c.publish(ctx, res.Entries)
 	c.smu.Lock()
 	c.seen = seen
@@ -268,7 +293,7 @@ func (c *Controller) pass(ctx context.Context) (rv, cmRV string, err error) {
 		if v == nil {
 			continue // being deleted
 		}
-		st := c.statusFor(a, v, pub, now)
+		st := c.statusFor(a, v, pub, now, recs[name], held[name])
 		if reflect.DeepEqual(st, a.Status) {
 			continue
 		}
@@ -347,7 +372,7 @@ func refused(err error) bool {
 }
 
 // statusFor is the status of one rule after this pass. LastTransitionTime moves only when a condition's status changes.
-func (c *Controller) statusFor(a *api.AgentAccess, v *Verdict, pub published, now string) api.AccessStatus {
+func (c *Controller) statusFor(a *api.AgentAccess, v *Verdict, pub published, now string, recs []api.AgentUID, held []string) api.AccessStatus {
 	st := a.Status
 	st.Conditions = slices.Clone(st.Conditions)
 	gen := a.Metadata.Generation
@@ -362,6 +387,9 @@ func (c *Controller) statusFor(a *api.AgentAccess, v *Verdict, pub published, no
 		st.SetCondition(api.Condition{Type: api.CondReady, Status: "False", Reason: "NotAccepted", Message: "the rule is refused, so it is not in the access list"}, now, gen)
 	case pub.err != "":
 		st.SetCondition(api.Condition{Type: api.CondReady, Status: "False", Reason: "PublishFailed", Message: pub.err}, now, gen)
+	case len(held) > 0:
+		st.SetCondition(api.Condition{Type: api.CondReady, Status: "False", Reason: "AgentChanged",
+			Message: fmt.Sprintf("the agent %s is not the object this rule was taken up for (it was deleted and created again); its grant is not in the list. Edit the rule to confirm the agent that stands there now", strings.Join(held, ", "))}, now, gen)
 	default:
 		st.SetCondition(api.Condition{Type: api.CondReady, Status: "True", Reason: "Ready",
 			Message: "the rule is in the published access list; the gate loads it within about a minute"}, now, gen)
@@ -378,7 +406,41 @@ func (c *Controller) statusFor(a *api.AgentAccess, v *Verdict, pub published, no
 	if pub.hash != "" && pub.err == "" {
 		st.Controller.ListHash = pub.hash
 	}
+	st.Controller.AgentUIDs = recs
+	if st.Controller.AgentUIDs == nil {
+		st.Controller.AgentUIDs = []api.AgentUID{}
+	}
 	return st
+}
+
+// confirmAgents compares the agents a rule names with the remembered objects. It returns the objects to remember and the names whose
+// object changed (their entries are held back). The memory belongs to one generation of the rule: an edit of the rule is the access
+// admin's decision to keep the grants for the agents that stand there now. An agent that did not exist yet is remembered when it appears.
+// An agent that is gone keeps its memory, so a new object under that name is held back too.
+func (c *Controller) confirmAgents(a *api.AgentAccess, v *Verdict, uids map[string]string) (recs []api.AgentUID, held []string) {
+	old := map[string]string{}
+	if a.Status.ObservedGeneration == a.Metadata.Generation {
+		for _, r := range a.Status.Controller.AgentUIDs {
+			old[r.Name] = r.UID
+		}
+	}
+	for _, full := range v.Agents {
+		name := strings.TrimPrefix(full, c.cfg.AgentsNamespace+"/")
+		cur := uids[name]
+		prev, had := old[name]
+		switch {
+		case had && cur != "" && cur != prev:
+			held = append(held, name)
+			recs = append(recs, api.AgentUID{Name: name, UID: prev})
+		case had:
+			recs = append(recs, api.AgentUID{Name: name, UID: prev})
+		case cur != "":
+			recs = append(recs, api.AgentUID{Name: name, UID: cur})
+		}
+	}
+	slices.SortFunc(recs, func(x, y api.AgentUID) int { return strings.Compare(x.Name, y.Name) })
+	slices.Sort(held)
+	return recs, held
 }
 
 func nonNil(s []string) []string {

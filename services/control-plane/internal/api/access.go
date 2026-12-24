@@ -69,6 +69,15 @@ type AccessSpec struct {
 type AccessControllerState struct {
 	// ListHash is the hash of the access list that was last written (the same for every rule).
 	ListHash string `json:"listHash"`
+	// AgentUIDs are the objects that stood behind the agent names of the rule when the controller first saw each of them for this
+	// generation of the rule. A name whose object is another one now is not kept in force (reason AgentChanged).
+	AgentUIDs []AgentUID `json:"agentUIDs"`
+}
+
+// AgentUID is the object (uid) behind an agent name.
+type AgentUID struct {
+	Name string `json:"name"`
+	UID  string `json:"uid"`
 }
 
 // AccessStatus is the status contract of an AgentAccess: conditions, observedGeneration and the facts below.
@@ -155,6 +164,9 @@ func (s AccessStatus) Patch() map[string]any {
 	if s.Violations == nil {
 		s.Violations = []string{}
 	}
+	if s.Controller.AgentUIDs == nil {
+		s.Controller.AgentUIDs = []AgentUID{}
+	}
 	b, _ := json.Marshal(s)
 	var m map[string]any
 	_ = json.Unmarshal(b, &m)
@@ -175,9 +187,10 @@ var accessReasons = map[string][]Reason{
 		{"LimitReached", "False", "accepting it would pass the policy's maxGrants or the size ceiling of the access list; older rules keep their place"},
 	},
 	CondReady: {
-		{"Ready", "True", "the rule is in the published access list, as written for status.observedGeneration; the gate loads it within about a minute"},
+		{"Ready", "True", "the rule is in the published access list, as written for status.observedGeneration; every gate replica loads it within 120 seconds on default kubelet settings"},
 		{"NotAccepted", "False", "the rule is refused; it is not in the list"},
 		{"PublishFailed", "False", "writing the access list failed; the message says whether the controller then wrote the empty list"},
+		{"AgentChanged", "False", "an agent named by the rule is another object now (deleted and created again under the same name); its grant is not in the list until the rule is edited"},
 		{"NotSynced", "False", "the controller has not finished reading all rules since it started; nothing is published yet"},
 	},
 	CondSynced: {

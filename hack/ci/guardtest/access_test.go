@@ -209,6 +209,7 @@ func TestAccessStatusAndNamespaceGuard(t *testing.T) {
 		st("allow the controller to patch the status of a rule", allow, rule(), rule(func(o m) { o["status"] = m{} })),
 		st("deny a change of the spec through the status", deny, rule(func(o m) { o["spec"].(m)["methods"] = []any{"CancelTask"} }), rule()),
 		st("deny a status key the contract does not have", deny, rule(func(o m) { o["status"].(m)["extra"] = "x" }), rule()),
+		st("allow the remembered agent objects under status.controller", allow, rule(func(o m) { o["status"].(m)["controller"].(m)["agentUIDs"] = []any{m{"name": "helper", "uid": "u1"}} }), rule()),
 		st("deny a controller key that is not listHash", deny, rule(func(o m) { o["status"].(m)["controller"].(m)["x"] = "y" }), rule()),
 		st("deny a finalizer", deny, rule(func(o m) { o["metadata"].(m)["finalizers"] = []any{"x"} }), rule()),
 		st("deny a change of the labels", deny, rule(func(o m) { o["metadata"].(m)["labels"] = m{"a": "c"} }), rule()),

@@ -793,7 +793,7 @@ create_rule() {
 allowed "the AgentAccess is created" create_rule
 allowed "the quota counts AgentAccess objects" kubectl -n kagent get resourcequota openagentix-agentaccesses
 allowed "kubectl get oaa works with the short name" kubectl -n kagent get oaa smoke
-STATUS_PATCH='{"status":{"observedGeneration":1,"caller":"serviceaccount:ci/smoke","agents":["kagent/helper"],"methods":["SendMessage"],"violations":[],"conditions":[{"type":"Accepted","status":"True","reason":"Accepted","lastTransitionTime":"2026-12-10T10:00:00Z"}],"controller":{"listHash":"abc"}}}'
+STATUS_PATCH='{"status":{"observedGeneration":1,"caller":"serviceaccount:ci/smoke","agents":["kagent/helper"],"methods":["SendMessage"],"violations":[],"conditions":[{"type":"Accepted","status":"True","reason":"Accepted","lastTransitionTime":"2026-12-10T10:00:00Z"}],"controller":{"listHash":"abc","agentUIDs":[{"name":"helper","uid":"u1"}]}}}'
 allowed "the status is written through the status subresource" kubectl -n kagent patch agentaccess smoke --subresource=status --type=merge -p "$STATUS_PATCH"
 [ "$(kubectl -n kagent get agentaccess smoke -o jsonpath='{.status.caller}')" = "serviceaccount:ci/smoke" ] && ok "the status is stored" || bad "the status is stored" "$(kubectl -n kagent get agentaccess smoke -o jsonpath='{.status}')"
 kubectl -n kagent patch agentaccess smoke --type=merge -p '{"status":{"caller":"changed"}}' >/dev/null 2>&1 || true

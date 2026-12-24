@@ -338,3 +338,95 @@ func TestEveryReasonTheControllerSetsIsDocumented(t *testing.T) {
 		}
 	}
 }
+
+// A grant names an agent. The controller remembers which object (uid) stood behind the name when the grant was taken up, and does
+// not keep the grant in force for another object under the same name.
+func (e *env) agent(name string) {
+	e.srv.Seed("agentdefinitions", kubetest.Object{"apiVersion": "openagentix.io/v1alpha1", "kind": "AgentDefinition", "metadata": kubetest.Object{"name": name, "namespace": "kagent"}, "spec": kubetest.Object{}})
+}
+
+func (e *env) replaceAgent(name string) {
+	e.srv.Modify("agentdefinitions", "kagent", name, func(o kubetest.Object) {
+		o["metadata"].(kubetest.Object)["uid"] = "00000000-0000-4000-8000-0000000000ff"
+	})
+}
+
+func (e *env) uidOf(name string) string {
+	o, _ := e.srv.Get("agentdefinitions", "kagent", name)
+	return o["metadata"].(map[string]any)["uid"].(string)
+}
+
+func TestAnAgentReplacedUnderTheSameNameLosesItsGrantsUntilTheRuleIsEdited(t *testing.T) {
+	e := newEnv(t)
+	e.agent("helper")
+	e.seed("smoke", "ci/smoke", []string{"helper"}, ex("ci:smoke"), "SendMessage")
+	e.pass()
+	if len(e.list()) != 1 {
+		t.Fatalf("the grant is published while the agent is the one it was given for: %v", e.list())
+	}
+	st := e.status("smoke")
+	cond(t, st, "Ready", "True", "Ready")
+	if len(st.Controller.AgentUIDs) != 1 || st.Controller.AgentUIDs[0].Name != "helper" || st.Controller.AgentUIDs[0].UID != e.uidOf("helper") {
+		t.Fatalf("the uid is remembered: %+v", st.Controller)
+	}
+
+	e.replaceAgent("helper") // deleted and created again: same name, another object
+	e.pass()
+	if len(e.list()) != 0 {
+		t.Fatalf("a grant must not follow the name to another agent: %v", e.list())
+	}
+	st = e.status("smoke")
+	cond(t, st, "Accepted", "True", "Accepted")
+	cond(t, st, "Ready", "False", "AgentChanged")
+	if !strings.Contains(st.Condition("Ready").Message, "helper") {
+		t.Fatalf("the message names the agent: %s", st.Condition("Ready").Message)
+	}
+
+	// an edit of the rule is the access admin's decision to keep the grant for the agent that stands there now
+	e.srv.Modify("agentaccesses", "kagent", "smoke", func(o kubetest.Object) {
+		o["metadata"].(kubetest.Object)["generation"] = float64(2)
+		o["spec"].(kubetest.Object)["methods"] = []any{"SendMessage", "GetTask"}
+	})
+	e.pass()
+	if len(e.list()) != 1 {
+		t.Fatalf("an edit of the rule confirms the agent: %v", e.list())
+	}
+	cond(t, e.status("smoke"), "Ready", "True", "Ready")
+	if e.status("smoke").Controller.AgentUIDs[0].UID != "00000000-0000-4000-8000-0000000000ff" {
+		t.Fatalf("the new uid is remembered: %+v", e.status("smoke").Controller)
+	}
+}
+
+func TestAGrantForAnAgentThatDoesNotExistYetTakesTheFirstOneThatAppears(t *testing.T) {
+	e := newEnv(t)
+	e.seed("smoke", "ci/smoke", []string{"later"}, ex("ci:smoke"), "SendMessage")
+	e.pass()
+	cond(t, e.status("smoke"), "Ready", "True", "Ready")
+	if len(e.status("smoke").Controller.AgentUIDs) != 0 {
+		t.Fatalf("nothing to remember yet: %+v", e.status("smoke").Controller)
+	}
+	e.agent("later")
+	e.pass()
+	if len(e.status("smoke").Controller.AgentUIDs) != 1 {
+		t.Fatalf("the agent that appears is remembered: %+v", e.status("smoke").Controller)
+	}
+	e.replaceAgent("later")
+	e.pass()
+	cond(t, e.status("smoke"), "Ready", "False", "AgentChanged")
+}
+
+func TestADeletedAgentKeepsItsGrantEntryAndAReplacementIsHeldBack(t *testing.T) {
+	e := newEnv(t)
+	e.agent("helper")
+	e.seed("smoke", "ci/smoke", []string{"helper"}, ex("ci:smoke"), "SendMessage")
+	e.pass()
+	e.replaceAgent("helper")
+	e.pass()
+	cond(t, e.status("smoke"), "Ready", "False", "AgentChanged")
+	// still held back on the next pass: the verdict does not wear off
+	e.pass()
+	if len(e.list()) != 0 {
+		t.Fatalf("%v", e.list())
+	}
+	cond(t, e.status("smoke"), "Ready", "False", "AgentChanged")
+}

@@ -7,7 +7,7 @@
 #   - name: a DNS label (it is the first part of the key in the access list), by two CEL rules on the object;
 #   - caller: exactly one identity source (only serviceAccount in this release);
 #   - agents: 1 to 16 names of agents of this namespace, DNS labels;
-#   - userId: exactly one of exact, prefix, fixed; lower case a-z 0-9 . _ : @ + - only, at most 128;
+#   - userId: exactly one of exact, prefix, fixed; lower case a-z 0-9 . _ : @ + - only, at most 128; for a plain caller it starts with access:<namespace>:<serviceaccount>: (the controller and the gate check it);
 #   - methods: required (no default, so a typo cannot silently become one), 1 to 8, from the five the gate can grant.
 # Not in the kind: memory, push notification settings, ListTasks, any URL, host, header or key.
 apiVersion: apiextensions.k8s.io/v1
@@ -107,7 +107,7 @@ spec:
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
                   description: >-
-                      Ready=True means this rule is in the published access list as written for status.observedGeneration. It does not mean the gate has loaded it yet: the gate checks the mounted list every 10 seconds after the kubelet has refreshed it (about a minute). Reasons by condition. Accepted: Accepted (passes the policy, no conflict); ShadowedByChart (a chart caller rule names the same ServiceAccount: published, the gate uses the chart rule while it exists); PolicyViolation (each refusal is a sentence in status.violations); Conflict (another rule holds this identity for one of the agents, or the user id space overlaps another caller's; the message names the other rule); LimitReached (maxGrants or the size of the list; older rules keep their place). Ready: Ready (in the published list); NotAccepted (refused, not in the list); PublishFailed (writing the list failed; the message says whether the empty list was written); NotSynced (the first full read is not finished). Synced: Synced (the last pass could read everything); TransientError (a read failed; the other conditions are the last known state).
+                      Ready=True means this rule is in the published access list as written for status.observedGeneration. It does not mean the gate has loaded it yet: every gate replica checks its mounted list every 2 seconds (A2A_GATE_ACCESS_POLL), but the mounted list is refreshed by the kubelet on its own schedule (syncFrequency, 1 minute by default). A grant or a revoke is in force on every replica within 120 seconds on default kubelet settings. Reasons by condition. Accepted: Accepted (passes the policy, no conflict); ShadowedByChart (a chart caller rule names the same ServiceAccount: published, the gate uses the chart rule while it exists); PolicyViolation (each refusal is a sentence in status.violations); Conflict (another rule holds this identity for one of the agents, or the user id space overlaps another caller's; the message names the other rule); LimitReached (maxGrants or the size of the list; older rules keep their place). Ready: Ready (in the published list); NotAccepted (refused, not in the list); PublishFailed (writing the list failed; the message says whether the empty list was written); AgentChanged (an agent named by the rule is another object now: deleted and created again under the same name; its grant is not in the list until the rule is edited); NotSynced (the first full read is not finished). Synced: Synced (the last pass could read everything); TransientError (a read failed; the other conditions are the last known state).
                   items:
                     type: object
                     required: [type, status, reason]
@@ -138,3 +138,12 @@ spec:
                   description: What the controller remembers between passes. None of it is secret. Not part of the contract.
                   properties:
                     listHash: {type: string, maxLength: 64, description: "Hash of the access list that was last written."}
+                    agentUIDs:
+                      type: array
+                      maxItems: 16
+                      description: "The objects (uid) that stood behind the agent names of the rule when the controller first saw them for this generation of the rule."
+                      items:
+                        type: object
+                        properties:
+                          name: {type: string, maxLength: 63}
+                          uid: {type: string, maxLength: 64}
