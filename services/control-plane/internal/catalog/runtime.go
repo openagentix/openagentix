@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -98,6 +99,12 @@ func (c *Catalog) validateRuntimes() []error {
 	}
 	if k.DNSNamespace == "" {
 		k.DNSNamespace = "kube-system"
+	}
+	for _, cidr := range k.DNSExtraCIDRs {
+		p, err := netip.ParsePrefix(cidr)
+		if err != nil || p.Bits() < 1 {
+			errs = append(errs, fmt.Errorf("runtime.container.dnsExtraCIDRs entry %q must be an address with a prefix length (for example 169.254.20.10/32); 0.0.0.0/0, ::/0 and any /0 are refused", cidr))
+		}
 	}
 	if k.ImagePullPolicy == "" {
 		k.ImagePullPolicy = "Always"

@@ -290,3 +290,9 @@ The Playground got a live list of the steps of a turn (ADR 0007 Amendment 3, #32
 - A conversation continued on the other gate replica with the same audit user hash; the console builder API created, updated and deleted an agent (API only, no browser, issue #1); a pod in another namespace got no answer from the runtime controller. The `ToolsAvailable` condition stayed `Unknown` (issue #389).
 - A second run, with a real model, tried the AgentAccess branch (PR #363, not merged, before its review fixes) and a spike for a coding agent on the runtime's Claude harness (issue #373, ADR 0032 spike result). The spike needed the gateway to accept `x-api-key`, changed by hand, not in the chart. A file written in turn 1 was still there after a suspend and a 6 minute wait.
 - Each thing was measured once. Story: [Three tries to prove it on a real cluster](/blog/three-tries-to-prove-it-on-a-real-cluster). Records: the rows dated 2026-12-19 in [what works](./what-works.md).
+
+## 2026-12-24: DNS rules for a node-local cache
+
+- The DNS failure seen on GKE with NodeLocal DNSCache (issue #387) became one chart value, `networkPolicy.dnsExtraCIDRs` (ADR 0006 Amendment 4). Every DNS rule of the chart allows UDP and TCP port 53 to the listed CIDRs and nothing else; a `/0` prefix fails the render.
+- What was learned: a rule that names pods by label is a rule about one product. The cache is reached by address, so the value is an address. A test that finds every policy with a DNS rule and demands the extra rule is what keeps the next policy from missing it. The per-agent policy that the controller writes is a second place with a DNS rule, and an admission guard pins its exact shape, so the guard had to learn the same peers.
+- Not shown: a run on a cluster that enforces egress with the cache on. kind does not enforce egress, so only render and guard tests cover it. [what works](./what-works.md) says so.

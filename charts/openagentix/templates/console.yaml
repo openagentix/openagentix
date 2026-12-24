@@ -447,6 +447,9 @@ spec:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
     {{- end }}
+    {{- with (include "oa.dnsExtraRule" $) }}
+    {{- . | nindent 4 }}
+    {{- end }}
     {{- if $playOn }}
     # The Playground: the A2A gate's port, nothing else in that namespace.
     - to:

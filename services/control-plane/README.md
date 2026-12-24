@@ -239,8 +239,10 @@ Catalog (all optional; an old catalog is `{builtin: adapters.runtime}`):
 "adapters": {"runtime": "kagent", "runtimes": {"builtin": "kagent", "container": "container"}, ...},
 "runtime": {"container": {"namespace": "openagentix-workloads", "runtimeClassName": "", "gatewayNamespace": "...",
   "gatewayPodSelector": {"app": "..."}, "gatewayPort": 8080, "gateNamespace": "...", "gatePodSelector": {"app": "a2a-gate"},
-  "dnsNamespace": "kube-system"}}
+  "dnsNamespace": "kube-system", "dnsExtraCIDRs": ["169.254.20.10/32"]}}
 ```
+
+`dnsExtraCIDRs` (optional, from the chart value `networkPolicy.dnsExtraCIDRs`, ADR 0006 Amendment 4) adds those addresses as more peers of the DNS rule of every per-agent NetworkPolicy, port 53 only. A prefix of /0 is refused.
 
 Policy (`allowedRuntimes` absent or empty means only `builtin`):
 

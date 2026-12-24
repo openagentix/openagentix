@@ -688,6 +688,8 @@ the users from the render and fails if one is missing. */ -}}
 {{- $gp := int $ca.gatewayPodPort | default (int .Values.gateway.port) -}}
 {{- $_ := set $cat.adapters "runtimes" (dict "builtin" "kagent" "container" "container") -}}
 {{- $_ := set $cat.runtime "container" (dict "namespace" $ca.namespace "runtimeClassName" $ca.runtimeClassName "imagePullPolicy" ($ca.imagePullPolicy | default "Always") "gatewayNamespace" .Values.gateway.namespace "gatewayPodSelector" (dict "gateway.networking.k8s.io/gateway-name" .Values.gateway.name) "gatewayPort" $gp "gateNamespace" .Values.governance.a2a.namespace "gatePodSelector" (dict "app" "a2a-gate") "dnsNamespace" "kube-system") -}}
+{{- $dnsX := include "oa.dnsExtraCIDRs" . | fromJsonArray -}}
+{{- if $dnsX }}{{ $_ := set $cat.runtime.container "dnsExtraCIDRs" $dnsX }}{{ end -}}
 {{- end -}}
 {{- $cat | toPrettyJson -}}
 {{- end -}}
@@ -826,6 +828,36 @@ the users from the render and fails if one is missing. */ -}}
 {{- $p := .Values.platform | default "" -}}
 {{- if not (and (kindIs "string" $p) (has $p (list "" "kubernetes" "openshift"))) }}{{ fail (printf "platform must be empty, kubernetes or openshift, not %v" $p) }}{{ end -}}
 {{- $p -}}
+{{- end -}}
+
+{{/* networkPolicy.dnsExtraCIDRs (ADR 0006 Amendment, issue #387): extra DNS destinations, as CIDRs, for a cluster whose pods ask a node-local address (NodeLocal
+DNSCache, commonly 169.254.20.10). Returns the list as JSON ("[]" when empty). Fails on a value that is not a list of IPv4 or IPv6 CIDRs with a prefix length,
+and on any /0 prefix (0.0.0.0/0 and ::/0 would open DNS to every address). */}}
+{{- define "oa.dnsExtraCIDRs" -}}
+{{- $v := .Values.networkPolicy.dnsExtraCIDRs | default list -}}
+{{- if not (kindIs "slice" $v) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs must be a list of CIDRs, got %v" $v) }}{{ end -}}
+{{- range $v }}
+{{- if not (kindIs "string" .) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %v is not a string: write each as address/prefix, for example 169.254.20.10/32" .) }}{{ end -}}
+{{- if or (hasSuffix "/0" .) (eq . "0.0.0.0/0") (eq . "::/0") }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %q must not be 0.0.0.0/0, ::/0 or any other /0 prefix: it would open DNS egress to every address" .) }}{{ end -}}
+{{- if not (or (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([1-9]|[12][0-9]|3[0-2])$" .) (and (contains ":" .) (regexMatch "^[0-9A-Fa-f:.]+/([1-9][0-9]?|1[01][0-9]|12[0-8])$" .))) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %q is not a CIDR: write address/prefix, for example 169.254.20.10/32" .) }}{{ end -}}
+{{- end -}}
+{{- toJson $v -}}
+{{- end -}}
+
+{{/* One egress rule for networkPolicy.dnsExtraCIDRs: UDP and TCP port 53 and nothing else, to those CIDRs. Empty when the list is empty, so a render without the value does not change.
+Call it as: with (include "oa.dnsExtraRule" $) then nindent the result into the egress list. */}}
+{{- define "oa.dnsExtraRule" -}}
+{{- $c := include "oa.dnsExtraCIDRs" . | fromJsonArray -}}
+{{- if $c -}}
+# DNS to the extra destinations of networkPolicy.dnsExtraCIDRs (for example the node-local cache): port 53 only
+- to:
+{{- range $c }}
+    - ipBlock: {cidr: {{ . | quote }}}
+{{- end }}
+  ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}
+{{- end -}}
 {{- end -}}
 
 {{/* "true" on OpenShift, empty otherwise. On OpenShift no pod pins runAsUser, runAsGroup or fsGroup: the restricted-v2 SCC assigns them from the namespace range. */}}

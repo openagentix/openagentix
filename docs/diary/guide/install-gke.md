@@ -239,9 +239,17 @@ The helper scripts can carry a longer run that proves more than the quick start,
 
 Do not run the installer from a laptop on a slow link. On 2026-12-19, 16 install tries from a laptop did not finish: Helm timed out reading the cluster's answers, and some tries left half-applied releases (issue #388). Make a small VM in the same project and run `hack/gke/install.sh` there. The same install finished in 318 s. On the VM, `hack/gke/install.sh` needs docker on the path and, for its label check, the `cloudresourcemanager` API enabled. Also, the budget that `hack/gke/up.sh` creates is refused if it is made seconds after its API is enabled; run it again (issue #388).
 
-### Known problem: DNS with NodeLocal DNSCache (issue #387)
+### DNS with NodeLocal DNSCache (issue #387)
 
-With NodeLocal DNSCache on, the DNS rule of the chart's egress NetworkPolicies (console, control plane, stub model) allows only pods labelled `k8s-app=kube-dns`, but the lookups go to the `node-local-dns` pods. Names do not resolve, the console route to the gate answers 502, and 3 of 27 smoke checks fail. The workaround is one more egress rule per restricted workload: port 53, UDP and TCP, to pods labelled `k8s-app=node-local-dns` in the `kube-system` namespace. With it, `hack/ci/smoke.sh` passed 32 of 32. The chart does not carry this rule yet. kind does not enforce egress, so CI does not see the problem.
+With NodeLocal DNSCache on, pods send DNS to a node-local address (169.254.20.10 by default) that a host-network DaemonSet serves. The DNS rules of the chart's egress NetworkPolicies admit the cluster DNS pods only, so on 2026-12-19 the console could not resolve names, its route to the gate answered 502, and 3 of 27 smoke checks failed. kind does not enforce egress, so CI did not see it.
+
+The chart has one value for this, `networkPolicy.dnsExtraCIDRs` (a list of CIDRs, empty by default). When it is set, every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs and the per-agent policy of container agents) also allows UDP and TCP port 53, and only port 53, to those CIDRs. Any `/0` prefix is refused. On a cluster with NodeLocal DNSCache add the one-line values file:
+
+```sh
+VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>
+```
+
+Check the address first (`kubectl -n kube-system get cm node-local-dns -o yaml`, the `localIP` setting) and change the file if it is not 169.254.20.10. Pass the same list of values files on every run. This is checked by render tests only. It has not been run on GKE yet, so the next live run must confirm that `hack/ci/smoke.sh` passes with it and without the hand-made rule.
 
 ### What the plan said
 

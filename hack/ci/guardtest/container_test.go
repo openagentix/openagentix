@@ -375,3 +375,40 @@ func (r *rendered) gatewayPort(t *testing.T) int {
 	t.Fatal("no catalog")
 	return 0
 }
+
+// ADR 0006 Amendment (issue #387): with networkPolicy.dnsExtraCIDRs set, the per-agent NetworkPolicy has the extra destinations as more peers of the DNS rule
+// (still two egress rules, still port 53 only), and the guard pins exactly those peers. With the value empty the rule is what it was (TestContainerGuard).
+func TestContainerGuardDNSExtraCIDRs(t *testing.T) {
+	r := render(t, append([]string{"networkPolicy.dnsExtraCIDRs={169.254.20.10/32,fd00:10::a/128}"}, containerSets...)...)
+	e, err := newEngine(r.Policies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := containerObjects(t, r)
+	peers := func(s m) []any { return s["egress"].([]any)[0].(m)["to"].([]any) }
+	withExtra := func(s m, cidrs ...string) {
+		for _, c := range cidrs {
+			s["egress"].([]any)[0].(m)["to"] = append(peers(s), m{"ipBlock": m{"cidr": c}})
+		}
+	}
+	np := func(name string, ok bool, f func(spec m)) expectation {
+		x := mut(name, "NetworkPolicy", objs, func(x m) { f(x["spec"].(m)) })
+		x.allow = ok
+		return x
+	}
+	runCases(t, e, []expectation{
+		np("allow the DNS rule with the two extra destinations, in order", allow, func(s m) { withExtra(s, "169.254.20.10/32", "fd00:10::a/128") }),
+		np("deny the DNS rule without the extra destinations", deny, func(s m) {}),
+		np("deny the DNS rule with only one of the two", deny, func(s m) { withExtra(s, "169.254.20.10/32") }),
+		np("deny the DNS rule with another address", deny, func(s m) { withExtra(s, "169.254.20.10/32", "10.0.0.0/8") }),
+		np("deny the DNS rule with 0.0.0.0/0 added", deny, func(s m) { withExtra(s, "169.254.20.10/32", "fd00:10::a/128", "0.0.0.0/0") }),
+		np("deny the extra destinations on another port", deny, func(s m) {
+			withExtra(s, "169.254.20.10/32", "fd00:10::a/128")
+			s["egress"].([]any)[0].(m)["ports"] = []any{m{"protocol": "UDP", "port": int64(5353)}, m{"protocol": "TCP", "port": int64(5353)}}
+		}),
+		np("deny a third egress rule to the extra destinations", deny, func(s m) {
+			withExtra(s, "169.254.20.10/32", "fd00:10::a/128")
+			s["egress"] = append(s["egress"].([]any), m{"to": []any{m{"ipBlock": m{"cidr": "169.254.20.10/32"}}}, "ports": []any{m{"protocol": "TCP", "port": int64(443)}}})
+		}),
+	})
+}

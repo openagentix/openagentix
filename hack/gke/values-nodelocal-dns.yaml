@@ -1,0 +1,7 @@
+# For a GKE cluster that runs NodeLocal DNSCache (issue #387, ADR 0006 Amendment 4). The pods ask a node-local address, 169.254.20.10 by default, that a host-network
+# pod serves; the chart's DNS rules otherwise admit the cluster DNS pods only. Add it to the installer's VALUES_FILE:
+#   VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>
+# Check the address first: kubectl -n kube-system get cm node-local-dns -o yaml | grep -i localip  (if it differs from the one below, write that address).
+# Helm replaces release values on every run: pass the same VALUES_FILE each time.
+networkPolicy:
+  dnsExtraCIDRs: [169.254.20.10/32]   # port 53, UDP and TCP, to this address, in every DNS rule of the chart; nothing else

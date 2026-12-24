@@ -309,6 +309,9 @@ spec:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
     {{- end }}
+    {{- with (include "oa.dnsExtraRule" $) }}
+    {{- . | nindent 4 }}
+    {{- end }}
     {{- if $c.apiServerCIDRs }}
     # The API server's addresses (install.sh sets them, as for Agent Kourier: on kind the /24 of the node address, elsewhere the exact endpoints).
     - to:
