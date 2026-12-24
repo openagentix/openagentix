@@ -297,3 +297,11 @@ The Playground got a live list of the steps of a turn (ADR 0007 Amendment 3, #32
 - What was learned: the dangerous part of a repair is the guess. The installer rolls back only a release that has a deployed revision and a pending step old enough to be dead, and it deletes only when the operator says so, one release. A younger pending step may be a live run in another terminal, so it stops and prints the command. The checks are one `helm list`, so they cost the same on a cluster with thousands of releases.
 - Not shown: a real interrupted step and a real rollback. The tests use a fake `helm`.
 
+## 2026-12-24: the runtime moves to kagent 1.1.1 on Agent Substrate 1.1.0
+
+- A study of 2026-12-24 (kagent 1.0.1 to 1.1.1, 197 upstream commits) found no break in the API objects we write. The risks were in install and upgrade: the Substrate chart moves to 1.1.0, the router and egress gateway run a pre-release agentgateway build, the sandbox configuration goes from v7 to v9, and the controller opens a TLS port 8444 with a pod certificate.
+- The two products are pinned apart now (`components/runtime/versions.sh`): kagent 1.1.1 is built against Substrate 1.1.0, and there is no Substrate 1.1.1. The agent runtime image is `golang-adk@sha256:6dbe1c41...` (it was `d3b1151d...`) in the chart, three manifests and the test fixtures.
+- Port 8444: read in the Substrate source, the ServiceDNS signer issues a certificate for any pod that a Service in its namespace selects, whatever the key type. `kagent-controller` is selected by its own Service, so the certificate is issued. When it is not, the pod waits in ContainerCreating; `kagent-helm.sh` now prints the certificate requests then.
+- `install.sh` now runs `components/runtime/upgrade.sh` on an existing install (issue #245): releases in order, and a release is applied again when its post-renderer init container is missing. The scope of the move was fresh installs; old data is not claimed to move.
+- Proof in CI on this branch: see the rows dated 2026-12-24 in [what works](./what-works.md).
+

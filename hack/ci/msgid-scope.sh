@@ -37,7 +37,7 @@ send() {
     '{jsonrpc:"2.0",id:1,method:"SendMessage",params:({message:{messageId:$m,role:"ROLE_USER",parts:[{text:$t}]}} + (if $c==null then {} else {configuration:$c} end))}')
   out=$(curl -sS --max-time 120 -w '\n%{http_code}' -X POST "$URL" -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H "X-User-Id: $user" -d "$body" 2>&1) || { echo "000 - -"; return; }
   local code=${out##*$'\n'} resp=${out%$'\n'*}
-  echo "$code $(jq -r '[(.result.task.id // .result.id // "-"), (.result.task.status.state // .result.status.state // "-")] | join(" ")' <<<"$resp" 2>/dev/null || echo '- -')"
+  echo "$code $(jq -r '[(.result.task.id // .result.id // "-"), (.result.task.status.state // .result.status.state // "-"), ((.error.message // "-") | gsub(" "; "_") | .[0:80])] | join(" ")' <<<"$resp" 2>/dev/null || echo '- - -')"
 }
 
 # the agent may need a moment after the install
@@ -60,9 +60,13 @@ fi
 
 echo "# 2. the same user repeats the messageId with another text"
 A2=$(send "$RUN-user-a" "$MID" "scope check from user a, another text")
-read -r c2 t2 _ <<<"$A2"; echo "      user a again: $A2"
-if [ "$c2" = 200 ] && [ "$t2" = "$ta" ]; then ok "the same user and messageId returned the first task, whatever the text (the gate adds a hash of the text to the id it forwards)"
-else bad "a repeat by the same user did not return the first task" "first $ta, repeat $A2"; fi
+read -r c2 t2 _ e2 <<<"$A2"; echo "      user a again: $A2"
+# kagent 1.0.1 answered the repeat with the first task, whatever the text. kagent 1.1 (PR 4020) refuses a task-opening send that reuses a
+# messageId with different content. Both keep ADR 0027's rule (one messageId, one task, no second run). The gate puts a hash of the text in
+# the messageId it forwards, so a caller never meets the refusal through the gate. What must not happen is a SECOND task.
+if [ "$c2" = 200 ] && [ "$t2" = "$ta" ]; then ok "the same user and messageId returned the first task, whatever the text (kagent 1.0.1 behaviour; the gate adds a hash of the text to the id it forwards)"
+elif [ "$t2" = - ] && [ "${e2:--}" != - ]; then ok "the same user and messageId with another text was refused and opened no second task (kagent 1.1 behaviour): $e2"
+else bad "a repeat by the same user opened a new task or was not answered as a repeat" "first $ta, repeat $A2"; fi
 
 echo "# 3. a repeat with returnImmediately"
 MID3="$RUN-c"
