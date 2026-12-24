@@ -12,14 +12,15 @@ RE_REGION='^[a-z]+-[a-z]+[0-9]+$'
 RE_ZONE='^[a-z]+-[a-z]+[0-9]+-[a-z]$'
 RE_CLUSTER='^[a-z][a-z0-9-]{0,38}[a-z0-9]$'
 RE_PATH='^/[A-Za-z0-9._/-]+$'
+RE_RELEASE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'   # vX.Y.Z or vX.Y.Z-pre, as the installer's RELEASE_VERSION
 
-# read_state <file>: sets PROJECT REGION ZONE CLUSTER REPO DEADLINE CREATED DELETED_AT, and STATE_DIR, KUBECONFIG_FILE and
+# read_state <file>: sets PROJECT REGION ZONE CLUSTER REPO DEADLINE CREATED DELETED_AT NODES IMAGE_MODE RELEASE_VERSION, and STATE_DIR, KUBECONFIG_FILE and
 # VALUES_FILE_GKE. The two file paths are never read from the file: they are always <directory of the state file>/kubeconfig
 # and /gke-images.yaml, so a changed state file cannot point the scripts at your own kubeconfig.
 read_state(){
   local f=$1 k v
   [ -f "$f" ] || die "no state file at $f (hack/gke/up.sh writes it)"
-  PROJECT='' REGION='' ZONE='' CLUSTER='' REPO='' DEADLINE='' CREATED='' DELETED_AT=''
+  PROJECT='' REGION='' ZONE='' CLUSTER='' REPO='' DEADLINE='' CREATED='' DELETED_AT='' NODES=1 IMAGE_MODE=cloudbuild RELEASE_VERSION=''
   while IFS= read -r line || [ -n "$line" ]; do
     [ -z "$line" ] && continue
     case "$line" in \#*) continue;; esac
@@ -30,11 +31,15 @@ read_state(){
       ZONE)        [[ "$v" =~ $RE_ZONE ]] || die "state file: bad ZONE"; ZONE=$v;;
       CLUSTER)     [[ "$v" =~ $RE_CLUSTER ]] || die "state file: bad CLUSTER"; CLUSTER=$v;;
       REPO)        [[ "$v" =~ ^[a-z0-9-]+-docker\.pkg\.dev/[a-z0-9-]+/[a-z0-9-]+$ ]] || die "state file: bad REPO"; REPO=$v;;
+      NODES)       [[ "$v" =~ ^[1-5]$ ]] || die "state file: bad NODES"; NODES=$v;;
+      IMAGE_MODE)  case "$v" in cloudbuild|cloudbuild-all|installer|release) IMAGE_MODE=$v;; *) die "state file: bad IMAGE_MODE";; esac;;
+      RELEASE_VERSION) [[ "$v" =~ $RE_RELEASE ]] || die "state file: bad RELEASE_VERSION"; RELEASE_VERSION=$v;;
       DEADLINE|CREATED|DELETED_AT) [[ "$v" =~ ^[0-9]+$ ]] || die "state file: bad $k"; printf -v "$k" '%s' "$v";;
       *) die "state file: unknown key '$k'";;
     esac
   done < "$f"
   [ -n "$PROJECT" ] && [ -n "$ZONE" ] && [ -n "$CLUSTER" ] || die "state file $f is incomplete"
+  if [ "$IMAGE_MODE" = release ] && [ -z "$RELEASE_VERSION" ]; then die "state file $f: IMAGE_MODE=release without RELEASE_VERSION"; fi
   STATE_DIR=$(cd "$(dirname "$f")" && pwd)
   [[ "$STATE_DIR" =~ $RE_PATH ]] || die "state directory $STATE_DIR has characters the scripts do not accept"
   KUBECONFIG_FILE=$STATE_DIR/kubeconfig VALUES_FILE_GKE=$STATE_DIR/gke-images.yaml

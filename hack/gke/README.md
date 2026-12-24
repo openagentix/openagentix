@@ -1,15 +1,17 @@
 # hack/gke: a throwaway GKE run of the quick start
 
-Three scripts that repeat the first GKE run of [issue 31](https://github.com/openagentix/openagentix/issues/31) in a new Google Cloud project, and delete the whole project at the end. The run itself, its timings and its limits are on [Install on GKE](../../docs/diary/guide/install-gke.md).
+Three scripts and two Cloud Build recipes that repeat the first GKE run of [issue 31](https://github.com/openagentix/openagentix/issues/31) in a new Google Cloud project, and delete the whole project at the end. The run itself, its timings and its limits are on [Install on GKE](../../docs/diary/guide/install-gke.md).
 
-**Status:** the first run was done by hand with the same commands. These scripts were written from it afterwards and are tested offline only, with a fake `gcloud` and `kubectl` (`hack/gke/tests/run.sh`). They have not been run against a real project yet.
+**Status:** the first run was done by hand with the same commands. These scripts were written from it afterwards and are tested offline only, with a fake `gcloud` and `kubectl` (`hack/gke/tests/run.sh`). They have not been run against a real project yet. The newer parts (`NODES`, `IMAGES=all`, `RELEASE_VERSION`, `PROFILE`, `VALUES_FILE`, the key file, `values-two-replicas.yaml`) are tested offline only too, and nothing in them has run on Google Cloud.
 
 | Script | What it does |
 |---|---|
-| `up.sh` | Makes a **new** project under your organisation, links billing, adds a budget alert, enables the APIs, grants the default compute service account what Cloud Build and the nodes need, makes an Artifact Registry repository, starts the cluster create in the background and builds the four images in Cloud Build at the same time. Writes a state file, a separate kubeconfig and a values file. Prints the teardown command before it creates anything. |
-| `install.sh <state file>` | Sets `SET_DEFAULT_STORAGECLASS=standard-rwo` if the cluster has no default StorageClass (the installer then marks it), then runs `./install.sh` in remote mode with the stub model and the images from Artifact Registry. With `GKE_IMAGES=installer` (set it for `up.sh` too, which then skips Cloud Build) the installer builds and pushes the images itself (`IMAGE_REGISTRY`, ADR 0022; log in with `gcloud auth configure-docker <region>-docker.pkg.dev` first; not run on GKE yet). |
+| `up.sh` | Makes a **new** project under your organisation, links billing, adds a budget alert, enables the APIs, grants the default compute service account what Cloud Build and the nodes need, makes an Artifact Registry repository, starts the cluster create in the background (`NODES` nodes, 1 to 5) and builds the images in Cloud Build at the same time (four, or nine with `IMAGES=all`; none with `RELEASE_VERSION`). Writes a state file (with the node count and the image mode), a separate kubeconfig and a values file. Prints the teardown command before it creates anything. |
+| `install.sh <state file>` | Sets `SET_DEFAULT_STORAGECLASS=standard-rwo` if the cluster has no default StorageClass (the installer then marks it), then runs `./install.sh` in remote mode with the profile and values files you name, the model you choose (the stub by default) and the images of the run's mode. With `GKE_IMAGES=installer` (set it for `up.sh` too, which then skips Cloud Build) the installer builds and pushes the images itself (`IMAGE_REGISTRY`, ADR 0022; log in with `gcloud auth configure-docker <region>-docker.pkg.dev` first; not run on GKE yet). |
 | `down.sh <state file>` | Deletes the project (only one with the label `created-by=openagentix-gke-up`), checks that it is `DELETE_REQUESTED`, removes the separate kubeconfig. |
 | `cloudbuild.yaml` | The Cloud Build recipe: four parallel `docker build` steps on `E2_HIGHCPU_8`, pushed with one tag. |
+| `cloudbuild-all.yaml` | The same four steps plus the Telegram bridge, the schedule caller, the knowledge base, notify and diagnostics (nine in all). Used with `IMAGES=all`. |
+| `values-two-replicas.yaml` | Values for a three node run: two replicas of the gate and the console, `governance.a2a.audit.requireKey: true`, `console.playground.stream: true`, `availability.topologySpread.enabled: false`. |
 
 ## Use
 
@@ -21,6 +23,33 @@ KUBECONFIG=~/.openagentix/gke/<project>/kubeconfig hack/ci/smoke.sh
 hack/gke/down.sh ~/.openagentix/gke/<project>/state.env
 ```
 
+## Nodes and image modes
+
+| Input to `up.sh` | Meaning |
+|---|---|
+| `NODES=1` (default, 1 to 5) | Node count of the cluster. Spot stays the default (`SPOT=0` for on-demand). Cost rises with the count; `up.sh` prints no price. |
+| (default) | Cloud Build builds the four quick start images from the current commit. State: `IMAGE_MODE=cloudbuild`. |
+| `IMAGES=all` | Cloud Build builds all nine images the installer can build (`cloudbuild-all.yaml`), also from the current commit; the values file names each. Use it when `PROFILE` or `VALUES_FILE` turns on the bridge, schedules, the knowledge base, notify or diagnostics. Only committed files travel. State: `IMAGE_MODE=cloudbuild-all`. |
+| `RELEASE_VERSION=vX.Y.Z` | No build, no Artifact Registry repository, no Cloud Build API. `install.sh` runs the installer with `RELEASE_VERSION`, so the nodes pull the public, signed `ghcr.io/openagentix/<name>:X.Y.Z` images. The chart is the one in this checkout. State: `IMAGE_MODE=release` and the version. Does not go with `IMAGES=all` or `GKE_IMAGES=installer`. |
+| `GKE_IMAGES=installer` | No Cloud Build; `install.sh` builds and pushes with `IMAGE_REGISTRY` (not run on GKE yet). State: `IMAGE_MODE=installer`. |
+
+`install.sh` follows the mode in the state file. Its own inputs: `PROFILE=quickstart` (default) or `minimal`; `VALUES_FILE="a.yaml b.yaml"` (existing files, safe characters, after the image values, in order); `ANTHROPIC_API_KEY_FILE=/abs/path` (a regular file, not a link, mode 600 or stricter, else refused before anything is read). The key goes into the environment of `./install.sh` only: not into an argument, the state file, a log or the terminal. Without the file the stub model answers. Do not also set `ANTHROPIC_API_KEY` (refused). A real model run costs the provider's charges.
+
+## Live proof run (three nodes, two replicas, optional real model)
+
+A recipe for one time-boxed run that proves more than the quick start. The commands are in [Install on GKE](../../docs/diary/guide/install-gke.md), "Live proof run".
+
+```sh
+export PROJECT_PREFIX=oa-proof ORG_ID=<organisation id> BILLING_ACCOUNT=<billing account> MAX_HOURS=4 AUTHORIZED_CIDR=<your IP>/32
+NODES=3 RELEASE_VERSION=v0.3.0 hack/gke/up.sh                    # or: NODES=3 hack/gke/up.sh   (images of this commit)   or: NODES=3 IMAGES=all hack/gke/up.sh
+VALUES_FILE=hack/gke/values-two-replicas.yaml hack/gke/install.sh ~/.openagentix/gke/<project>/state.env
+#   with a real model: ANTHROPIC_API_KEY_FILE=$HOME/.config/oa/anthropic.key VALUES_FILE=hack/gke/values-two-replicas.yaml hack/gke/install.sh <state file>
+KUBECONFIG=~/.openagentix/gke/<project>/kubeconfig hack/ci/smoke.sh
+hack/gke/down.sh ~/.openagentix/gke/<project>/state.env           # last line: "verified: project ... is DELETE_REQUESTED"
+```
+
+Limits: two replicas need the nodes to have the room (three `c3-standard-4` nodes are enough in the plan; not measured). Spot nodes can be taken away, which also makes a good test, but a run can then end early. Compose more values files in the same list (for example `components/console/demo-values.yaml`); the same list must be given on every run because Helm replaces the release values. Nothing here is proven on Google Cloud until a real run is recorded in `docs/diary/what-works.md`.
+
 Run `hack/ci/smoke.sh`, `hack/ci/netpol-test.sh` and `hack/demo.sh` with the same `KUBECONFIG`. Its current context is the new cluster.
 
 ## Safety rules the scripts keep
@@ -29,7 +58,9 @@ Run `hack/ci/smoke.sh`, `hack/ci/netpol-test.sh` and `hack/demo.sh` with the sam
 - Refuses to start without `PROJECT_PREFIX`, `ORG_ID`, `BILLING_ACCOUNT`, `MAX_HOURS` (1 to 24) and `AUTHORIZED_CIDR` (an IPv4 range of /8 or narrower). Every other input is checked before the first call.
 - Prints no credential, no billing account and no organisation id. The state file holds neither. Errors of the three calls that carry them go to `gcloud.log` in the state directory, not to the terminal.
 - Your default kubeconfig is not touched. The cluster's credentials go to a separate file with mode 600, in a directory with mode 700.
-- Only committed files travel to Cloud Build (`git archive HEAD` of the four images' directories).
+- Only committed files travel to Cloud Build (`git archive HEAD` of the images' directories).
+- `NODES` is 1 to 5, `IMAGES` is `quickstart` or `all`, `RELEASE_VERSION` is `vX.Y.Z` or `vX.Y.Z-pre`; each is checked before the first call. Release mode grants the compute service account only the node role.
+- `down.sh` ends with a fresh read of the project and the line `verified: project <id> is DELETE_REQUESTED`; it exits 1 if the project is in another state.
 - On a failure or Ctrl-C after the project exists, `up.sh` prints the teardown command again.
 - `install.sh` refuses after the deadline. **Nothing deletes the project at the deadline. Only `down.sh` does.** A budget only sends alerts; it does not stop spending.
 
@@ -40,7 +71,7 @@ Run `hack/ci/smoke.sh`, `hack/ci/netpol-test.sh` and `hack/demo.sh` with the sam
 
 ## Optional settings
 
-`REGION=us-central1`, `ZONE=us-central1-a`, `CLUSTER=oa-gke`, `MACHINE_TYPE=c3-standard-4`, `SPOT=1` (`0` for on-demand), `DISK_GB=60`, `BUDGET_USD=10`, `IMAGE_TAG=gke1`, `CLUSTER_VERSION` (empty: the rapid channel default), `STATE_ROOT=$HOME/.openagentix/gke`. For `install.sh`: `NODE_SETTINGS=none` skips the node settings DaemonSet (for the A/B run), `GKE_KEEP_STORAGECLASS=1` does not set `SET_DEFAULT_STORAGECLASS`, `VALUES_FILE` is added after the image values, `GKE_IMAGES=installer` lets `./install.sh` build and push the images (default `cloudbuild`: the images `up.sh` built).
+`REGION=us-central1`, `ZONE=us-central1-a`, `CLUSTER=oa-gke`, `MACHINE_TYPE=c3-standard-4`, `SPOT=1` (`0` for on-demand), `DISK_GB=60`, `BUDGET_USD=10`, `IMAGE_TAG=gke1`, `NODES=1`, `IMAGES=quickstart`, `RELEASE_VERSION` (empty), `CLUSTER_VERSION` (empty: the rapid channel default), `STATE_ROOT=$HOME/.openagentix/gke`. For `install.sh`: `NODE_SETTINGS=none` skips the node settings DaemonSet (for the A/B run), `GKE_KEEP_STORAGECLASS=1` does not set `SET_DEFAULT_STORAGECLASS`, `PROFILE=quickstart`, `ANTHROPIC_API_KEY_FILE`, `VALUES_FILE` (a list) is added after the image values, `GKE_IMAGES=installer` lets `./install.sh` build and push the images (default `cloudbuild`: the images `up.sh` built).
 
 ## Test
 

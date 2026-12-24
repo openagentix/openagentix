@@ -1,0 +1,67 @@
+# Cloud Build recipe for every image the installer can build from this repository (hack/gke/up.sh with IMAGES=all).
+# The four quick start images are the same steps as hack/gke/cloudbuild.yaml; five more are added: the Telegram bridge, the schedule caller,
+# the knowledge base, notify and diagnostics. A profile or values files that turn on only some of them still get all nine, and the
+# values file that up.sh writes names each. All steps start at once (waitFor: ['-']) and push with one tag after all succeed.
+# Build contexts are the same as install.sh uses: the source directory, and the repository root for the console.
+# Image names are the last part of the source directory, as the installer names them (hack/images.sh).
+steps:
+  - id: a2a-gate
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
+    args: ['build', '-t', '${_REPO}/a2a-gate:${_TAG}', 'services/a2a-gate']
+  - id: stub-model
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
+    args: ['build', '-t', '${_REPO}/stub-model:${_TAG}', 'services/stub-model']
+  - id: control-plane
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
+    args: ['build', '-t', '${_REPO}/control-plane:${_TAG}', 'services/control-plane']
+  - id: console
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
+    args: ['build', '-t', '${_REPO}/console:${_TAG}', '-f', 'services/console/Dockerfile', '.']
+  - id: telegram
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
+    args: ['build', '-t', '${_REPO}/telegram:${_TAG}', 'bridges/telegram']
+  - id: a2a-call
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
+    args: ['build', '-t', '${_REPO}/a2a-call:${_TAG}', 'tools/a2a-call']
+  - id: kb
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
+    args: ['build', '-t', '${_REPO}/kb:${_TAG}', 'services/kb']
+  - id: notify
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
+    args: ['build', '-t', '${_REPO}/notify:${_TAG}', 'services/notify']
+  - id: diagnostics
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']   # the Dockerfiles use $BUILDPLATFORM, which only BuildKit sets
+    args: ['build', '-t', '${_REPO}/diagnostics:${_TAG}', 'services/diagnostics']
+images:
+  - '${_REPO}/a2a-gate:${_TAG}'
+  - '${_REPO}/stub-model:${_TAG}'
+  - '${_REPO}/control-plane:${_TAG}'
+  - '${_REPO}/console:${_TAG}'
+  - '${_REPO}/telegram:${_TAG}'
+  - '${_REPO}/a2a-call:${_TAG}'
+  - '${_REPO}/kb:${_TAG}'
+  - '${_REPO}/notify:${_TAG}'
+  - '${_REPO}/diagnostics:${_TAG}'
+options:
+  machineType: E2_HIGHCPU_8
+substitutions:
+  _REPO: ''
+  _TAG: gke1
