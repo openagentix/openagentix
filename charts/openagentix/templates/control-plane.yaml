@@ -195,6 +195,39 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
 subjects:
   - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
+{{- if $cat.tools.toolhive.profiles }}
+{{- $vs := list }}{{- range $cat.tools.toolhive.profiles }}{{ $vs = append $vs .virtualServer }}{{- end }}
+---
+# The tool server object of each tool profile (a VirtualMCPServer in the tools namespace), read only: get, and only on the names of the profile servers that this chart
+# renders. Its status says whether the profile's server is ready and every backend it draws its tools from is ready (condition ToolsAvailable, issue #389). No list, no
+# watch, no write, no Secret. The kind can hold inline credential fields in its spec, and a get returns the whole object, so the grant names the objects the chart owns and
+# a server that somebody else adds to the namespace is out of reach.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Values.mcp.namespace }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [toolhive.stacklok.dev]
+    resources: [virtualmcpservers]
+    resourceNames: {{ $vs | toJson }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Values.mcp.namespace }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
+{{- end }}
 ---
 # For people, rendered WITHOUT bindings: an operator binds them (kubectl create rolebinding ... --role openagentix-agent-builder -n kagent).
 # Nobody who builds agents needs write access to kagent resources, Secrets or pods/exec in the kagent namespace.

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
+	"github.com/openagentix/openagentix/services/control-plane/internal/catalog"
 	"github.com/openagentix/openagentix/services/control-plane/internal/plan"
 )
 
@@ -144,4 +145,117 @@ func TestAChangingReadErrorDoesNotRewriteTheStatus(t *testing.T) {
 	if got := len(e.srv.Matching("PATCH", "/agentdefinitions/a/status")); got != n {
 		t.Fatalf("status written again: %d then %d", n, got)
 	}
+}
+
+// toolsWithState is the tools adapter that also reads its own tool server object (the optional interface of the core, issue 389).
+type toolsWithState struct {
+	catalog.ToolResolver
+	state plan.ToolState
+	has   bool
+	err   error
+	calls atomic.Int32
+}
+
+func (t *toolsWithState) ToolServerState(context.Context, string) (plan.ToolState, bool, error) {
+	t.calls.Add(1)
+	return t.state, t.has, t.err
+}
+
+func stateEnv(t *testing.T) (*env, *toolRuntime, *toolsWithState) {
+	t.Helper()
+	e, tr := toolEnv(t)
+	ts := &toolsWithState{ToolResolver: e.c.cfg.Tools, has: true, state: plan.ToolState{Status: "True", Reason: "ToolsAvailable"}}
+	e.c.cfg.Tools = ts
+	return e, tr, ts
+}
+
+// Issue 389: the runtime lists no discovered tools for the profile's server, so its report is Unknown. The tools adapter knows the
+// profile's own tool server, and that verdict is used.
+func TestTheToolsAdapterAnswersWhenTheRuntimeCannot(t *testing.T) {
+	e, tr, _ := stateEnv(t)
+	tr.state = plan.ToolState{Status: "Unknown", Reason: "ToolsUnknown", Message: "no list"}
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "True", "ToolsAvailable")
+	wantCond(t, e.status("a"), "Ready", "True", "Ready")
+}
+
+func TestTheToolsAdapterFalseIsUsedAndReadyStaysAsItIs(t *testing.T) {
+	e, _, ts := stateEnv(t)
+	ts.state = plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: "backends not ready: osv"}
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "False", "ToolsMissing")
+	wantCond(t, e.status("a"), "Ready", "True", "Ready")
+}
+
+func TestTheToolsAdapterUnknownFallsBackToTheRuntime(t *testing.T) {
+	e, tr, ts := stateEnv(t)
+	ts.state = plan.ToolState{Status: "Unknown", Reason: "ToolsUnknown", Message: "x"}
+	tr.state = plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: "m"}
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "False", "ToolsMissing")
+}
+
+func TestAFailedReadByTheToolsAdapterFallsBackToTheRuntime(t *testing.T) {
+	e, _, ts := stateEnv(t)
+	ts.err = context.DeadlineExceeded
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "True", "ToolsAvailable") // the runtime says True
+}
+
+func TestWithNoSourceInTheToolsAdapterTheRuntimeIsAsked(t *testing.T) {
+	e, tr, ts := stateEnv(t)
+	ts.has = false
+	tr.state = plan.ToolState{Status: "False", Reason: "ToolServerNotReady", Message: "x"}
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "False", "ToolServerNotReady")
+}
+
+func TestARuntimeWithoutAReportStillGetsTheToolsAdapterVerdict(t *testing.T) {
+	e, _ := newEnv(t) // the plain fake runtime has no tool report
+	ts := &toolsWithState{ToolResolver: e.c.cfg.Tools, has: true, state: plan.ToolState{Status: "True", Reason: "ToolsAvailable"}}
+	e.c.cfg.Tools = ts
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "True", "ToolsAvailable")
+}
+
+func TestTheToolsAdapterReasonOutsideTheTableBecomesUnknown(t *testing.T) {
+	e, _, ts := stateEnv(t)
+	ts.state = plan.ToolState{Status: "False", Reason: "Upstream", Message: "m"}
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "Unknown", "ToolsUnknown")
+}
+
+func TestNoToolsAskNobody(t *testing.T) {
+	e, tr, ts := stateEnv(t)
+	e.seed("a", func(s map[string]any) { delete(s, "toolProfile"); delete(s, "tools") })
+	e.pass(t)
+	if ts.calls.Load() != 0 || tr.calls.Load() != 0 {
+		t.Fatal("neither is asked about a server the agent does not use")
+	}
+}
+
+// When both sources are Unknown, the tools adapter's reason is the more specific one (a status that is not current), so it is the one shown.
+func TestBothUnknownShowsTheToolsAdapterReason(t *testing.T) {
+	e, tr, ts := stateEnv(t)
+	ts.state = plan.ToolState{Status: "Unknown", Reason: "ToolServerStatusStale", Message: "stale"}
+	tr.state = plan.ToolState{Status: "Unknown", Reason: "ToolsUnknown", Message: "no list"}
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "Unknown", "ToolServerStatusStale")
+}
+
+func TestARuntimeVerdictStillBeatsAnAdapterUnknown(t *testing.T) {
+	e, tr, ts := stateEnv(t)
+	ts.state = plan.ToolState{Status: "Unknown", Reason: "ToolServerStatusStale", Message: "stale"}
+	tr.state = plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: "m"}
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "False", "ToolsMissing")
 }

@@ -613,7 +613,7 @@ prereq_wait(){
 PARALLEL=0; [ "${PREREQS_PARALLEL:-1}" = 1 ] && PARALLEL=1
 if want bash -c "$(declare -f helm_has); helm_has agentgateway $GW_NS"; then
   if [ "$PARALLEL" = 1 ]; then
-    echo "-> Gateway API CRDs + agentgateway v1.7.0 (components/model-gateway/install.sh), in the background"
+    echo "-> Gateway API CRDs + agentgateway v1.8.1 (components/model-gateway/install.sh), in the background"
     prereq_bg agentgateway env PREREQS_ONLY=1 bash components/model-gateway/install.sh
   fi
   RUN_GW=1
@@ -633,7 +633,7 @@ if [ "$PARALLEL" = 1 ]; then
   prereq_wait
 else
   if [ "$RUN_GW" = 1 ]; then
-    echo "-> Gateway API CRDs + agentgateway v1.7.0 (components/model-gateway/install.sh)"
+    echo "-> Gateway API CRDs + agentgateway v1.8.1 (components/model-gateway/install.sh)"
     PREREQS_ONLY=1 bash components/model-gateway/install.sh
   fi
   if [ "$RUN_TH" = 1 ]; then

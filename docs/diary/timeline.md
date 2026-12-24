@@ -299,6 +299,12 @@ The AgentAccess branch was nine days behind `main`, and `main` had changed the r
 - A second run, with a real model, tried the AgentAccess branch (PR #363, not merged, before its review fixes) and a spike for a coding agent on the runtime's Claude harness (issue #373, ADR 0032 spike result). The spike needed the gateway to accept `x-api-key`, changed by hand, not in the chart. A file written in turn 1 was still there after a suspend and a 6 minute wait.
 - Each thing was measured once. Story: [Three tries to prove it on a real cluster](/blog/three-tries-to-prove-it-on-a-real-cluster). Records: the rows dated 2026-12-19 in [what works](./what-works.md).
 
+## 2026-12-24: ToolsAvailable on a tool profile
+
+- The condition `ToolsAvailable` (#350) was Unknown for every agent on a tool profile on GKE (issue #389). The runtime's object for a profile's virtual tool server was accepted but listed no discovered tools, and an empty list is not written at all, so the adapter correctly refused to guess.
+- What was learned: the first source was right to say Unknown. The fix is not to read the empty list differently but to ask the object that knows the profile. ToolHive's `VirtualMCPServer` has a Ready condition and a per-backend status, and our live scripts already read it. The controller now reads it (get only, one Role in the tools namespace) and uses the runtime's report only when this one cannot say. ADR 0007 Amendment 5 states what True means: the server and every backend of the profile are ready. It does not mean that a named tool answered a call.
+- Not shown: a lost backend. The False mapping is checked by unit tests with the shapes of the CRD, not by a failure on a cluster.
+
 ## 2026-12-24: DNS rules for a node-local cache
 
 - The DNS failure seen on GKE with NodeLocal DNSCache (issue #387) became one chart value, `networkPolicy.dnsExtraCIDRs` (ADR 0006 Amendment 4). Every DNS rule of the chart allows UDP and TCP port 53 to the listed CIDRs and nothing else; a `/0` prefix fails the render.
@@ -322,6 +328,12 @@ A second independent review of the same pull request led to three more changes (
 - What was learned: the dangerous part of a repair is the guess. The installer rolls back only a release that has a deployed revision and a pending step old enough to be dead, and it deletes only when the operator says so, one release. A younger pending step may be a live run in another terminal, so it stops and prints the command. The checks are one `helm list`, so they cost the same on a cluster with thousands of releases.
 - Not shown: a real interrupted step and a real rollback. The tests use a fake `helm`.
 
+## 2026-12-24: model gateway to agentgateway v1.8.1
+
+- The pin moved from v1.7.0 to v1.8.1 (#65), the newest stable release. Before the move we read the notes of v1.8.0 and v1.8.1 and compared the v1.7.0 and v1.8.1 CRD charts field by field: nothing we render was removed, and only `required` lists were loosened.
+- Two things changed on our side. The upstream chart no longer has the switch `agentgatewayModels.enabled`, so the values file does not set it. The CRD chart keeps its files under `files/crds/` instead of `templates/`, so the API server test looks in both places.
+- The notes name three behaviour changes: Bedrock native endpoints, the default user identity (the JWT email comes first), and `passthrough` on a model. We use none of them: our access log and metrics name the caller with the explicit expression `apiKey.user_id`, we set no `passthrough`, and we have no Bedrock model.
+- What CI showed is in the row "Model gateway on agentgateway v1.8.1" in [what works](./what-works.md).
 
 ## 2026-12-25: a gate test that failed about once in 32 runs
 

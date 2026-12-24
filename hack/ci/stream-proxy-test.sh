@@ -173,6 +173,8 @@ ok "the client pod is Ready"
 
 # stream <outfile> <url> <host> <max seconds> <message>
 stream(){ $K exec -n "$CI_NS" stream-client -- sh /script/stream.sh "$2" "$3" /hdr/header "$4" "$5" > "$1" 2> "$1.err"; }
+# timed_stream <outfile> <url> <host> <max> <message>: as stream, and writes "<start> <end>" (epoch seconds of this runner) to <outfile>.t
+timed_stream(){ local a b; a=$(date +%s); stream "$@"; b=$(date +%s); echo "$a $b" > "$1.t"; }
 SLOW_MSG="slow turn: look up lodash 4.17.20 (npm)"
 QUICK_MSG="Look up known vulnerabilities of lodash 4.17.20 (npm)"
 MED_MSG="medium turn: look up lodash 4.17.20 (npm)"     # about 24 s: shorter than the drain, still open at the SIGTERM of the pod that D deletes 5 s after the start
@@ -217,7 +219,7 @@ echo
 # from a pod that already drains) is sent again once, as the message of the console tells a person to do. The agent may still be busy with the cut slow turns (the
 # console does not cancel an agent's task), so the time limit is generous.
 new_turn(){
-  stream "$W/b-new-$1.txt" "$SVC_URL$MSG_PATH" localhost 100 "$QUICK_MSG"
+  timed_stream "$W/b-new-$1.txt" "$SVC_URL$MSG_PATH" localhost 100 "$QUICK_MSG"
   case "$(sse_end_state_new "$(sse_analyze "$W/b-new-$1.txt")")" in
     "ok server_shutdown" | "ok retry"*) stream "$W/b-new-$1-retry.txt" "$SVC_URL$MSG_PATH" localhost 100 "$QUICK_MSG" ;;
   esac
@@ -256,6 +258,9 @@ while [ "$i" -lt "$OPEN" ]; do
   PIDS="${PIDS:-} $!"
 done
 sleep "$BEFORE"
+# the deletion time of every old console pod (its deletionTimestamp minus its grace period), read once a second while the rollout runs: the new turns are judged against it
+( while :; do $K get pods -n "$RELEASE_NS" -l app=console -o json 2>/dev/null | jq -r '.items[]|select(.metadata.deletionTimestamp!=null)|.metadata.name+" "+((((.metadata.deletionTimestamp|fromdateiso8601) - .metadata.deletionGracePeriodSeconds))|tostring)'; sleep 1; done ) > "$W/b-deleted.txt" 2>/dev/null &
+DELPID=$!
 t0=$(date +%s)
 $K rollout restart deployment/openagentix-console -n "$RELEASE_NS" >/dev/null || bad "rollout restart of the console"
 $K rollout status deployment/openagentix-console -n "$RELEASE_NS" --timeout=300s >"$W/rollout.log" 2>&1 &
@@ -272,6 +277,7 @@ wait "$rs"; rrc=$?
 t1=$(date +%s)
 # shellcheck disable=SC2086
 wait $PIDS
+kill "$DELPID" 2>/dev/null; wait "$DELPID" 2>/dev/null
 if [ "$rrc" = 0 ]; then ok "B. the rollout finished in $(( t1 - t0 )) s; $n new turns were started while it ran (one a second)"; else bad "B. the rollout finished" "$(cat "$W/rollout.log")"; fi
 $K get pods -n "$RELEASE_NS" -l app=console -o wide
 
@@ -305,8 +311,25 @@ new_bad=$badn
 if [ "$open_bad" = 0 ]; then ok "B. all $OPEN open streams ended in a defined way (final or server_shutdown), none hung, none ended with a transport error"; else bad "B. every open stream ends in a defined way" "$open_bad of $OPEN did not (see the table)"; fi
 echo "      new turns: $n started during the rollout, $first_final reached final at the first try, $retried were cut by the restart and sent again"
 if [ "$new_bad" = 0 ] && [ "$retry_bad" = 0 ] && [ "$n" -ge "$NEW_MIN" ]; then ok "B. all $n new turns started during the rollout ended in a defined way and reached final (at once, or after one new send when the restart cut them)"; else bad "B. new turns started during the rollout complete" "$new_bad of $n ended in an undefined way, $retry_bad of $retried new sends did not reach final, or fewer than $NEW_MIN were started"; fi
-if [ "${STREAM_NEW_STRICT:-0}" = 1 ]; then
-  if [ "$first_final" = "$n" ]; then ok "B. (strict) every new turn reached final at the first try"; else bad "B. (strict) every new turn reaches final at the first try" "$((n - first_final)) of $n were cut by the restart"; fi
+# The strict check of part B, judged per turn (new_turn_verdict in hack/ci/lib/sse-analyze.sh): a new turn that reached final at the first try is fine; one that a pod refused (503) or cut at the end of its drain
+# is fine only if it started before that pod was deleted; a turn that started after every old pod was deleted must reach final. This is the rule of the stream test README: a new turn can land on a pod
+# that the rollout is about to stop, and the cut is then by design.
+DEL_MIN=$(sort -u -k1,1 "$W/b-deleted.txt" | awk 'NR==1||$2<m{m=$2} END{print m}'); DEL_MAX=$(sort -u -k1,1 "$W/b-deleted.txt" | awk 'NR==1||$2>m{m=$2} END{print m}')
+echo "      old console pods deleted (epoch s, from the API server): $(sort -u -k1,1 "$W/b-deleted.txt" | tr '\n' ';')"
+if [ -z "$DEL_MIN" ]; then
+  bad "B. (strict) the deletion time of the old console pods was read" "no pod with a deletionTimestamp was seen during the rollout"
+else
+  DRAIN_CON_B=$($K get deployment openagentix-console -n "$RELEASE_NS" -o json | jq -r '.spec.template.spec.containers[0].env[]|select(.name=="CONSOLE_DRAIN_SECONDS")|.value')
+  case "$DRAIN_CON_B" in ''|*[!0-9]*) die "cannot read CONSOLE_DRAIN_SECONDS of the console ($DRAIN_CON_B)";; esac
+  strict_bad=0; j=0
+  while [ "$j" -lt "$n" ]; do
+    j=$((j+1))
+    read -r ts te < "$W/b-new-$j.txt.t"
+    st=$(sse_end_state_new "$(sse_analyze "$W/b-new-$j.txt")")
+    why=$(new_turn_verdict "$st" "$ts" "$te" "$((DEL_MIN - 1))" "$((DEL_MAX + 1))" "$PRESTOP" "$DRAIN_CON_B")
+    if [ -n "$why" ]; then strict_bad=$((strict_bad+1)); echo "      new-$j: $why"; fi
+  done
+  if [ "$strict_bad" = 0 ]; then ok "B. (strict) every new turn reached final, or was refused or cut only by a pod that was deleted after the turn started"; else bad "B. (strict) a new turn may be cut only by a pod that was deleted after it started" "$strict_bad of $n did not follow that rule (see above)"; fi
 fi
 
 echo
@@ -322,8 +345,6 @@ a_ready_pod(){ $K get pods -n "$1" -l "app=$2" -o json | jq -r '[.items[]|select
 delete_epoch(){ $K get pod "$2" -n "$1" -o json | jq -r '(.metadata.deletionTimestamp|fromdateiso8601) - .metadata.deletionGracePeriodSeconds'; }
 # wait_two_ready <ns> <deployment>: the replacement of the deleted pod is Ready, so the next part starts with both replicas
 wait_two_ready(){ local k=0; while [ "$k" -lt 40 ]; do [ "$($K get deployment "$2" -n "$1" -o json | jq -r '.status.readyReplicas // 0')" = 2 ] && return 0; k=$((k+1)); sleep 5; done; return 1; }
-# timed_stream <outfile> <url> <host> <max> <message>: as stream, and writes "<start> <end>" (epoch seconds of this runner) to <outfile>.t
-timed_stream(){ local a b; a=$(date +%s); stream "$@"; b=$(date +%s); echo "$a $b" > "$1.t"; }
 # gate_probe <outfile> <pod address> <user id> <message>: one non-streamed turn straight to a gate pod; writes "<http code> <start> <end>" to <outfile>
 gate_probe(){
   local a b code body
