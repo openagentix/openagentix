@@ -112,7 +112,7 @@ Namespaces: `kagent` (controller and agents), `ate-system` (Substrate), `agentga
 
 ## How it is packaged
 
-Two layers. `install.sh` creates the kind cluster, installs the upstream releases at pinned versions (kagent 1.1.1, Substrate 1.1.0, Gateway API CRDs 1.6.3, agentgateway v1.7.0, ToolHive 0.67.1), makes Secrets from your environment and builds images. The chart `charts/openagentix` then renders only our own resources from values. See [install](./features/install.md).
+Two layers. `install.sh` creates the kind cluster, installs the upstream releases at pinned versions (kagent 1.1.1, Substrate 1.1.0, Gateway API CRDs 1.6.3, agentgateway v1.8.1, ToolHive 0.67.1), makes Secrets from your environment and builds images. The chart `charts/openagentix` then renders only our own resources from values. See [install](./features/install.md).
 
 ## Pages
 

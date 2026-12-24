@@ -245,47 +245,100 @@ func upstreamContext(t *testing.T, r *rig, i int) string {
 	return b.Params.Message.ContextID
 }
 
+// grantRuntimeID picks the id the runtime gives the owner's conversation, so that the other identity's key deciphers the
+// owner's client id to the shape of a runtime id (shaped) or not. The shape check refuses such an id 31 times in 32 and lets
+// the rest reach the runtime, which answers "not found" (ADR 0006 Amendment 3). A random id would test one case or the other
+// by chance; this picks each one on purpose.
+func grantRuntimeID(t *testing.T, owner, other *binder, shaped bool) string {
+	t.Helper()
+	for i := 0; i < 1<<16; i++ {
+		u := newV7()
+		v := []byte(u)
+		toClient(owner.block(), v)
+		if _, err := other.toRuntime(string(v)); (err == nil) == shaped {
+			return u
+		}
+	}
+	t.Fatal("no runtime id found for the case")
+	return ""
+}
+
 func TestAccessGrantedCallerGetsTheConversationBinding(t *testing.T) {
-	dir := t.TempDir()
-	put(t, dir, "one.helper", "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage")
-	put(t, dir, "two.helper", "caller=ci/smoke2 user=exact:access:ci:smoke2:ci:smoke2 methods=SendMessage")
-	r := accessRig2(t, dir, nil)
-	k := newKagentFake()
-	r.handle = func(w http.ResponseWriter, req *http.Request) {
-		c := r.upstreamCalls()
-		k.handle(w, req, c[len(c)-1].Body)
-	}
-	h := map[string]string{"Content-Type": "application/json"}
-	resp, out := r.do("POST", "/agents/kagent/helper", tokSmoke, h, first(""))
-	if resp.StatusCode != 200 {
-		t.Fatalf("granted message: %d", resp.StatusCode)
-	}
-	clientID := answerContext(t, string(out))
-	if runtimeID := upstreamContext(t, r, 0); runtimeID != "" {
-		t.Fatalf("a message that starts a conversation carries no id upstream: %q", runtimeID)
-	}
-	// the same identity continues it; the runtime sees its own id, not the client's
-	if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke, h, first(clientID)); resp.StatusCode != 200 {
-		t.Fatalf("the owner continues its conversation: %d", resp.StatusCode)
-	}
-	if got := upstreamContext(t, r, 1); got == "" || got == clientID {
-		t.Fatalf("the runtime must see its own id, not the client's: %q", got)
-	}
-	// another granted identity cannot continue it
-	n := len(r.upstreamCalls())
-	if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke2, h, first(clientID)); resp.StatusCode != 403 || resp.Header.Get(ReasonHeader) != "context" {
-		t.Fatalf("another identity continued a conversation of a grant: %d %q", resp.StatusCode, resp.Header.Get(ReasonHeader))
-	}
-	if len(r.upstreamCalls()) != n {
-		t.Fatal("a foreign conversation id reached the runtime")
-	}
-	// task ids are off for a grant, as for a chart rule
-	body := `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","taskId":"t-1","parts":[]}}}`
-	if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke, h, body); resp.StatusCode != 403 {
-		t.Fatalf("a grant must not carry a task id: %d", resp.StatusCode)
-	}
-	if len(r.upstreamCalls()) != n {
-		t.Fatal("a message with a task id reached the runtime")
+	// the binding of a grant is keyed on the ServiceAccount and the user id of the grant
+	owner := &binder{key: keyOf('t'), caller: "serviceaccount:ci/smoke", user: "access:ci:smoke:ci:smoke"}
+	other := &binder{key: keyOf('t'), caller: "serviceaccount:ci/smoke2", user: "access:ci:smoke2:ci:smoke2"}
+	for _, tc := range []struct {
+		name   string
+		shaped bool // the other identity's key deciphers the owner's client id to the shape of a runtime id
+	}{{"refused by the gate", false}, {"refused by the runtime", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			put(t, dir, "one.helper", "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage")
+			put(t, dir, "two.helper", "caller=ci/smoke2 user=exact:access:ci:smoke2:ci:smoke2 methods=SendMessage")
+			r := accessRig2(t, dir, nil)
+			k := newKagentFake()
+			u := grantRuntimeID(t, owner, other, tc.shaped)
+			k.next = []string{u}
+			r.handle = func(w http.ResponseWriter, req *http.Request) {
+				c := r.upstreamCalls()
+				k.handle(w, req, c[len(c)-1].Body)
+			}
+			h := map[string]string{"Content-Type": "application/json"}
+			resp, out := r.do("POST", "/agents/kagent/helper", tokSmoke, h, first(""))
+			if resp.StatusCode != 200 {
+				t.Fatalf("granted message: %d", resp.StatusCode)
+			}
+			clientID := answerContext(t, string(out))
+			if runtimeID := upstreamContext(t, r, 0); runtimeID != "" {
+				t.Fatalf("a message that starts a conversation carries no id upstream: %q", runtimeID)
+			}
+			want := []byte(u)
+			toClient(owner.block(), want)
+			if clientID != string(want) {
+				t.Fatalf("the client id is not the one the grant's key gives: %q, want %q", clientID, want)
+			}
+			// the same identity continues it; the runtime sees its own id, not the client's
+			if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke, h, first(clientID)); resp.StatusCode != 200 {
+				t.Fatalf("the owner continues its conversation: %d", resp.StatusCode)
+			}
+			if got := upstreamContext(t, r, 1); got != u {
+				t.Fatalf("the runtime must see its own id %q, got %q", u, got)
+			}
+			turns := k.turns(u)
+			// another granted identity cannot continue it
+			n := len(r.upstreamCalls())
+			resp, out = r.do("POST", "/agents/kagent/helper", tokSmoke2, h, first(clientID))
+			if !tc.shaped {
+				if resp.StatusCode != 403 || resp.Header.Get(ReasonHeader) != "context" {
+					t.Fatalf("another identity's id that is not runtime-shaped: %d %q, want 403 context", resp.StatusCode, resp.Header.Get(ReasonHeader))
+				}
+				if len(r.upstreamCalls()) != n {
+					t.Fatal("an id refused by the gate reached the runtime")
+				}
+			} else {
+				if len(r.upstreamCalls()) != n+1 {
+					t.Fatalf("a runtime-shaped id goes to the runtime: %d calls, want %d", len(r.upstreamCalls()), n+1)
+				}
+				if got := upstreamContext(t, r, n); got == u || got == clientID {
+					t.Fatalf("another identity reached the owner's conversation or sent the client id: %q", got)
+				}
+				if !strings.Contains(out, "Session not found") {
+					t.Fatalf("the runtime must refuse an id it did not make: %s", out)
+				}
+			}
+			if k.turns(u) != turns || k.sessionCount() != 1 {
+				t.Fatalf("another identity changed the owner's conversation: %d turns, %d sessions", k.turns(u), k.sessionCount())
+			}
+			// task ids are off for a grant, as for a chart rule
+			n = len(r.upstreamCalls())
+			body := `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"m","taskId":"t-1","parts":[]}}}`
+			if resp, _ := r.do("POST", "/agents/kagent/helper", tokSmoke, h, body); resp.StatusCode != 403 {
+				t.Fatalf("a grant must not carry a task id: %d", resp.StatusCode)
+			}
+			if len(r.upstreamCalls()) != n {
+				t.Fatal("a message with a task id reached the runtime")
+			}
+		})
 	}
 }
 
