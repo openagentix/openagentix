@@ -3,6 +3,8 @@ package toolhive
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,11 +23,26 @@ func vmcp(ready string, backends ...string) kube.Object {
 	for i := 0; i+1 < len(backends); i += 2 {
 		db = append(db, kube.Object{"name": backends[i], "status": backends[i+1]})
 	}
-	st := kube.Object{"phase": "Ready", "discoveredBackends": db}
+	st := kube.Object{"phase": "Ready", "discoveredBackends": db, "observedGeneration": float64(3)}
 	if ready != "" {
 		st["conditions"] = []any{kube.Object{"type": "Ready", "status": ready, "reason": "x", "message": "upstream words"}}
 	}
-	return kube.Object{"status": st}
+	return kube.Object{"metadata": kube.Object{"generation": float64(3)}, "status": st}
+}
+
+// at sets metadata.generation and status.observedGeneration of an object made by vmcp (a negative number removes the field).
+func at(o kube.Object, gen, observed float64) kube.Object {
+	m := kube.Object{}
+	if gen >= 0 {
+		m["generation"] = gen
+	}
+	st := o["status"].(kube.Object)
+	if observed >= 0 {
+		st["observedGeneration"] = observed
+	} else {
+		delete(st, "observedGeneration")
+	}
+	return kube.Object{"metadata": m, "status": st}
 }
 
 type getter struct {
@@ -71,15 +88,20 @@ func TestToolServerState(t *testing.T) {
 		status string
 		reason string
 	}{
-		"ready, every backend ready":             {vmcp("True", "osv", "ready", "records", "ready", "extra", "unavailable"), "True", "ToolsAvailable"},
-		"ready, one backend of the profile down": {vmcp("True", "osv", "ready", "records", "unavailable"), "False", "ToolsMissing"},
-		"ready, a backend is not listed":         {vmcp("True", "osv", "ready"), "False", "ToolsMissing"},
-		"ready, the list is empty":               {vmcp("True"), "False", "ToolsMissing"},
-		"the server is not ready":                {vmcp("False", "osv", "ready", "records", "ready"), "False", "ToolServerNotReady"},
-		"no Ready condition":                     {vmcp("", "osv", "ready", "records", "ready"), "Unknown", "ToolsUnknown"},
-		"a Ready status it cannot read":          {vmcp("Maybe", "osv", "ready", "records", "ready"), "Unknown", "ToolsUnknown"},
-		"no list of backends at all":             {kube.Object{"status": kube.Object{"conditions": []any{kube.Object{"type": "Ready", "status": "True"}}}}, "Unknown", "ToolsUnknown"},
-		"no status at all":                       {kube.Object{}, "Unknown", "ToolsUnknown"},
+		"ready, every backend ready":                        {vmcp("True", "osv", "ready", "records", "ready", "extra", "unavailable"), "True", "ToolsAvailable"},
+		"ready, one backend of the profile down":            {vmcp("True", "osv", "ready", "records", "unavailable"), "False", "ToolsMissing"},
+		"ready, a backend is not listed":                    {vmcp("True", "osv", "ready"), "False", "ToolsMissing"},
+		"ready, the list is empty":                          {vmcp("True"), "False", "ToolsMissing"},
+		"the server is not ready":                           {vmcp("False", "osv", "ready", "records", "ready"), "False", "ToolServerNotReady"},
+		"no Ready condition":                                {vmcp("", "osv", "ready", "records", "ready"), "Unknown", "ToolsUnknown"},
+		"a Ready status it cannot read":                     {vmcp("Maybe", "osv", "ready", "records", "ready"), "Unknown", "ToolsUnknown"},
+		"no list of backends at all":                        {kube.Object{"metadata": kube.Object{"generation": float64(3)}, "status": kube.Object{"observedGeneration": float64(3), "conditions": []any{kube.Object{"type": "Ready", "status": "True"}}}}, "Unknown", "ToolsUnknown"},
+		"no status at all":                                  {kube.Object{}, "Unknown", "ToolServerStatusStale"},
+		"the status is of an older spec":                    {at(vmcp("True", "osv", "ready", "records", "ready"), 4, 3), "Unknown", "ToolServerStatusStale"},
+		"the status has no generation":                      {at(vmcp("True", "osv", "ready", "records", "ready"), 3, -1), "Unknown", "ToolServerStatusStale"},
+		"the object has no generation":                      {at(vmcp("True", "osv", "ready", "records", "ready"), -1, 3), "Unknown", "ToolServerStatusStale"},
+		"a stale status is not trusted when Ready is False": {at(vmcp("False", "osv", "ready", "records", "ready"), 4, 3), "Unknown", "ToolServerStatusStale"},
+		"the status is ahead of the spec":                   {at(vmcp("True", "osv", "ready", "records", "ready"), 3, 4), "True", "ToolsAvailable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := NewWithReader(settings(), getter{objs: map[string]kube.Object{"tools-lookup": tc.o}})
@@ -183,5 +205,45 @@ func TestToolServerStateConcurrentMissesShareOneRead(t *testing.T) {
 	wg.Wait()
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("%d reads", n)
+	}
+}
+
+func TestToolServerStateKeepsOnlyWhatItDecidesWith(t *testing.T) {
+	o := vmcp("True", "osv", "ready", "records", "ready")
+	o["spec"] = kube.Object{"config": kube.Object{"outgoingAuth": kube.Object{"default": kube.Object{"headerInjection": kube.Object{"headerValue": "SECRET-VALUE-1"}}}}}
+	o["status"].(kube.Object)["discoveredBackends"].([]any)[0].(kube.Object)["url"] = "http://user:SECRET-VALUE-2@osv.example"
+	a := NewWithReader(settings(), getter{objs: map[string]kube.Object{"tools-lookup": o}})
+	if _, _, err := a.ToolServerState(context.Background(), "toolhive-vmcp-lookup"); err != nil {
+		t.Fatal(err)
+	}
+	if dump := fmt.Sprintf("%+v %+v", a.cache, a.inflight); strings.Contains(dump, "SECRET-VALUE") {
+		t.Fatalf("the cache holds more than the decision needs: %s", dump)
+	}
+}
+
+func TestToolServerStateDoesNotRememberACanceledRead(t *testing.T) {
+	var calls atomic.Int32
+	a := NewWithReader(settings(), getter{err: context.Canceled, calls: &calls})
+	for i := 0; i < 3; i++ {
+		_, _, _ = a.ToolServerState(context.Background(), "toolhive-vmcp-lookup")
+	}
+	if n := calls.Load(); n != 3 {
+		t.Fatalf("a canceled read is the caller's, not the object's: %d reads for 3 asks", n)
+	}
+	var calls2 atomic.Int32
+	b := NewWithReader(settings(), getter{err: errors.New("boom"), calls: &calls2})
+	for i := 0; i < 3; i++ {
+		_, _, _ = b.ToolServerState(context.Background(), "toolhive-vmcp-lookup")
+	}
+	if n := calls2.Load(); n != 1 {
+		t.Fatalf("a failed read is kept for the window: %d reads", n)
+	}
+}
+
+func TestToolServerStateTrueSaysWhatWasChecked(t *testing.T) {
+	a := NewWithReader(settings(), getter{objs: map[string]kube.Object{"tools-lookup": vmcp("True", "osv", "ready", "records", "ready")}})
+	s, _, _ := a.ToolServerState(context.Background(), "toolhive-vmcp-lookup")
+	if s.Message != "the profile's tool server and its backends report ready (tool names are not checked)" {
+		t.Fatalf("message %q", s.Message)
 	}
 }

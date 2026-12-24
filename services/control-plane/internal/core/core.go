@@ -1195,6 +1195,9 @@ func (a *attempt) toolsCondition(rt Runtime, p plan.Plan) {
 		a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", "the runtime's report on the tool server was not understood")
 		return
 	}
+	if ts.Status == "Unknown" && haveFirst && first.Status == "Unknown" {
+		ts = first // both are Unknown: the tools adapter's reason is the more specific one (for example a status that is not current)
+	}
 	a.setGen(api.CondToolsAvailable, ts.Status, ts.Reason, ts.Message, a.gen)
 }
 

@@ -170,6 +170,7 @@ mapped to `RuntimeNotReady` with its own word at the start of the message.
 | `ToolsAvailable` | `ToolsAvailable` | True | the profile's tool server is ready and every backend the profile draws its tools from is ready, or the runtime reports that its tool server offers every tool the definition declares |
 | `ToolsAvailable` | `ToolsMissing` | False | a backend of the profile's tool server is not ready, or the runtime lists no tool for the profile's tool server or lists it without a declared tool; the message names what is missing (the agent can still be Ready and answers without those tools) |
 | `ToolsAvailable` | `ToolServerNotReady` | False | the profile's tool server reports that it is not ready, or the runtime reports that it does not accept it |
+| `ToolsAvailable` | `ToolServerStatusStale` | Unknown | the profile's tool server reports a status that is older than its spec, or that carries no generation, so it says nothing about the current spec |
 | `ToolsAvailable` | `ToolsUnknown` | Unknown | it could not be verified: neither the profile's tool server nor the runtime gave a report that could be read and understood |
 | `Synced` | `Synced` | True | the last pass could read everything it needed |
 | `Synced` | `TransientError` | False | a read failed; the other conditions are the last known state, not a new verdict |
@@ -477,7 +478,7 @@ Namespaced Roles only, no ClusterRole, no wildcard (rendered by the chart):
 | agents | `modelconfigs`, `harnesses`, `agenttemplates`, `egresspolicies`, `agents` (`api.kagent.dev`) | get, list, create, patch, delete (never `watch`: it only ever watches definitions) |
 | agents | `remotemcpservers` (`api.kagent.dev`) | get only (ADR 0007 Amendment 4) |
 | agents | `secrets` | **create, delete** only |
-| tools (the catalog's `namespaces.tools`), only when there is a tool profile | `virtualmcpservers` (`toolhive.stacklok.dev`) | get only (ADR 0007 Amendment 5) |
+| tools (the catalog's `namespaces.tools`), only when there is a tool profile | `virtualmcpservers` (`toolhive.stacklok.dev`), `resourceNames` = the profile servers of the chart | get only (ADR 0007 Amendment 5) |
 | gateway | `configmaps`, resourceName `llm-api-keys-control-plane` | get, patch |
 
 `update` on definitions is the finalizer (a full PUT); `patch` on the kagent kinds is server-side apply; `get` and `list` on them are the name check

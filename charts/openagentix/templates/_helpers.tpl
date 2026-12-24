@@ -1137,6 +1137,7 @@ control-plane-guard.yaml (the class of definitions). */}}
 {{- define "oa.toolServerAccount" -}}
 {{- $m := .root.Values.mcp -}}
 {{- $n := printf "openagentix-%s" .name }}
+{{- if eq $n "openagentix-control-plane" }}{{ fail (printf "mcp.virtual.ownServiceAccounts: the tool server %q would get a Role named openagentix-control-plane in the tools namespace, which is the name of the control plane's own Role there. Rename the tool server (mcp.virtual.name or the profile)." .name) }}{{ end }}
 ---
 apiVersion: v1
 kind: ServiceAccount

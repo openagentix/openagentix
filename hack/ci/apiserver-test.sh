@@ -320,6 +320,12 @@ for _ in $(seq 1 30); do asctl auth can-i create deployments.apps -n "$WNS" 2>/d
 [ "$(asctl auth can-i get secrets -n "$WNS" 2>&1)" = no ] && ok "RBAC: the controller cannot get Secrets in the workload namespace" || bad "RBAC: the controller cannot get Secrets in the workload namespace" ""
 [ "$(asctl auth can-i list secrets -n "$WNS" 2>&1)" = no ] && ok "RBAC: ...nor list them" || bad "RBAC: ...nor list them" ""
 [ "$(asctl auth can-i create pods -n "$WNS" 2>&1)" = no ] && ok "RBAC: ...nor create Pods" || bad "RBAC: ...nor create Pods" ""
+# the tool server objects of the profiles (ADR 0007 Amendment 5, issue #389): get on the names the chart renders, and nothing else in the tools namespace
+VS=$(jq_cat '.tools.toolhive.profiles[0].virtualServer')
+[ "$(asctl auth can-i get "virtualmcpservers.toolhive.stacklok.dev/$VS" -n mcp-tools 2>&1)" = yes ] && ok "RBAC: the controller may get the tool server object of a profile ($VS)" || bad "RBAC: the controller may get the tool server object of a profile ($VS)" "the API server does not say yes"
+[ "$(asctl auth can-i get virtualmcpservers.toolhive.stacklok.dev/someone-elses-server -n mcp-tools 2>&1)" = no ] && ok "RBAC: ...but not another tool server object in that namespace" || bad "RBAC: ...but not another tool server object in that namespace" ""
+[ "$(asctl auth can-i list virtualmcpservers.toolhive.stacklok.dev -n mcp-tools 2>&1)" = no ] && ok "RBAC: ...nor list them" || bad "RBAC: ...nor list them" ""
+[ "$(asctl auth can-i get secrets -n mcp-tools 2>&1)" = no ] && ok "RBAC: ...nor get Secrets in the tools namespace" || bad "RBAC: ...nor get Secrets in the tools namespace" ""
 IMG="registry.local/oa/echo@sha256:$(printf 'a%.0s' $(seq 1 64))"
 SUB='s#ghcr.io/acme/agents/echo-go@sha256:a*#'"$IMG"'#; s#openagentix-agents#'$WNS'#g; s#echo-go-virtual-key-0a1b2c3d#echo-go-virtual-key-'$HEX8'#; s#"app":"model-gateway"#"gateway.networking.k8s.io/gateway-name":"model-gateway"#'
 jq -c '.items[]' services/control-plane/testdata/container-objects.json | sed -E "$SUB" > "$TMP/ca-objects.jsonl"
@@ -653,7 +659,7 @@ YAML
   echo "# mcp.virtual.ownServiceAccounts: spec.serviceAccount is accepted by the ToolHive CRD, and the rendered accounts cannot read a Secret (a real API server)"
   helm template openagentix charts/openagentix -n openagentix-system -f "$TMP/ep-values.yaml" --set mcp.virtual.ownServiceAccounts=true | yq -c 'select(.!=null)' > "$TMP/ta.jsonl"
   jq -c 'select(.kind=="VirtualMCPServer")' "$TMP/ta.jsonl" > "$TMP/ta-vmcps.jsonl"
-  jq -c 'select(.metadata.namespace=="mcp-tools" and .metadata.name!="openagentix-control-plane" and (.kind=="ServiceAccount" or .kind=="Role" or .kind=="RoleBinding"))' "$TMP/ta.jsonl" > "$TMP/ta-rbac.jsonl"
+  jq -c 'select(.metadata.namespace=="mcp-tools" and ((((.kind=="Role" and ((.rules|map(del(.resourceNames)))==[{"apiGroups":["toolhive.stacklok.dev"],"resources":["virtualmcpservers"],"verbs":["get"]}])) or (.kind=="RoleBinding" and .roleRef.name=="openagentix-control-plane" and ((.subjects|length)==1) and .subjects[0].kind=="ServiceAccount" and .subjects[0].name=="openagentix-control-plane" and .subjects[0].namespace=="openagentix-system")) and .metadata.name=="openagentix-control-plane" and .metadata.namespace=="mcp-tools")|not) and (.kind=="ServiceAccount" or .kind=="Role" or .kind=="RoleBinding"))' "$TMP/ta.jsonl" > "$TMP/ta-rbac.jsonl"
   [ "$(wc -l < "$TMP/ta-vmcps.jsonl" | tr -d ' ')" = 2 ] && ok "the render has two tool servers (tools and tools-disputes)" || bad "the render has two tool servers" "got $(wc -l < "$TMP/ta-vmcps.jsonl" | tr -d ' ')"
   [ "$(wc -l < "$TMP/ta-rbac.jsonl" | tr -d ' ')" = 6 ] && ok "the render has six account objects (a ServiceAccount, a Role and a RoleBinding for each)" || bad "the render has six account objects" "got $(wc -l < "$TMP/ta-rbac.jsonl" | tr -d ' ')"
   allowed "the tool servers with spec.serviceAccount are accepted (server-side dry run, strict validation)" bash -c "kubectl apply --server-side --dry-run=server --validate=strict -f - < '$TMP/ta-vmcps.jsonl'"

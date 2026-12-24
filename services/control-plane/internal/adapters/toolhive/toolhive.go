@@ -6,6 +6,7 @@ package toolhive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -46,14 +47,14 @@ type Adapter struct {
 
 type cachedServer struct {
 	at  time.Time
-	obj kube.Object // nil: not found
+	st  serverStatus
 	err error
 }
 
 // flight is one read in progress; those who ask for the same object meanwhile wait for it.
 type flight struct {
 	done chan struct{}
-	obj  kube.Object
+	st   serverStatus
 	err  error
 }
 
@@ -106,16 +107,65 @@ const (
 	msgBadReady    = "the Ready condition of the tool server of the profile is not True or False"
 	msgNoBackends  = "the tool server of the profile reports no list of backends"
 	msgNotReady    = "the tool server of the profile is not ready"
+	msgStale       = "the status of the tool server of the profile is older than its spec, or has no generation"
+	msgReady       = "the profile's tool server and its backends report ready (tool names are not checked)"
 	maxMissingName = 64
 	maxMissing     = 5
 )
 
+// serverStatus is what the decision needs from a tool server object, and all that is kept: the object itself can hold inline credentials in its
+// spec and URLs in its status, and none of that is stored.
+type serverStatus struct {
+	found        bool
+	generation   float64 // metadata.generation
+	hasGen       bool
+	observed     float64 // status.observedGeneration
+	hasObserved  bool
+	ready        string // status of the condition Ready: "", "True", "False" or anything else the object says
+	hasBackends  bool   // status.discoveredBackends is a list
+	backendReady map[string]bool
+}
+
+// summarize keeps the needed fields of a tool server object.
+func summarize(o kube.Object) serverStatus {
+	if o == nil {
+		return serverStatus{}
+	}
+	r := serverStatus{found: true, backendReady: map[string]bool{}}
+	if m, ok := o["metadata"].(map[string]any); ok {
+		r.generation, r.hasGen = m["generation"].(float64)
+	}
+	st, _ := o["status"].(map[string]any)
+	r.observed, r.hasObserved = st["observedGeneration"].(float64)
+	conds, _ := st["conditions"].([]any)
+	for _, c := range conds {
+		if m, ok := c.(map[string]any); ok && m["type"] == "Ready" {
+			r.ready, _ = m["status"].(string)
+			if r.ready == "" {
+				r.ready = "?" // a Ready condition whose status cannot be read
+			}
+		}
+	}
+	if list, ok := st["discoveredBackends"].([]any); ok {
+		r.hasBackends = true
+		for _, b := range list {
+			if m, ok := b.(map[string]any); ok && m["status"] == "ready" {
+				if n, _ := m["name"].(string); n != "" {
+					r.backendReady[n] = true
+				}
+			}
+		}
+	}
+	return r
+}
+
 // ToolServerState says whether the profile's own tool server (the VirtualMCPServer named by the catalog) is ready and every backend
 // the profile draws its tools from is ready (issue 389). It reads status.conditions[type=Ready] and status.discoveredBackends[].name and
-// .status, as the CRD of ToolHive 0.67.1 describes them. It does not list tool names: the profile's filter is the chart's, and a ready
-// backend is what the filter needs. The bool is false when this adapter has no source for the backend (no reader, an older catalog, an
-// unknown name): the core then asks the runtime. A failed read is an error and is remembered for the window like a read. Anything this code
-// cannot interpret is Unknown, never a guess.
+// .status, as the CRD of ToolHive 0.67.1 describes them, and trusts them only when status.observedGeneration has caught up with
+// metadata.generation. It does not list tool names: the profile's filter is the chart's, and a ready backend is what the filter needs. The
+// bool is false when this adapter has no source for the backend (no reader, an older catalog, an unknown name): the core then asks the
+// runtime. A failed read is an error and is remembered for the window like a read (a canceled one is not). Anything this code cannot
+// interpret is Unknown, never a guess.
 func (a *Adapter) ToolServerState(ctx context.Context, backend string) (plan.ToolState, bool, error) {
 	if a.get == nil || a.toolsNS == "" {
 		return plan.ToolState{}, false, nil
@@ -129,50 +179,35 @@ func (a *Adapter) ToolServerState(ctx context.Context, backend string) (plan.Too
 	if prof == nil || prof.VirtualServer == "" || len(prof.Backends) == 0 {
 		return plan.ToolState{}, false, nil
 	}
-	unknown := func(msg string) (plan.ToolState, bool, error) {
-		return plan.ToolState{Status: "Unknown", Reason: "ToolsUnknown", Message: msg}, true, nil
+	unknown := func(reason, msg string) (plan.ToolState, bool, error) {
+		return plan.ToolState{Status: "Unknown", Reason: reason, Message: msg}, true, nil
 	}
-	o, err := a.server(ctx, a.toolsNS, prof.VirtualServer)
+	st, err := a.server(ctx, a.toolsNS, prof.VirtualServer)
 	if err != nil {
 		return plan.ToolState{}, true, err
 	}
-	if o == nil {
-		return unknown(msgNoObject)
+	if !st.found {
+		return unknown("ToolsUnknown", msgNoObject)
 	}
-	st, _ := o["status"].(map[string]any)
-	var ready map[string]any
-	conds, _ := st["conditions"].([]any)
-	for _, c := range conds {
-		if m, ok := c.(map[string]any); ok && m["type"] == "Ready" {
-			ready = m
-		}
+	// a status that belongs to an older spec, or that carries no generation, says nothing about the spec the chart renders now
+	if !st.hasGen || !st.hasObserved || st.observed < st.generation {
+		return unknown("ToolServerStatusStale", msgStale)
 	}
-	if ready == nil {
-		return unknown(msgNoReady)
-	}
-	switch ready["status"] {
+	switch st.ready {
+	case "":
+		return unknown("ToolsUnknown", msgNoReady)
 	case "False":
 		return plan.ToolState{Status: "False", Reason: "ToolServerNotReady", Message: msgNotReady}, true, nil
 	case "True":
 	default:
-		return unknown(msgBadReady)
+		return unknown("ToolsUnknown", msgBadReady)
 	}
-	raw, present := st["discoveredBackends"]
-	list, isList := raw.([]any)
-	if !present || raw == nil || !isList {
-		return unknown(msgNoBackends) // an absent field is not an empty list
-	}
-	up := map[string]bool{}
-	for _, b := range list {
-		if m, ok := b.(map[string]any); ok && m["status"] == "ready" {
-			if n, _ := m["name"].(string); n != "" {
-				up[n] = true
-			}
-		}
+	if !st.hasBackends {
+		return unknown("ToolsUnknown", msgNoBackends) // an absent field is not an empty list
 	}
 	var down []string
 	for _, b := range prof.Backends {
-		if !up[b] {
+		if !st.backendReady[b] {
 			down = append(down, b) // our own catalog's names
 		}
 	}
@@ -188,25 +223,26 @@ func (a *Adapter) ToolServerState(ctx context.Context, backend string) (plan.Too
 		}
 		return plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: msg}, true, nil
 	}
-	return plan.ToolState{Status: "True", Reason: "ToolsAvailable"}, true, nil
+	return plan.ToolState{Status: "True", Reason: "ToolsAvailable", Message: msgReady}, true, nil
 }
 
-// server reads one VirtualMCPServer (nil when it does not exist). A result, an error too, is reused for stateCacheTTL, and concurrent
-// misses for one object share one read. The cache holds at most maxCachedServers entries.
-func (a *Adapter) server(ctx context.Context, ns, name string) (kube.Object, error) {
+// server reads one VirtualMCPServer and keeps its summary. A result, an error too, is reused for stateCacheTTL, and concurrent misses
+// for one object share one read; a read that ended because a caller's context ended is not kept, as it says nothing about the object.
+// The cache holds at most maxCachedServers entries.
+func (a *Adapter) server(ctx context.Context, ns, name string) (serverStatus, error) {
 	key := ns + "/" + name
 	a.mu.Lock()
 	if c, ok := a.cache[key]; ok && a.now().Sub(c.at) < stateCacheTTL {
 		a.mu.Unlock()
-		return c.obj, c.err
+		return c.st, c.err
 	}
 	if f, ok := a.inflight[key]; ok {
 		a.mu.Unlock()
 		select {
 		case <-f.done:
-			return f.obj, f.err
+			return f.st, f.err
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return serverStatus{}, ctx.Err()
 		}
 	}
 	f := &flight{done: make(chan struct{})}
@@ -217,22 +253,27 @@ func (a *Adapter) server(ctx context.Context, ns, name string) (kube.Object, err
 	if kube.IsNotFound(err) {
 		o, err = nil, nil
 	}
-	f.obj, f.err = o, err
+	f.st, f.err = summarize(o), err
 
 	a.mu.Lock()
 	delete(a.inflight, key)
-	if len(a.cache) >= maxCachedServers {
-		for k, c := range a.cache { // drop expired entries first, then anything
-			if a.now().Sub(c.at) >= stateCacheTTL || len(a.cache) >= maxCachedServers {
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if len(a.cache) >= maxCachedServers {
+			for k, c := range a.cache { // drop the expired entries
+				if a.now().Sub(c.at) >= stateCacheTTL {
+					delete(a.cache, k)
+				}
+			}
+			for k := range a.cache { // still full: drop one
+				if len(a.cache) < maxCachedServers {
+					break
+				}
 				delete(a.cache, k)
 			}
-			if len(a.cache) < maxCachedServers {
-				break
-			}
 		}
+		a.cache[key] = cachedServer{at: a.now(), st: f.st, err: err}
 	}
-	a.cache[key] = cachedServer{at: a.now(), obj: o, err: err}
 	a.mu.Unlock()
 	close(f.done)
-	return o, err
+	return f.st, f.err
 }

@@ -240,3 +240,22 @@ func TestNoToolsAskNobody(t *testing.T) {
 		t.Fatal("neither is asked about a server the agent does not use")
 	}
 }
+
+// When both sources are Unknown, the tools adapter's reason is the more specific one (a status that is not current), so it is the one shown.
+func TestBothUnknownShowsTheToolsAdapterReason(t *testing.T) {
+	e, tr, ts := stateEnv(t)
+	ts.state = plan.ToolState{Status: "Unknown", Reason: "ToolServerStatusStale", Message: "stale"}
+	tr.state = plan.ToolState{Status: "Unknown", Reason: "ToolsUnknown", Message: "no list"}
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "Unknown", "ToolServerStatusStale")
+}
+
+func TestARuntimeVerdictStillBeatsAnAdapterUnknown(t *testing.T) {
+	e, tr, ts := stateEnv(t)
+	ts.state = plan.ToolState{Status: "Unknown", Reason: "ToolServerStatusStale", Message: "stale"}
+	tr.state = plan.ToolState{Status: "False", Reason: "ToolsMissing", Message: "m"}
+	e.seed("a", nil)
+	e.pass(t)
+	wantCond(t, e.status("a"), "ToolsAvailable", "False", "ToolsMissing")
+}

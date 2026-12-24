@@ -53,6 +53,7 @@ var reasons = map[string][]Reason{
 		{"ToolsAvailable", "True", "the profile's tool server is ready and every backend the profile draws its tools from is ready, or the runtime reports that its tool server offers every tool the definition declares"},
 		{"ToolsMissing", "False", "a backend of the profile's tool server is not ready, or the runtime lists no tool for the profile's tool server or lists it without a declared tool; the message names what is missing (the agent can still be Ready and answers without those tools)"},
 		{"ToolServerNotReady", "False", "the profile's tool server reports that it is not ready, or the runtime reports that it does not accept it"},
+		{"ToolServerStatusStale", "Unknown", "the profile's tool server reports a status that is older than its spec, or that carries no generation, so it says nothing about the current spec"},
 		{"ToolsUnknown", "Unknown", "it could not be verified: neither the profile's tool server nor the runtime gave a report that could be read and understood"},
 	},
 	CondSynced: {
