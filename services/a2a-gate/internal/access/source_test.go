@@ -116,9 +116,8 @@ func TestSourceReadsThroughTheKubeletDataLink(t *testing.T) {
 	if s.Identity("ci", "smoke") != nil {
 		t.Fatal("hidden ..-entries and links of the old version must not be read as files")
 	}
-	if s.Identity("ci", "other") != nil {
-		// other.assistant has no top-level link in this test, so it is not a key: the list is empty
-		t.Fatal("only entries that the directory lists as keys count")
+	if s.Identity("ci", "other") == nil {
+		t.Fatal("the keys of the version behind ..data are the list")
 	}
 }
 
