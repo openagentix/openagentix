@@ -60,11 +60,11 @@ log "identity pools"
 $K create ns podcertificate-controller-system --dry-run=client -o yaml | $K apply -f - >/dev/null
 mkpool(){ # name namespace keytype
   $K -n "$2" get secret "$1" >/dev/null 2>&1 || kubectl-ate admin make-ca-pool --name="$1" --secret-namespace="$2" --ca-id=1 --key-type="$3"; }
-mkpool service-dns-ca-pool   podcertificate-controller-system ED25519
-mkpool postgres-ca-pool      podcertificate-controller-system ED25519
-mkpool pod-identity-ca-pool  podcertificate-controller-system ED25519
-mkpool actor-id-ca-pool      ate-system ED25519
-mkpool egress-mitm-ca-pool   ate-system ECDSAP256
+mkpool service-dns-ca-pool   podcertificate-controller-system ECDSAP384
+mkpool postgres-ca-pool      podcertificate-controller-system ECDSAP384
+mkpool pod-identity-ca-pool  podcertificate-controller-system ECDSAP384
+mkpool actor-id-ca-pool      ate-system ECDSAP384
+mkpool egress-mitm-ca-pool   ate-system ECDSAP384
 $K -n ate-system get secret actor-id-jwt-pool >/dev/null 2>&1 || \
   kubectl-ate admin make-jwt-pool --name=actor-id-jwt-pool --secret-namespace=ate-system --key-id=1
 
