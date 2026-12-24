@@ -167,10 +167,10 @@ mapped to `RuntimeNotReady` with its own word at the start of the message.
 | `Ready` | `RuntimePending` | False | the runtime reports no verdict yet |
 | `Ready` | `RuntimeNotReady` | False | the runtime reports the agent not ready; its own words are in the message |
 | `Ready` | `RuntimeRejected` | False | the runtime refused the agent; its own words are in the message |
-| `ToolsAvailable` | `ToolsAvailable` | True | the runtime reports that the profile's tool server offers every tool the definition declares |
-| `ToolsAvailable` | `ToolsMissing` | False | the runtime lists no tool for the profile's tool server, or lists it without a declared tool; the message names what is missing (the agent can still be Ready and answers without those tools) |
-| `ToolsAvailable` | `ToolServerNotReady` | False | the runtime reports that it does not accept the profile's tool server; its own words are in the message |
-| `ToolsAvailable` | `ToolsUnknown` | Unknown | it could not be verified: the runtime's report on the tool server is missing, unreadable or not understood |
+| `ToolsAvailable` | `ToolsAvailable` | True | the profile's tool server is ready and every backend the profile draws its tools from is ready, or the runtime reports that its tool server offers every tool the definition declares |
+| `ToolsAvailable` | `ToolsMissing` | False | a backend of the profile's tool server is not ready, or the runtime lists no tool for the profile's tool server or lists it without a declared tool; the message names what is missing (the agent can still be Ready and answers without those tools) |
+| `ToolsAvailable` | `ToolServerNotReady` | False | the profile's tool server reports that it is not ready, or the runtime reports that it does not accept it |
+| `ToolsAvailable` | `ToolsUnknown` | Unknown | it could not be verified: neither the profile's tool server nor the runtime gave a report that could be read and understood |
 | `Synced` | `Synced` | True | the last pass could read everything it needed |
 | `Synced` | `TransientError` | False | a read failed; the other conditions are the last known state, not a new verdict |
 
@@ -401,7 +401,7 @@ adapter needs is in that adapter's own section, `runtime.<adapter>` and `tools.<
 | `runtime.kagent.harnessEnv[]` | list of `{name, value}` | environment of the harness: `OTEL_PROPAGATORS` when observability and baggage are on, else `[]` |
 | `runtime.kagent.memoryModelConfig` | string | name of the shared embedding model config (`memory.modelConfig.name`) |
 | `tools.toolhive.codeModeTool` | string | the name of the code-mode tool (`execute_tool_script`) |
-| `tools.toolhive.profiles[]` | list | tool profiles (`mcp.profiles`): `name`, `toolServer` (name of the profile's server object, `<remoteMCPServer.name>-<profile>`), `codeMode`, `tools` (agent-side names, as the chart's `oa.profileToolNames`; the code-mode tool last when `codeMode`), and `workload` only for a profile open to container agents (ADR 0019): `url`, `audience`, `namespace` (must be `namespaces.tools`), `podSelector`, `port` |
+| `tools.toolhive.profiles[]` | list | tool profiles (`mcp.profiles`): `name`, `toolServer` (name of the profile's server object, `<remoteMCPServer.name>-<profile>`), `codeMode`, `tools` (agent-side names, as the chart's `oa.profileToolNames`; the code-mode tool last when `codeMode`), and `workload` only for a profile open to container agents (ADR 0019): `url`, `audience`, `namespace` (must be `namespaces.tools`), `podSelector`, `port`; `virtualServer` and `backends` together (the profile's own tool server object in `namespaces.tools`, and the names of the backends it draws its tools from; ADR 0007 Amendment 5, absent in an older catalog) |
 
 Derived names (not in the file; the kagent adapter's): ModelConfig `gateway-<name>`, Harness `<name>-harness`, AgentTemplate `<name>-template`,
 EgressPolicy `<name>-egress`, Agent `<name>`, all in the definition's namespace; Secret `<name>-virtual-key-<8 hex of the UID>` (at most 40 + 13
@@ -469,7 +469,9 @@ Namespaced Roles only, no ClusterRole, no wildcard (rendered by the chart):
 | agents (the catalog's `namespaces.agents`) | `agentdefinitions` | get, list, watch, update |
 | agents | `agentdefinitions/status` | patch |
 | agents | `modelconfigs`, `harnesses`, `agenttemplates`, `egresspolicies`, `agents` (`api.kagent.dev`) | get, list, create, patch, delete (never `watch`: it only ever watches definitions) |
+| agents | `remotemcpservers` (`api.kagent.dev`) | get only (ADR 0007 Amendment 4) |
 | agents | `secrets` | **create, delete** only |
+| tools (the catalog's `namespaces.tools`), only when there is a tool profile | `virtualmcpservers` (`toolhive.stacklok.dev`) | get only (ADR 0007 Amendment 5) |
 | gateway | `configmaps`, resourceName `llm-api-keys-control-plane` | get, patch |
 
 `update` on definitions is the finalizer (a full PUT); `patch` on the kagent kinds is server-side apply; `get` and `list` on them are the name check

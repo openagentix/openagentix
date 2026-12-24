@@ -290,3 +290,10 @@ The Playground got a live list of the steps of a turn (ADR 0007 Amendment 3, #32
 - A conversation continued on the other gate replica with the same audit user hash; the console builder API created, updated and deleted an agent (API only, no browser, issue #1); a pod in another namespace got no answer from the runtime controller. The `ToolsAvailable` condition stayed `Unknown` (issue #389).
 - A second run, with a real model, tried the AgentAccess branch (PR #363, not merged, before its review fixes) and a spike for a coding agent on the runtime's Claude harness (issue #373, ADR 0032 spike result). The spike needed the gateway to accept `x-api-key`, changed by hand, not in the chart. A file written in turn 1 was still there after a suspend and a 6 minute wait.
 - Each thing was measured once. Story: [Three tries to prove it on a real cluster](/blog/three-tries-to-prove-it-on-a-real-cluster). Records: the rows dated 2026-12-19 in [what works](./what-works.md).
+
+## 2026-12-24: ToolsAvailable on a tool profile
+
+- The condition `ToolsAvailable` (#350) was Unknown for every agent on a tool profile on GKE (issue #389). The runtime's object for a profile's virtual tool server was accepted but listed no discovered tools, and an empty list is not written at all, so the adapter correctly refused to guess.
+- What was learned: the first source was right to say Unknown. The fix is not to read the empty list differently but to ask the object that knows the profile. ToolHive's `VirtualMCPServer` has a Ready condition and a per-backend status, and our live scripts already read it. The controller now reads it (get only, one Role in the tools namespace) and uses the runtime's report only when this one cannot say. ADR 0007 Amendment 5 states what True means: the server and every backend of the profile are ready. It does not mean that a named tool answered a call.
+- Not shown: a lost backend. The False mapping is checked by unit tests with the shapes of the CRD, not by a failure on a cluster.
+

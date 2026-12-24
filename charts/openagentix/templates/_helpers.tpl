@@ -628,6 +628,10 @@ adapter's own section (runtime.kagent, tools.toolhive). It holds no secret: name
 {{- /* a profile that lists an endpoint tool is left out too, unless every endpoint has allowDefinitions (ADR 0026 A6) */ -}}
 {{- /* A profile left out is listed under chartProfiles instead: the console shows it (chart agents use it), the controller never resolves it, so what a definition may select does not change. */ -}}
 {{- $e := dict "name" $p.name "toolServer" (printf "%s-%s" $k.remoteMCPServer.name $p.name) "codeMode" (eq (toString (default false $p.codeMode)) "true") "tools" (include "oa.profileToolNames" (dict "root" $ "profile" $p) | fromJsonArray) -}}
+{{- /* issue 389: the profile's own tool server object and the backends it draws its tools from, so the controller can say whether it is ready */ -}}
+{{- $bk := list -}}{{- range $w := (keys $p.tools | sortAlpha) }}{{ $bk = append $bk (include "oa.groupWorkload" (dict "root" $ "profile" $p "w" $w)) }}{{ end -}}
+{{- $_ := set $e "virtualServer" (printf "%s-%s" $.Values.mcp.virtual.name $p.name) -}}
+{{- $_ := set $e "backends" $bk -}}
 {{- if and (or (not (include "oa.diagProfile" (dict "root" $ "profile" $p))) (($.Values.diagnostics | default dict).allowDefinitions)) (include "oa.epOpen" (dict "root" $ "profile" $p)) -}}
 {{- with (get $wl $p.name) }}{{ $_ := set $e "workload" (dict "url" .url "audience" .audience "namespace" $.Values.mcp.namespace "podSelector" (dict "app" "virtualmcpserver" "toolhive-name" .server) "port" (int .port)) }}{{ end -}}
 {{- $profiles = append $profiles $e -}}

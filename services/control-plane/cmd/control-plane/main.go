@@ -98,7 +98,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	ctrl := core.New(core.Config{
 		Namespace: cat.Namespaces.Agents, Catalog: cat, Policy: pol,
 		Kube: cl, Secrets: &keys.KubeSecrets{C: cl},
-		Runtime: runtimes[api.RuntimeBuiltin], Runtimes: runtimes, Routes: routeList, Gateway: agentgateway.New(cl, cat.Namespaces.Gateway), Tools: toolhive.New(cat),
+		Runtime: runtimes[api.RuntimeBuiltin], Runtimes: runtimes, Routes: routeList, Gateway: agentgateway.New(cl, cat.Namespaces.Gateway), Tools: toolhive.NewWithReader(cat, cl),
 		Log: d.Log, Mint: d.Mint, Resync: cfg.Resync, Backoff: cfg.Backoff, MinInterval: cfg.MinInterval, MinRecreateInterval: cfg.MinRecreateInterval,
 	})
 

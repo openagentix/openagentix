@@ -58,6 +58,13 @@ type toolsRuntime interface {
 	ToolsAvailability(ctx context.Context, p plan.Plan) (plan.ToolState, error)
 }
 
+// toolServerReader is optional on the tools adapter (Config.Tools): it reads the profile's own tool server (backend is the opaque
+// reference of the profile) and says whether it is ready. The bool is false when it has no source for that backend. The state is
+// reported like the runtime's (plan.ToolState); the core decides which one wins.
+type toolServerReader interface {
+	ToolServerState(ctx context.Context, backend string) (plan.ToolState, bool, error)
+}
+
 // Routes is the list of agents the A2A gate sends to the container runtime. nil in Config means the feature is off.
 type Routes interface {
 	// Ensure lists the agent ("namespace/name"); Remove drops it; Sync makes the list exactly keep.
@@ -1133,14 +1140,46 @@ func (a *attempt) apply() error {
 	}
 }
 
-// toolsCondition sets ToolsAvailable from what the runtime reports about the profile's tool server. It schedules no retry: the
-// resync is the cadence, and a missing tool is not a failure of the pass.
-// No tools or a runtime without the report: no condition. A failed read, a state that is not True, False or Unknown and a
-// reason outside the table are all Unknown (ToolsUnknown); the status is never a guess.
+// toolsCondition sets ToolsAvailable. Two sources, in this order (ADR 0007, Amendment 5): the tools adapter's own report on the
+// profile's tool server (toolServerReader), and the runtime's report on the server object it keeps (toolsRuntime). A True or False
+// from the first is the verdict. Unknown, no source and a failed read there fall through to the runtime, so the runtime's report is
+// never lost. It schedules no retry: the resync is the cadence, and a missing tool is not a failure of the pass.
+// No tools, or no source at all: no condition. A failed read, a state that is not True, False or Unknown and a reason outside the
+// table are all Unknown (ToolsUnknown); the status is never a guess.
 func (a *attempt) toolsCondition(rt Runtime, p plan.Plan) {
-	tr, ok := rt.(toolsRuntime)
-	if !ok || len(p.Tools) == 0 || p.ToolBackend == "" {
+	tr, hasRuntime := rt.(toolsRuntime)
+	sr, hasAdapter := a.c.cfg.Tools.(toolServerReader)
+	if (!hasRuntime && !hasAdapter) || len(p.Tools) == 0 || p.ToolBackend == "" {
 		a.st.RemoveCondition(api.CondToolsAvailable)
+		return
+	}
+	var first plan.ToolState // the tools adapter's Unknown, kept in case the runtime has no report
+	var haveFirst bool
+	if hasAdapter {
+		ts, ok, err := sr.ToolServerState(a.ctx, p.ToolBackend)
+		switch {
+		case err != nil:
+			a.c.cfg.Log.Warn("could not read the tool server of the profile", "agent", a.name, "outcome", "tools_unknown", "err", err)
+			first, haveFirst = plan.ToolState{Status: "Unknown", Reason: "ToolsUnknown", Message: "the report on the tool server could not be read"}, true
+		case ok:
+			if !validToolState(ts) {
+				a.c.cfg.Log.Warn("the tool server report was not understood", "agent", a.name, "outcome", "tools_unknown", "reason", ts.Reason, "status", ts.Status)
+				a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", "the report on the tool server was not understood")
+				return
+			}
+			if ts.Status != "Unknown" {
+				a.setGen(api.CondToolsAvailable, ts.Status, ts.Reason, ts.Message, a.gen)
+				return
+			}
+			first, haveFirst = ts, true
+		}
+	}
+	if !hasRuntime {
+		if haveFirst {
+			a.setGen(api.CondToolsAvailable, first.Status, first.Reason, first.Message, a.gen)
+		} else {
+			a.st.RemoveCondition(api.CondToolsAvailable)
+		}
 		return
 	}
 	ts, err := tr.ToolsAvailability(a.ctx, p)
@@ -1151,12 +1190,17 @@ func (a *attempt) toolsCondition(rt Runtime, p plan.Plan) {
 		a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", "the runtime's report on the tool server could not be read")
 		return
 	}
-	if (ts.Status != "True" && ts.Status != "False" && ts.Status != "Unknown") || !api.ValidReason(api.CondToolsAvailable, ts.Reason) {
+	if !validToolState(ts) {
 		a.c.cfg.Log.Warn("the tool server report was not understood", "agent", a.name, "outcome", "tools_unknown", "reason", ts.Reason, "status", ts.Status)
 		a.set(api.CondToolsAvailable, "Unknown", "ToolsUnknown", "the runtime's report on the tool server was not understood")
 		return
 	}
 	a.setGen(api.CondToolsAvailable, ts.Status, ts.Reason, ts.Message, a.gen)
+}
+
+// validToolState is true for a state that is True, False or Unknown with a reason of the ToolsAvailable table.
+func validToolState(ts plan.ToolState) bool {
+	return (ts.Status == "True" || ts.Status == "False" || ts.Status == "Unknown") && api.ValidReason(api.CondToolsAvailable, ts.Reason)
 }
 
 // setFacts records what this plan applied: the public facts and the controller's own bookkeeping.

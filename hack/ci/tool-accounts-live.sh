@@ -138,6 +138,12 @@ fi
 echo "# every backend is ready on every tool server (the knowledge base mirror, notify, cluster-read and the endpoint included)"
 all_backends
 
+echo "# the quick start agent is made from a definition on the profile lookup: its condition ToolsAvailable is read from the profile's own tool server (ADR 0007, Amendment 5, issue #389)"
+TA_KNS=${KAGENT_NAMESPACE:-kagent}
+ta_cond() { $K get agentdefinition quickstart -n "$TA_KNS" -o json 2>/dev/null | jq -r '[.status.conditions[]?|select(.type=="ToolsAvailable")|"\(.status) \(.reason)"][0] // "none"'; }
+for _ in $(seq 1 24); do [ "$(ta_cond)" = "True ToolsAvailable" ] && break; sleep 5; done
+check "ToolsAvailable of the definition quickstart is True (reason ToolsAvailable)" "$(ta_cond)" "True ToolsAvailable"
+
 echo "# as each account: no right on Secrets, none to create a pod, a StatefulSet or a Deployment"
 for n in $SERVERS; do
   SAS="system:serviceaccount:$MCPNS:openagentix-$n"
