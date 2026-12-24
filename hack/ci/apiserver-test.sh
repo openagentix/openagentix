@@ -320,12 +320,18 @@ for _ in $(seq 1 30); do asctl auth can-i create deployments.apps -n "$WNS" 2>/d
 [ "$(asctl auth can-i get secrets -n "$WNS" 2>&1)" = no ] && ok "RBAC: the controller cannot get Secrets in the workload namespace" || bad "RBAC: the controller cannot get Secrets in the workload namespace" ""
 [ "$(asctl auth can-i list secrets -n "$WNS" 2>&1)" = no ] && ok "RBAC: ...nor list them" || bad "RBAC: ...nor list them" ""
 [ "$(asctl auth can-i create pods -n "$WNS" 2>&1)" = no ] && ok "RBAC: ...nor create Pods" || bad "RBAC: ...nor create Pods" ""
-# the tool server objects of the profiles (ADR 0007 Amendment 5, issue #389): get on the names the chart renders, and nothing else in the tools namespace
+# the tool server objects of the profiles (ADR 0007 Amendment 5, issue #389): get on the names the chart renders, and nothing else in the tools namespace.
+# A SubjectAccessReview names the resource itself, so it needs no CRD on this cluster (kubectl auth can-i looks the kind up first and says no when it is not installed).
+sar() { # sar <verb> <resource> <name or ""> <namespace>: prints the allowed field
+  jq -nc --arg u "$SA" --arg v "$1" --arg r "$2" --arg n "$3" --arg ns "$4" \
+    '{apiVersion:"authorization.k8s.io/v1",kind:"SubjectAccessReview",spec:{user:$u,resourceAttributes:({namespace:$ns,verb:$v,group:(if $r=="secrets" then "" else "toolhive.stacklok.dev" end),resource:$r}+(if $n=="" then {} else {name:$n} end))}}' \
+    | kubectl create -f - -o jsonpath='{.status.allowed}' 2>/dev/null || true
+}
 VS=$(jq_cat '.tools.toolhive.profiles[0].virtualServer')
-[ "$(asctl auth can-i get "virtualmcpservers.toolhive.stacklok.dev/$VS" -n mcp-tools 2>&1)" = yes ] && ok "RBAC: the controller may get the tool server object of a profile ($VS)" || bad "RBAC: the controller may get the tool server object of a profile ($VS)" "the API server does not say yes"
-[ "$(asctl auth can-i get virtualmcpservers.toolhive.stacklok.dev/someone-elses-server -n mcp-tools 2>&1)" = no ] && ok "RBAC: ...but not another tool server object in that namespace" || bad "RBAC: ...but not another tool server object in that namespace" ""
-[ "$(asctl auth can-i list virtualmcpservers.toolhive.stacklok.dev -n mcp-tools 2>&1)" = no ] && ok "RBAC: ...nor list them" || bad "RBAC: ...nor list them" ""
-[ "$(asctl auth can-i get secrets -n mcp-tools 2>&1)" = no ] && ok "RBAC: ...nor get Secrets in the tools namespace" || bad "RBAC: ...nor get Secrets in the tools namespace" ""
+[ "$(sar get virtualmcpservers "$VS" mcp-tools)" = true ] && ok "RBAC: the controller may get the tool server object of a profile ($VS)" || bad "RBAC: the controller may get the tool server object of a profile ($VS)" "the API server does not say yes"
+[ "$(sar get virtualmcpservers someone-elses-server mcp-tools)" != true ] && ok "RBAC: ...but not another tool server object in that namespace" || bad "RBAC: ...but not another tool server object in that namespace" ""
+[ "$(sar list virtualmcpservers "" mcp-tools)" != true ] && ok "RBAC: ...nor list them" || bad "RBAC: ...nor list them" ""
+[ "$(sar get secrets "" mcp-tools)" != true ] && ok "RBAC: ...nor get Secrets in the tools namespace" || bad "RBAC: ...nor get Secrets in the tools namespace" ""
 IMG="registry.local/oa/echo@sha256:$(printf 'a%.0s' $(seq 1 64))"
 SUB='s#ghcr.io/acme/agents/echo-go@sha256:a*#'"$IMG"'#; s#openagentix-agents#'$WNS'#g; s#echo-go-virtual-key-0a1b2c3d#echo-go-virtual-key-'$HEX8'#; s#"app":"model-gateway"#"gateway.networking.k8s.io/gateway-name":"model-gateway"#'
 jq -c '.items[]' services/control-plane/testdata/container-objects.json | sed -E "$SUB" > "$TMP/ca-objects.jsonl"
