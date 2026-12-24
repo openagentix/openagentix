@@ -46,6 +46,14 @@
 #   (PodDisruptionBudget check) Before helm upgrade, on every cluster type, hack/pdb-check.sh reads the budgets of the platform namespaces and stops with
 #                        exit 1 when a budget that this release does not own selects a pod of the chart (ADR 0024). The remote preflight switch does not skip it;;
 #                        availability.podDisruptionBudgets.enabled=false in your values does (no budgets of ours, nothing to clash with).
+#   (Helm)               Helm 3.x only; the installer stops first, naming the version it found, with Helm 4 (issue #388). docker is needed on CLUSTER_TYPE=remote only when an image
+#                        is built (not with RELEASE_VERSION, and not when every image comes from your own values and SKIP_*_IMAGE=1); it says so before anything changes.
+#   (interrupted Helm)   Before it builds or applies anything, on a cluster that exists, the installer looks for releases it owns that an interrupted Helm step left in
+#                        pending-install, pending-upgrade or pending-rollback (hack/helm-pending.sh). It says which release and state. A release with a deployed
+#                        revision is rolled back to the last one (helm rollback), but only when the pending step is older than HELM_PENDING_MIN_AGE seconds (default 900);
+#                        a younger one may still be running, and it stops and prints the command. A release with no deployed revision (a first install that was
+#                        interrupted) stops the run with the exact `helm uninstall` command, unless HELM_CLEAR_PENDING_INSTALL=1 is set: then that one release is
+#                        uninstalled and the install goes on. Nothing else is ever deleted. Releases of the prerequisites are looked at too, unless SKIP_PREREQS=1.
 #   SKIP_PREFLIGHT=1     with CLUSTER_TYPE=remote, do not run hack/preflight.sh first. It reads the cluster (Kubernetes 1.37 or newer, the certificates and
 #                        admission policy APIs, Gateway API CRD bundle, default StorageClass, nodes, Pod Security labels), prints PASS/WARN/FAIL with a fix
 #                        for each, changes nothing, and stops the install on a FAIL. You can run it alone: KUBE_CONTEXT=<context> hack/preflight.sh
@@ -213,9 +221,13 @@ gate_audit_key_check(){  # ns secret required(true|false): a Secret without the 
 
 # --- 0. preflight: tools and env, before anything is changed ----------------------------------------------
 need=(docker "$CLUSTER_TYPE" kubectl helm jq yq openssl shasum)
-[ "$REMOTE" = 0 ] || need=(docker kubectl helm jq yq openssl shasum)   # remote: no kind, no k3d
+[ "$REMOTE" = 0 ] || need=(kubectl helm jq yq openssl shasum)   # remote: no kind, no k3d, and docker only when an image is built (checked below, where the builds are known)
 missing=(); for c in "${need[@]}"; do command -v "$c" >/dev/null || missing+=("$c"); done
 [ ${#missing[@]} -eq 0 ] || die "missing tools on PATH: ${missing[*]}"
+# Helm 3.x only (issue #388): Helm 4 refuses the scripts the runtime steps pass to --post-renderer. Before anything is read or changed.
+# shellcheck source=hack/helm-version.sh
+. hack/helm-version.sh
+helm_require_v3 || exit 1
 
 CLUSTER_UP=0; cluster_exists && CLUSTER_UP=1
 # remote: an existing cluster only. Stop here when its API server does not answer (nothing is created, nothing was changed).
@@ -543,8 +555,22 @@ if [ "$REMOTE" = 1 ]; then   # remote: no step that needs the local Docker netwo
     die "CLUSTER_TYPE=remote needs IMAGE_REGISTRY (host[:port]/path, for example europe-west4-docker.pkg.dev/<project>/<repository>) to push the images it builds: a remote cluster cannot get locally built images (ADR 0022). These would be built: ${rimgs[*]}. Or set the matching SKIP_*_IMAGE=1 and point the chart's image values at a registry the nodes can pull from. Nothing was changed."
   fi
 fi
+if [ "$REMOTE" = 1 ] && [ ${#BUILD_Q[@]} -gt 0 ]; then
+  command -v docker >/dev/null || die "CLUSTER_TYPE=remote needs docker to build and push the images (${#BUILD_Q[@]} to build), and docker is not on PATH. Install it, or build nothing: RELEASE_VERSION=vX.Y.Z pulls the signed release images, and a values file with your own images plus the matching SKIP_*_IMAGE=1 (hack/gke/up.sh writes one) needs no docker. Nothing was changed."
+fi
 if [ "$REMOTE" = 1 ] && [ ${#BUILD_Q[@]} -gt 0 ]; then docker buildx version >/dev/null 2>&1 || die "CLUSTER_TYPE=remote needs docker buildx to build and push the images (docker buildx version fails). Nothing was changed."; fi
 [ "$CLUSTER_UP" = 1 ] || [ "${CREATE_CLUSTER:-1}" = 1 ] || die "$CLUSTER_TYPE cluster '$CLUSTER' does not exist and CREATE_CLUSTER=0"
+# An interrupted Helm step leaves its release in pending-install, pending-upgrade or pending-rollback, and every later Helm call on it fails (issue #388). Say which
+# release, roll back to the last deployed revision when there is one, and stop with the exact command when there is not (hack/helm-pending.sh). Only the releases
+# this installer owns, and only on a cluster that exists; a new cluster has none.
+if [ "$CLUSTER_UP" = 1 ]; then
+  # shellcheck source=hack/helm-pending.sh
+  . hack/helm-pending.sh
+  HELM_OWNED=("$RELEASE" "$RELEASE_NS")
+  [ "${SKIP_PREREQS:-0}" = 1 ] || HELM_OWNED+=(kagent-crds "$KAGENT_NS" kagent "$KAGENT_NS" substrate-crds ate-system substrate ate-system substrate-podcert podcertificate-controller-system
+    substrate-atelet ate-system toolhive-operator-crds toolhive-system toolhive-operator toolhive-system agentgateway-crds "$GW_NS" agentgateway "$GW_NS" agent-kourier agent-kourier)
+  helm_pending_check "$CTX" "${HELM_OWNED[@]}" || die "a Helm release is still pending after an interrupted step (see above). Nothing else was changed."
+fi
 start_builds
 
 # --- 1. cluster (kind, or k3s through k3d) ------------------------------------------------------------------------------------

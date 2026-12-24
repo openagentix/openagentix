@@ -25,6 +25,10 @@
 #                     RELEASE_VERSION). Does not go with IMAGES=all or GKE_IMAGES=installer. No Artifact Registry repository, no Cloud Build.
 #   GKE_IMAGES=installer  no Cloud Build: hack/gke/install.sh builds and pushes with the installer's IMAGE_REGISTRY
 # The mode is written to the state file (IMAGE_MODE, RELEASE_VERSION) and hack/gke/install.sh follows it.
+#   BUDGET_TRIES=5 BUDGET_RETRY_DELAY=5  the budget is made seconds after its API is enabled, and the first call can be refused. It is tried up to
+#                     BUDGET_TRIES times (1 to 10), waiting BUDGET_RETRY_DELAY seconds (0 to 60) after the first refusal and twice as long after each
+#                     next one (never more than 60). If every try is refused, up.sh stops, says the new project is empty, and prints the command
+#                     that deletes it. It deletes nothing itself.
 #
 # Needs: gcloud (logged in, allowed to create projects in the organisation and to link the billing account), git, jq.
 # A budget only sends alerts. It does not stop spending. Only down.sh stops it.
@@ -58,6 +62,9 @@ IMAGE_TAG=${IMAGE_TAG:-gke1} CLUSTER_VERSION=${CLUSTER_VERSION:-} STATE_ROOT=${S
 [[ "$SPOT" =~ ^[01]$ ]] || die "SPOT must be 0 or 1"
 [[ -z "$CLUSTER_VERSION" || "$CLUSTER_VERSION" =~ ^[0-9a-z.-]+$ ]] || die "CLUSTER_VERSION has characters a version cannot have"
 [[ "$BUDGET_USD" =~ ^[0-9]+$ ]] || die "BUDGET_USD must be a whole number"
+BUDGET_TRIES=${BUDGET_TRIES-5} BUDGET_RETRY_DELAY=${BUDGET_RETRY_DELAY-5}
+[[ "$BUDGET_TRIES" =~ ^[0-9]+$ ]] && [ "$BUDGET_TRIES" -ge 1 ] && [ "$BUDGET_TRIES" -le 10 ] || die "BUDGET_TRIES must be a whole number from 1 to 10"
+[[ "$BUDGET_RETRY_DELAY" =~ ^[0-9]+$ ]] && [ "$BUDGET_RETRY_DELAY" -le 60 ] || die "BUDGET_RETRY_DELAY must be a whole number of seconds from 0 to 60"
 [[ "$DISK_GB" =~ ^[0-9]+$ ]] || die "DISK_GB must be a whole number"
 [[ "$IMAGE_TAG" =~ ^[a-zA-Z0-9_.-]+$ ]] || die "IMAGE_TAG has characters a tag cannot have"
 NODES=${NODES-1}
@@ -123,9 +130,23 @@ else APIS=(container.googleapis.com compute.googleapis.com artifactregistry.goog
 gcloud services enable "${APIS[@]}" --project="$PROJECT" >/dev/null
 step "budget alert: $BUDGET_USD USD (alerts only; it does not stop spending)"
 # --billing-project: without it gcloud bills the budget API call to whatever quota project is configured, often another project
-gcloud billing budgets create --billing-account="$BILLING_ACCOUNT" --display-name="$PROJECT" --budget-amount="${BUDGET_USD}USD" \
+# The budget API was enabled seconds ago and the first call is often refused (issue #388): try again, waiting longer each time, a bounded number of times.
+budget_try=1; budget_wait=$BUDGET_RETRY_DELAY
+until gcloud billing budgets create --billing-account="$BILLING_ACCOUNT" --display-name="$PROJECT" --budget-amount="${BUDGET_USD}USD" \
   --filter-projects="projects/$PROJECT" --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0 \
-  --threshold-rule=percent=1.0,basis=forecasted-spend --billing-project="$PROJECT" >/dev/null 2>>"$GLOG" || fail "budget create failed (see $GLOG)"
+  --threshold-rule=percent=1.0,basis=forecasted-spend --billing-project="$PROJECT" >/dev/null 2>>"$GLOG"; do
+  if [ "$budget_try" -ge "$BUDGET_TRIES" ]; then
+    trap - ERR
+    echo "up.sh stopped: the budget was refused $BUDGET_TRIES times (the error is in $GLOG)." >&2
+    echo "The new project $PROJECT is empty: it has no cluster and no images, only the billing link and the enabled APIs. Nothing was deleted." >&2
+    echo "To delete it: hack/gke/down.sh $STATE" >&2
+    teardown_line "$STATE" "$DEADLINE" >&2
+    exit 1
+  fi
+  echo "budget create was refused (try $budget_try of $BUDGET_TRIES); a new project can need a minute after its API is enabled. Waiting ${budget_wait}s, then trying again."
+  sleep "$budget_wait"
+  budget_try=$((budget_try + 1)); budget_wait=$((budget_wait * 2)); [ "$budget_wait" -le 60 ] || budget_wait=60
+done
 step "IAM: grants for the default compute service account (Cloud Build and the nodes use it in a new project)"
 NUM=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
 [[ "$NUM" =~ ^[0-9]+$ ]] || fail "could not read the project number"
