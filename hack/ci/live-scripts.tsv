@@ -196,3 +196,5 @@ hack/ci/upstream-probes-resources.sh	user	-	-		a read-only check (kubectl get on
 hack/ci/upstream-probes-resources-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/stream-proxy-test.sh	guard	-	STREAM_CI_CONTEXT		
 hack/ci/stream-proxy-test-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+components/runtime/helm-releases.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
+components/runtime/upgrade.sh	user	-	-		a part of the installer or a tool for a person's cluster (called by install.sh)
