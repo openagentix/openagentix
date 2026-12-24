@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 GWAPI_VERSION=1.6.3          # Gateway API standard channel (docs: 1.6.3)
-AGW_VERSION=v1.7.0           # latest stable at 2026-11-22 (GitHub releases: v1.7.0; rc/alpha ignored)
+AGW_VERSION=v1.8.1           # latest stable (GitHub releases: v1.8.1; rc/alpha ignored)
 AGW_OCI=oci://cr.agentgateway.dev/charts
 NS=agentgateway-system
 K=${KUBECTL:-kubectl}        # `kubectl` may be wrapped by a shell hook; override with KUBECTL=/path/to/real/kubectl

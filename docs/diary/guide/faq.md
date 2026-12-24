@@ -41,7 +41,7 @@ The install itself pulls container images and the `kubectl-ate` plugin from publ
 
 ## What runs in my cluster, and how heavy is it?
 
-The quick start installs: kagent and Agent Substrate (the runtime, with gVisor sandboxes), agentgateway (the model gateway), ToolHive with one tool server and one tool profile, the control plane, the console, the A2A gate, VictoriaMetrics and Jaeger. Upstream versions are pinned (kagent and Substrate 1.0.1, agentgateway v1.7.0, ToolHive 0.67.1).
+The quick start installs: kagent and Agent Substrate (the runtime, with gVisor sandboxes), agentgateway (the model gateway), ToolHive with one tool server and one tool profile, the control plane, the console, the A2A gate, VictoriaMetrics and Jaeger. Upstream versions are pinned (kagent and Substrate 1.0.1, agentgateway v1.8.1, ToolHive 0.67.1).
 
 Measured in CI on a hosted runner with 4 vCPU and about 16 GB, with an empty image cache: the first answer came 301 to 320 s (about 5 minutes) after the start of `./install.sh` in three runs on kind, and the runner used about 3.4 GB of memory in total. A laptop was not timed. On your machine, give Docker 4 CPU and 8 GB or more. The full demo, with every optional part, was run on a 6 CPU and 8 GB VM. Kubernetes 1.37 or newer is needed (the installer creates a kind cluster with it).
 

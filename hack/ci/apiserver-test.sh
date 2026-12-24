@@ -67,7 +67,7 @@ echo "# cluster $CLUSTER (kubeconfig $KUBECONFIG)"
 kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 180s ${NODE_IMAGE[@]+"${NODE_IMAGE[@]}"} >/dev/null
 CREATED=1
 kubectl version 2>/dev/null | head -2
-for n in kagent agentgateway-system openagentix-system; do kubectl create namespace "$n" >/dev/null; done
+for n in kagent agentgateway-system openagentix-system mcp-tools; do kubectl create namespace "$n" >/dev/null; done
 
 # ---- 1. render ----
 cd "$ROOT"
@@ -320,6 +320,18 @@ for _ in $(seq 1 30); do asctl auth can-i create deployments.apps -n "$WNS" 2>/d
 [ "$(asctl auth can-i get secrets -n "$WNS" 2>&1)" = no ] && ok "RBAC: the controller cannot get Secrets in the workload namespace" || bad "RBAC: the controller cannot get Secrets in the workload namespace" ""
 [ "$(asctl auth can-i list secrets -n "$WNS" 2>&1)" = no ] && ok "RBAC: ...nor list them" || bad "RBAC: ...nor list them" ""
 [ "$(asctl auth can-i create pods -n "$WNS" 2>&1)" = no ] && ok "RBAC: ...nor create Pods" || bad "RBAC: ...nor create Pods" ""
+# the tool server objects of the profiles (ADR 0007 Amendment 5, issue #389): get on the names the chart renders, and nothing else in the tools namespace.
+# (A denied review prints false; an empty answer, a failed call, is not a pass.) A SubjectAccessReview names the resource itself, so it needs no CRD on this cluster (kubectl auth can-i looks the kind up first and says no when it is not installed).
+sar() { # sar <verb> <resource> <name or ""> <namespace>: prints the allowed field
+  jq -nc --arg u "$SA" --arg v "$1" --arg r "$2" --arg n "$3" --arg ns "$4" \
+    '{apiVersion:"authorization.k8s.io/v1",kind:"SubjectAccessReview",spec:{user:$u,resourceAttributes:({namespace:$ns,verb:$v,group:(if $r=="secrets" then "" else "toolhive.stacklok.dev" end),resource:$r}+(if $n=="" then {} else {name:$n} end))}}' \
+    | kubectl create -f - -o jsonpath='{.status.allowed}' 2>/dev/null || true
+}
+VS=$(jq_cat '.tools.toolhive.profiles[0].virtualServer')
+[ "$(sar get virtualmcpservers "$VS" mcp-tools)" = true ] && ok "RBAC: the controller may get the tool server object of a profile ($VS)" || bad "RBAC: the controller may get the tool server object of a profile ($VS)" "the API server does not say yes"
+[ "$(sar get virtualmcpservers someone-elses-server mcp-tools)" = false ] && ok "RBAC: ...but not another tool server object in that namespace" || bad "RBAC: ...but not another tool server object in that namespace" ""
+[ "$(sar list virtualmcpservers "" mcp-tools)" = false ] && ok "RBAC: ...nor list them" || bad "RBAC: ...nor list them" ""
+[ "$(sar get secrets "" mcp-tools)" = false ] && ok "RBAC: ...nor get Secrets in the tools namespace" || bad "RBAC: ...nor get Secrets in the tools namespace" ""
 IMG="registry.local/oa/echo@sha256:$(printf 'a%.0s' $(seq 1 64))"
 SUB='s#ghcr.io/acme/agents/echo-go@sha256:a*#'"$IMG"'#; s#openagentix-agents#'$WNS'#g; s#echo-go-virtual-key-0a1b2c3d#echo-go-virtual-key-'$HEX8'#; s#"app":"model-gateway"#"gateway.networking.k8s.io/gateway-name":"model-gateway"#'
 jq -c '.items[]' services/control-plane/testdata/container-objects.json | sed -E "$SUB" > "$TMP/ca-objects.jsonl"
@@ -441,12 +453,15 @@ echo "# the model gateway Service type (ADR 0023): the rendered Gateway and Agen
 # The Gateway API standard channel CRDs (what install.sh applies) and the agentgateway CRD chart, both at the versions the installer pins.
 # This proves the API server accepts the two objects and keeps their fields (no pruning); it does not prove the controller acts on them.
 GWAPI_VER=v1.6.3
-AGW_CRDS_VER=v1.7.0
+AGW_CRDS_VER=v1.8.1
 GW_DIR="$TMP/gwcrds"; mkdir -p "$GW_DIR"
 if curl -fsSL --retry 3 -o "$GW_DIR/standard-install.yaml" "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GWAPI_VER/standard-install.yaml" \
    && helm pull oci://cr.agentgateway.dev/charts/agentgateway-crds --version "$AGW_CRDS_VER" --untar --untardir "$GW_DIR" >/dev/null 2>&1; then
   kubectl apply --server-side -f "$GW_DIR/standard-install.yaml" >/dev/null
-  kubectl apply --server-side -f "$GW_DIR/agentgateway-crds/templates/agentgateway.dev_agentgatewayparameters.yaml" >/dev/null
+  # v1.7 keeps the CRDs in templates/; v1.8.1 keeps them in files/crds/ (compact JSON rendered by templates/crds.yaml).
+  AGWP="$GW_DIR/agentgateway-crds/files/crds/agentgateway.dev_agentgatewayparameters.yaml"
+  [ -f "$AGWP" ] || AGWP="$GW_DIR/agentgateway-crds/templates/agentgateway.dev_agentgatewayparameters.yaml"
+  kubectl apply --server-side -f "$AGWP" >/dev/null
   for c in gateways.gateway.networking.k8s.io agentgatewayparameters.agentgateway.dev; do
     for _ in $(seq 1 90); do
       [ "$(kubectl get crd "$c" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)" = True ] && break
@@ -653,7 +668,7 @@ YAML
   echo "# mcp.virtual.ownServiceAccounts: spec.serviceAccount is accepted by the ToolHive CRD, and the rendered accounts cannot read a Secret (a real API server)"
   helm template openagentix charts/openagentix -n openagentix-system -f "$TMP/ep-values.yaml" --set mcp.virtual.ownServiceAccounts=true | yq -c 'select(.!=null)' > "$TMP/ta.jsonl"
   jq -c 'select(.kind=="VirtualMCPServer")' "$TMP/ta.jsonl" > "$TMP/ta-vmcps.jsonl"
-  jq -c 'select(.metadata.namespace=="mcp-tools" and (.kind=="ServiceAccount" or .kind=="Role" or .kind=="RoleBinding"))' "$TMP/ta.jsonl" > "$TMP/ta-rbac.jsonl"
+  jq -c 'select(.metadata.namespace=="mcp-tools" and ((((.kind=="Role" and ((.rules|map(del(.resourceNames)))==[{"apiGroups":["toolhive.stacklok.dev"],"resources":["virtualmcpservers"],"verbs":["get"]}])) or (.kind=="RoleBinding" and .roleRef.name=="openagentix-control-plane" and ((.subjects|length)==1) and .subjects[0].kind=="ServiceAccount" and .subjects[0].name=="openagentix-control-plane" and .subjects[0].namespace=="openagentix-system")) and .metadata.name=="openagentix-control-plane" and .metadata.namespace=="mcp-tools")|not) and (.kind=="ServiceAccount" or .kind=="Role" or .kind=="RoleBinding"))' "$TMP/ta.jsonl" > "$TMP/ta-rbac.jsonl"
   [ "$(wc -l < "$TMP/ta-vmcps.jsonl" | tr -d ' ')" = 2 ] && ok "the render has two tool servers (tools and tools-disputes)" || bad "the render has two tool servers" "got $(wc -l < "$TMP/ta-vmcps.jsonl" | tr -d ' ')"
   [ "$(wc -l < "$TMP/ta-rbac.jsonl" | tr -d ' ')" = 6 ] && ok "the render has six account objects (a ServiceAccount, a Role and a RoleBinding for each)" || bad "the render has six account objects" "got $(wc -l < "$TMP/ta-rbac.jsonl" | tr -d ' ')"
   allowed "the tool servers with spec.serviceAccount are accepted (server-side dry run, strict validation)" bash -c "kubectl apply --server-side --dry-run=server --validate=strict -f - < '$TMP/ta-vmcps.jsonl'"

@@ -29,6 +29,11 @@
         {
           "name": "lookup",
           "toolServer": "toolhive-vmcp-lookup",
+          "virtualServer": "tools-lookup",
+          "backends": [
+            "knowledge",
+            "osv"
+          ],
           "codeMode": true,
           "tools": [
             "knowledge_kb_search",

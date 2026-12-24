@@ -299,6 +299,12 @@ The AgentAccess branch was nine days behind `main`, and `main` had changed the r
 - A second run, with a real model, tried the AgentAccess branch (PR #363, not merged, before its review fixes) and a spike for a coding agent on the runtime's Claude harness (issue #373, ADR 0032 spike result). The spike needed the gateway to accept `x-api-key`, changed by hand, not in the chart. A file written in turn 1 was still there after a suspend and a 6 minute wait.
 - Each thing was measured once. Story: [Three tries to prove it on a real cluster](/blog/three-tries-to-prove-it-on-a-real-cluster). Records: the rows dated 2026-12-19 in [what works](./what-works.md).
 
+## 2026-12-24: ToolsAvailable on a tool profile
+
+- The condition `ToolsAvailable` (#350) was Unknown for every agent on a tool profile on GKE (issue #389). The runtime's object for a profile's virtual tool server was accepted but listed no discovered tools, and an empty list is not written at all, so the adapter correctly refused to guess.
+- What was learned: the first source was right to say Unknown. The fix is not to read the empty list differently but to ask the object that knows the profile. ToolHive's `VirtualMCPServer` has a Ready condition and a per-backend status, and our live scripts already read it. The controller now reads it (get only, one Role in the tools namespace) and uses the runtime's report only when this one cannot say. ADR 0007 Amendment 5 states what True means: the server and every backend of the profile are ready. It does not mean that a named tool answered a call.
+- Not shown: a lost backend. The False mapping is checked by unit tests with the shapes of the CRD, not by a failure on a cluster.
+
 ## 2026-12-24: DNS rules for a node-local cache
 
 - The DNS failure seen on GKE with NodeLocal DNSCache (issue #387) became one chart value, `networkPolicy.dnsExtraCIDRs` (ADR 0006 Amendment 4). Every DNS rule of the chart allows UDP and TCP port 53 to the listed CIDRs and nothing else; a `/0` prefix fails the render.
@@ -331,4 +337,11 @@ A second independent review of the same pull request led to three more changes (
 - The network policy of the runtime controller now denies by default. It used to admit named sources on the A2A port and every pod on all other ports, on the premise that the controller serves one port. kagent 1.1 adds a TLS port (8444). The open rule is gone: only the A2A port is open, each time from a named source (ADR 0006, Amendment 5). A live check on k3s (`hack/ci/controller-netpol-live.sh`) asks from another namespace and from a named source.
 - Moving an existing runtime in place is opt-in now: `install.sh` stops with a message unless `RUNTIME_UPGRADE=1` is set. The CA pools are created with the curve that Substrate 1.1.0 uses (P-384).
 - Proof in CI on this branch: see the rows dated 2026-12-24 in [what works](./what-works.md).
+
+## 2026-12-24: model gateway to agentgateway v1.8.1
+
+- The pin moved from v1.7.0 to v1.8.1 (#65), the newest stable release. Before the move we read the notes of v1.8.0 and v1.8.1 and compared the v1.7.0 and v1.8.1 CRD charts field by field: nothing we render was removed, and only `required` lists were loosened.
+- Two things changed on our side. The upstream chart no longer has the switch `agentgatewayModels.enabled`, so the values file does not set it. The CRD chart keeps its files under `files/crds/` instead of `templates/`, so the API server test looks in both places.
+- The notes name three behaviour changes: Bedrock native endpoints, the default user identity (the JWT email comes first), and `passthrough` on a model. We use none of them: our access log and metrics name the caller with the explicit expression `apiKey.user_id`, we set no `passthrough`, and we have no Bedrock model.
+- What CI showed is in the row "Model gateway on agentgateway v1.8.1" in [what works](./what-works.md).
 
