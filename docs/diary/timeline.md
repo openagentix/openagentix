@@ -290,3 +290,10 @@ The Playground got a live list of the steps of a turn (ADR 0007 Amendment 3, #32
 - A conversation continued on the other gate replica with the same audit user hash; the console builder API created, updated and deleted an agent (API only, no browser, issue #1); a pod in another namespace got no answer from the runtime controller. The `ToolsAvailable` condition stayed `Unknown` (issue #389).
 - A second run, with a real model, tried the AgentAccess branch (PR #363, not merged, before its review fixes) and a spike for a coding agent on the runtime's Claude harness (issue #373, ADR 0032 spike result). The spike needed the gateway to accept `x-api-key`, changed by hand, not in the chart. A file written in turn 1 was still there after a suspend and a 6 minute wait.
 - Each thing was measured once. Story: [Three tries to prove it on a real cluster](/blog/three-tries-to-prove-it-on-a-real-cluster). Records: the rows dated 2026-12-19 in [what works](./what-works.md).
+
+## 2026-12-24: the installer checks before it changes anything
+
+- Three findings from the GKE run on a slow link (issue #388) became early checks in `install.sh`: Helm 4 is refused at once, an interrupted Helm step is found and cleared in the one safe case, and `docker` is asked for only when an image is built. The budget call of `hack/gke/up.sh` is retried with a bounded backoff. ADR 0022 Amendment 1 has the rules.
+- What was learned: the dangerous part of a repair is the guess. The installer rolls back only a release that has a deployed revision and a pending step old enough to be dead, and it deletes only when the operator says so, one release. A younger pending step may be a live run in another terminal, so it stops and prints the command. The checks are one `helm list`, so they cost the same on a cluster with thousands of releases.
+- Not shown: a real interrupted step and a real rollback. The tests use a fake `helm`.
+

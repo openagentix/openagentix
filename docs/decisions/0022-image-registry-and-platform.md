@@ -155,3 +155,29 @@ All offline, no cluster, no registry.
 - *Unverified*: that `roles/artifactregistry.reader` alone (with `roles/container.defaultNodeServiceAccount`) is enough for a dedicated node service account. The GKE run used the default compute service account, which also had project roles.
 - The released chart names `openagentix/<name>:dev`. A Helm-only install of the released chart therefore points at Docker Hub. Pointing it at `ghcr.io/openagentix/<name>` by digest is part of option B and touches ADR 0018.
 - Whether built images are public or private is the registry's setting. The installer does not check it. They hold only the platform's public code.
+
+## Amendment 1 (2026-12-24, issue #388): what the installer checks before it changes anything
+
+Status: Accepted. Owner delegated the decision, 2026-12-24.
+
+### Problem
+
+The live run on GKE on 2026-12-19 showed four things. Helm 4, first in the path, stopped the runtime step (`--post-renderer` takes only a plugin in Helm 4). A Helm step cut off on a slow link left its release in `pending-install`, so every later run failed with "another operation is in progress". The installer asked for `docker` even when it built nothing. The budget call of `hack/gke/up.sh`, seconds after its API was enabled, was refused once.
+
+### Decision
+
+1. **Helm 3.x only.** `hack/helm-version.sh` reads `helm version --short` and stops with the supported version and the version found. `install.sh` runs it first, before it reads or changes the cluster. `make test-chart` and `charts/openagentix/tests/run.sh` run it too. Helm 4 is not supported in this change.
+2. **An interrupted Helm step.** Before it builds or applies anything, on a cluster that exists, `install.sh` reads the pending releases (`helm list --all-namespaces --pending`, one call) and looks only at the releases it owns: its own release, and the releases of the prerequisites unless `SKIP_PREREQS=1`. For each it says the release and the state, then:
+   - with a deployed revision: `helm rollback` to the last deployed revision, only when the pending step is older than `HELM_PENDING_MIN_AGE` seconds (default 900, longer than the 12 minutes of the longest step timeout). A younger step may still be running somewhere else, so the installer changes nothing and prints the command. A time it cannot read gives the same result;
+   - with no deployed revision (an interrupted first install): stop, change nothing, print the exact `helm uninstall` command. With `HELM_CLEAR_PENDING_INSTALL=1` the installer runs that one uninstall and goes on;
+   - never anything else: no release outside the list is touched, no namespace, no volume, no Secret. The opt-in cannot turn an upgrade into an uninstall.
+3. **docker only where an image is built.** On `CLUSTER_TYPE=remote` `docker` is no longer in the first tool check. The installer checks for it, and for `buildx`, once the list of images to build is known and before anything changes. It says how to build nothing: `RELEASE_VERSION`, or your own images in a values file with the `SKIP_*_IMAGE=1` switches (what `hack/gke/up.sh` writes). `kind` and `k3d` still need it.
+4. **The budget retry in `hack/gke/up.sh`.** Up to `BUDGET_TRIES` (default 5) tries, waiting `BUDGET_RETRY_DELAY` seconds (default 5) and doubling, never more than 60. After the last refusal the script stops, says that the new project is empty, and prints the command that deletes it. It deletes nothing itself.
+
+### Enterprise scale
+
+The pending check is one `helm list` per run, not one call per release, so it costs the same on a cluster with thousands of releases. It looks at named releases only, so another team's pending release in the same cluster is neither read nor changed. The age rule and the opt-in exist because a fleet runs the installer from several places at once.
+
+### Not verified
+
+All of this runs against a fake `helm`, `kubectl`, `docker` and `gcloud`. A real interrupted step, a real `helm rollback` of a `pending-upgrade` release, and a real refused budget have not been run. The age limit is a rule of thumb, not a measurement.
