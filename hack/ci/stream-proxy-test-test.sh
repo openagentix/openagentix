@@ -152,5 +152,22 @@ t "the live script made no call but reading the context" "$(cat "$D/calls")" "co
 out=$(env -u GITHUB_ACTIONS KUBECTL="$D/bin/kubectl" STREAM_CI_CONTEXT=kind-openagentix bash hack/ci/stream-proxy-test.sh 2>&1); rc=$?
 t "the live script refuses kind-openagentix whatever the variable says (exit 2)" "$rc" 2
 
+# Every Ingress host is waited for before it is used (the second host of a run answered 404 while the controller had not loaded its Ingress yet).
+# shellcheck source=hack/ci/lib/wait-hosts.sh
+. hack/ci/lib/wait-hosts.sh
+: > "$D/probes"
+probe_fake() { echo "$1" >> "$D/probes"; n=$(/usr/bin/grep -c "^$1\$" "$D/probes"); if [ "$1" = held.test ] && [ "$n" -lt 4 ]; then echo 404; else echo 200; fi; }
+wait_hosts_answer probe_fake 10 0 plain.test held.test; rc=$?
+t "wait_hosts_answer waits for the slow host until it answers" "$rc" 0
+t "the first host was asked once, the second until it stopped answering 404" "$(tr '\n' ' ' < "$D/probes")" "plain.test held.test held.test held.test held.test "
+: > "$D/probes"
+probe_never() { echo "$1" >> "$D/probes"; echo 404; }
+wait_hosts_answer probe_never 3 0 plain.test; rc=$?
+t "wait_hosts_answer gives up after the tries and says so (exit 1)" "$rc" 1
+t "...after exactly the tries it was given" "$(/usr/bin/grep -c . "$D/probes")" 3
+probe_dead() { echo 000; }
+wait_hosts_answer probe_dead 2 0 plain.test; t "a host that does not answer at all (000) is not an answer" "$?" 1
+t "the live script waits for each of its hosts before section A" "$(/usr/bin/grep -c 'wait_hosts_answer .*"\$HOST_PLAIN" "\$HOST_HELD"' hack/ci/stream-proxy-test.sh)" 1
+
 [ "$F" = 0 ] && echo "stream-proxy-test-test: all checks passed" || echo "stream-proxy-test-test: FAILED"
 exit "$F"
