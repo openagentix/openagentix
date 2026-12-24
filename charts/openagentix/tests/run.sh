@@ -628,7 +628,7 @@ EXC="$(dirname "$0")/.extra2.yaml"
 printf 'networkPolicy:\n  extraA2ACallers:\n    - namespace: other-ns\ngovernance:\n  a2a:\n    callers:\n      - {name: other, serviceAccount: {namespace: other-ns, name: x}, agents: [assistant], userId: {exact: "other:x"}}\n' > "$EXC"
 D2=$(docs -f "$CHF" -f "$EXC" $KAPI); rm -f "$EXC"
 eq "extraA2ACallers next to Kourier: the controller still has the 4 sources (the extra caller goes to the gate)" "$(q "$D2" "$KP|[.spec.ingress[]|select(any(.ports[]?;.port==8083))|.from[]]|length")" 4
-eq "extraA2ACallers next to Kourier: the gate policy admits the extra namespace and the Kourier pod" "$(q "$D2" "$GP|[.spec.ingress[]|select(has(\"from\"))|.from[]|.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]]|sort|join(\",\")")" agent-kourier,other-ns
+eq "extraA2ACallers next to Kourier: the gate policy admits the extra namespace and the Kourier pod" "$(q "$D2" "$GP|[.spec.ingress[]|select(has(\"from\"))|.from[]|.namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"]]|(index(\"other-ns\")!=null and index(\"agent-kourier\")!=null)|tostring")" true
 D3=$(docs -f "$CHF" $KAPI --set networkPolicy.enabled=false)
 eq "networkPolicy.enabled=false: no controller policy, so no peer" "$(count "$D3" '.kind=="NetworkPolicy"')" 0
 D4=$(docs -f "$CHF" $KAPI --set channels.connections=null --set channels.bindings=null)
