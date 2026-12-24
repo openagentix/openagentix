@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/openagentix/openagentix/services/control-plane/internal/access"
 	"github.com/openagentix/openagentix/services/control-plane/internal/adapters/agentgateway"
 	"github.com/openagentix/openagentix/services/control-plane/internal/adapters/container"
 	"github.com/openagentix/openagentix/services/control-plane/internal/adapters/kagent"
@@ -102,10 +103,16 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		Log: d.Log, Mint: d.Mint, Resync: cfg.Resync, Backoff: cfg.Backoff, MinInterval: cfg.MinInterval, MinRecreateInterval: cfg.MinRecreateInterval,
 	})
 
+	// AgentAccess (ADR 0016): only when the policy has an access block, which the chart renders only for controlPlane.agentAccess.enabled.
+	var accessCtrl *access.Controller
+	if pol.Access != nil {
+		accessCtrl = access.New(access.Config{Kube: cl, Policy: pol.Access, AgentsNamespace: cat.Namespaces.Agents, Log: d.Log})
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !ctrl.Ready() {
+		if !ctrl.Ready() || (accessCtrl != nil && !accessCtrl.Ready()) {
 			http.Error(w, "first pass not finished", http.StatusServiceUnavailable)
 			return
 		}
@@ -123,7 +130,14 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	d.Log.Info("control-plane started", "version", version, "namespace", cat.Namespaces.Agents, "health", ln.Addr().String(),
 		"runtime", cat.Adapters.Runtime, "modelGateway", cat.Adapters.ModelGateway, "tools", cat.Adapters.Tools)
 
+	actx, stopAccess := context.WithCancel(ctx)
+	defer stopAccess()
+	if accessCtrl != nil {
+		d.Log.Info("agent access is on", "gateNamespace", pol.Access.GateNamespace, "callerNamespaces", pol.Access.CallerNamespaces, "maxGrants", pol.Access.MaxGrants)
+		go func() { _ = accessCtrl.Run(actx) }()
+	}
 	err = ctrl.Run(ctx)
+	stopAccess()
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = hs.Shutdown(sctx)

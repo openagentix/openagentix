@@ -1,0 +1,15 @@
+# CI ONLY. Values of the live proof of AgentAccess (ADR 0016, hack/ci/agent-access-live.sh), on top of the quick start: AgentAccess on, two replicas of the A2A gate,
+# one namespace for callers (access-ci) and two allowed methods. The stub model answers (no paid call, no key, no token).
+#   kind create cluster --name openagentix --config hack/kind-config.yaml
+#   PROFILE=quickstart VALUES_FILE=hack/ci/agent-access-ci-values.yaml ./install.sh      then   AGENT_ACCESS_LIVE=1 hack/ci/agent-access-live.sh
+# The e2e workflow runs it on request (workflow_dispatch, input `agent_access`).
+governance:
+  a2a:
+    replicas: 2                      # a revoke must take effect on every replica: the live check asks each pod itself
+controlPlane:
+  agentAccess:
+    enabled: true
+  policy:
+    access:
+      callerNamespaces: [access-ci]
+      allowedMethods: [SendMessage, GetTask]

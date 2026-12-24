@@ -173,6 +173,11 @@ spec:
     - name: not-the-route-list
       expression: {{ printf "!(request.namespace == %s && request.name == 'a2a-gate-routes')" (.Values.governance.a2a.namespace | toJson) | toJson }}
   {{- end }}
+  {{- if include "oa.aaOn" . }}
+    # the gate's access list has its own policy (control-plane-guard-access.yaml)
+    - name: not-the-access-list
+      expression: {{ printf "!(request.namespace == %s && request.name == 'a2a-gate-access')" (.Values.governance.a2a.namespace | toJson) | toJson }}
+  {{- end }}
   variables:
     - name: cur
       expression: "dyn(object)"
@@ -449,6 +454,13 @@ spec:
         apiVersions: ["*"]
         operations: [UPDATE]
         resources: [agentdefinitions, agentdefinitions/status]
+  {{- if include "oa.aaOn" . }}
+      # AgentAccess (ADR 0016) is judged by control-plane-guard-access.yaml: its status only, every other write refused there
+      - apiGroups: [openagentix.io]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: [agentaccesses, agentaccesses/status]
+  {{- end }}
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
   validations:
     # The controller's ServiceAccount writes Secrets, one ConfigMap, the five kagent kinds and its own definitions, and nothing else.

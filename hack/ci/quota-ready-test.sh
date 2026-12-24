@@ -15,13 +15,18 @@ case "\$*" in
     c=\$(( \$(cat "$D/reads" 2>/dev/null || echo 0) + 1 )); echo \$c > "$D/reads"
     if [ \$c -ge \${STATUS_AFTER:-1} ]; then echo '{"spec":{"hard":{"count/agentdefinitions.openagentix.io":"50"}},"status":{"hard":{"count/agentdefinitions.openagentix.io":"50"},"used":{"count/agentdefinitions.openagentix.io":"0"}}}'
     else echo '{"spec":{"hard":{"count/agentdefinitions.openagentix.io":"50"}}}'; fi;;
+  *"get resourcequota openagentix-agentaccesses"*)
+    [ "\${ACCESS_QUOTA:-absent}" != absent ] || { echo 'Error from server (NotFound): resourcequotas "openagentix-agentaccesses" not found' >&2; exit 1; }
+    c=\$(( \$(cat "$D/areads" 2>/dev/null || echo 0) + 1 )); echo \$c > "$D/areads"
+    if [ \$c -ge \${ACCESS_STATUS_AFTER:-1} ]; then echo '{"spec":{"hard":{"count/agentaccesses.openagentix.io":"100"}},"status":{"hard":{"count/agentaccesses.openagentix.io":"100"},"used":{"count/agentaccesses.openagentix.io":"0"}}}'
+    else echo '{"spec":{"hard":{"count/agentaccesses.openagentix.io":"100"}}}'; fi;;
   *"patch resourcequota "*) echo patched;;
   *) echo "unexpected call: \$*" >&2; exit 1;;
 esac
 EOS
 chmod +x "$D/bin/kubectl"
 export KUBECTL="$D/bin/kubectl" QUOTA_POLL=0
-run(){ rm -f "$D/calls" "$D/reads"; env "$@" bash hack/quota-ready.sh 2>&1; echo "exit=$?"; }
+run(){ rm -f "$D/calls" "$D/reads" "$D/areads"; env "$@" bash hack/quota-ready.sh 2>&1; echo "exit=$?"; }
 patches(){ grep -c '^patch ' "$D/calls" 2>/dev/null || true; }
 
 echo "# status present at once"
@@ -48,7 +53,20 @@ t "names the message and the check" "$(grep -c 'no status for count/agentdefinit
 
 echo "# no quota (control plane off)"
 OUT=$(run FAKE=absent)
-t "exit 0 and says so" "$(grep -c 'nothing to wait for' <<<"$OUT")/$(grep -c '^exit=0$' <<<"$OUT")" 1/1
+t "exit 0 and says so (for each quota)" "$(grep -c 'nothing to wait for' <<<"$OUT")/$(grep -c '^exit=0$' <<<"$OUT")" 2/1
+
+echo "# the quota on AgentAccess objects (ADR 0016): the first rule after an install must not be refused either"
+OUT=$(run ACCESS_QUOTA=present ACCESS_STATUS_AFTER=5 QUOTA_WAIT=30)
+t "waits for it, then exits 0" "$(grep -c '^exit=0$' <<<"$OUT")" 1
+t "read it until it had a status" "$(cat "$D/areads")" 5
+t "says the count of the AgentAccess quota" "$(grep -c 'openagentix-agentaccesses in kagent reports its count (0 of 100)' <<<"$OUT")" 1
+OUT=$(run ACCESS_QUOTA=present ACCESS_STATUS_AFTER=999 QUOTA_WAIT=5)
+t "no status within the time: exit 1" "$(grep -c '^exit=1$' <<<"$OUT")" 1
+t "names the AgentAccess quota and the refusal" "$(grep -c 'openagentix-agentaccesses in kagent has no status for count/agentaccesses.openagentix.io after 5s.*status unknown for quota' <<<"$OUT")" 1
+OUT=$(run ACCESS_QUOTA=present ACCESS_STATUS_AFTER=12 QUOTA_WAIT=30)
+t "nudged like the other quota (up by one and back)" "$(grep '^patch ' "$D/calls" | grep -o '"count/agentaccesses[^}]*' | tr '\n' ' ')" '"count/agentaccesses.openagentix.io":"101" "count/agentaccesses.openagentix.io":"100" '
+OUT=$(run)
+t "no AgentAccess quota (the switch is off): nothing to wait for, exit 0" "$(grep -c '^exit=0$' <<<"$OUT")/$(grep -c 'agentaccesses in kagent reports' <<<"$OUT")" 1/0
 
 echo "# bad settings"
 OUT=$(run QUOTA_WAIT=soon)
