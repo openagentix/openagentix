@@ -263,37 +263,6 @@ On a cluster (each result goes into `docs/diary/what-works.md` with its limits; 
 - #199: a client sends one A2A request per second through the gate during `kubectl rollout restart deploy/a2a-gate`; no request fails. Then, with two gate pods: remove one caller key from the key hashes Secret and print, per pod, the time until that pod refuses the key; and create a container agent and print, per pod, the time until that pod routes to it. `hack/ci/smoke.sh` and `hack/demo.sh` are changed to wait for and read every gate pod. Scripts and output in the pull request.
 - #204: stop the node with the platform pods (`docker stop`). Expected, to be confirmed or corrected by the run: the gate (two replicas) keeps answering once its endpoints drop the lost pod; stateless single replicas come back on the other node after about 6 minutes (NotReady plus the 300 s toleration) plus start time; `kb-embeddings`, `memory-embeddings` and `victoria-metrics` stay Pending because kind's local volumes cannot move; `kb-postgres` is not recreated until the node returns. The test prints what recovered and how long it took.
 
-## Amendment 1 (2026-12-10, issue #336): a rollout does not cut a turn that would finish
-
-Status: Accepted. Owner delegated the decision, 2026-12-10.
-
-**The problem.** The decision above gave the console a drain of 10 s and the gate 25 s. A Playground turn takes from a few seconds to two minutes (the console's own limit, `CONSOLE_PLAYGROUND_TIMEOUT`, default 2 minutes). The console also ended every open stream at once on SIGTERM. So a routine rollout or node drain cut every turn that was open, even one that would have finished in seconds. The CI proof of 2026-12-10 (`hack/ci/stream-proxy-test.sh`) showed it: quick turns started during a rollout landed on a pod that was about to stop and were cut at the moment of its SIGTERM, all at the same moment whatever their start (the seconds to the end fell by one for each turn started one second later). They were not sent to a terminating pod: that would have given a 503 at once.
-
-**The rule.** A routine rollout must not cut in-flight work that would finish within a configured time. On SIGTERM a pod:
-
-1. keeps serving for the preStop sleep (5 s, unchanged), so the Service endpoints drop it before the listener closes;
-2. then takes no new turn: a new Playground turn, streamed or plain, gets 503 `shutting_down` with `Retry-After: 5`, and the listener closes;
-3. lets the turns and streams that are already open run on, for up to the drain time;
-4. at the end of the drain ends what is still open: a stream with an `error` event, code `server_shutdown`; a plain turn with 503 `shutting_down`; then the connections close. A turn cut this way is not resumed and is sent again (ADR 0007 Amendment 3).
-
-**New chart values** (whole numbers of seconds, 1 to 600, `null` gives the default):
-
-| Value | Default | Was | Environment of the process |
-|---|---|---|---|
-| `console.drainSeconds` | 120 | 10 (code) | `CONSOLE_DRAIN_SECONDS` |
-| `governance.a2a.drainSeconds` | 150 | 25 (code) | `A2A_GATE_DRAIN_SECONDS` |
-| `availability.topologySpread.whenUnsatisfiable` | `ScheduleAnyway` | `ScheduleAnyway` | (pod spec) |
-
-`terminationGracePeriodSeconds` is rendered from the drain: drain + 15 s (the preStop sleep of 5 s and 10 s of margin). It was 30 s (console) and 35 s (gate); it is now 135 s and 165 s. The render fails when the gate's drain is less than the console's plus 10 s while the console has the Playground, because the console's turns run through the gate: the console must end its turns before the gate stops. The processes keep their old defaults (10 s and 25 s) when the environment variables are absent, so only the chart changes the behaviour.
-
-**Why these defaults.** The bound of a turn is the console's own Playground timeout of 2 minutes (the A2A gate sets no timeout on a response, and a caller other than the console may hold a turn longer). A drain of 120 s covers every turn that the console allows, so with the defaults a rollout cuts no console turn. The gate gets 150 s: the console's 120 s, 10 s of margin required by the render, and 20 s more. Callers of the gate with turns above 150 s are cut and must send again; raise `governance.a2a.drainSeconds` for them. I did not find a measured percentile of turn length in `docs/diary/what-works.md` to base a shorter default on, so the default follows the limit, not a typical turn.
-
-**The trade.** A pod waits for its open turns, so a rollout, a node drain and a managed upgrade can take up to the drain time more for each pod with an open turn: with two replicas and the defaults, up to about 2 x 135 s for the console in the worst case, when every pod holds a two-minute turn. A pod with no open turn stops at once (the server returns when no request is active), so an idle platform rolls as fast as before. A node drain waits for the grace period of the pod; a cluster upgrade that forces a drain after its own wait (GKE documents up to an hour) is not affected. The default render changes: two environment variables and two grace periods (the chart tests that pin them were updated). A cluster that wants the old speed sets `console.drainSeconds: 10` and `governance.a2a.drainSeconds: 25`.
-
-**A hard spread.** The spread of the gate and the console over nodes and zones was soft only (`ScheduleAnyway`), and in a CI run both pods of a Deployment ended on one worker. `availability.topologySpread.whenUnsatisfiable: DoNotSchedule` makes it hard. It stays soft by default, because on a one-node cluster a hard spread keeps the second replica Pending (option H above). It applies only to a workload with more than one replica.
-
-**What this does not do.** The gate cannot end a stream with a clean event of its own when its drain is over: its connections are closed, and the caller sees a cut. The console is the only place that writes the `server_shutdown` event. The readiness of a draining pod is not changed: Kubernetes takes a terminating pod out of the endpoints, and the preStop sleep covers the delay. Per-replica rate limits are unchanged (a separate item of #336).
-
 ## Not checked / open points
 
 - Everything about Kubernetes behaviour in Context is read from documentation, not run here: *unverified* until the tests above run.
@@ -319,3 +288,39 @@ The A2A gate changes the request body of a message and holds it whole (ADR 0006 
 - The default render of the gate Deployment gains that one environment variable. This is a second recorded exception to a byte-identical default render, after the PodDisruptionBudgets. It does not turn a feature on: it limits what a process may hold.
 - To change it: `governance.a2a.memoryLimitPercent` (default 80). To turn it off: `governance.a2a.memoryLimitPercent: 0`, which gives back the earlier render byte for byte. A limit in other units (for example `500M`) gets no variable. Chart tests check the default, a limit in Gi, a changed percent, zero and other units.
 - Not measured on a cluster: whether the limit changes the number of requests the gate holds under load.
+
+## Amendment 2 (2026-12-10, issue #336): a rollout does not cut a turn that would finish
+
+Status: Accepted. Owner delegated the decision, 2026-12-10. (Its first draft was numbered Amendment 1; the memory limit of the gate had that number already, so this one is Amendment 2.)
+
+**The problem.** The decision above gave the console a drain of 10 s and the gate 25 s. A Playground turn takes from a few seconds to two minutes (the console's own limit, `CONSOLE_PLAYGROUND_TIMEOUT`, default 2 minutes). The console also ended every open stream at once on SIGTERM. So a routine rollout or node drain cut every turn that was open, even one that would have finished in seconds. The CI proof of 2026-12-10 (`hack/ci/stream-proxy-test.sh`) showed it: quick turns started during a rollout landed on a pod that was about to stop and were cut at the moment of its SIGTERM, all at the same moment whatever their start (the seconds to the end fell by one for each turn started one second later). They were not sent to a terminating pod: that would have given a 503 at once.
+
+**The rule.** A routine rollout must not cut in-flight work that would finish within a configured time. On SIGTERM a pod:
+
+1. keeps serving for the preStop sleep (5 s, unchanged), so the Service endpoints drop it before the listener closes;
+2. then takes no new turn: a new Playground turn, streamed or plain, gets 503 `shutting_down` with `Retry-After: 5` (the turn was never sent), and the listener closes;
+3. lets the turns and streams that are already open run on, for up to the drain time;
+4. at the end of the drain ends what is still open: a stream with an `error` event, code `server_shutdown`; a plain turn with 503 and the same code `server_shutdown`; then the connections close. Both mean that the turn was sent and the agent may have acted: the Playground does not put the text back in the box, and the person checks the trace before sending again (ADR 0007 Amendment 3). `shutting_down` means only "never sent".
+
+**New chart values** (whole numbers of seconds, 1 to 600, `0` for the earlier render, `null` gives the default):
+
+| Value | Default | Was | Environment of the process |
+|---|---|---|---|
+| `console.drainSeconds` | 120 | 10 (code) | `CONSOLE_DRAIN_SECONDS` |
+| `governance.a2a.drainSeconds` | 150 | 25 (code) | `A2A_GATE_DRAIN_SECONDS` |
+| `availability.topologySpread.whenUnsatisfiable` | `ScheduleAnyway` | `ScheduleAnyway` | (pod spec) |
+
+`terminationGracePeriodSeconds` is rendered from the drain: drain + 15 s (the preStop sleep of 5 s and 10 s of margin). It was 30 s (console) and 35 s (gate); it is now 135 s and 165 s. The render fails when the gate's drain is less than the console's plus 10 s while the console has the Playground and both drains are set, because the console's turns run through the gate: the console must end its turns before the gate stops. That check guards the console's own drain only. The gate's drain should cover the longest turn of any caller: the console's turns are bounded by 2 minutes, but bridges and schedules are not.
+
+**The earlier render comes back with `0`.** `console.drainSeconds: 0` and `governance.a2a.drainSeconds: 0` render no drain variable and the fixed grace periods of 30 s and 35 s, byte for byte what the chart rendered before this amendment. A chart test checks it: the render with both values `0` equals the default render with the two variables removed and the old grace periods put back, document by document. The processes then use their own defaults, 10 s (console) and 25 s (gate). One difference stays also with `0`: without the variable the console now lets open streams run for 10 s and then cuts them with `server_shutdown`, where it used to cut them at once. This is the third recorded exception to a byte-identical default render (after the PodDisruptionBudgets and the gate's `GOMEMLIMIT`); it is listed in `CLAUDE.md`.
+
+**Why these defaults.** The bound of a turn is the console's own Playground timeout of 2 minutes (the A2A gate sets no timeout on a response, and a caller other than the console may hold a turn longer). A drain of 120 s covers every turn that the console allows, so with the defaults a rollout cuts no console turn. The gate gets 150 s: the console's 120 s, 10 s of margin required by the render, and 20 s more. Callers of the gate with turns above 150 s are cut and must send again; raise `governance.a2a.drainSeconds` for them. I did not find a measured percentile of turn length in `docs/diary/what-works.md` to base a shorter default on, so the default follows the limit, not a typical turn.
+
+**The trade.** A pod waits for its open turns, so a rollout, a node drain and a managed upgrade can take up to the drain time more for each pod with an open turn: with two replicas and the defaults, up to about 2 x 135 s for the console in the worst case, when every pod holds a two-minute turn. A pod with no open turn stops at once (the server returns when no request is active), so an idle platform rolls as fast as before. A node drain waits for the grace period of the pod; a cluster upgrade that forces a drain after its own wait (GKE documents up to an hour) is not affected. The default render changes: two environment variables and two grace periods (the chart tests that pin them were updated). A cluster that wants the old speed sets `console.drainSeconds: 10` and `governance.a2a.drainSeconds: 25`. With many replicas the cost is in pods that linger: the Deployment controller does not wait for old pods to finish terminating, so a rollout of many replicas leaves many terminating pods that hold CPU, memory and namespace quota for up to the grace period (135 s and 165 s by default), and surge pods can wait for room on a full node or a tight quota. Node drains and upgrades wait for the whole grace period.
+
+**A hard spread.** The spread of the gate and the console over nodes and zones was soft only (`ScheduleAnyway`), and in a CI run both pods of a Deployment ended on one worker. `availability.topologySpread.whenUnsatisfiable: DoNotSchedule` makes the **hostname** key hard, and only that key. The zone key stays soft in every case, because a hard zone constraint leaves every replica Pending on nodes that have no zone label (kind, k3s, minikube, much bare metal). The hard hostname constraint is rendered with `nodeTaintsPolicy: Honor`, so a cordoned node does not count as an empty domain; without it a drain would leave the evicted replica Pending next to a node that is being drained, and the PodDisruptionBudget would then block the next drain. It stays soft by default, because on a one-node cluster a hard spread keeps the second replica Pending (option H above). It applies only to a workload with more than one replica.
+
+How the hard spread behaves with many replicas and few nodes: with `maxSkew: 1` and `matchLabelKeys: [pod-template-hash]`, the pods of one ReplicaSet are spread over the nodes that can take them, so with more replicas than nodes the replicas are spread evenly (for example 3 replicas on 2 nodes are 2 and 1, which is allowed). During a rollout the new ReplicaSet is counted on its own, so surge pods spread too. What the hard mode adds is a refusal: a replica that would raise the difference between two nodes above 1 stays Pending, so a cluster with a tainted or full node can leave a replica Pending, and a node drain needs another node with room to take the evicted replica (with `nodeTaintsPolicy: Honor` the cordoned node is not counted). Use it on a cluster with spare capacity on at least as many nodes as replicas plus one.
+
+**What this does not do.** The gate cannot end a stream with a clean event of its own when its drain is over: its connections are closed, and the caller sees a cut. The console is the only place that writes the `server_shutdown` event. The readiness of a draining pod is not changed: Kubernetes takes a terminating pod out of the endpoints, and the preStop sleep covers the delay. Per-replica rate limits are unchanged (a separate item of #336). The gate's drain is proven by a unit test (`TestRunStopsAtTheEndOfTheDrainWhenARequestIsLonger`) and not on a cluster: the live CI check restarts the console only.
+
