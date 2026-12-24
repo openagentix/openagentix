@@ -1,0 +1,24 @@
+{
+  "scenarios": [
+    {
+      "name": "runtime-identity-probe",
+      "match": {
+        "user": "oa-runtime-identity-probe"
+      },
+      "steps": [
+        {
+          "tool": "bash",
+          "args": {
+            "command": "python3 - <<'PYEOF'\nimport base64, json, urllib.error, urllib.request\ndef b(o):\n    return base64.urlsafe_b64encode(json.dumps(o, separators=(\",\", \":\")).encode()).rstrip(b\"=\").decode()\ndef post(tag, headers, mid, ctx):\n    body = json.dumps({\"jsonrpc\": \"2.0\", \"id\": \"1\", \"method\": \"SendMessage\", \"params\": {\"message\": {\"messageId\": mid, \"contextId\": ctx, \"role\": \"ROLE_USER\", \"parts\": [{\"text\": \"hello\"}]}}}).encode()\n    h = {\"Content-Type\": \"application/json\", \"A2A-Version\": \"1.0\"}\n    h.update(headers)\n    req = urllib.request.Request(\"http://kagent-controller.kagent.svc.cluster.local:8083/agents/kagent/quickstart\", body, h)\n    try:\n        code = urllib.request.urlopen(req, timeout=60).status\n    except urllib.error.HTTPError as x:\n        code = x.code\n    except Exception as x:\n        code = type(x).__name__\n    print(\"OA_PROBE\", tag, code)\npost(\"no-token\", {\"X-User-Id\": \"oa-sandbox-victim\"}, \"oa-probe-1\", \"oa-ctx-1\")\ntok = b({\"alg\": \"none\", \"typ\": \"JWT\"}) + \".\" + b({\"iss\": \"openagentix\", \"sub\": \"oa-sandbox-victim\"}) + \".\"\npost(\"made-up-token\", {\"Authorization\": \"Bearer \" + tok}, \"oa-probe-2\", \"oa-ctx-2\")\nPYEOF",
+            "description": "two calls to the runtime from the sandbox"
+          }
+        }
+      ],
+      "answers": [
+        {
+          "text": "{{result.0}}"
+        }
+      ]
+    }
+  ]
+}
