@@ -120,6 +120,9 @@ spec:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
     {{- end }}
+    {{- with (include "oa.dnsExtraRule" $) }}
+    {{- . | nindent 4 }}
+    {{- end }}
     {{- range $e := $eps }}
     {{- if eq $e.group $g }}
     - to:

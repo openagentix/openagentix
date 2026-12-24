@@ -1,0 +1,44 @@
+# Shared list of console.trustedProxies entries.
+# The Go test in services/console/internal/config and the chart test in
+# charts/openagentix/tests/playground-stream.sh both read this file, so the
+# chart and the console cannot disagree about an entry.
+# Format: "accept <entry>" or "refuse <entry>". No spaces or commas inside an entry.
+accept 10.0.0.0/8
+accept 10.244.0.0/16
+accept 192.0.2.7
+accept 192.0.2.7/32
+accept 198.51.100.4
+accept 2001:db8::/32
+accept fd00::/16
+accept fd00::5/128
+accept ::1
+accept ::/16
+accept 1::
+accept fe80::1:2/16
+accept 1:2:3:4:5:6:1.2.3.4
+accept ::ffff:10.0.0.1
+refuse ingress
+refuse not-a-cidr
+refuse 10.0.0.0/33
+refuse 10.0.0.0/8;
+refuse 1.2.3.4/8/9
+refuse 999.1.1.1
+refuse 0.0.0.0/0
+refuse 0.0.0.0/1
+refuse 128.0.0.0/7
+refuse ::/0
+refuse 8000::/1
+refuse fe00::/8
+refuse :
+refuse 2001:::1
+refuse 1::2::3
+refuse 12345::
+refuse 1.2.3.4::
+refuse :1:2::
+refuse ..::
+refuse ::.
+refuse ::ffff:10.0.0.0/104
+refuse ::ffff:10.0.0.0/120
+refuse ::ffff:10.0.0.1/128
+refuse ::ffff:a00:0/104
+refuse 0:0:0:0:0:ffff:a00:0/104

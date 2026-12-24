@@ -240,8 +240,10 @@ Catalog (all optional; an old catalog is `{builtin: adapters.runtime}`):
 "adapters": {"runtime": "kagent", "runtimes": {"builtin": "kagent", "container": "container"}, ...},
 "runtime": {"container": {"namespace": "openagentix-workloads", "runtimeClassName": "", "gatewayNamespace": "...",
   "gatewayPodSelector": {"app": "..."}, "gatewayPort": 8080, "gateNamespace": "...", "gatePodSelector": {"app": "a2a-gate"},
-  "dnsNamespace": "kube-system"}}
+  "dnsNamespace": "kube-system", "dnsExtraCIDRs": ["169.254.20.10/32"]}}
 ```
+
+`dnsExtraCIDRs` (optional, from the chart value `networkPolicy.dnsExtraCIDRs`, ADR 0006 Amendment 4) adds those addresses as more peers of the DNS rule of every per-agent NetworkPolicy, port 53 only. The loader refuses more than 8 entries, a duplicate, an IPv4 prefix shorter than /24, an IPv6 prefix shorter than /120, and an unspecified, multicast or IPv4-mapped address (any /0 included); the chart applies the same rules, and `charts/openagentix/tests/dns-extra-vectors.txt` is run by both test suites. Port 53 to an address is a network path to whatever listens there: list only the DNS address of the cluster.
 
 Policy (`allowedRuntimes` absent or empty means only `builtin`):
 

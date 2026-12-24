@@ -200,6 +200,11 @@ func (a *Adapter) Desired(p plan.Plan) ([]kube.Manifest, error) {
 	if dns == "" {
 		dns = "kube-system"
 	}
+	// The DNS rule is one rule: the DNS pods, then one peer per extra CIDR (NodeLocal DNSCache). The guard counts rules, so it stays two.
+	dnsPeers := []any{m{"namespaceSelector": nsSel(dns), "podSelector": m{"matchLabels": m{"k8s-app": "kube-dns"}}}}
+	for _, cidr := range k.DNSExtraCIDRs {
+		dnsPeers = append(dnsPeers, m{"ipBlock": m{"cidr": cidr}})
+	}
 	gwPort := k.GatewayPort
 	if gwPort == 0 {
 		gwPort = 8080
@@ -212,7 +217,7 @@ func (a *Adapter) Desired(p plan.Plan) ([]kube.Manifest, error) {
 			"ports": []any{m{"protocol": "TCP", "port": c.Port}},
 		}},
 		"egress": []any{
-			m{"to": []any{m{"namespaceSelector": nsSel(dns), "podSelector": m{"matchLabels": m{"k8s-app": "kube-dns"}}}},
+			m{"to": dnsPeers,
 				"ports": []any{m{"protocol": "UDP", "port": 53}, m{"protocol": "TCP", "port": 53}}},
 			m{"to": []any{m{"namespaceSelector": nsSel(k.GatewayNamespace), "podSelector": m{"matchLabels": sel(k.GatewayPodSelector)}}},
 				"ports": []any{m{"protocol": "TCP", "port": gwPort}}},

@@ -33,11 +33,18 @@ metadata:
 data:
   namespace: {{ $ns | quote }}
   brokerNamespace: {{ $k.broker.namespace | quote }}
+  {{- $be := list }}
   {{- if include "oa.a2aGateOn" . }}
-  brokerEgress: {{ list (dict "to" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.governance.a2a.namespace)) "podSelector" (dict "matchLabels" (dict "app" "a2a-gate")))) "ports" (list (dict "port" 8080 "protocol" "TCP"))) | toJson | quote }}
+  {{- $be = list (dict "to" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.governance.a2a.namespace)) "podSelector" (dict "matchLabels" (dict "app" "a2a-gate")))) "ports" (list (dict "port" 8080 "protocol" "TCP"))) }}
   {{- else }}
-  brokerEgress: {{ list (dict "to" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.kagent.namespace)) "podSelector" (dict "matchLabels" .Values.networkPolicy.controllerPodLabels))) "ports" (list (dict "port" (int .Values.networkPolicy.controllerPort) "protocol" "TCP"))) | toJson | quote }}
+  {{- $be = list (dict "to" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.kagent.namespace)) "podSelector" (dict "matchLabels" .Values.networkPolicy.controllerPodLabels))) "ports" (list (dict "port" (int .Values.networkPolicy.controllerPort) "protocol" "TCP"))) }}
   {{- end }}
+  {{- /* NodeLocal DNSCache or another DNS address (networkPolicy.dnsExtraCIDRs): Kourier's own DNS rule only admits the cluster DNS pods, so the broker gets the extra rule here */}}
+  {{- with (include "oa.dnsExtraCIDRs" . | fromJsonArray) }}
+  {{- $peers := list }}{{ range . }}{{ $peers = append $peers (dict "ipBlock" (dict "cidr" .)) }}{{ end }}
+  {{- $be = append $be (dict "to" $peers "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP"))) }}
+  {{- end }}
+  brokerEgress: {{ $be | toJson | quote }}
 {{- if $c.connections }}
 ---
 # The broker reads each connection's Secret with its own ServiceAccount: list+watch on exactly those Secrets.

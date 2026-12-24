@@ -1,0 +1,74 @@
+# Test vectors for networkPolicy.dnsExtraCIDRs, shared by the chart tests (charts/openagentix/tests/dns-extra.sh) and the Go loader tests
+# (services/control-plane/internal/catalog). Tab separated: a verdict, then the value.
+#   ok / bad            one entry that must be accepted / refused by BOTH
+#   listok / listbad    a whole list (JSON) that must be accepted / refused by BOTH
+# A line that starts with # is a comment. Add a vector here when one side changes, so the two cannot drift.
+ok	169.254.20.10/32
+ok	10.96.0.10/32
+ok	10.0.0.0/24
+ok	10.0.0.7/30
+ok	fd00:10::a/128
+ok	2001:db8::/120
+ok	2001:DB8::A/128
+ok	fd00:0:0:0:0:0:0:a/128
+ok	::1/128
+ok	1::/120
+ok	fe80::1/128
+bad	0.0.0.0/0
+bad	::/0
+bad	10.0.0.0/0
+bad	10.0.0.0/8
+bad	10.0.0.0/23
+bad	0.0.0.0/32
+bad	0.1.2.3/32
+bad	::/128
+bad	::/120
+bad	0::/128
+bad	0:0:0:0:0:0:0:0/128
+bad	::0/128
+bad	224.0.0.1/32
+bad	239.255.255.250/32
+bad	224.0.0.0/24
+bad	ff02::1/128
+bad	ff00::/120
+bad	::ffff:10.0.0.1/128
+bad	::ffff:a00:1/128
+bad	0:0:0:0:0:ffff:a00:1/128
+bad	0::ffff:a00:1/128
+bad	::ffff:0:0/120
+bad	fd00::/119
+bad	fd00::/64
+bad	fd00::/129
+bad	10.0.0.0/33
+bad	10.0.0.0/024
+bad	10.0.0.0/+24
+bad	169.254.20.10
+bad	169.254.20.10/
+bad	/32
+bad	300.1.1.1/32
+bad	010.0.0.1/32
+bad	1.2.3/32
+bad	1.2.3.4.5/32
+bad	not-a-cidr
+bad	:/64
+bad	1::2::3/128
+bad	:::/128
+bad	1:2:3:4:5:6:7:8:9/128
+bad	12345::1/128
+bad	g::1/128
+bad	fe80::1%eth0/128
+bad	fd00::1/128 
+bad	 fd00::1/128
+bad	[fd00::1]/128
+bad	
+listok	[]
+listok	["169.254.20.10/32","10.96.0.10/32"]
+listok	["10.0.0.1/32","10.0.0.2/32","10.0.0.3/32","10.0.0.4/32","10.0.0.5/32","10.0.0.6/32","10.0.0.7/32","10.0.0.8/32"]
+listbad	["10.0.0.1/32","10.0.0.2/32","10.0.0.3/32","10.0.0.4/32","10.0.0.5/32","10.0.0.6/32","10.0.0.7/32","10.0.0.8/32","10.0.0.9/32"]
+listbad	["10.0.0.1/32","10.0.0.1/32"]
+listbad	["10.0.0.1/32","10.0.0.0/8"]
+listbad	[5]
+listbad	[null]
+listbad	[["10.0.0.1/32"]]
+listbad	"10.0.0.1/32"
+listbad	{"a":"10.0.0.1/32"}

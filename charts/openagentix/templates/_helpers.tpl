@@ -792,6 +792,8 @@ the users from the render and fails if one is missing. */ -}}
 {{- $gp := int $ca.gatewayPodPort | default (int .Values.gateway.port) -}}
 {{- $_ := set $cat.adapters "runtimes" (dict "builtin" "kagent" "container" "container") -}}
 {{- $_ := set $cat.runtime "container" (dict "namespace" $ca.namespace "runtimeClassName" $ca.runtimeClassName "imagePullPolicy" ($ca.imagePullPolicy | default "Always") "gatewayNamespace" .Values.gateway.namespace "gatewayPodSelector" (dict "gateway.networking.k8s.io/gateway-name" .Values.gateway.name) "gatewayPort" $gp "gateNamespace" .Values.governance.a2a.namespace "gatePodSelector" (dict "app" "a2a-gate") "dnsNamespace" "kube-system") -}}
+{{- $dnsX := include "oa.dnsExtraCIDRs" . | fromJsonArray -}}
+{{- if $dnsX }}{{ $_ := set $cat.runtime.container "dnsExtraCIDRs" $dnsX }}{{ end -}}
 {{- end -}}
 {{- $cat | toPrettyJson -}}
 {{- end -}}
@@ -932,6 +934,52 @@ the users from the render and fails if one is missing. */ -}}
 {{- $p := .Values.platform | default "" -}}
 {{- if not (and (kindIs "string" $p) (has $p (list "" "kubernetes" "openshift"))) }}{{ fail (printf "platform must be empty, kubernetes or openshift, not %v" $p) }}{{ end -}}
 {{- $p -}}
+{{- end -}}
+
+{{/* networkPolicy.dnsExtraCIDRs (ADR 0006 Amendment 4, issue #387): extra DNS destinations, as CIDRs, for a cluster whose pods ask an address that the cluster DNS
+pod rule does not cover (a NodeLocal DNSCache address, or the kube-dns Service address). Returns the list as JSON ("[]" when empty). Port 53 to an address is a network path
+to whatever listens there, so the list is narrow: at most 8 entries, no duplicate, each an IPv4 address with a prefix of /24 or longer or an IPv6 address with a prefix of /120
+or longer, never an unspecified, multicast or IPv4-mapped address, never a /0. The Go loader (services/control-plane/internal/catalog, DNSExtraCIDRErrors) applies the same
+rules, and charts/openagentix/tests/dns-extra-vectors.txt holds the vectors that both test suites run. The IPv6 syntax is checked by a regular expression because Sprig has no
+CIDR parser; it is stricter than Go's (no embedded IPv4 form), so an entry that renders is never refused by the controller. */}}
+{{- define "oa.dnsExtraCIDRs" -}}
+{{- $v := .Values.networkPolicy.dnsExtraCIDRs | default list -}}
+{{- if not (kindIs "slice" $v) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs must be a list of CIDRs, got %v" $v) }}{{ end -}}
+{{- if gt (len $v) 8 }}{{ fail (printf "networkPolicy.dnsExtraCIDRs has %d entries, at most 8 are allowed: port 53 to an address is a path to whatever listens there, so list only the cache or DNS addresses" (len $v)) }}{{ end -}}
+{{- if ne (len $v) (len (uniq $v)) }}{{ fail "networkPolicy.dnsExtraCIDRs lists an entry twice" }}{{ end -}}
+{{- $o := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" -}}
+{{- $v4 := printf "^(%s[.]){3}%s" $o $o -}}
+{{- $h := "[0-9a-fA-F]{1,4}" -}}
+{{- $v6 := "(H:){7}H|(H:){1,7}:|(H:){1,6}:H|(H:){1,5}(:H){1,2}|(H:){1,4}(:H){1,3}|(H:){1,3}(:H){1,4}|(H:){1,2}(:H){1,5}|H:(:H){1,6}|:((:H){1,7}|:)" | replace "H" $h -}}
+{{- range $v }}
+{{- if not (kindIs "string" .) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %v is not a string: write each as address/prefix, for example 10.96.0.10/32" .) }}{{ end -}}
+{{- if or (hasSuffix "/0" .) (eq . "0.0.0.0/0") (eq . "::/0") }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %q must not be 0.0.0.0/0, ::/0 or any other /0 prefix: it would open DNS egress to every address" .) }}{{ end -}}
+{{- $is4 := regexMatch (printf "%s/([1-9]|[12][0-9]|3[0-2])$" $v4) . -}}
+{{- $is6 := regexMatch (printf "^(%s)/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" $v6) . -}}
+{{- if not (or $is4 $is6) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %q is not a CIDR: write address/prefix, for example 10.96.0.10/32" .) }}{{ end -}}
+{{- if and $is4 (not (regexMatch "/(2[4-9]|3[0-2])$" .)) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %q must have a prefix of /24 or longer (IPv4): port 53 to a wider range is a path to every host in it" .) }}{{ end -}}
+{{- if and $is6 (not (regexMatch "/12[0-8]$" .)) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %q must have a prefix of /120 or longer (IPv6): port 53 to a wider range is a path to every host in it" .) }}{{ end -}}
+{{- if or (and $is4 (regexMatch "^0[.]" .)) (and $is6 (regexMatch "^[0:]+/" .)) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %q must not be an unspecified address (0.0.0.0/8 or ::)" .) }}{{ end -}}
+{{- if or (and $is4 (regexMatch "^(22[4-9]|23[0-9])[.]" .)) (and $is6 (regexMatch "^[fF]{2}[0-9a-fA-F]{2}:" .)) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %q must not be a multicast address" .) }}{{ end -}}
+{{- if and $is6 (regexMatch (printf "(?i)^[0:]+ffff:%s:%s/" $h $h) .) }}{{ fail (printf "networkPolicy.dnsExtraCIDRs entry %q must not be an IPv4-mapped IPv6 address (write the IPv4 address)" .) }}{{ end -}}
+{{- end -}}
+{{- toJson $v -}}
+{{- end -}}
+
+{{/* One egress rule for networkPolicy.dnsExtraCIDRs: UDP and TCP port 53 and nothing else, to those CIDRs. Empty when the list is empty, so a render without the value does not change.
+Call it as: with (include "oa.dnsExtraRule" $) then nindent the result into the egress list. */}}
+{{- define "oa.dnsExtraRule" -}}
+{{- $c := include "oa.dnsExtraCIDRs" . | fromJsonArray -}}
+{{- if $c -}}
+# DNS to the extra destinations of networkPolicy.dnsExtraCIDRs (for example the node-local cache): port 53 only
+- to:
+{{- range $c }}
+    - ipBlock: {cidr: {{ . | quote }}}
+{{- end }}
+  ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}
+{{- end -}}
 {{- end -}}
 
 {{/* "true" on OpenShift, empty otherwise. On OpenShift no pod pins runAsUser, runAsGroup or fsGroup: the restricted-v2 SCC assigns them from the namespace range. */}}
