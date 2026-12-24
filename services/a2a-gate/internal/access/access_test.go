@@ -301,3 +301,28 @@ func TestSourceBeforeTheFirstLoadGrantsNothing(t *testing.T) {
 		t.Fatal("a source that was never loaded must grant nothing")
 	}
 }
+
+// Chart callers that overlap each other are the operator's own business: they must not switch off the grants that do not touch them.
+const overlappingChartRules = `{"callers":[
+ {"name":"bridge","serviceAccount":{"namespace":"gw","name":"bridge"},"agents":["kagent/assistant"],"userId":{"prefix":"telegram:"},"methods":["SendMessage"]},
+ {"name":"ops","serviceAccount":{"namespace":"gw","name":"ops"},"agents":["kagent/assistant"],"userId":{"exact":"telegram:ops"},"methods":["SendMessage"]}
+]}`
+
+func TestParseIgnoresOverlapBetweenTwoChartCallers(t *testing.T) {
+	rl, err := rules.Parse([]byte(overlappingChartRules))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci"}, Chart: rl}
+	s, err := Parse(map[string]string{"smoke.assistant": "caller=ci/smoke user=exact:ci:smoke methods=SendMessage"}, c)
+	if err != nil {
+		t.Fatalf("an unrelated grant must be accepted: %v", err)
+	}
+	if s.Identity("ci", "smoke") == nil {
+		t.Fatal("grant not in the list")
+	}
+	// a grant that overlaps one of the chart callers is still refused
+	if _, err := Parse(map[string]string{"a.assistant": "caller=ci/a user=exact:telegram:9 methods=SendMessage"}, c); err == nil {
+		t.Fatal("a grant that overlaps a chart caller must be refused")
+	}
+}

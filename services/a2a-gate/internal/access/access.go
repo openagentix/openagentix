@@ -207,17 +207,19 @@ func Parse(files map[string]string, c Config) (*Snapshot, error) {
 	}
 
 	// user id spaces of different identities must not overlap: one could read the other's sessions
+	// (two chart callers that overlap are the operator's own configuration; they never switch off a grant)
 	type held struct {
-		id string
-		sp space
+		id    string
+		sp    space
+		chart bool
 	}
 	var all []held
 	for id, sp := range chartSpaces {
-		all = append(all, held{id, sp})
+		all = append(all, held{id, sp, true})
 	}
 	uniq := map[held]bool{}
 	for _, e := range entries {
-		h := held{e.id.String(), e.user}
+		h := held{e.id.String(), e.user, false}
 		if !uniq[h] {
 			uniq[h] = true
 			all = append(all, h)
@@ -225,7 +227,7 @@ func Parse(files map[string]string, c Config) (*Snapshot, error) {
 	}
 	for i := range all {
 		for j := i + 1; j < len(all); j++ {
-			if all[i].id != all[j].id && overlap(all[i].sp, all[j].sp) {
+			if all[i].id != all[j].id && !(all[i].chart && all[j].chart) && overlap(all[i].sp, all[j].sp) {
 				return nil, fmt.Errorf("%w: the user id rules of two callers overlap", errRefused)
 			}
 		}
