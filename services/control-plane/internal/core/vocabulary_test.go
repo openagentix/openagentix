@@ -15,7 +15,7 @@ import (
 func TestPlatformPackagesHoldNoUpstreamVocabulary(t *testing.T) {
 	banned := []string{"kagent", "toolhive", "vmcp", "harness", "modelconfig"}
 	files := 0
-	for _, pkg := range []string{"plan", "policy", "api"} {
+	for _, pkg := range []string{"plan", "policy", "api", "access"} {
 		list, err := filepath.Glob(filepath.Join("..", pkg, "*.go"))
 		if err != nil || len(list) == 0 {
 			t.Fatalf("%s: no files: %v", pkg, err)

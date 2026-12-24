@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeCron, methodWords, ruleWords } from './govern';
+import { describeCron, methodWords, ruleWords, stateWords } from './govern';
 
 describe('describeCron', () => {
     it.each([
@@ -26,6 +26,14 @@ describe('words for the gate rules', () => {
         expect(ruleWords('prefix')).toBe('any user id with a fixed start');
         expect(ruleWords('fixed')).toBe('set by the gate');
         expect(ruleWords('')).toBe('not set');
+    });
+    it('says where an AgentAccess resource stands', () => {
+        expect(stateWords('ready', 'Ready')).toBe('In force');
+        expect(stateWords('refused', 'PolicyViolation')).toBe('Refused (PolicyViolation)');
+        expect(stateWords('refused', '')).toBe('Refused');
+        expect(stateWords('pending', '')).toBe('Waiting for the controller');
+        expect(stateWords(undefined, undefined)).toBe('Waiting for the controller');
+        expect(stateWords('pending', 'PublishFailed')).toBe('Waiting for the controller (PublishFailed)');
     });
     it('shortens the method list', () => {
         expect(methodWords(['SendMessage'])).toBe('send only');

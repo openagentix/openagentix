@@ -2,7 +2,7 @@
     // Access (UI-SPEC 6.12, gate callers), read-only: who may call which agent through the A2A gate, read from the gate's rules ConfigMap.
     // Only names, agents and methods are shown. A key, a key hash and a user id value are never read, because a user id can name a person.
     import { api, describeError } from '$lib/api';
-    import { methodWords, ruleWords } from '$lib/govern';
+    import { methodWords, ruleWords, stateWords } from '$lib/govern';
     import { READONLY, segments } from '$lib/planned';
     import type { AccessList, Caller } from '$lib/types';
     import EmptyState from './EmptyState.svelte';
@@ -97,7 +97,10 @@
                                     >
                                 </td>
                                 <td
-                                    >{#if r.source === 'chart'}<Tag>Chart</Tag>{:else}<Tag variant="accent">Values</Tag
+                                    >{#if r.source === 'chart'}<Tag>Chart</Tag>{:else if r.source === 'resource'}<Tag
+                                            variant="accent">AgentAccess</Tag
+                                        > <span class="sm t3">{stateWords(r.state, r.reason)}</span>{:else}<Tag
+                                            variant="accent">Values</Tag
                                         >{/if}</td
                                 >
                                 <td>{r.key ? 'Key' : 'Service account'}</td>
@@ -128,8 +131,16 @@
             <dd>
                 {r.source === 'chart'
                     ? 'The chart, from the bridge, a schedule or a channel binding'
-                    : 'governance.a2a.callers in chart values'}
+                    : r.source === 'resource'
+                      ? 'An AgentAccess resource'
+                      : 'governance.a2a.callers in chart values'}
             </dd>
+            {#if r.source === 'resource'}
+                <dt>Resource</dt>
+                <dd class="mono">{r.resource}</dd>
+                <dt>State</dt>
+                <dd>{stateWords(r.state, r.reason)}</dd>
+            {/if}
             <dt>Signs in with</dt>
             <dd>{r.key ? 'A static key (never shown)' : 'A ServiceAccount token'}</dd>
             {#if r.serviceAccount}
@@ -154,8 +165,13 @@
             <dd>{r.memory ? 'May list and forget memories for its own user ids' : 'No'}</dd>
         </dl>
         <p class="sm t3 mt-3">
-            Change a caller under <code>governance.a2a.callers</code> in chart values. A caller the chart derives follows
-            its bridge, schedule or binding.
+            {#if r.source === 'resource'}
+                Change this rule with <code>kubectl edit agentaccess {r.resource}</code> (the access-admin Role). In force
+                means the controller wrote it into the gate's list; the gate loads it within about a minute.
+            {:else}
+                Change a caller under <code>governance.a2a.callers</code> in chart values. A caller the chart derives follows
+                its bridge, schedule or binding.
+            {/if}
         </p>
     </SideSheet>
 {/if}

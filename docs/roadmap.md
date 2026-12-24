@@ -87,7 +87,7 @@ Done, with the limits on the pages named:
 
 Not done:
 
-- Still open in the tracking issue: the proof of the agent builder in the browser on a cluster (#1; the streamed Playground was shown live on kind on 2026-12-09), `AgentAccess` as a resource (#3), `Schedule` as a resource (#4), the final 0.3.0 release (the release workflow and signed artefacts are proven by the pre-release `v0.3.0-rc.2`, #6, #7, #207) and the second security review (#10), and the `CHANGELOG.md` section for 0.3 with upgrade notes.
+- Still open in the tracking issue: the proof of the agent builder in the browser on a cluster (#1; the streamed Playground was shown live on kind on 2026-12-09), the proof on a cluster and the independent security review of `AgentAccess` as a resource (#3, built and off by default, ADR 0016), `Schedule` as a resource (#4), the final 0.3.0 release (the release workflow and signed artefacts are proven by the pre-release `v0.3.0-rc.2`, #6, #7, #207) and the second security review (#10), and the `CHANGELOG.md` section for 0.3 with upgrade notes.
 - ADR 0031 Amendment 1 (the proxies of `mcp.servers[]` in a namespace of their own) is built (`mcp.serversNamespace`, off by default) and proven live on k3s and kind in CI, with limits (see what works).
 - No steady pass rate on a real model for the bank and equipment use cases, no run on EKS, AKS or OpenShift, no run on a multi-node managed cloud (a drain, a rolling restart and a node loss ran on a three-node kind cluster in CI), and no load test.
 

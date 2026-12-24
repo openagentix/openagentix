@@ -68,6 +68,8 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		ns   = cfg.Namespace
 		// the key of the Playground user ids comes from the token file (builtin.TokenAuth.PlaygroundKey): the same token gives the same ids on every replica
 		sessionKey func() []byte
+		// agents that AgentAccess resources give the console's caller, read when the session is asked for (nil: none)
+		grants func(context.Context) []string
 	)
 	if cfg.DevFake {
 		plat = platform.Static{Value: fake.Platform()}
@@ -115,7 +117,15 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 			sch = govern.KubeSchedules{C: kc, Namespace: cfg.SchedulesNamespace}
 		}
 		if cfg.GateNamespace != "" {
-			acc = govern.KubeAccess{C: kc, Namespace: cfg.GateNamespace}
+			ka := govern.KubeAccess{C: kc, Namespace: cfg.GateNamespace}
+			if cfg.AccessResources {
+				ka.AgentsNamespace = ns // the AgentAccess resources of the agents namespace (ADR 0016)
+			}
+			acc = ka
+		}
+		if cfg.AccessResources && cfg.PlaygroundGrantCaller != "" {
+			gc := &govern.GrantCache{Src: govern.KubeAccess{C: kc, AgentsNamespace: ns}, Caller: cfg.PlaygroundGrantCaller, TTL: 10 * time.Second}
+			grants = gc.Agents
 		}
 	}
 	var obs observe.Observability
@@ -148,7 +158,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	}
 	h := server.New(server.Options{
 		Knowledge:  know,
-		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout, PlaygroundAgents: playAgents(cfg),
+		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout, PlaygroundAgents: playAgents(cfg), PlaygroundGrants: grants,
 		PlaygroundStream: cfg.PlaygroundStream, PlaygroundMaxTurns: cfg.PlaygroundMaxTurns,
 		Observe: obs, Schedules: sch, Access: acc,
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},

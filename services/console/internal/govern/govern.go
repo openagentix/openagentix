@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/openagentix/openagentix/services/console/internal/backend"
 	"github.com/openagentix/openagentix/services/console/internal/kube"
@@ -54,6 +57,11 @@ type Caller struct {
 	UserIDRule     string   `json:"userIdRule"`
 	Methods        []string `json:"methods"`
 	Memory         bool     `json:"memory"`
+	// Rules that come from an AgentAccess resource (source "resource", ADR 0016) also say which resource, where it stands and why.
+	// State is ready (in the access list), pending (the controller has not finished) or refused. Reason is the controller's reason word.
+	Resource string `json:"resource,omitempty"`
+	State    string `json:"state,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 // AccessList is GET /api/v1/access.
@@ -184,9 +192,11 @@ func (k KubeSchedules) Schedules(ctx context.Context) (ScheduleList, error) {
 }
 
 // KubeAccess reads the gate's rules ConfigMap (a2a-gate-rules) in one namespace. Namespace empty: not configured.
+// AgentsNamespace, when set, also lists the AgentAccess resources of that namespace (ADR 0016).
 type KubeAccess struct {
-	C         *kube.Client
-	Namespace string
+	C               *kube.Client
+	Namespace       string
+	AgentsNamespace string
 }
 
 type gateRules struct {
@@ -257,6 +267,180 @@ func (k KubeAccess) Access(ctx context.Context) (AccessList, error) {
 		}
 		out.Items = append(out.Items, x)
 	}
-	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Name < out.Items[j].Name })
+	if k.AgentsNamespace != "" {
+		rs, err := k.resources(ctx)
+		if err != nil {
+			return out, err
+		}
+		out.Items = append(out.Items, rs...)
+	}
+	sort.Slice(out.Items, func(i, j int) bool {
+		if out.Items[i].Name != out.Items[j].Name {
+			return out.Items[i].Name < out.Items[j].Name
+		}
+		return out.Items[i].Source < out.Items[j].Source
+	})
 	return out, nil
+}
+
+type accessObject struct {
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+	Spec struct {
+		Caller struct {
+			ServiceAccount *struct {
+				Namespace string `json:"namespace"`
+				Name      string `json:"name"`
+			} `json:"serviceAccount"`
+		} `json:"caller"`
+		Agents []struct {
+			Name string `json:"name"`
+		} `json:"agents"`
+		UserID struct {
+			Exact  string `json:"exact"`
+			Prefix string `json:"prefix"`
+			Fixed  string `json:"fixed"`
+		} `json:"userId"`
+		Methods []string `json:"methods"`
+	} `json:"spec"`
+	Status struct {
+		Caller     string   `json:"caller"`
+		Agents     []string `json:"agents"`
+		Conditions []struct {
+			Type   string `json:"type"`
+			Status string `json:"status"`
+			Reason string `json:"reason"`
+		} `json:"conditions"`
+	} `json:"status"`
+}
+
+func (o accessObject) cond(t string) (status, reason string) {
+	for _, c := range o.Status.Conditions {
+		if c.Type == t {
+			return c.Status, c.Reason
+		}
+	}
+	return "", ""
+}
+
+// list reads the AgentAccess objects of the agents namespace. A 404 means the kind is not installed (the feature is off): no objects.
+func (k KubeAccess) list(ctx context.Context) ([]accessObject, error) {
+	if k.C == nil || k.AgentsNamespace == "" {
+		return nil, nil
+	}
+	r, err := k.C.Do(ctx, http.MethodGet, "/apis/openagentix.io/v1alpha1/namespaces/"+url.PathEscape(k.AgentsNamespace)+"/agentaccesses", nil, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	switch r.Status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, nil
+	default:
+		return nil, unexpected("the AgentAccess rules", r.Status, r.Body)
+	}
+	var l struct {
+		Items []accessObject `json:"items"`
+	}
+	if err := json.Unmarshal(r.Body, &l); err != nil {
+		return nil, backend.Errf(http.StatusBadGateway, "cluster_error", "Could not read the AgentAccess rules: the answer is not valid JSON.")
+	}
+	return l.Items, nil
+}
+
+// resources are the AgentAccess objects as Access rows. The user id value is never copied, only its kind.
+func (k KubeAccess) resources(ctx context.Context) ([]Caller, error) {
+	objs, err := k.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Caller, 0, len(objs))
+	for _, o := range objs {
+		x := Caller{Name: o.Metadata.Name, Source: "resource", Resource: o.Metadata.Name, Agents: []string{}, Methods: append([]string{}, o.Spec.Methods...)}
+		if sa := o.Spec.Caller.ServiceAccount; sa != nil {
+			x.ServiceAccount = sa.Namespace + "/" + sa.Name
+		}
+		for _, a := range o.Spec.Agents {
+			x.Agents = append(x.Agents, k.AgentsNamespace+"/"+a.Name)
+		}
+		switch {
+		case o.Spec.UserID.Exact != "":
+			x.UserIDRule = "exact"
+		case o.Spec.UserID.Prefix != "":
+			x.UserIDRule = "prefix"
+		case o.Spec.UserID.Fixed != "":
+			x.UserIDRule = "fixed"
+		}
+		acc, accWhy := o.cond("Accepted")
+		rdy, rdyWhy := o.cond("Ready")
+		switch {
+		case acc == "False":
+			x.State, x.Reason = "refused", accWhy
+		case acc == "True" && rdy == "True":
+			x.State, x.Reason = "ready", rdyWhy
+		case acc == "True":
+			x.State, x.Reason = "pending", rdyWhy
+		default:
+			x.State = "pending"
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+// GrantedAgents are the agents (namespace/name) that accepted, ready rules give to one identity ("serviceaccount:<namespace>/<name>", the
+// status.caller of a rule). The console offers them in its Playground; the gate decides whether a call goes through.
+func (k KubeAccess) GrantedAgents(ctx context.Context, caller string) ([]string, error) {
+	if caller == "" {
+		return nil, nil
+	}
+	objs, err := k.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, o := range objs {
+		acc, _ := o.cond("Accepted")
+		rdy, _ := o.cond("Ready")
+		if o.Status.Caller != caller || acc != "True" || rdy != "True" {
+			continue
+		}
+		out = append(out, o.Status.Agents...)
+	}
+	sort.Strings(out)
+	return slices.Compact(out), nil
+}
+
+// GrantCache keeps the answer of GrantedAgents for TTL, so the session request of a page does not read the cluster every time. A failed read
+// gives no grant (the page then offers only the chart's agents); it never keeps an old answer past its time.
+type GrantCache struct {
+	Src    KubeAccess
+	Caller string
+	TTL    time.Duration
+	Now    func() time.Time // default time.Now
+
+	mu   sync.Mutex
+	at   time.Time
+	have bool
+	list []string
+}
+
+// Agents returns the granted agents.
+func (g *GrantCache) Agents(ctx context.Context) []string {
+	now := time.Now
+	if g.Now != nil {
+		now = g.Now
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.have && now().Sub(g.at) < g.TTL {
+		return slices.Clone(g.list)
+	}
+	l, err := g.Src.GrantedAgents(ctx, g.Caller)
+	if err != nil {
+		l = nil
+	}
+	g.at, g.have, g.list = now(), true, l
+	return slices.Clone(l)
 }
