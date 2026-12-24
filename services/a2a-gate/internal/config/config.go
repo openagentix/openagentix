@@ -35,6 +35,7 @@ type Config struct {
 	AccessAgentsNamespace  string        // A2A_GATE_ACCESS_AGENTS_NAMESPACE, the one namespace whose agents a grant may name
 	AccessCallerNamespaces []string      // A2A_GATE_ACCESS_CALLER_NAMESPACES, comma separated: namespaces whose ServiceAccounts a grant may name
 	AccessGrantees         []string      // A2A_GATE_ACCESS_CHART_GRANTEES, comma separated: chart callers that also take grants (the console)
+	AccessAllowedMethods   []string      // A2A_GATE_ACCESS_ALLOWED_METHODS, comma separated: the methods a grant of a plain caller may list (none when unset)
 	AccessPoll             time.Duration // A2A_GATE_ACCESS_POLL, how often the mount is checked for a new version (200ms to 60s, default 2s)
 
 	// Bring your own A2A agent: all empty/zero (feature off) unless RoutesFile is set.
@@ -136,6 +137,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if c.AccessCallerNamespaces, err = dnsList("A2A_GATE_ACCESS_CALLER_NAMESPACES", getenv("A2A_GATE_ACCESS_CALLER_NAMESPACES"), true); err != nil {
 			return c, err
 		}
+		if c.AccessAllowedMethods, err = methodList("A2A_GATE_ACCESS_ALLOWED_METHODS", getenv("A2A_GATE_ACCESS_ALLOWED_METHODS")); err != nil {
+			return c, err
+		}
 		if c.AccessGrantees, err = dnsList("A2A_GATE_ACCESS_CHART_GRANTEES", getenv("A2A_GATE_ACCESS_CHART_GRANTEES"), false); err != nil {
 			return c, err
 		}
@@ -185,6 +189,28 @@ func dnsList(name, v string, labels bool) ([]string, error) {
 		}
 		if (labels && !dnsLabel.MatchString(e)) || (!labels && !callerName.MatchString(e)) {
 			return nil, fmt.Errorf("%s has an entry that is not a valid name", name)
+		}
+		for _, o := range out {
+			if o == e {
+				return nil, fmt.Errorf("%s lists an entry twice", name)
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+var methodName = regexp.MustCompile(`^[A-Za-z]{1,40}$`)
+
+func methodList(name, v string) ([]string, error) {
+	var out []string
+	for _, e := range strings.Split(v, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if !methodName.MatchString(e) {
+			return nil, fmt.Errorf("%s has an entry that is not a method name", name)
 		}
 		for _, o := range out {
 			if o == e {

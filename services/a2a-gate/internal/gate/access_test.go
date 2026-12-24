@@ -51,7 +51,7 @@ func accessRig(t *testing.T, dir string) (*rig, *access.Source) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := access.NewSource(dir, access.Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci", "gw"}, Grantees: []string{"console"}, Chart: rl}, nil)
+	src := access.NewSource(dir, access.Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci", "gw"}, Grantees: []string{"console"}, AllowedMethods: access.KnownMethods, Chart: rl}, nil)
 	src.Reload()
 	r := newRig(t, func(o *Options) {
 		o.Auth = auth.New(auth.Options{Rules: rl, Access: src, Audience: "aud", Reviewer: accessReviewer{}})
@@ -220,7 +220,7 @@ func accessRig2(t *testing.T, dir string, mut func(*Options)) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := access.NewSource(dir, access.Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci", "gw"}, Grantees: []string{"console"}, Chart: rl}, nil)
+	src := access.NewSource(dir, access.Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci", "gw"}, Grantees: []string{"console"}, AllowedMethods: access.KnownMethods, Chart: rl}, nil)
 	src.Reload()
 	return newRig(t, func(o *Options) {
 		o.Auth = auth.New(auth.Options{Rules: rl, Access: src, Audience: "aud", Reviewer: accessReviewer2{}})

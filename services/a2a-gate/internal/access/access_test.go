@@ -22,7 +22,7 @@ func cfg(t *testing.T) Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci", "teams"}, Grantees: []string{"console"}, Chart: rl}
+	return Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci", "teams"}, Grantees: []string{"console"}, AllowedMethods: KnownMethods, Chart: rl}
 }
 
 func parse(t *testing.T, e map[string]string) (*Snapshot, error) {
@@ -312,7 +312,7 @@ func TestParseIgnoresOverlapBetweenTwoChartCallers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci"}, Chart: rl}
+	c := Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci"}, AllowedMethods: KnownMethods, Chart: rl}
 	s, err := Parse(map[string]string{"smoke.assistant": "caller=ci/smoke user=exact:access:ci:smoke:ci:smoke methods=SendMessage"}, c)
 	if err != nil {
 		t.Fatalf("an unrelated grant must be accepted: %v", err)
@@ -331,7 +331,7 @@ func TestParseRefusesAGrantThatOverlapsAChartCallerInTheAccessNamespace(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci"}, Chart: rl}
+	c := Config{AgentsNamespace: "kagent", CallerNamespaces: []string{"ci"}, AllowedMethods: KnownMethods, Chart: rl}
 	if _, err := Parse(map[string]string{"a.assistant": "caller=ci/a user=exact:access:ci:a:x methods=SendMessage"}, c); err == nil {
 		t.Fatal("a grant that overlaps a chart caller must be refused")
 	}
@@ -343,5 +343,39 @@ func TestUserIDPrefixNamesTheCaller(t *testing.T) {
 	}
 	if !overlap(space{"prefix", "a:"}, space{"exact", "a:b"}) || overlap(space{"exact", "a"}, space{"exact", "b"}) {
 		t.Fatal("overlap")
+	}
+}
+
+// The operator's allowedMethods are enforced at the gate as well: a list that carries a method the operator did not allow is refused,
+// whoever wrote it.
+func TestParseEnforcesTheOperatorsAllowedMethods(t *testing.T) {
+	c := cfg(t)
+	c.AllowedMethods = []string{"SendMessage", "GetTask"}
+	ok := map[string]string{"a.x": "caller=ci/a user=exact:access:ci:a:x methods=GetTask,SendMessage"}
+	if _, err := Parse(ok, c); err != nil {
+		t.Fatalf("allowed methods: %v", err)
+	}
+	for _, m := range []string{"SendStreamingMessage", "CancelTask", "SendMessage,SubscribeToTask"} {
+		if _, err := Parse(map[string]string{"a.x": "caller=ci/a user=exact:access:ci:a:x methods=" + m}, c); err == nil {
+			t.Errorf("%s: a method outside allowedMethods must be refused", m)
+		}
+	}
+	// the console's methods are the chart rule's, not allowedMethods
+	c.AllowedMethods = []string{"GetTask"}
+	if _, err := Parse(map[string]string{"c.x": "caller=oa/openagentix-console user=prefix:console: methods=SendMessage,SendStreamingMessage"}, c); err != nil {
+		t.Fatalf("a grantee keeps the methods of its chart rule: %v", err)
+	}
+	// nothing allowed: no grant of a plain caller
+	c.AllowedMethods = nil
+	if _, err := Parse(ok, c); err == nil {
+		t.Fatal("with no allowed method every plain grant is refused")
+	}
+}
+
+func TestConfigRefusesAnUnknownAllowedMethod(t *testing.T) {
+	c := cfg(t)
+	c.AllowedMethods = []string{"SendMessage", "ListTasks"}
+	if err := c.Check(); err == nil {
+		t.Fatal("ListTasks is not a method a grant may list")
 	}
 }

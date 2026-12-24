@@ -53,6 +53,9 @@ type Config struct {
 	AgentsNamespace string
 	// CallerNamespaces are the namespaces whose ServiceAccounts a grant may name.
 	CallerNamespaces []string
+	// AllowedMethods are the methods the operator allows in a grant of a plain caller (controlPlane.policy.access.allowedMethods).
+	// Empty means none. A grantee keeps the methods of its chart rule instead.
+	AllowedMethods []string
 	// Grantees are names of chart callers (with a ServiceAccount) that also take resource grants, for the agents their own
 	// rule does not name. Their grants must repeat the chart rule's user id rule and stay within its methods.
 	Grantees []string
@@ -68,6 +71,11 @@ func (c Config) Check() error {
 	for _, n := range c.CallerNamespaces {
 		if !dnsLabel.MatchString(n) {
 			return fmt.Errorf("caller namespace %q is not a DNS label", n)
+		}
+	}
+	for _, m := range c.AllowedMethods {
+		if !slices.Contains(KnownMethods, m) {
+			return fmt.Errorf("allowed method %q is not one a grant may list", m)
 		}
 	}
 	for _, g := range c.Grantees {
@@ -321,6 +329,9 @@ func parseEntry(key, val string, c Config, grantee map[identity]*rules.Caller) (
 	for _, m := range ms {
 		if !slices.Contains(KnownMethods, m) {
 			return e, errors.New("a method is not one the gate allows in a grant")
+		}
+		if grantee[e.id] == nil && !slices.Contains(c.AllowedMethods, m) {
+			return e, errors.New("a method is not in the operator's allowed methods")
 		}
 	}
 	slices.Sort(ms)

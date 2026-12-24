@@ -21,6 +21,19 @@ func TestAccessConfig(t *testing.T) {
 	if err != nil || c.AccessDir != "/access" || c.AccessAgentsNamespace != "kagent" || strings.Join(c.AccessCallerNamespaces, ",") != "ci,teams" || strings.Join(c.AccessGrantees, ",") != "console" {
 		t.Fatalf("%+v %v", c, err)
 	}
+	if len(c.AccessAllowedMethods) != 0 {
+		t.Fatalf("no allowed method unless the operator lists some: %v", c.AccessAllowedMethods)
+	}
+	m["A2A_GATE_ACCESS_ALLOWED_METHODS"] = "SendMessage, GetTask"
+	if c, err = Load(env(m)); err != nil || strings.Join(c.AccessAllowedMethods, ",") != "SendMessage,GetTask" {
+		t.Fatalf("%v %v", c.AccessAllowedMethods, err)
+	}
+	for _, bad := range []string{"SendMessage,SendMessage", "Send Message", "a/b"} {
+		m["A2A_GATE_ACCESS_ALLOWED_METHODS"] = bad
+		if _, err := Load(env(m)); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
 	// the other access variables change nothing while the directory is unset
 	m = base()
 	m["A2A_GATE_ACCESS_AGENTS_NAMESPACE"] = "Bad Value"

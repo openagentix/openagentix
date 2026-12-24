@@ -77,7 +77,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	// the list it can read now (none, when the directory or the list is not usable) and checks the mount every A2A_GATE_ACCESS_POLL (2 s) and reads it when its version changed.
 	var grants auth.Grants
 	if cfg.AccessDir != "" {
-		ac := access.Config{AgentsNamespace: cfg.AccessAgentsNamespace, CallerNamespaces: cfg.AccessCallerNamespaces, Grantees: cfg.AccessGrantees, Chart: rl}
+		ac := access.Config{AgentsNamespace: cfg.AccessAgentsNamespace, CallerNamespaces: cfg.AccessCallerNamespaces, Grantees: cfg.AccessGrantees, AllowedMethods: cfg.AccessAllowedMethods, Chart: rl}
 		if err := ac.Check(); err != nil {
 			return fmt.Errorf("invalid access configuration: %w", err)
 		}
