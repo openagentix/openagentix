@@ -117,6 +117,7 @@ are shown as tags. Chart agents are read from kagent objects and mapped to the s
 | `CONSOLE_AUTH_FAIL_LIMIT_GLOBAL` | `100` | the same cap over all addresses together |
 | `CONSOLE_VALIDATE_PER_MINUTE` | `60` | `POST /agents/validate` per identity per minute |
 | `CONSOLE_LIST_MAX` | `500` | most definitions (and most chart agents) a list reads |
+| `CONSOLE_TRUSTED_PROXIES` | empty | comma-separated CIDRs or addresses of the proxies in front of the console (at most 64; a range that holds every address is refused). From a peer in one of them the client address is the first address from the right of `X-Forwarded-For` that is not a trusted proxy; from any other peer the header is ignored. Empty: `X-Forwarded-For` is never read. Chart value `console.trustedProxies` |
 | `CONSOLE_HSTS` | off | `1` sends `Strict-Transport-Security: max-age=31536000; includeSubDomains`; turn it on when the console is served behind TLS |
 | `CONSOLE_ALLOW_INSECURE_KUBE_API` | off | development only: accept an `http://` `CONSOLE_KUBE_API`. Otherwise the console refuses to start, because the ServiceAccount token is sent with every request |
 | `CONSOLE_DEV_FAKE` | off | demo mode, see below |
@@ -206,7 +207,7 @@ token, so a sink cannot log them. Denied writes are audited too (`outcome: denie
   (`CONSOLE_AUTH_FAIL_LIMIT_GLOBAL`) does the same for all addresses together. During a back-off even the right token waits, so the
   answer is no oracle. Successful requests are not counted, the app shell and `/healthz` are never throttled, memory is bounded (at
   most 2048 addresses; beyond that new addresses share one entry), and the clock is injectable (`Options.Now`). The remote address is
-  the TCP peer: `X-Forwarded-For` is not read. Behind a port-forward every client is `127.0.0.1`, so the per-address cap is then also a cap
+  the TCP peer, unless `CONSOLE_TRUSTED_PROXIES` names the proxy that made the connection: then it is the client address from `X-Forwarded-For`, read from the right (see the table above). By default `X-Forwarded-For` is not read. Behind a port-forward every client is `127.0.0.1`, so the per-address cap is then also a cap
   for everybody; that is why the lock-out is short at first.
 - **Token strength:** the real mode refuses to start, with a message that says why, for a token shorter than 32 characters or equal to
   `demo-token`.
@@ -292,7 +293,7 @@ What the chart renders (`charts/openagentix/templates/console.yaml`, values bloc
 - **Probes** (startup, liveness, readiness) `GET /healthz` on `http` with `httpHeaders: [{name: Host, value: localhost}]`: the Host allowlist answers 421 to the pod IP the kubelet sends otherwise.
 - **Env** `CONSOLE_NAMESPACE` (the agents namespace), `CONSOLE_VIEWER=1` for `console.viewer`, `CONSOLE_ALLOWED_HOSTS` from `console.allowedHosts`,
   `CONSOLE_METRICS_URL` and `CONSOLE_TRACES_URL` from `console.metrics.url` and `console.traces.url`, or the bundled store when observability is on
-  (and `CONSOLE_HSTS=1` is yours to add when an Ingress with TLS is). The token must be at least 32 characters; `install.sh` makes 48.
+  `CONSOLE_TRUSTED_PROXIES` from `console.trustedProxies` and `CONSOLE_HSTS=1` from `console.hsts: true` (both off by default; set them when an Ingress with TLS is in front). The token must be at least 32 characters; `install.sh` makes 48.
 - The catalog may carry `"demo": true` (rendered from the demo values files); then the web app shows its "Demo data" tag.
 
 The HTTP API, the extension interfaces and the OpenAPI file are in the [API reference](../../docs/diary/reference/console-api.md).
