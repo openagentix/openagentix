@@ -5,6 +5,7 @@
 # Usage: components/runtime/tests/run.sh   (exit 1 on any failure)
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n       expected: %s\n       actual:   %s\n' "$1" "$2" "$3"; }
@@ -289,6 +290,67 @@ eq "up.sh sources retry.sh" "$(grep -cE '^\. \./retry\.sh' "$HERE/up.sh")" 1
 eq "up.sh: the Substrate database setup is retried" "$(grep -c 'oa_retry .*substrate_db_setup' "$HERE/up.sh")" 1
 eq "up.sh: the wait for kagent's database no longer falls through silently after its loop" "$(grep -c 'seq 30); do \$K -n kagent exec kagent-pg-0' "$HERE/up.sh")" 0
 eq "dl/install-postgres.sh retries the setup" "$(grep -c 'oa_retry' "$HERE/dl/install-postgres.sh")" 1
+
+echo "# runtime versions and the upgrade of an existing install (issues #245 and the kagent 1.1.1 move)"
+# shellcheck source=../versions.sh
+( . "$HERE/versions.sh"; echo "$KAGENT_VERSION $SUBSTRATE_VERSION" ) > "$D/vers" 2>/dev/null
+eq "versions.sh: kagent 1.1.1 and Substrate 1.1.0 (two versions, not one)" "$(cat "$D/vers")" "1.1.1 1.1.0"
+eq "up.sh has no single VER for both products" "$(grep -cE '^VER=' "$HERE/up.sh")" 0
+eq "kagent-helm.sh and substrate-helm.sh take their default from versions.sh" "$(grep -c '^\. \./versions.sh' "$HERE/kagent-helm.sh")/$(grep -c '^\. \./versions.sh' "$HERE/substrate-helm.sh")" "1/1"
+eq "the worker image tag is the Substrate version" "$(yq -r '.substrateWorkerPool.workerImage' "$HERE/values/kagent.yaml")" "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.1.0"
+
+# A fake helm and kubectl: `helm list` answers from $FAKE/releases (lines: name namespace chart), `helm upgrade` is only logged.
+FK="$D/up"; mkdir -p "$FK/bin"
+cat > "$FK/bin/helm" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  list) ns=""; while [ $# -gt 0 ]; do [ "$1" = -n ] && ns=$2; shift; done
+        awk -v ns="$ns" '$2==ns{printf "%s{\"name\":\"%s\",\"namespace\":\"%s\",\"chart\":\"%s\"}", (n++?",":""), $1,$2,$3} BEGIN{printf "["} END{printf "]\n"}' "$FAKE/releases" ;;
+  upgrade) echo "helm $*" >> "$FAKE/calls" ;;
+  *) echo "fake helm: unexpected $*" >&2; exit 2 ;;
+esac
+EOS
+cat > "$FK/bin/kubectl" <<'EOS'
+#!/usr/bin/env bash
+case "$*" in
+  *"get deployment kagent-controller"*) printf '%s' "${FAKE_CTL_INIT-wait-for-ate-api}" ;;
+  *"get deployment ate-api-server"*)    printf '%s' "${FAKE_API_INIT-objectstore-plugin wait-for-postgres}" ;;
+  *"rollout status"*) echo "kubectl $*" >> "$FAKE/calls" ;;
+  *) echo "kubectl $*" >> "$FAKE/calls" ;;
+esac
+EOS
+chmod +x "$FK/bin/helm" "$FK/bin/kubectl"
+mkreleases() { # kagent version, substrate version
+  printf '%s\n' "kagent-crds kagent kagent-crds-$1" "kagent kagent kagent-$1" \
+    "substrate-crds ate-system substrate-crds-$2" "substrate-atelet ate-system substrate-atelet-$2" "substrate ate-system substrate-$2" \
+    "substrate-podcert podcertificate-controller-system substrate-podcert-$2" > "$FK/releases"; }
+runup() { rm -f "$FK/calls"; : > "$FK/calls"; (cd "$HERE" && FAKE="$FK" PATH="$FK/bin:$PATH" KUBECTL="$FK/bin/kubectl" bash upgrade.sh "$@") > "$FK/out" 2>&1; echo $?; }
+upcalls() { awk '/^helm upgrade/{ for(i=1;i<=NF;i++) if($i=="--install") {printf "%s ", $(i+1)} } ' "$FK/calls"; }
+
+mkreleases 1.1.1 1.1.0
+eq "upgrade.sh: nothing to do when every release is at the pinned version" "$(runup)/$(upcalls)" "0/"
+eq "upgrade.sh: it says so" "$(grep -c 'already at kagent 1.1.1 and Substrate 1.1.0' "$FK/out")" 1
+
+mkreleases 1.0.1 1.0.1
+eq "upgrade.sh: from 1.0.1 it exits 0" "$(runup)" 0
+eq "upgrade.sh: from 1.0.1 it upgrades the releases in the Substrate first, then kagent, order" "$(upcalls)" "substrate-crds substrate-podcert substrate-atelet substrate kagent-crds kagent "
+eq "upgrade.sh: charts are installed at the right versions" "$(awk '/^helm upgrade/{for(i=1;i<=NF;i++) if($i=="--version") v=$(i+1); n=$0; sub(/.*--install /,"",n); split(n,a," "); printf "%s=%s ", a[1], v}' "$FK/calls")" "substrate-crds=1.1.0 substrate-podcert=1.1.0 substrate-atelet=1.1.0 substrate=1.1.0 kagent-crds=1.1.1 kagent=1.1.1 "
+eq "upgrade.sh: the kagent upgrade carries values/kagent.yaml and the post-renderer (it goes through kagent-helm.sh)" "$(grep -c '^helm upgrade --install kagent .*-f values/kagent.yaml.*--post-renderer ./kagent-postrender.sh' "$FK/calls")" 1
+eq "upgrade.sh: the Substrate upgrade carries the post-renderer (it goes through substrate-helm.sh)" "$(grep -c '^helm upgrade --install substrate .*--post-renderer ./substrate-postrender.sh' "$FK/calls")" 1
+eq "upgrade.sh: it warns that the database migrations are one way" "$(grep -c 'cannot be rolled back' "$FK/out")" 1
+eq "upgrade.sh: it warns that memory snapshots of suspended sessions are lost" "$(grep -ci 'memory snapshot' "$FK/out")" 1
+
+mkreleases 1.1.1 1.1.0
+eq "upgrade.sh: a controller without its init container is applied again (issue #245), nothing else" "$(FAKE_CTL_INIT= runup)/$(upcalls)" "0/kagent "
+eq "upgrade.sh: an API server without its init container is applied again, nothing else" "$(FAKE_API_INIT=objectstore-plugin runup)/$(upcalls)" "0/substrate "
+mkreleases 1.1.1 1.0.1
+eq "upgrade.sh: only the drifted Substrate releases are upgraded" "$(runup)/$(upcalls)" "0/substrate-crds substrate-podcert substrate-atelet substrate "
+mkreleases 1.1.1 1.1.0; grep -v '^kagent-crds' "$FK/releases" > "$FK/r2"; mv "$FK/r2" "$FK/releases"
+eq "upgrade.sh: a missing release counts as drift" "$(runup)/$(upcalls)" "0/kagent-crds kagent "
+mkreleases 1.0.1 1.0.1
+eq "upgrade.sh: SKIP_RUNTIME_UPGRADE=1 changes nothing and says so" "$(SKIP_RUNTIME_UPGRADE=1 runup)/$(upcalls)/$(grep -c 'SKIP_RUNTIME_UPGRADE' "$FK/out")" "0//1"
+eq "install.sh runs upgrade.sh when the releases exist and prerequisites are not skipped" "$(grep -c 'bash components/runtime/upgrade.sh' "$ROOT/install.sh")" 1
+eq "install.sh no longer names a runtime version of its own" "$(grep -c 'kagent 1\.0\.1\|Substrate 1\.0\.1' "$ROOT/install.sh")" 0
 
 echo
 echo "passed=$PASS failed=$FAIL"

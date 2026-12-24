@@ -4,7 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 K=${KUBECTL:-kubectl}
-VER=${KAGENT_VERSION:-1.0.1}
+# shellcheck source=versions.sh
+. ./versions.sh
+VER=$KAGENT_VERSION
 # KAGENT_EXTRA_VALUES: optional extra values files (space separated, applied after values/kagent.yaml); install.sh passes the
 # telemetry settings derived from the chart's observability block. Without it the release carries only values/kagent.yaml.
 EXTRA=(); for f in ${KAGENT_EXTRA_VALUES:-}; do EXTRA+=(-f "$f"); done

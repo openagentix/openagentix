@@ -600,8 +600,11 @@ if want bash -c "$(declare -f helm_has); helm_has toolhive-operator toolhive-sys
   RUN_TH=1
 else echo "ToolHive: present or skipped"; RUN_TH=0; fi
 if want bash -c "$(declare -f helm_has); helm_has kagent $KAGENT_NS && helm_has substrate ate-system"; then
-  echo "-> kagent 1.0.1 + Agent Substrate 1.0.1 (components/runtime/up.sh)"
+  echo "-> kagent + Agent Substrate (components/runtime/up.sh; versions in components/runtime/versions.sh)"
   SKIP_FIRST_AGENT=1 bash components/runtime/up.sh
+elif [ "${SKIP_PREREQS:-0}" != 1 ]; then
+  # present: bring an existing install to the pinned versions, in order (issue #245); a no-op when it is already there
+  bash components/runtime/upgrade.sh
 else echo "kagent + Substrate: present or skipped"; fi
 if [ "$PARALLEL" = 1 ]; then
   prereq_wait
