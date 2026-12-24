@@ -257,11 +257,21 @@ func (c *Controller) pass(ctx context.Context) (rv, cmRV string, err error) {
 	res := Evaluate(rules, c.cfg.Policy, c.cfg.AgentsNamespace)
 
 	// A grant names an agent; it must not follow the name to another object. One read of the agents per pass (names and uids only are used).
+	// When the agents cannot be read, nothing can be confirmed: the pass still writes every removal (a revoke never waits on this
+	// read), adds nothing, keeps the remembered uids, and says so in the status.
 	held, recs := map[string][]string{}, map[string][]api.AgentUID{}
+	agentsErr := false
 	if len(res.Entries) > 0 {
 		defs, _, err := c.cfg.Kube.List(ctx, agentRes, c.cfg.AgentsNamespace, "")
 		if err != nil {
-			return "", "", fmt.Errorf("list AgentDefinition: %w", err)
+			c.cfg.Log.Warn("cannot list the agents; only removals are written", "outcome", "agents_unreadable", "err", err)
+			agentsErr = true
+			for name, v := range res.Verdicts {
+				if v.Accepted && objs[name].Status.ObservedGeneration == objs[name].Metadata.Generation {
+					recs[name] = objs[name].Status.Controller.AgentUIDs
+				}
+			}
+			defs = nil
 		}
 		uids := map[string]string{}
 		for _, d := range defs {
@@ -269,7 +279,7 @@ func (c *Controller) pass(ctx context.Context) (rv, cmRV string, err error) {
 			uids[m.String("name")] = m.String("uid")
 		}
 		for name, v := range res.Verdicts {
-			if !v.Accepted {
+			if !v.Accepted || agentsErr {
 				continue
 			}
 			recs[name], held[name] = c.confirmAgents(objs[name], v, uids)
@@ -279,11 +289,12 @@ func (c *Controller) pass(ctx context.Context) (rv, cmRV string, err error) {
 		}
 	}
 
-	pub := c.publish(ctx, res.Entries)
+	pub := c.publish(ctx, res.Entries, agentsErr)
+	pub.agentsErr = agentsErr
 	c.smu.Lock()
 	c.seen = seen
 	c.published = pub.hash
-	c.retry = pub.err != ""
+	c.retry = pub.err != "" || agentsErr
 	c.smu.Unlock()
 
 	now := c.cfg.Now().UTC().Format(time.RFC3339)
@@ -309,13 +320,18 @@ type published struct {
 	hash string // of the list that is in the ConfigMap now, "" when unknown
 	err  string // "" when the list is as wanted; else the sentence for Ready
 	read bool   // the ConfigMap could be read
-	rv   string
+	// agentsErr: the agents could not be listed, so only removals were written
+	agentsErr bool
+	rv        string
 }
 
 // publish makes the ConfigMap hold exactly want. Only the keys that differ are patched (a merge patch, null removes a key). When
 // the write is refused it writes the empty list, because an old list could keep a revoked grant alive; when nothing can be written the
 // old list stays and the status says so. No API error text is ever copied into a status.
-func (c *Controller) publish(ctx context.Context, want map[string]string) published {
+//
+// With keepOnly set (the agents could not be read) an entry is written only when the list already holds it unchanged: removals are
+// applied, nothing is added or changed.
+func (c *Controller) publish(ctx context.Context, want map[string]string, keepOnly bool) published {
 	ns := c.cfg.Policy.GateNamespace
 	cm, err := c.cfg.Kube.Get(ctx, configMaps, ns, ConfigMapName)
 	if err != nil {
@@ -324,6 +340,15 @@ func (c *Controller) publish(ctx context.Context, want map[string]string) publis
 	}
 	cur := dataOf(cm)
 	rv := kube.Meta(cm).String("resourceVersion")
+	if keepOnly {
+		kept := map[string]string{}
+		for k, v := range want {
+			if cur[k] == v {
+				kept[k] = v
+			}
+		}
+		want = kept
+	}
 	patch := kube.Object{}
 	for k, v := range want {
 		if cur[k] != v {
@@ -387,6 +412,9 @@ func (c *Controller) statusFor(a *api.AgentAccess, v *Verdict, pub published, no
 		st.SetCondition(api.Condition{Type: api.CondReady, Status: "False", Reason: "NotAccepted", Message: "the rule is refused, so it is not in the access list"}, now, gen)
 	case pub.err != "":
 		st.SetCondition(api.Condition{Type: api.CondReady, Status: "False", Reason: "PublishFailed", Message: pub.err}, now, gen)
+	case pub.agentsErr:
+		st.SetCondition(api.Condition{Type: api.CondReady, Status: "False", Reason: "PublishFailed",
+			Message: "the agents could not be read, so the list was only trimmed; a new or changed entry waits until they can be read"}, now, gen)
 	case len(held) > 0:
 		st.SetCondition(api.Condition{Type: api.CondReady, Status: "False", Reason: "AgentChanged",
 			Message: fmt.Sprintf("the agent %s is not the object this rule was taken up for (it was deleted and created again); its grant is not in the list. Edit the rule to confirm the agent that stands there now", strings.Join(held, ", "))}, now, gen)
@@ -394,7 +422,7 @@ func (c *Controller) statusFor(a *api.AgentAccess, v *Verdict, pub published, no
 		st.SetCondition(api.Condition{Type: api.CondReady, Status: "True", Reason: "Ready",
 			Message: "the rule is in the published access list; the gate loads it within about a minute"}, now, gen)
 	}
-	if pub.read {
+	if pub.read && !pub.agentsErr {
 		st.SetCondition(api.Condition{Type: api.CondSynced, Status: "True", Reason: "Synced", Message: "the last pass could read everything it needed"}, now, gen)
 	} else {
 		st.SetCondition(api.Condition{Type: api.CondSynced, Status: "False", Reason: "TransientError", Message: "a read failed; the other conditions are the last known state"}, now, gen)

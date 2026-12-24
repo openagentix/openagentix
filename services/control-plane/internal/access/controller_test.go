@@ -430,3 +430,49 @@ func TestADeletedAgentKeepsItsGrantEntryAndAReplacementIsHeldBack(t *testing.T) 
 	}
 	cond(t, e.status("smoke"), "Ready", "False", "AgentChanged")
 }
+
+// A failed read of the agents must not block a revoke: removals are applied, additions wait, and the status says what happened.
+func TestFailedAgentListStillAppliesRemovals(t *testing.T) {
+	e := newEnv(t)
+	e.agent("helper")
+	e.seed("smoke", "ci/smoke", []string{"helper"}, ex("ci:smoke"), "SendMessage")
+	e.seed("keep", "ci/keep", []string{"helper"}, ex("ci:keep"), "SendMessage")
+	e.pass()
+	if len(e.list()) != 2 {
+		t.Fatalf("setup: %v", e.list())
+	}
+	if err := kube.New(e.srv.URL, e.srv.Client(), func() (string, error) { return "t", nil }).Delete(context.Background(), accessRes, "kagent", "smoke"); err != nil {
+		t.Fatal(err)
+	}
+	e.seed("late", "ci/late", []string{"helper"}, ex("ci:late"), "SendMessage")
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "GET" && strings.Contains(r.Path, "/agentdefinitions") {
+			return 500, map[string]any{"kind": "Status", "reason": "InternalError"}, true
+		}
+		return 0, nil, false
+	}
+	e.pass()
+	l := e.list()
+	if _, ok := l["smoke.helper"]; ok {
+		t.Fatalf("the deleted rule must leave the list although the agents cannot be listed: %v", l)
+	}
+	if _, ok := l["late.helper"]; ok {
+		t.Fatalf("an entry that cannot be confirmed must not be added: %v", l)
+	}
+	if _, ok := l["keep.helper"]; !ok {
+		t.Fatalf("an entry that stands must stay: %v", l)
+	}
+	st := e.status("keep")
+	cond(t, st, "Synced", "False", "TransientError")
+	cond(t, e.status("late"), "Synced", "False", "TransientError")
+	if !e.c.retry {
+		t.Fatal("the pass must be retried soon")
+	}
+	// the agents come back: the new rule is confirmed and added
+	e.srv.Intercept = nil
+	e.pass()
+	if _, ok := e.list()["late.helper"]; !ok {
+		t.Fatalf("%v", e.list())
+	}
+	cond(t, e.status("late"), "Synced", "True", "Synced")
+}
