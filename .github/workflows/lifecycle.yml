@@ -194,6 +194,7 @@ jobs:
       NODE_SETTINGS: daemonset     # the runtime's node sysctls on every node, not by docker exec on the control plane only
       VALUES_FILE: hack/ci/stream-proxy-values.yaml            # two replicas of the gate and of the console, the streamed Playground turn, the console open to ingress-nginx
       STUB_SCENARIOS: hack/ci/stream-proxy-scenarios.json      # the slow scripted turn: "slow turn" makes a tool call after 25 s and answers 25 s later
+      STREAM_NEW_STRICT: "1"       # a new turn started during the rollout must reach final at the first try (the drain is longer than the turn)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

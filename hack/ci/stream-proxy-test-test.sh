@@ -137,6 +137,16 @@ t "a JSON answer is not a stream through the proxy" "$(sse_verdict_through_proxy
 sed -e 's/^151\.20 /110.20 /' -e 's/^151\.21 /110.21 /' -e 's/^151\.22 /110.22 /' -e 's/^125\./105./' "$D/good.txt" > "$D/short.txt"
 t "a short turn is refused as proof" "$(sse_verdict_through_proxy "$(sse_analyze "$D/short.txt")" 35 | /usr/bin/grep -c 'the turn was shorter than 35 s')" 1
 
+# The timing checks of the drain (issue #336): a turn is judged against the SIGTERM time of its own pod. Times are epoch seconds.
+# SIGTERM at 1000, drain 70: the end of the drain is 1070.
+t "a long turn cut at the end of the drain is in the window" "$(drain_in_window 1071 1000 70 5 15 && echo yes || echo no)" yes
+t "a long turn cut 20 s before the end of the drain is not in the window (no drain)" "$(drain_in_window 1050 1000 70 5 15 && echo yes || echo no)" no
+t "a long turn that ran 40 s over the end of the drain is not in the window" "$(drain_in_window 1110 1000 70 5 15 && echo yes || echo no)" no
+t "the edges of the window count (65 and 85)" "$(drain_in_window 1065 1000 70 5 15 && drain_in_window 1085 1000 70 5 15 && echo yes || echo no)" yes
+t "a medium turn that ended 20 s after the SIGTERM ran past it" "$(ran_past_sigterm 1020 1000 2 && echo yes || echo no)" yes
+t "a medium turn that ended before the SIGTERM proves nothing" "$(ran_past_sigterm 995 1000 2 && echo yes || echo no)" no
+t "a medium turn that ended 1 s after the SIGTERM is not counted (slack 2 s)" "$(ran_past_sigterm 1001 1000 2 && echo yes || echo no)" no
+
 # The live script refuses a context that is not a throwaway cluster, before it calls anything else.
 mkdir -p "$D/bin"
 cat > "$D/bin/kubectl" <<EOS
