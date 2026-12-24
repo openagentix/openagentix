@@ -28,6 +28,7 @@
       "steps": [
         {"tool": "query_vulnerability", "delay_ms": 25000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}},
         {"tool": "query_vulnerability", "delay_ms": 25000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}},
+        {"tool": "query_vulnerability", "delay_ms": 25000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}},
         {"tool": "query_vulnerability", "delay_ms": 25000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}}
       ],
       "answer_delay_ms": 5000,

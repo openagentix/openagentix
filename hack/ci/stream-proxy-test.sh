@@ -4,8 +4,8 @@ set -uo pipefail
 #   A. the stream works through an ingress: events are not buffered, the heartbeat keeps an idle stream open, a proxy idle timeout does not cut a long turn;
 #   B. a rolling restart of the console while streams are open: every open stream ends in a defined way (a final event, or an error event with the code
 #      server_shutdown), none hangs and none ends with a transport error without an event; new turns started during the rollout succeed.
-# After ADR 0024 amendment 1 (issue #336) the console drains for 45 s and the gate for 60 s in this job (hack/ci/stream-proxy-values.yaml), and B checks the drain: turns of
-# about 32 s that are open when a pod stops end with final, turns of about 80 s are cut with server_shutdown at the end of the drain, and new turns started during the
+# After ADR 0024 amendment 1 (issue #336) the console drains for 70 s and the gate for 80 s in this job (hack/ci/stream-proxy-values.yaml), and B checks the drain: turns of
+# about 32 s that are open when a pod stops end with final, turns of about 105 s are cut with server_shutdown at the end of the drain, and new turns started during the
 # rollout reach final at the first try. C is information only: it measures why a quick turn is slow while the agent has open turns.
 # The model is the stub model with the scripted turns of hack/ci/stream-proxy-scenarios.json (the slow turn: a tool call after 25 s, the answer 25 s later). Install first:
 #   PROFILE=quickstart STUB_SCENARIOS=hack/ci/stream-proxy-scenarios.json VALUES_FILE=hack/ci/stream-proxy-values.yaml ./install.sh
@@ -172,7 +172,7 @@ stream(){ $K exec -n "$CI_NS" stream-client -- sh /script/stream.sh "$2" "$3" /h
 SLOW_MSG="slow turn: look up lodash 4.17.20 (npm)"
 QUICK_MSG="Look up known vulnerabilities of lodash 4.17.20 (npm)"
 MED_MSG="medium turn: look up lodash 4.17.20 (npm)"     # about 32 s: shorter than the drain, longer than the time from the start of the restart to the SIGTERM of a pod
-LONG_MSG="long turn: look up lodash 4.17.20 (npm)"      # about 80 s: longer than the drain
+LONG_MSG="long turn: look up lodash 4.17.20 (npm)"      # about 105 s: longer than the drain, also when the agent is slowed down by the other open turns
 LONG_MIN=${STREAM_LONG_MIN:-30}                         # a long turn must have run at least this long (it was not cut at the SIGTERM of its pod)
 
 echo "# the console answers through the ingress, and says the stream is on"
@@ -239,7 +239,7 @@ echo "      reading: close to the alone figures means the open turns do not hold
 echo "      in the console or the gate path; long in both means the agent or the model path is busy (the gate and the console are not the cause)."
 
 echo
-echo "# B. $OPEN turns open on the Service ($((OPEN / 2)) medium of about 32 s and $((OPEN - OPEN / 2)) long of about 80 s), the console restarted after ${BEFORE}s, quick turns started during the rollout"
+echo "# B. $OPEN turns open on the Service ($((OPEN / 2)) medium of about 32 s and $((OPEN - OPEN / 2)) long of about 105 s), the console restarted after ${BEFORE}s, quick turns started during the rollout"
 $K get pods -n "$RELEASE_NS" -l app=console -o wide
 i=0
 while [ "$i" -lt "$OPEN" ]; do
