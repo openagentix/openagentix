@@ -1,0 +1,16 @@
+# For a GKE cluster that runs NodeLocal DNSCache (issue #387, ADR 0006 Amendment 4). NOT PROVEN ON GKE YET: which destination a policy has to name was not measured.
+# The chart's DNS rules admit the cluster DNS pods only. This value adds one more rule to every DNS rule of the chart: UDP and TCP port 53, and nothing else, to the
+# addresses you list. Port 53 to an address is a network path to whatever listens there, so list only the DNS address of your cluster, never a range.
+#
+# Find the address a pod really asks, in a pod of the cluster:
+#   kubectl run dns-probe --rm -it --restart=Never --image=busybox:1.36 -- cat /etc/resolv.conf     # the "nameserver" line
+# and the address of the kube-dns Service:
+#   kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}'
+# Candidates, from Google's page on NodeLocal DNSCache: with Cloud DNS the pods ask 169.254.20.10 (and the kube-dns Service address can differ);
+# Google's example policy for the cache names the kube-dns Service address. Keep the one the cluster needs, or both. Then:
+#   VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>
+# Helm replaces release values on every run: pass the same VALUES_FILE each time.
+networkPolicy:
+  dnsExtraCIDRs:
+    - 169.254.20.10/32      # the name server address with Cloud DNS (delete this line if /etc/resolv.conf shows another address)
+    # - 10.0.0.10/32        # the kube-dns Service address of your cluster (remove the # and write the address from the command above)

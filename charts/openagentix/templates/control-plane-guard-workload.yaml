@@ -148,7 +148,7 @@ spec:
           size(variables.cur.spec.ingress[0].ports) == 1 && variables.cur.spec.ingress[0].ports[0].all(k, k in ['protocol', 'port']) &&
           variables.cur.spec.ingress[0].ports[0].protocol == 'TCP' && type(variables.cur.spec.ingress[0].ports[0].port) == int &&
           variables.cur.spec.ingress[0].ports[0].port >= 1024 && variables.cur.spec.ingress[0].ports[0].port <= 65535 &&
-          variables.cur.spec.egress[0] == dyn({'to': dyn([{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': {{ $ck.dnsNamespace | toJson }}}}, 'podSelector': {'matchLabels': {'k8s-app': 'kube-dns'}}}]),
+          variables.cur.spec.egress[0] == dyn({'to': dyn([{{ if $ck.dnsExtraCIDRs }}dyn({{ end }}{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': {{ $ck.dnsNamespace | toJson }}}}, 'podSelector': {'matchLabels': {'k8s-app': 'kube-dns'}}}{{ if $ck.dnsExtraCIDRs }}){{ end }}{{ range $ck.dnsExtraCIDRs }}, dyn({'ipBlock': {'cidr': {{ . | toJson }}}}){{ end }}]),
                                            'ports': dyn([{'protocol': dyn('UDP'), 'port': dyn(53)}, {'protocol': dyn('TCP'), 'port': dyn(53)}])}) &&
           variables.cur.spec.egress[1] == dyn({'to': dyn([{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': {{ $ck.gatewayNamespace | toJson }}}}, 'podSelector': {'matchLabels': {{ include "oa.celMap" $ck.gatewayPodSelector }}}}]),
                                            'ports': dyn([{'protocol': dyn('TCP'), 'port': dyn({{ $ck.gatewayPort }})}])}))

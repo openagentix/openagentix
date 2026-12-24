@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -99,6 +100,7 @@ func (c *Catalog) validateRuntimes() []error {
 	if k.DNSNamespace == "" {
 		k.DNSNamespace = "kube-system"
 	}
+	errs = append(errs, DNSExtraCIDRErrors(k.DNSExtraCIDRs)...)
 	if k.ImagePullPolicy == "" {
 		k.ImagePullPolicy = "Always"
 	}
@@ -268,4 +270,50 @@ func (p *Policy) validateRuntimes() []error {
 		errs = append(errs, errors.New("runtimes.container.defaultResources.requests are above the limits"))
 	}
 	return errs
+}
+
+// MaxDNSExtraCIDRs is the most entries networkPolicy.dnsExtraCIDRs may hold.
+const MaxDNSExtraCIDRs = 8
+
+// DNSExtraCIDRErrors checks the extra DNS destinations (ADR 0006, Amendment 4). The use is one or two node-local or Service addresses, and port 53
+// to an address is a network path to whatever listens there, so the list is narrow: at most MaxDNSExtraCIDRs entries, no duplicate, each one an
+// address with a prefix of /24 or longer (IPv4) or /120 or longer (IPv6), never an unspecified, multicast or IPv4-mapped address. The chart applies
+// the same rules (oa.dnsExtraCIDRs in _helpers.tpl); charts/openagentix/tests/dns-extra-vectors.txt holds the test vectors both sides run.
+func DNSExtraCIDRErrors(list []string) []error {
+	var errs []error
+	if len(list) > MaxDNSExtraCIDRs {
+		errs = append(errs, fmt.Errorf("runtime.container.dnsExtraCIDRs has %d entries, at most %d are allowed", len(list), MaxDNSExtraCIDRs))
+	}
+	seen := map[string]bool{}
+	for _, cidr := range list {
+		if seen[cidr] {
+			errs = append(errs, fmt.Errorf("runtime.container.dnsExtraCIDRs entry %q is listed twice", cidr))
+		}
+		seen[cidr] = true
+		if reason := dnsExtraCIDRRefusal(cidr); reason != "" {
+			errs = append(errs, fmt.Errorf("runtime.container.dnsExtraCIDRs entry %q %s", cidr, reason))
+		}
+	}
+	return errs
+}
+
+func dnsExtraCIDRRefusal(cidr string) string {
+	p, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return "must be an address with a prefix length (for example 169.254.20.10/32)"
+	}
+	a := p.Addr()
+	switch {
+	case a.Is4In6():
+		return "must not be an IPv4-mapped IPv6 address (write the IPv4 address)"
+	case a.IsUnspecified() || (a.Is4() && a.As4()[0] == 0):
+		return "must not be an unspecified address (0.0.0.0/8 or ::)"
+	case a.IsMulticast():
+		return "must not be a multicast address"
+	case a.Is4() && p.Bits() < 24:
+		return "must have a prefix of /24 or longer (IPv4): port 53 to a wider range is a path to every host in it"
+	case a.Is6() && p.Bits() < 120:
+		return "must have a prefix of /120 or longer (IPv6): port 53 to a wider range is a path to every host in it"
+	}
+	return ""
 }

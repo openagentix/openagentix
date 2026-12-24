@@ -319,6 +319,32 @@ func TestServiceAndNetworkPolicy(t *testing.T) {
 	}
 }
 
+// ADR 0006 Amendment (issue #387): DNSExtraCIDRs are more peers of the DNS rule (one rule, so the guard still sees two egress rules), port 53 only.
+func TestDNSExtraCIDRs(t *testing.T) {
+	c := cat()
+	c.Runtime.Container.DNSExtraCIDRs = []string{"169.254.20.10/32", "fd00:10::a/128"}
+	np := byKind(render(t, samplePlan(), c), "NetworkPolicy")
+	eg := dig(t, np, "spec", "egress").([]any)
+	if len(eg) != 2 {
+		t.Fatalf("still two egress rules: %v", eg)
+	}
+	dns := eg[0].(map[string]any)
+	to := dns["to"].([]any)
+	if len(to) != 3 || dig(t, to[0], "podSelector", "matchLabels", "k8s-app") != "kube-dns" {
+		t.Fatalf("the kube-dns peer first, then one peer per CIDR: %v", to)
+	}
+	if dig(t, to[1], "ipBlock", "cidr") != "169.254.20.10/32" || dig(t, to[2], "ipBlock", "cidr") != "fd00:10::a/128" {
+		t.Fatalf("%v", to)
+	}
+	if b, _ := json.Marshal(to[1]); strings.Contains(string(b), "except") {
+		t.Fatalf("no except: %s", b)
+	}
+	ports := dns["ports"].([]any)
+	if len(ports) != 2 || ports[0].(map[string]any)["port"] != float64(53) || ports[1].(map[string]any)["port"] != float64(53) {
+		t.Fatalf("port 53 only: %v", ports)
+	}
+}
+
 func TestRefEndpointAndNames(t *testing.T) {
 	a := New(cat(), nil)
 	p := samplePlan()

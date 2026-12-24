@@ -30,6 +30,13 @@ availability:
 # live callers, see README "Security".
 networkPolicy:
   enabled: true
+  # Extra DNS destinations, as CIDRs (ADR 0006 Amendment, issue #387). Empty (the default): the DNS rules of the chart admit the cluster DNS pods only (kube-dns, or openshift-dns).
+  # For a cluster whose pods ask a DNS address that those rules do not cover (NodeLocal DNSCache: the address in a pod's /etc/resolv.conf, or the kube-dns Service address;
+  # see docs/diary/guide/install-gke.md, not proven on GKE yet). Every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs, Agent Kourier's
+  # broker, and the per-agent policy of container agents) then also allows UDP and TCP port 53, and only port 53, to these CIDRs.
+  # Port 53 to an address is a network path to whatever listens there, not only DNS: list only the DNS address of your cluster, never a range. At most 8 entries, no duplicate,
+  # IPv4 prefix /24 or longer, IPv6 prefix /120 or longer; an unspecified, multicast or IPv4-mapped address and any /0 prefix fail the render.
+  dnsExtraCIDRs: []
   toolhiveNamespace: toolhive-system     # the ToolHive operator checks and manages the MCP servers
   substrate:
     namespace: ate-system

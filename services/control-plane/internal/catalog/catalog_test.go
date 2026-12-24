@@ -161,6 +161,10 @@ func TestContainerRuntimeCatalogRefusals(t *testing.T) {
 		"no gate selector":      {`"gatePodSelector": {"app": "a2a-gate"}`, `"gatePodSelector": {}`, "runtime.container.gatePodSelector"},
 		"bad pull policy":       {`"namespace": "openagentix-agents"`, `"namespace": "openagentix-agents", "imagePullPolicy": "Never"`, "imagePullPolicy"},
 		"bad port":              {`"gatewayPort": 8080`, `"gatewayPort": 70000`, "gatewayPort"},
+		"dns cidr not a cidr":   {`"namespace": "openagentix-agents"`, `"namespace": "openagentix-agents", "dnsExtraCIDRs": ["not-a-cidr"]`, "runtime.container.dnsExtraCIDRs"},
+		"dns cidr no prefix":    {`"namespace": "openagentix-agents"`, `"namespace": "openagentix-agents", "dnsExtraCIDRs": ["169.254.20.10"]`, "runtime.container.dnsExtraCIDRs"},
+		"dns cidr open v4":      {`"namespace": "openagentix-agents"`, `"namespace": "openagentix-agents", "dnsExtraCIDRs": ["0.0.0.0/0"]`, "runtime.container.dnsExtraCIDRs"},
+		"dns cidr open v6":      {`"namespace": "openagentix-agents"`, `"namespace": "openagentix-agents", "dnsExtraCIDRs": ["::/0"]`, "runtime.container.dnsExtraCIDRs"},
 		"unknown runtime type":  {`"container": "container"}`, `"container": "container", "sandbox": "x"}`, "adapters.runtimes"},
 		"builtin must agree":    {`"builtin": "kagent"`, `"builtin": "other"`, "adapters.runtimes.builtin"},
 		"workload ns is agents": {`"namespace": "openagentix-agents"`, `"namespace": "kagent"`, "must not be the agents namespace"},
@@ -176,6 +180,22 @@ func TestContainerRuntimeCatalogRefusals(t *testing.T) {
 	_, err := containerCatalog(t, func(s string) string { return strings.Replace(s, `"container": {"namespace"`, `"x": {"namespace"`, 1) })
 	if err == nil {
 		t.Fatal("listing container without its section must fail")
+	}
+}
+
+func TestContainerRuntimeDNSExtraCIDRs(t *testing.T) {
+	c, err := containerCatalog(t, func(s string) string {
+		return strings.Replace(s, `"namespace": "openagentix-agents"`, `"namespace": "openagentix-agents", "dnsExtraCIDRs": ["169.254.20.10/32", "fd00:10::a/128"]`, 1)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Runtime.Container.DNSExtraCIDRs; len(got) != 2 || got[0] != "169.254.20.10/32" || got[1] != "fd00:10::a/128" {
+		t.Fatalf("%v", got)
+	}
+	d, err := containerCatalog(t, nil)
+	if err != nil || len(d.Runtime.Container.DNSExtraCIDRs) != 0 {
+		t.Fatalf("empty by default: %v %v", d.Runtime.Container.DNSExtraCIDRs, err)
 	}
 }
 

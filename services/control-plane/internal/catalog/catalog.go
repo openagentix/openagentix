@@ -100,8 +100,10 @@ type ContainerSettings struct {
 	GateNamespace      string            `json:"gateNamespace"`   // the A2A gate's namespace: the only caller allowed in
 	GatePodSelector    map[string]string `json:"gatePodSelector"` // the A2A gate's pods
 	DNSNamespace       string            `json:"dnsNamespace"`    // default kube-system
-	ImagePullPolicy    string            `json:"imagePullPolicy"` // Always (default) or IfNotPresent; the quick start image exists only on the node
-	WorkloadPort       int               `json:"-"`               // the Service port, fixed: the gate builds http://<name>.<ns>:8080
+	// DNSExtraCIDRs are more peers of the DNS rule, for a cluster whose pods ask a node-local address (NodeLocal DNSCache). Port 53 only. Empty by default; never /0.
+	DNSExtraCIDRs   []string `json:"dnsExtraCIDRs,omitempty"`
+	ImagePullPolicy string   `json:"imagePullPolicy"` // Always (default) or IfNotPresent; the quick start image exists only on the node
+	WorkloadPort    int      `json:"-"`               // the Service port, fixed: the gate builds http://<name>.<ns>:8080
 }
 
 // WorkloadServicePort is the port every container agent's Service listens on; the gate builds its upstream from it.
