@@ -650,6 +650,7 @@ func TestShutdownEndsOpenStreamsWithAnError(t *testing.T) {
 	waitFor(t, "an open stream that reached the gate", 2*time.Second, func() bool { return r.srv.OpenStreams() == 1 && g.seen() != "" })
 	t0 := time.Now()
 	r.srv.BeginDrain()
+	r.srv.CutStreams() // the end of the drain
 	evs, _ := readAll(t, resp.Body)
 	if time.Since(t0) > 2*time.Second {
 		t.Fatalf("the stream took %s to end", time.Since(t0))
@@ -659,7 +660,7 @@ func TestShutdownEndsOpenStreamsWithAnError(t *testing.T) {
 		t.Fatalf("events = %s %s", names(evs), last.Data)
 	}
 	waitFor(t, "the upstream to close", 2*time.Second, func() bool { return g.ended.Load() == 1 })
-	if a := r.auditOutcome(t); a["outcome"] != "failed" {
+	if a := r.auditOutcome(t); a["outcome"] != "server_shutdown" {
 		t.Fatalf("audit = %v", a)
 	}
 	// a new turn while draining is refused with a plain 503

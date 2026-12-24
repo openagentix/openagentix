@@ -4,8 +4,10 @@
 governance:
   a2a:
     replicas: 2
+    drainSeconds: 80      # ADR 0024 Amendment 2: at least the console's plus 10
 console:
   replicas: 2
+  drainSeconds: 70        # shorter than the long turn (about 105 s) and longer than the medium turn (about 24 s, longer when the stub model has other turns of the same scenario open) of hack/ci/stream-proxy-scenarios.json
   ingressNamespaces: [ingress-nginx]
   allowedHosts: [console.ci.test, console-held.ci.test]
   playground:

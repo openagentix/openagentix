@@ -151,6 +151,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c *call) {
 		writeErr(w, http.StatusConflict, "not_ready", name+" is not Ready ("+why+"). Messages are sent once it is.")
 		return
 	}
+	if s.draining() {
+		shuttingDown(w)
+		return
+	}
 	select {
 	case s.turns <- struct{}{}:
 		defer func() { <-s.turns }()
@@ -163,8 +167,24 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c *call) {
 		s.streamTurn(w, r, c, st, playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID}, name, user)
 		return
 	}
-	rep, err := s.o.Playground.Send(r.Context(), playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID})
+	// a plain turn that was sent ends with 503 server_shutdown when CutStreams is called (the end of the drain)
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	go func() {
+		select {
+		case <-s.cut:
+			cancel(errDraining)
+		case <-ctx.Done():
+		}
+	}()
+	rep, err := s.o.Playground.Send(ctx, playground.Request{Namespace: s.o.Namespace, Agent: name, UserID: user, Text: in.Message, ContextID: in.ContextID})
 	if err != nil {
+		if context.Cause(ctx) == errDraining {
+			// the turn was sent: the agent may have acted, so this is not the answer for a turn that was never sent (shutting_down)
+			c.outcome = outcomeShutdown
+			writeErr(w, http.StatusServiceUnavailable, "server_shutdown", shutdownMessage)
+			return
+		}
 		s.playgroundErr(w, r, c, err)
 		return
 	}

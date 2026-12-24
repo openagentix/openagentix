@@ -997,16 +997,43 @@ looks like "off" and is not: the enabled switches turn a workload off. Usage: in
 {{- int $v -}}
 {{- end -}}
 
-{{/* ADR 0024: the soft spread of a workload with more than one replica over nodes and zones (a score, never a filter: on one node every replica still
-schedules). Prints nothing for one replica or with availability.topologySpread.enabled=false. matchLabelKeys counts the pods of one ReplicaSet only, so a
+{{/* ADR 0024 Amendment 2 (issue #336): how long a stopping pod lets the turns and streams in flight run on (console.drainSeconds,
+governance.a2a.drainSeconds). A whole number from 1 to 600, 0 (the earlier behaviour: no drain setting is rendered and the grace period is the old fixed one), or null
+(the default). Usage: include "oa.drainSeconds" (dict "v" $x.drainSeconds "path" "console.drainSeconds" "def" 120) */}}
+{{- define "oa.drainSeconds" -}}
+{{- $v := .v -}}
+{{- if kindIs "invalid" $v }}{{ .def }}{{ else -}}
+{{- if not (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) }}{{ fail (printf "%s must be 0 or a whole number from 1 to 600 (seconds), got %s" .path (toString $v)) }}{{ end -}}
+{{- $f := float64 $v -}}
+{{- if or (lt $f 0.0) (gt $f 600.0) (ne $f (floor $f)) }}{{ fail (printf "%s must be 0 or a whole number from 1 to 600 (seconds), got %s" .path (toString $v)) }}{{ end -}}
+{{- int $v -}}
+{{- end -}}
+{{- end -}}
+
+{{/* ADR 0024: the spread of a workload with more than one replica over nodes and zones. The zone key is always soft (a score, never a filter: on a node without a zone
+label, and on one node, every replica still schedules). The hostname key is soft by default and a filter with availability.topologySpread.whenUnsatisfiable=DoNotSchedule,
+then with nodeTaintsPolicy Honor, so that a cordoned node does not count as an empty domain and a drain can move a replica. Prints nothing for one replica or with availability.topologySpread.enabled=false. matchLabelKeys counts the pods of one ReplicaSet only, so a
 rollout does not skew the new pods. Usage, in a pod spec:  with (include "oa.spread" (dict "root" $ "app" "a2a-gate" "replicas" $n)), then nindent 6 */}}
+{{- define "oa.spreadMode" -}}
+{{- $m := .Values.availability.topologySpread.whenUnsatisfiable | default "ScheduleAnyway" -}}
+{{- if not (has $m (list "ScheduleAnyway" "DoNotSchedule")) }}{{ fail "availability.topologySpread.whenUnsatisfiable must be ScheduleAnyway or DoNotSchedule" }}{{ end -}}
+{{- $m -}}
+{{- end -}}
+
 {{- define "oa.spread" -}}
 {{- if and (gt (int .replicas) 1) .root.Values.availability.topologySpread.enabled -}}
 topologySpreadConstraints:
 {{- range $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
   - maxSkew: 1
     topologyKey: {{ $key }}
+    {{- if eq $key "kubernetes.io/hostname" }}
+    whenUnsatisfiable: {{ include "oa.spreadMode" $.root }}
+    {{- if eq (include "oa.spreadMode" $.root) "DoNotSchedule" }}
+    nodeTaintsPolicy: Honor
+    {{- end }}
+    {{- else }}
     whenUnsatisfiable: ScheduleAnyway
+    {{- end }}
     labelSelector:
       matchLabels:
         app: {{ $.app }}
