@@ -65,7 +65,7 @@ echo "# cluster $CLUSTER (kubeconfig $KUBECONFIG)"
 kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 180s ${NODE_IMAGE[@]+"${NODE_IMAGE[@]}"} >/dev/null
 CREATED=1
 kubectl version 2>/dev/null | head -2
-for n in kagent agentgateway-system openagentix-system; do kubectl create namespace "$n" >/dev/null; done
+for n in kagent agentgateway-system openagentix-system mcp-tools; do kubectl create namespace "$n" >/dev/null; done
 
 # ---- 1. render ----
 cd "$ROOT"
@@ -651,7 +651,7 @@ YAML
   echo "# mcp.virtual.ownServiceAccounts: spec.serviceAccount is accepted by the ToolHive CRD, and the rendered accounts cannot read a Secret (a real API server)"
   helm template openagentix charts/openagentix -n openagentix-system -f "$TMP/ep-values.yaml" --set mcp.virtual.ownServiceAccounts=true | yq -c 'select(.!=null)' > "$TMP/ta.jsonl"
   jq -c 'select(.kind=="VirtualMCPServer")' "$TMP/ta.jsonl" > "$TMP/ta-vmcps.jsonl"
-  jq -c 'select(.metadata.namespace=="mcp-tools" and (.kind=="ServiceAccount" or .kind=="Role" or .kind=="RoleBinding"))' "$TMP/ta.jsonl" > "$TMP/ta-rbac.jsonl"
+  jq -c 'select(.metadata.namespace=="mcp-tools" and .metadata.name!="openagentix-control-plane" and (.kind=="ServiceAccount" or .kind=="Role" or .kind=="RoleBinding"))' "$TMP/ta.jsonl" > "$TMP/ta-rbac.jsonl"
   [ "$(wc -l < "$TMP/ta-vmcps.jsonl" | tr -d ' ')" = 2 ] && ok "the render has two tool servers (tools and tools-disputes)" || bad "the render has two tool servers" "got $(wc -l < "$TMP/ta-vmcps.jsonl" | tr -d ' ')"
   [ "$(wc -l < "$TMP/ta-rbac.jsonl" | tr -d ' ')" = 6 ] && ok "the render has six account objects (a ServiceAccount, a Role and a RoleBinding for each)" || bad "the render has six account objects" "got $(wc -l < "$TMP/ta-rbac.jsonl" | tr -d ' ')"
   allowed "the tool servers with spec.serviceAccount are accepted (server-side dry run, strict validation)" bash -c "kubectl apply --server-side --dry-run=server --validate=strict -f - < '$TMP/ta-vmcps.jsonl'"

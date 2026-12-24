@@ -297,3 +297,9 @@ The Playground got a live list of the steps of a turn (ADR 0007 Amendment 3, #32
 - What was learned: the first source was right to say Unknown. The fix is not to read the empty list differently but to ask the object that knows the profile. ToolHive's `VirtualMCPServer` has a Ready condition and a per-backend status, and our live scripts already read it. The controller now reads it (get only, one Role in the tools namespace) and uses the runtime's report only when this one cannot say. ADR 0007 Amendment 5 states what True means: the server and every backend of the profile are ready. It does not mean that a named tool answered a call.
 - Not shown: a lost backend. The False mapping is checked by unit tests with the shapes of the CRD, not by a failure on a cluster.
 
+## 2026-12-24: the installer checks before it changes anything
+
+- Three findings from the GKE run on a slow link (issue #388) became early checks in `install.sh`: Helm 4 is refused at once, an interrupted Helm step is found and cleared in the one safe case, and `docker` is asked for only when an image is built. The budget call of `hack/gke/up.sh` is retried with a bounded backoff. ADR 0022 Amendment 1 has the rules.
+- What was learned: the dangerous part of a repair is the guess. The installer rolls back only a release that has a deployed revision and a pending step old enough to be dead, and it deletes only when the operator says so, one release. A younger pending step may be a live run in another terminal, so it stops and prints the command. The checks are one `helm list`, so they cost the same on a cluster with thousands of releases.
+- Not shown: a real interrupted step and a real rollback. The tests use a fake `helm`.
+

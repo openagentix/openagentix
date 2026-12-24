@@ -3,6 +3,7 @@
 # Usage: charts/openagentix/tests/run.sh   (exit 1 on any failure)
 set -u
 CHART="$(cd "$(dirname "$0")/.." && pwd)"
+bash "$CHART/../../hack/helm-version.sh" || exit 1   # Helm 3.x only (issue #388): Helm 4 renders differently and breaks the installer
 PASS=0; FAIL=0
 
 # docs <helm args...> -> JSON array of all rendered documents ("[]" if helm fails)
