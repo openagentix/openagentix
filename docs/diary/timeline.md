@@ -328,3 +328,10 @@ A second independent review of the same pull request led to three more changes (
 - What was learned: the dangerous part of a repair is the guess. The installer rolls back only a release that has a deployed revision and a pending step old enough to be dead, and it deletes only when the operator says so, one release. A younger pending step may be a live run in another terminal, so it stops and prints the command. The checks are one `helm list`, so they cost the same on a cluster with thousands of releases.
 - Not shown: a real interrupted step and a real rollback. The tests use a fake `helm`.
 
+## 2026-12-24: model gateway to agentgateway v1.8.1
+
+- The pin moved from v1.7.0 to v1.8.1 (#65), the newest stable release. Before the move we read the notes of v1.8.0 and v1.8.1 and compared the v1.7.0 and v1.8.1 CRD charts field by field: nothing we render was removed, and only `required` lists were loosened.
+- Two things changed on our side. The upstream chart no longer has the switch `agentgatewayModels.enabled`, so the values file does not set it. The CRD chart keeps its files under `files/crds/` instead of `templates/`, so the API server test looks in both places.
+- The notes name three behaviour changes: Bedrock native endpoints, the default user identity (the JWT email comes first), and `passthrough` on a model. We use none of them: our access log and metrics name the caller with the explicit expression `apiKey.user_id`, we set no `passthrough`, and we have no Bedrock model.
+- What CI showed is in the row "Model gateway on agentgateway v1.8.1" in [what works](./what-works.md).
+

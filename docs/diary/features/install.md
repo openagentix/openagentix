@@ -28,7 +28,7 @@ flowchart TB
   S6 --> S7["wait for agents, ingest sample knowledge"]
 ```
 
-Pinned upstream versions: kagent and Agent Substrate 1.0.1, Gateway API CRDs 1.6.3, agentgateway v1.7.0, ToolHive 0.67.1, Agent Kourier 0.6.0. The release is `openagentix` in namespace `openagentix-system`. The script is idempotent. If a required variable is missing it says which one and changes nothing.
+Pinned upstream versions: kagent and Agent Substrate 1.0.1, Gateway API CRDs 1.6.3, agentgateway v1.8.1, ToolHive 0.67.1, Agent Kourier 0.6.0. The release is `openagentix` in namespace `openagentix-system`. The script is idempotent. If a required variable is missing it says which one and changes nothing.
 
 ## How to enable and configure
 

@@ -8,7 +8,7 @@ description: agentgateway gives every agent its own virtual key, a token budget 
 
 ## What it is for
 
-Agents must never hold a provider key. The model gateway is agentgateway v1.7.0. It holds the one provider key (an Anthropic key in the demo), checks a virtual key per agent, applies a token budget per key and labels logs and metrics with the key's `user_id`. Models are chosen by the `model` field of an OpenAI-style request, using the `AgentgatewayModel` API.
+Agents must never hold a provider key. The model gateway is agentgateway v1.8.1. It holds the one provider key (an Anthropic key in the demo), checks a virtual key per agent, applies a token budget per key and labels logs and metrics with the key's `user_id`. Models are chosen by the `model` field of an OpenAI-style request, using the `AgentgatewayModel` API.
 
 ## How it works
 

@@ -114,7 +114,7 @@ Upstream constraints make a single Helm chart impossible today: kagent and Subst
 
 The chart owns: the Telegram bridge Deployment, the model gateway (Gateway, one AgentgatewayModel per entry in `gateway.models`, one AgentgatewayPolicy), the MCP layer (MCPGroup, MCPServers, VirtualMCPServer), the knowledge base (`knowledge` block: kb, PostgreSQL with pgvector, a CPU embedding server, an MCPServerEntry that makes the kb a backend of the vMCP, an `embed-default` gateway model, NetworkPolicies), and the kagent wiring (RemoteMCPServer, plus a ModelConfig, Harness, AgentTemplate and Agent for every entry in `agents`). Each block has an `enabled` flag. The chart never contains a secret value. It only references Secrets by name.
 
-Pinned upstream versions: kagent and Agent Substrate 1.0.1, Gateway API CRDs 1.6.3, agentgateway v1.7.0, ToolHive 0.67.1.
+Pinned upstream versions: kagent and Agent Substrate 1.0.1, Gateway API CRDs 1.6.3, agentgateway v1.8.1, ToolHive 0.67.1.
 
 ## Try it in about 5 minutes
 

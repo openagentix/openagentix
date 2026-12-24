@@ -6,15 +6,15 @@ Date: 2026-11-22. Agents -> agentgateway -> {mock-llm stub, Google Gemini}. Agen
 
 | Item | Version |
 |---|---|
-| agentgateway charts `agentgateway-crds`, `agentgateway` (`oci://cr.agentgateway.dev/charts`) | v1.7.0 (latest stable; GitHub also lists only rc/alpha newer-numbered pre-releases) |
-| Proxy/controller image | `cr.agentgateway.dev/agentgateway:v1.7.0` (same image Substrate's `atenet-router` runs) |
+| agentgateway charts `agentgateway-crds`, `agentgateway` (`oci://cr.agentgateway.dev/charts`) | v1.8.1 (latest stable; moved from v1.7.0, see CHANGELOG) |
+| Proxy/controller image | `cr.agentgateway.dev/agentgateway:v1.8.1` (Substrate's `atenet-router` runs its own agentgateway image, pinned in components/runtime) |
 | Gateway API CRDs (standard channel) | v1.6.3 (docs value) |
 | Release/namespace | `agentgateway`, `agentgateway-crds` in `agentgateway-system` |
 
 ## Layout
 
 - `install.sh` idempotent (re-run verified: all `unchanged`). Secrets from env only: `GOOGLE_API_KEY` via process substitution (not in argv, not on disk). Virtual keys are generated with `openssl` on first run, kept in Secrets, and only SHA-256 hashes go into ConfigMap `llm-api-keys`.
-- `values.yaml` controller sizing + `agentgatewayModels.enabled`.
+- `values.yaml` controller sizing.
 - `manifests/00-gateway.yaml` Gateway `model-gateway` (listener allows `AgentgatewayModel`). `10-models.yaml` models `stub`, `gemini`, `auto`. `20-policies.yaml` virtual-key auth + per-key token budget + retry (one policy). `30-observability.yaml` adds `user_id` to access log and metrics. `40-kagent.yaml` ModelConfigs `gateway-stub`, `gateway-gemini`, AgentTemplate + Agent `gateway-agent`.
 - Endpoint: `http://model-gateway.agentgateway-system.svc.cluster.local/v1` (port 80; the Service is type ClusterIP since ADR 0023, see "The Service type" below. Before that agentgateway made it a LoadBalancer, `<pending>` on kind and a public IP on a cloud).
 
