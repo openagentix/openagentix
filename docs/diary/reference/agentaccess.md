@@ -85,7 +85,7 @@ How the rules read:
 | Path | Type | Required | Limits and checks | Meaning |
 |---|---|---|---|---|
 | `status.observedGeneration` | integer | no | format int64 |  |
-| `status.conditions` | array of object | no | max 4 items; list type map | Ready=True means this rule is in the published access list as written for status.observedGeneration. It does not mean the gate has loaded it yet: the gate checks the mounted list every 10 seconds after the kubelet has refreshed it (about a minute). Reasons by condition. Accepted: Accepted (passes the policy, no conflict); ShadowedByChart (a chart caller rule names the same ServiceAccount: published, the gate uses the chart rule while it exists); PolicyViolation (each refusal is a sentence in status.violations); Conflict (another rule holds this identity for one of the agents, or the user id space overlaps another caller's; the message names the other rule); LimitReached (maxGrants or the size of the list; older rules keep their place). Ready: Ready (in the published list); NotAccepted (refused, not in the list); PublishFailed (writing the list failed; the message says whether the empty list was written); NotSynced (the first full read is not finished). Synced: Synced (the last pass could read everything); TransientError (a read failed; the other conditions are the last known state). |
+| `status.conditions` | array of object | no | max 4 items; list type map | Ready=True means this rule is in the published access list as written for status.observedGeneration. It does not mean the gate has loaded it yet: every gate replica checks its mounted list every 2 seconds (A2A_GATE_ACCESS_POLL), but the mounted list is refreshed by the kubelet on its own schedule (syncFrequency, 1 minute by default). A grant or a revoke is in force on every replica within 120 seconds on default kubelet settings. Reasons by condition. Accepted: Accepted (passes the policy, no conflict); ShadowedByChart (a chart caller rule names the same ServiceAccount: published, the gate uses the chart rule while it exists); PolicyViolation (each refusal is a sentence in status.violations); Conflict (another rule holds this identity for one of the agents, or the user id space overlaps another caller's; the message names the other rule); LimitReached (maxGrants or the size of the list; older rules keep their place). Ready: Ready (in the published list); NotAccepted (refused, not in the list); PublishFailed (writing the list failed; the message says whether the empty list was written); AgentChanged (an agent named by the rule is another object now: deleted and created again under the same name; its grant is not in the list until the rule is edited); NotSynced (the first full read is not finished). Synced: Synced (the last pass could read everything); TransientError (a read failed; the other conditions are the last known state). |
 | `status.conditions[].type` | string | yes | max length 32 |  |
 | `status.conditions[].status` | string | yes | one of `True`, `False`, `Unknown` |  |
 | `status.conditions[].reason` | string | yes | max length 64 |  |
@@ -104,6 +104,9 @@ How the rules read:
 | Path | Type | Required | Limits and checks | Meaning |
 |---|---|---|---|---|
 | `status.controller.listHash` | string | no | max length 64 | Hash of the access list that was last written. |
+| `status.controller.agentUIDs` | array of object | no | max 16 items | The objects (uid) that stood behind the agent names of the rule when the controller first saw them for this generation of the rule. |
+| `status.controller.agentUIDs[].name` | string | no | max length 63 |  |
+| `status.controller.agentUIDs[].uid` | string | no | max length 64 |  |
 <!-- generated:end aa-status-controller -->
 
 **`Ready=True` means this rule is in the published access list as written for `status.observedGeneration`. It does not mean the gate has loaded it yet.** The gate checks the mounted list every 10 seconds, after the kubelet has refreshed it, which can take about a minute (not yet measured on a cluster). A client that needs certainty polls the agent. Deleting or narrowing a rule works the same way: a request that is already running keeps running until it ends.
@@ -118,9 +121,10 @@ How the rules read:
 | `Accepted` | `PolicyViolation` | False | one or more policy rules refused it; each is one sentence in status.violations |
 | `Accepted` | `Conflict` | False | another accepted rule already holds this identity for one of these agents, or its user id space overlaps another caller's; the message names the other rule |
 | `Accepted` | `LimitReached` | False | accepting it would pass the policy's maxGrants or the size ceiling of the access list; older rules keep their place |
-| `Ready` | `Ready` | True | the rule is in the published access list, as written for status.observedGeneration; the gate loads it within about a minute |
+| `Ready` | `Ready` | True | the rule is in the published access list, as written for status.observedGeneration; every gate replica loads it within 120 seconds on default kubelet settings |
 | `Ready` | `NotAccepted` | False | the rule is refused; it is not in the list |
 | `Ready` | `PublishFailed` | False | writing the access list failed; the message says whether the controller then wrote the empty list |
+| `Ready` | `AgentChanged` | False | an agent named by the rule is another object now (deleted and created again under the same name); its grant is not in the list until the rule is edited |
 | `Ready` | `NotSynced` | False | the controller has not finished reading all rules since it started; nothing is published yet |
 | `Synced` | `Synced` | True | the last pass could read everything it needed |
 | `Synced` | `TransientError` | False | a read failed; the other conditions are the last known state |
