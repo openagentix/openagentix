@@ -137,6 +137,16 @@ t "a JSON answer is not a stream through the proxy" "$(sse_verdict_through_proxy
 sed -e 's/^151\.20 /110.20 /' -e 's/^151\.21 /110.21 /' -e 's/^151\.22 /110.22 /' -e 's/^125\./105./' "$D/good.txt" > "$D/short.txt"
 t "a short turn is refused as proof" "$(sse_verdict_through_proxy "$(sse_analyze "$D/short.txt")" 35 | /usr/bin/grep -c 'the turn was shorter than 35 s')" 1
 
+# The timing checks of the drain (issue #336): a turn is judged against the SIGTERM time of its own pod. Times are epoch seconds.
+# SIGTERM at 1000, drain 70: the end of the drain is 1070.
+t "a long turn cut at the end of the drain is in the window" "$(drain_in_window 1071 1000 70 5 15 && echo yes || echo no)" yes
+t "a long turn cut 20 s before the end of the drain is not in the window (no drain)" "$(drain_in_window 1050 1000 70 5 15 && echo yes || echo no)" no
+t "a long turn that ran 40 s over the end of the drain is not in the window" "$(drain_in_window 1110 1000 70 5 15 && echo yes || echo no)" no
+t "the edges of the window count (65 and 85)" "$(drain_in_window 1065 1000 70 5 15 && drain_in_window 1085 1000 70 5 15 && echo yes || echo no)" yes
+t "a medium turn that ended 20 s after the SIGTERM ran past it" "$(ran_past_sigterm 1020 1000 2 && echo yes || echo no)" yes
+t "a medium turn that ended before the SIGTERM proves nothing" "$(ran_past_sigterm 995 1000 2 && echo yes || echo no)" no
+t "a medium turn that ended 1 s after the SIGTERM is not counted (slack 2 s)" "$(ran_past_sigterm 1001 1000 2 && echo yes || echo no)" no
+
 # The live script refuses a context that is not a throwaway cluster, before it calls anything else.
 mkdir -p "$D/bin"
 cat > "$D/bin/kubectl" <<EOS
@@ -151,6 +161,23 @@ t "the live script says nothing was changed" "$(printf '%s\n' "$out" | /usr/bin/
 t "the live script made no call but reading the context" "$(cat "$D/calls")" "config current-context"
 out=$(env -u GITHUB_ACTIONS KUBECTL="$D/bin/kubectl" STREAM_CI_CONTEXT=kind-openagentix bash hack/ci/stream-proxy-test.sh 2>&1); rc=$?
 t "the live script refuses kind-openagentix whatever the variable says (exit 2)" "$rc" 2
+
+# Every Ingress host is waited for before it is used (the second host of a run answered 404 while the controller had not loaded its Ingress yet).
+# shellcheck source=hack/ci/lib/wait-hosts.sh
+. hack/ci/lib/wait-hosts.sh
+: > "$D/probes"
+probe_fake() { echo "$1" >> "$D/probes"; n=$(/usr/bin/grep -c "^$1\$" "$D/probes"); if [ "$1" = held.test ] && [ "$n" -lt 4 ]; then echo 404; else echo 200; fi; }
+wait_hosts_answer probe_fake 10 0 plain.test held.test; rc=$?
+t "wait_hosts_answer waits for the slow host until it answers" "$rc" 0
+t "the first host was asked once, the second until it stopped answering 404" "$(tr '\n' ' ' < "$D/probes")" "plain.test held.test held.test held.test held.test "
+: > "$D/probes"
+probe_never() { echo "$1" >> "$D/probes"; echo 404; }
+wait_hosts_answer probe_never 3 0 plain.test; rc=$?
+t "wait_hosts_answer gives up after the tries and says so (exit 1)" "$rc" 1
+t "...after exactly the tries it was given" "$(/usr/bin/grep -c . "$D/probes")" 3
+probe_dead() { echo 000; }
+wait_hosts_answer probe_dead 2 0 plain.test; t "a host that does not answer at all (000) is not an answer" "$?" 1
+t "the live script waits for each of its hosts before section A" "$(/usr/bin/grep -c 'wait_hosts_answer .*"\$HOST_PLAIN" "\$HOST_HELD"' hack/ci/stream-proxy-test.sh)" 1
 
 [ "$F" = 0 ] && echo "stream-proxy-test-test: all checks passed" || echo "stream-proxy-test-test: FAILED"
 exit "$F"
