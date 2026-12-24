@@ -7,7 +7,8 @@
 
 # ate_cli_version <binary>: prints the version without the leading v ("1.1.0"), or nothing when the binary does not say one.
 ate_cli_version() {
-  "$1" --version 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "version") { v = $(i+1); sub(/^v/, "", v); print v; exit }}'
+  # Only the first line, and only "kubectl-ate version vX.Y.Z ...": another tool that prints "version 3" (GNU echo does) is not a version of this one.
+  "$1" --version 2>/dev/null | awk 'NR == 1 && $1 == "kubectl-ate" && $2 == "version" && $3 ~ /^v?[0-9]+[.][0-9]+[.][0-9]+/ { v = $3; sub(/^v/, "", v); print v }'
 }
 
 # ate_cli_ensure: after it returns 0, `kubectl-ate` on the PATH is the pinned version. Returns 1 (and says why) when it cannot make that so.

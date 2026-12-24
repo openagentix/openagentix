@@ -438,6 +438,8 @@ mkfake "$D/ka/path-new" 1.1.0
 eq "version of a binary, read with --version" "$(ate_cli_version "$D/ka/path-new/kubectl-ate")" 1.1.0
 eq "version of an old binary" "$(ate_cli_version "$D/ka/path-old/kubectl-ate")" 1.0.1
 eq "version of something that is not kubectl-ate is empty" "$(ate_cli_version /bin/echo)" ""
+mkdir -p "$D/ka/gnu"; printf '#!/bin/sh\necho "echo (GNU coreutils) 9.4"\necho "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>."\n' > "$D/ka/gnu/echo"; chmod +x "$D/ka/gnu/echo"
+eq "a tool that prints 'version 3' on a later line is not a kubectl-ate version" "$(ate_cli_version "$D/ka/gnu/echo")" ""
 # a fake curl serves the pinned release asset (a script that says it is 1.1.0) and its checksum
 cp "$D/ka/path-new/kubectl-ate" "$D/ka/net/asset"
 ASSUM=$(shasum -a 256 "$D/ka/net/asset" | awk '{print $1}')
