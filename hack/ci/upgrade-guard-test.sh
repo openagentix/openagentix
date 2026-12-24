@@ -47,7 +47,7 @@ REV_OLD=$($HELM status "$RELEASE" -n "$RELEASE_NS" -o json | jq -r '.version')
 echo "      helm revision on $FROM: $REV_OLD"
 
 echo "# 2. upgrade: ./install.sh of this checkout, its values, no second run allowed"
-env PROFILE=quickstart VALUES_FILE=hack/ci/diagnostics-ci-values.yaml AGENT_WAIT=300s ./install.sh >"$W/new.log" 2>&1; rc=$?
+env RUNTIME_UPGRADE=1 PROFILE=quickstart VALUES_FILE=hack/ci/diagnostics-ci-values.yaml AGENT_WAIT=300s ./install.sh >"$W/new.log" 2>&1; rc=$?
 log "$W/new.log" new-install
 if [ $rc = 0 ]; then ok "ONE installer run of this checkout passed on the old release"
 else bad "the installer failed on its first run (exit $rc): this is issue 317" "$(grep -E 'denied request|UPGRADE FAILED|Guard policies first|ERROR' "$W/new.log" | head -n 8 | cut -c1-400; tail -n 12 "$W/new.log")"; fi

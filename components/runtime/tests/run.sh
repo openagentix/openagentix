@@ -349,7 +349,19 @@ mkreleases 1.1.1 1.1.0; grep -v '^kagent-crds' "$FK/releases" > "$FK/r2"; mv "$F
 eq "upgrade.sh: a missing release counts as drift" "$(runup)/$(upcalls)" "0/kagent-crds kagent "
 mkreleases 1.0.1 1.0.1
 eq "upgrade.sh: SKIP_RUNTIME_UPGRADE=1 changes nothing and says so" "$(SKIP_RUNTIME_UPGRADE=1 runup)/$(upcalls)/$(grep -c 'SKIP_RUNTIME_UPGRADE' "$FK/out")" "0//1"
-eq "install.sh runs upgrade.sh when the releases exist and prerequisites are not skipped" "$(grep -c 'bash components/runtime/upgrade.sh' "$ROOT/install.sh")" 1
+mkreleases 1.1.1 1.1.0
+eq "upgrade.sh --check: exit 0 and no helm upgrade when every release is at the pins" "$(runup --check)/$(upcalls)" "0/"
+mkreleases 1.0.1 1.0.1
+eq "upgrade.sh --check: exit 3 when a release differs, and it changes nothing" "$(runup --check)/$(upcalls)" "3/"
+eq "upgrade.sh --check: it names the releases that differ" "$(grep -c 'kagent: .*1.0.1' "$FK/out")" 1
+mkreleases 1.1.1 1.1.0
+eq "upgrade.sh --check: a controller without its init container counts as different" "$(FAKE_CTL_INIT= runup --check)" 3
+# install.sh: the move of an existing runtime is opt-in
+eq "install.sh asks upgrade.sh --check first" "$(grep -c 'components/runtime/upgrade.sh --check' "$ROOT/install.sh")" 1
+eq "install.sh: RUNTIME_UPGRADE=1 is the opt-in and the header names it" "$(grep -c 'RUNTIME_UPGRADE' "$ROOT/install.sh")/$(sed -n '1,120p' "$ROOT/install.sh" | grep -c 'RUNTIME_UPGRADE=1')" "$(grep -c 'RUNTIME_UPGRADE' "$ROOT/install.sh")/1"
+eq "install.sh: without the opt-in it says an existing runtime was found and that a reinstall is needed" "$(grep -c 'needs a reinstall' "$ROOT/install.sh")" 1
+
+eq "install.sh runs upgrade.sh only with RUNTIME_UPGRADE=1 (and the prerequisites not skipped)" "$(grep -c 'RUNTIME_UPGRADE:-0}" = 1 \]; then bash components/runtime/upgrade.sh$' "$ROOT/install.sh")" 1
 eq "install.sh no longer names a runtime version of its own" "$(grep -c 'kagent 1\.0\.1\|Substrate 1\.0\.1' "$ROOT/install.sh")" 0
 
 echo "# kagent 1.1: the controller waits for its serving certificate on port 8444"
@@ -372,6 +384,9 @@ chmod +x "$D/rb/kubectl" "$D/rb/helm"
 (cd "$HERE" && PATH="$D/rb:$PATH" KUBECTL="$D/rb/kubectl" bash kagent-helm.sh) > "$D/rb/out" 2>&1; RBRC=$?
 eq "kagent-helm.sh: a controller that does not become ready makes the script fail" "$RBRC" 1
 eq "kagent-helm.sh: it names the serving certificate on 8444 as a cause and looks at the certificate requests" "$(grep -c 'PCR-LIST-CALLED' "$D/rb/out")/$(grep -c '8444' "$D/rb/out")/$(grep -q 'substrate-podcert' "$D/rb/out" && echo 1)" "1/1/1"
+
+echo "# the CA pools use the key type of Substrate 1.1.0 (P-384, as its own installer creates them)"
+eq "up.sh: five CA pools, all ECDSAP384 (one key type for the pools, as upstream 1.1.0)" "$(grep -E '^mkpool ' "$HERE/up.sh" | awk '{print $NF}' | sort | uniq -c | tr -s ' ' | tr '\n' ';')" " 5 ECDSAP384;"
 
 echo
 echo "passed=$PASS failed=$FAIL"

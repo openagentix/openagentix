@@ -21,7 +21,9 @@ K=${KUBECTL:-kubectl}
 . ./helm-releases.sh
 log(){ printf '\n=== %s\n' "$*"; }
 
-if [ "${SKIP_RUNTIME_UPGRADE:-0}" = 1 ]; then
+CHECK=0; [ "${1:-}" = --check ] && CHECK=1   # --check: say what differs and change nothing; exit 0 when nothing differs, 3 when something does
+
+if [ "$CHECK" = 0 ] && [ "${SKIP_RUNTIME_UPGRADE:-0}" = 1 ]; then
   echo "SKIP_RUNTIME_UPGRADE=1: the kagent and Substrate releases stay as they are. The chart may then name an agent runtime image that the installed controller does not match (issue #245)."
   exit 0
 fi
@@ -43,6 +45,16 @@ drift ate-system substrate-atelet "$SUBSTRATE_VERSION" && W_ATE=1
 drift kagent kagent-crds "$KAGENT_VERSION" && W_KCRDS=1
 { [ "$W_KCRDS" = 1 ] || drift kagent kagent "$KAGENT_VERSION" || init_missing kagent-controller kagent wait-for-ate-api; } && W_KAG=1
 
+have(){ local h; h=$(grep -F "$1/$2 " <<<"$CHARTS" | awk '{print $2}' | head -1); echo "${h:-missing}"; }   # the deployed chart of a release
+show(){ [ "$1" = 0 ] || echo "  $3: $(have "$2" "$3") (wanted $3-$4)"; }   # flag namespace release version
+if [ "$CHECK" = 1 ]; then
+  if [ $((W_SCRDS + W_POD + W_ATE + W_SUB + W_KCRDS + W_KAG)) = 0 ]; then echo "kagent + Substrate: already at kagent $KAGENT_VERSION and Substrate $SUBSTRATE_VERSION"; exit 0; fi
+  echo "kagent + Substrate: the install differs from kagent $KAGENT_VERSION and Substrate $SUBSTRATE_VERSION, or lacks a change of a post-renderer:"
+  show "$W_SCRDS" ate-system substrate-crds "$SUBSTRATE_VERSION"; show "$W_POD" podcertificate-controller-system substrate-podcert "$SUBSTRATE_VERSION"
+  show "$W_ATE" ate-system substrate-atelet "$SUBSTRATE_VERSION"; show "$W_SUB" ate-system substrate "$SUBSTRATE_VERSION"
+  show "$W_KCRDS" kagent kagent-crds "$KAGENT_VERSION"; show "$W_KAG" kagent kagent "$KAGENT_VERSION"
+  exit 3
+fi
 if [ $((W_SCRDS + W_POD + W_ATE + W_SUB + W_KCRDS + W_KAG)) = 0 ]; then
   echo "kagent + Substrate: already at kagent $KAGENT_VERSION and Substrate $SUBSTRATE_VERSION"
   exit 0
