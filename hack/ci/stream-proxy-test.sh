@@ -173,7 +173,7 @@ ok "the client pod is Ready"
 stream(){ $K exec -n "$CI_NS" stream-client -- sh /script/stream.sh "$2" "$3" /hdr/header "$4" "$5" > "$1" 2> "$1.err"; }
 SLOW_MSG="slow turn: look up lodash 4.17.20 (npm)"
 QUICK_MSG="Look up known vulnerabilities of lodash 4.17.20 (npm)"
-MED_MSG="medium turn: look up lodash 4.17.20 (npm)"     # about 32 s: shorter than the drain, still open at the SIGTERM of the pod that D deletes 5 s after the start
+MED_MSG="medium turn: look up lodash 4.17.20 (npm)"     # about 24 s: shorter than the drain, still open at the SIGTERM of the pod that D deletes 5 s after the start
 LONG_MSG="long turn: look up lodash 4.17.20 (npm)"      # about 105 s: longer than the drain (SIGTERM about 10 s after the start, plus the drain), also when the agent is slowed down
 PRESTOP=5                                               # the preStop sleep of the chart (oa.preStop): the SIGTERM comes this long after the deletion
 
@@ -219,10 +219,10 @@ new_turn(){
 echo
 echo "# C. why a quick turn is slow while the agent has open turns (information, no check)"
 GATE_URL="http://a2a-gate.$GATE_NS.svc.cluster.local:8080/agents/kagent/$AGENT"
-# gate_turn <outfile> <user id>: a quick turn straight to the gate as another user (no console, so no console session); prints the seconds in <outfile>
+# gate_turn <outfile> <label>: a quick turn straight to the gate (no console, so no console session; the caller rule allows the user id quickstart:ask only); prints the code and the seconds in <outfile>
 gate_turn(){
   local body='{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"iso-'"$2"'","role":"ROLE_USER","parts":[{"text":"'"$QUICK_MSG"'"}]}}}'
-  $K exec -n "$CI_NS" stream-client -- curl -s --max-time 110 -o /dev/null -w '%{http_code} %{time_total}' -X POST -H @/hdr-gate/header -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H "X-User-Id: quickstart:$2" -d "$body" "$GATE_URL" > "$1" 2>/dev/null
+  $K exec -n "$CI_NS" stream-client -- curl -s --max-time 110 -o /dev/null -w '%{http_code} %{time_total}' -X POST -H @/hdr-gate/header -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H "X-User-Id: quickstart:ask" -d "$body" "$GATE_URL" > "$1" 2>/dev/null
 }
 secs(){ sse_get "$(sse_analyze "$1")" end; }
 stream "$W/c-alone.txt" "$SVC_URL$MSG_PATH" localhost 110 "$QUICK_MSG"
@@ -234,7 +234,7 @@ stream "$W/c-busy-console.txt" "$SVC_URL$MSG_PATH" localhost 110 "$QUICK_MSG" & 
 gate_turn "$W/c-busy-gate.txt" other & c2=$!
 wait "$c1" "$c2"
 echo "      with 3 slow turns open (the same console user): a quick turn through the console took $(secs "$W/c-busy-console.txt") s ($(sse_end_state "$(sse_analyze "$W/c-busy-console.txt")"))"
-echo "      with the same 3 slow turns open: a quick turn straight to the gate as another user (code, seconds): $(cat "$W/c-busy-gate.txt")"
+echo "      with the same 3 slow turns open: a quick turn straight to the gate (the only user the caller rule allows, code and seconds): $(cat "$W/c-busy-gate.txt")"
 # shellcheck disable=SC2086
 wait $CPIDS
 echo "      reading: close to the alone figures means the open turns do not hold back a new one. A long figure through the console and a short one through the gate means a per-user or per-session limit"
@@ -308,6 +308,7 @@ echo "# D. the drain, checked against the SIGTERM time of each pod: one console 
 env_of(){ $K get deployment "$2" -n "$1" -o json | jq -r --arg n "$3" '.spec.template.spec.containers[0].env[]|select(.name==$n)|.value'; }
 DRAIN_CON=$(env_of "$RELEASE_NS" openagentix-console CONSOLE_DRAIN_SECONDS); DRAIN_GATE=$(env_of "$GATE_NS" a2a-gate A2A_GATE_DRAIN_SECONDS)
 case "$DRAIN_CON$DRAIN_GATE" in ''|*[!0-9]*) die "cannot read the drain times of the console and the gate from their Deployments ($DRAIN_CON, $DRAIN_GATE)";; esac
+DOPEN=${STREAM_DRAIN_OPEN:-2}              # turns per pod: one medium and one long. Several turns of the same scripted scenario at once slow each other down in the stub model, so keep it low
 echo "      drain: console ${DRAIN_CON} s, gate ${DRAIN_GATE} s, preStop ${PRESTOP} s"
 # a_ready_pod <ns> <app>: the name and the address of one Ready pod that is not being deleted
 a_ready_pod(){ $K get pods -n "$1" -l "app=$2" -o json | jq -r '[.items[]|select(.metadata.deletionTimestamp==null)|select(.status.containerStatuses[0].ready==true)][0]|(.metadata.name+" "+.status.podIP)'; }
@@ -322,7 +323,7 @@ gate_probe(){
   local a b code body
   body='{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"d-'"$3"'","role":"ROLE_USER","parts":[{"text":"'"$4"'"}]}}}'
   a=$(date +%s)
-  code=$($K exec -n "$CI_NS" stream-client -- curl -s --max-time 150 -o /dev/null -w '%{http_code}' -X POST -H @/hdr-gate/header -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H "X-User-Id: quickstart:$3" -d "$body" "http://$2:8080/agents/kagent/$AGENT" 2>/dev/null)
+  code=$($K exec -n "$CI_NS" stream-client -- curl -s --max-time 150 -o /dev/null -w '%{http_code}' -X POST -H @/hdr-gate/header -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -H "X-User-Id: quickstart:ask" -d "$body" "http://$2:8080/agents/kagent/$AGENT" 2>/dev/null)
   b=$(date +%s)
   echo "${code:-000} $a $b" > "$1"
 }
@@ -348,9 +349,9 @@ judge(){   # judge <name> <medium|long> <outcome: final|cut|other> <end epoch> <
 read -r CPOD CIP <<<"$(a_ready_pod "$RELEASE_NS" console)"
 [ -n "$CPOD" ] && [ -n "$CIP" ] || die "no Ready console pod"
 i=0
-while [ "$i" -lt "$OPEN" ]; do
+while [ "$i" -lt "$DOPEN" ]; do
   i=$((i+1))
-  if [ "$i" -le $((OPEN / 2)) ]; then m=$MED_MSG; else m=$LONG_MSG; fi
+  if [ "$i" -le $((DOPEN / 2)) ]; then m=$MED_MSG; else m=$LONG_MSG; fi
   timed_stream "$W/d1-$i.txt" "http://$CIP:8080$MSG_PATH" localhost 125 "$m" &
   DPIDS="${DPIDS:-} $!"
 done
@@ -362,24 +363,24 @@ wait $DPIDS; DPIDS=
 d_open=0; d_med_bad=0; d_long_bad=0
 echo "      console pod $CPOD: SIGTERM at $CSIG (deletion plus the preStop sleep)"
 i=0
-while [ "$i" -lt "$OPEN" ]; do
+while [ "$i" -lt "$DOPEN" ]; do
   i=$((i+1))
   an=$(sse_analyze "$W/d1-$i.txt"); st=$(sse_end_state "$an"); read -r _ dend < "$W/d1-$i.txt.t"
   case "$st" in "ok final") o=final;; "ok server_shutdown") o="cut";; *) o="other ($st)";; esac
-  if [ "$i" -le $((OPEN / 2)) ]; then judge "console-$i" medium "$o" "$dend" "$CSIG" "$DRAIN_CON"; else judge "console-$i" long "$o" "$dend" "$CSIG" "$DRAIN_CON"; fi
+  if [ "$i" -le $((DOPEN / 2)) ]; then judge "console-$i" medium "$o" "$dend" "$CSIG" "$DRAIN_CON"; else judge "console-$i" long "$o" "$dend" "$CSIG" "$DRAIN_CON"; fi
 done
 if [ "$d_open" -ge 1 ]; then ok "D. the deletion of the console pod reached $d_open open streams (they were still running at its SIGTERM)"; else bad "D. the deletion of the console pod reached at least one open stream" "no turn was open at the SIGTERM"; fi
-if [ "$d_med_bad" = 0 ]; then ok "D. every medium turn that was open at the SIGTERM of the console pod ran on to final (no cut at the SIGTERM)"; else bad "D. a medium turn open at the SIGTERM runs on to final" "$d_med_bad of $((OPEN / 2)) did not (see the rows)"; fi
-if [ "$d_long_bad" = 0 ]; then ok "D. every long turn was cut with server_shutdown at the end of the console drain (SIGTERM plus ${DRAIN_CON} s, window -5 s to +15 s)"; else bad "D. a long turn is cut with server_shutdown at the end of the drain" "$d_long_bad of $((OPEN - OPEN / 2)) were not (see the rows)"; fi
+if [ "$d_med_bad" = 0 ]; then ok "D. every medium turn that was open at the SIGTERM of the console pod ran on to final (no cut at the SIGTERM)"; else bad "D. a medium turn open at the SIGTERM runs on to final" "$d_med_bad of $((DOPEN / 2)) did not (see the rows)"; fi
+if [ "$d_long_bad" = 0 ]; then ok "D. every long turn was cut with server_shutdown at the end of the console drain (SIGTERM plus ${DRAIN_CON} s, window -5 s to +15 s)"; else bad "D. a long turn is cut with server_shutdown at the end of the drain" "$d_long_bad of $((DOPEN - DOPEN / 2)) were not (see the rows)"; fi
 wait_two_ready "$RELEASE_NS" openagentix-console || die "the console did not get its second replica back"
 
 # D2: the gate pod
 read -r GPOD GIP <<<"$(a_ready_pod "$GATE_NS" a2a-gate)"
 [ -n "$GPOD" ] && [ -n "$GIP" ] || die "no Ready gate pod"
 i=0
-while [ "$i" -lt "$OPEN" ]; do
+while [ "$i" -lt "$DOPEN" ]; do
   i=$((i+1))
-  if [ "$i" -le $((OPEN / 2)) ]; then m=$MED_MSG; else m=$LONG_MSG; fi
+  if [ "$i" -le $((DOPEN / 2)) ]; then m=$MED_MSG; else m=$LONG_MSG; fi
   gate_probe "$W/d2-$i.txt" "$GIP" "d2-$i" "$m" &
   DPIDS="${DPIDS:-} $!"
 done
@@ -391,15 +392,16 @@ wait $DPIDS; DPIDS=
 d_open=0; d_med_bad=0; d_long_bad=0
 echo "      gate pod $GPOD: SIGTERM at $GSIG"
 i=0
-while [ "$i" -lt "$OPEN" ]; do
+while [ "$i" -lt "$DOPEN" ]; do
   i=$((i+1))
   read -r dcode _ dend < "$W/d2-$i.txt"
+  case "$dcode" in 4??) bad "D. the gate refused request $i with HTTP $dcode: the probe is wrong, not the drain";; esac
   if [ "$dcode" = 200 ]; then o="final"; else o="cut"; fi
-  if [ "$i" -le $((OPEN / 2)) ]; then judge "gate-$i" medium "$o" "$dend" "$GSIG" "$DRAIN_GATE"; else judge "gate-$i" long "$o" "$dend" "$GSIG" "$DRAIN_GATE"; fi
+  if [ "$i" -le $((DOPEN / 2)) ]; then judge "gate-$i" medium "$o" "$dend" "$GSIG" "$DRAIN_GATE"; else judge "gate-$i" long "$o" "$dend" "$GSIG" "$DRAIN_GATE"; fi
 done
 if [ "$d_open" -ge 1 ]; then ok "D. the deletion of the gate pod reached $d_open open requests (they were still running at its SIGTERM)"; else bad "D. the deletion of the gate pod reached at least one open request" "no request was open at the SIGTERM"; fi
-if [ "$d_med_bad" = 0 ]; then ok "D. every medium request that was open at the SIGTERM of the gate pod ran on to an answer (HTTP 200)"; else bad "D. a medium request open at the SIGTERM of the gate pod runs on to an answer" "$d_med_bad of $((OPEN / 2)) did not (see the rows)"; fi
-if [ "$d_long_bad" = 0 ]; then ok "D. every long request was cut when the gate drain ended (SIGTERM plus ${DRAIN_GATE} s, window -5 s to +15 s)"; else bad "D. a long request through the gate is cut when its drain ends" "$d_long_bad of $((OPEN - OPEN / 2)) were not (see the rows)"; fi
+if [ "$d_med_bad" = 0 ]; then ok "D. every medium request that was open at the SIGTERM of the gate pod ran on to an answer (HTTP 200)"; else bad "D. a medium request open at the SIGTERM of the gate pod runs on to an answer" "$d_med_bad of $((DOPEN / 2)) did not (see the rows)"; fi
+if [ "$d_long_bad" = 0 ]; then ok "D. every long request was cut when the gate drain ended (SIGTERM plus ${DRAIN_GATE} s, window -5 s to +15 s)"; else bad "D. a long request through the gate is cut when its drain ends" "$d_long_bad of $((DOPEN - DOPEN / 2)) were not (see the rows)"; fi
 wait_two_ready "$GATE_NS" a2a-gate || die "the gate did not get its second replica back"
 
 echo

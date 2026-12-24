@@ -15,9 +15,9 @@
       "name": "medium-turn",
       "match": {"user": "(?i)medium turn"},
       "steps": [
-        {"tool": "query_vulnerability", "delay_ms": 15000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}}
+        {"tool": "query_vulnerability", "delay_ms": 12000, "args": {"package_name": "lodash", "ecosystem": "npm", "version": "4.17.20"}}
       ],
-      "answer_delay_ms": 15000,
+      "answer_delay_ms": 12000,
       "answers": [
         {"text": "The medium turn is done."}
       ]
