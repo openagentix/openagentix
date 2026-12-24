@@ -98,7 +98,7 @@ spec:
         # the gate reads the rules at start: a change of the rules replaces the pod
         checksum/rules: {{ $rules | sha256sum | quote }}
         {{- if $aa }}
-        # the gate reads its access settings (below) at start: a change of the caller namespaces or the grantees replaces the pod. The grants themselves are reloaded every 10 s, no restart.
+        # the gate reads its access settings (below) at start: a change of the caller namespaces or the grantees replaces the pod. The grants themselves are checked every 2 s and loaded when the mounted list changes (no restart; a change reaches a pod within 120 s on default kubelet settings).
         checksum/access: {{ $aaCfg | sha256sum | quote }}
         {{- end }}
         {{- if $g.sourceHash }}
