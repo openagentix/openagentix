@@ -100,7 +100,7 @@ while [ $(( $(now) - T0 )) -lt "$GRANT_BOUND" ]; do
 done
 if [ -n "$FIRST200" ]; then ok "the caller gets 200 after the grant (first 200 after ${FIRST200} s)"; else bad "the caller gets 200 after the grant" "no 200 within ${GRANT_BOUND}s"; fi
 obs "time from the apply to the first 200: ${FIRST200:-none} s"
-declare -A GOT
+declare -A GOT=()
 while [ $(( $(now) - T0 )) -lt "$GRANT_BOUND" ] && [ "${#GOT[@]}" -lt "${#PORTS[@]}" ]; do
   for port in "${PORTS[@]}"; do [ -n "${GOT[$port]:-}" ] || { [ "$(call "$port" SendMessage "$OWN")" = 200 ] && GOT[$port]=$(( $(now) - T0 )); }; done
   sleep 1
@@ -124,7 +124,7 @@ $K delete agentaccess "$RULE-bad" -n "$AGENTS_NS" --ignore-not-found >/dev/null 
 echo "# 5 the revoke: delete the rule, ask every pod until it answers 403 (bound ${BOUND} s)"
 T1=$(now)
 $K delete agentaccess "$RULE" -n "$AGENTS_NS" >/dev/null 2>&1 || bad "the rule is deleted" "delete failed"
-declare -A REFUSED; declare -A N200
+declare -A REFUSED=(); declare -A N200=()
 for port in "${PORTS[@]}"; do N200[$port]=0; done
 while [ $(( $(now) - T1 )) -lt $(( BOUND + 120 )) ] && [ "${#REFUSED[@]}" -lt "${#PORTS[@]}" ]; do
   for port in "${PORTS[@]}"; do
