@@ -209,18 +209,18 @@ The controller returns these sentences in `status.violations`, in this order of 
 | 15 | instructions are %d bytes; at most %d |
 | 16 | instructions contain something shaped like a secret (%s); remove it |
 | 17 | %s contains something shaped like a secret (%s); remove it |
-| 18 | model %q is not in the platform catalog (%s) |
-| 19 | model %q is not allowed by the platform policy |
-| 20 | toolProfile %q is not defined (defined: %s) |
-| 21 | toolProfile %q is not allowed by the platform policy |
-| 22 | %s adds tools, so it needs a toolProfile: the shared tool server filters on the client side only |
-| 23 | the definition lists tools but names no toolProfile: the shared tool server filters on the client side only |
-| 24 | the platform policy requires a toolProfile |
-| 25 | %s |
-| 26 | the definition lists tool %q twice |
-| 27 | %s is not allowed by the platform policy |
-| 28 | %s is not available on this platform |
-| 29 | toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile |
+| 18 | toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile |
+| 19 | model %q is not in the platform catalog (%s) |
+| 20 | model %q is not allowed by the platform policy |
+| 21 | toolProfile %q is not defined (defined: %s) |
+| 22 | toolProfile %q is not allowed by the platform policy |
+| 23 | %s adds tools, so it needs a toolProfile: the shared tool server filters on the client side only |
+| 24 | the definition lists tools but names no toolProfile: the shared tool server filters on the client side only |
+| 25 | the platform policy requires a toolProfile |
+| 26 | %s |
+| 27 | the definition lists tool %q twice |
+| 28 | %s is not allowed by the platform policy |
+| 29 | %s is not available on this platform |
 | 30 | knowledge.collections: selecting collections is not available yet; leave the list empty |
 | 31 | notify.destinations: selecting destinations is not available yet; leave the list empty |
 | 32 | memory is not allowed by the platform policy |

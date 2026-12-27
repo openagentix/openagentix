@@ -8,6 +8,8 @@ package guardtest
 
 import (
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -274,6 +276,12 @@ func TestRegistryGuardKeyAllowlists(t *testing.T) {
 		cr("deny: an owner reference", "toolprofiles", set(itemObj("ToolProfile", "lookup"), func(md m) {
 			md["ownerReferences"] = []any{m{"apiVersion": "v1", "kind": "ConfigMap", "name": "x", "uid": "u"}}
 		}), deny, "registry objects carry no finalizers and no owner references"),
+		// generateName: the API server keeps it next to the generated name. Allowed for an approval only (an item or a version has a name that carries meaning)
+		cr("allow: an approval made with generateName (the name is set, generateName stays)", "registryapprovals", set(approvalObj("ok-x7k2p"), func(md m) { md["generateName"] = "ok-" }), allow, ""),
+		cr("deny: a server item with generateName", "toolservers", set(itemObj("ToolServer", "vulndb"), func(md m) { md["generateName"] = "vulndb-" }), deny, al),
+		cr("deny: a profile item with generateName", "toolprofiles", set(itemObj("ToolProfile", "lookup"), func(md m) { md["generateName"] = "lookup-" }), deny, al),
+		cr("deny: a server version with generateName", "toolserverversions", set(tsvBy("alice"), func(md m) { md["generateName"] = "vulndb." }), deny, al),
+		cr("deny: a profile version with generateName", "toolprofileversions", set(tpvBy("alice"), func(md m) { md["generateName"] = "lookup." }), deny, al),
 		cr("deny: a metadata key the API server does not set", "toolservers", set(itemObj("ToolServer", "vulndb"), func(md m) { md["clusterName"] = "x" }), deny, al),
 		cr("allow: labels, annotations and the keys the API server sets", "toolservers", set(itemObj("ToolServer", "vulndb"), func(md m) {
 			md["labels"] = m{"openagentix.io/team": "security"}
@@ -348,6 +356,101 @@ func TestRegistryGuardSourceImageAndProfileNamespaces(t *testing.T) {
 	t.Logf("image source and profile namespaces: %d cases (%d allowed, %d refused)", len(cases), a, d)
 }
 
+// Version strings that start with chart- are the platform's: seeded by the chart from the platform approver identities in the platform namespace.
+func TestRegistryGuardChartVersionsAreReserved(t *testing.T) {
+	e := regEngine(t)
+	const msg = "version strings that start with chart- are reserved to the platform approver identities"
+	chartTSV := func(user string) map[string]any {
+		o := tsvBy(user)
+		o["metadata"].(m)["name"] = "vulndb.chart-1a2b3c4d"
+		o["spec"].(m)["version"] = "chart-1a2b3c4d"
+		return o
+	}
+	chartTPV := func(user string) map[string]any {
+		o := tpvBy(user)
+		o["metadata"].(m)["name"] = "lookup.chart-1a2b3c4d"
+		o["spec"].(m)["version"] = "chart-1a2b3c4d"
+		return o
+	}
+	cases := []regCase{
+		{allow: allow, req: rq("allow: a server version 1.4.0 from a team user (control)", "alice", "CREATE", "toolserverversions", rgTeam, tsvBy("alice"), nil)},
+		{allow: allow, req: rq("allow: a server version named chartreuse from a team user (only the prefix chart- is reserved)", "alice", "CREATE", "toolserverversions", rgTeam,
+			func() map[string]any {
+				o := tsvBy("alice")
+				o["metadata"].(m)["name"] = "vulndb.chartreuse"
+				o["spec"].(m)["version"] = "chartreuse"
+				return o
+			}(), nil)},
+		{allow: deny, msg: msg, req: rq("deny: a server version chart-1a2b3c4d from a team user", "alice", "CREATE", "toolserverversions", rgTeam, chartTSV("alice"), nil)},
+		{allow: deny, msg: msg, req: rq("deny: a server version chart-1a2b3c4d from a user in the platform namespace", "alice", "CREATE", "toolserverversions", rgPlatform, chartTSV("alice"), nil)},
+		{allow: deny, msg: msg, req: rq("deny: a server version chart-1a2b3c4d from the platform applier in a team namespace", rgPlatApp, "CREATE", "toolserverversions", rgTeam, chartTSV(rgPlatApp), nil)},
+		{allow: deny, msg: msg, req: rq("deny: a server version chart-1a2b3c4d from a break-glass identity", rgBreak, "CREATE", "toolserverversions", rgPlatform, chartTSV(rgBreak), nil)},
+		{allow: allow, req: rq("allow: a server version chart-1a2b3c4d from the platform applier in the platform namespace", rgPlatApp, "CREATE", "toolserverversions", rgPlatform, chartTSV(rgPlatApp), nil)},
+		{allow: deny, msg: msg, req: rq("deny: a profile version chart-1a2b3c4d from a team user", "alice", "CREATE", "toolprofileversions", rgTeam, chartTPV("alice"), nil)},
+		{allow: deny, msg: msg, req: rq("deny: a profile version chart-1a2b3c4d from a user in the platform namespace", "alice", "CREATE", "toolprofileversions", rgPlatform,
+			edit(chartTPV("alice"), func(s m) { s["servers"].([]any)[0].(m)["toolServerVersion"].(m)["namespace"] = rgPlatform }), nil)},
+		{allow: allow, req: rq("allow: a profile version chart-1a2b3c4d from the platform applier in the platform namespace", rgPlatApp, "CREATE", "toolprofileversions", rgPlatform,
+			edit(chartTPV(rgPlatApp), func(s m) { s["servers"].([]any)[0].(m)["toolServerVersion"].(m)["namespace"] = rgPlatform }), nil)},
+	}
+	a, d := runReg(t, e, cases)
+	t.Logf("chart- versions: %d cases (%d allowed, %d refused)", len(cases), a, d)
+}
+
+// A secret shape in the reason of an approval is refused. The shapes are the ones the platform already scans for (policy.go, memory-expiry.sh); they are built
+// at run time so this file holds no literal that looks like a credential.
+func TestRegistryGuardRefusesSecretShapesInAReason(t *testing.T) {
+	e := regEngine(t)
+	const msg = "reason contains something shaped like a secret"
+	shapes := map[string]string{
+		"aws_access_key_id":    "AK" + "IA" + "ABCDEFGHIJKLMNOP",
+		"bearer_token":         "Bearer " + strings.Repeat("a1", 14),
+		"github_token":         "gh" + "p_" + strings.Repeat("A", 36),
+		"google_api_key":       "AI" + "za" + strings.Repeat("b", 35),
+		"jwt":                  "ey" + "J" + strings.Repeat("a", 12) + ".ey" + "J" + strings.Repeat("b", 12) + "." + strings.Repeat("c", 12),
+		"private_key_header":   "-----BEGIN RSA " + "PRIVATE KEY-----",
+		"provider_secret_key":  "s" + "k-" + strings.Repeat("Z", 40),
+		"slack_token":          "xo" + "xb-" + strings.Repeat("1", 12),
+		"stripe_secret_key":    "s" + "k_live_" + strings.Repeat("9", 20),
+		"telegram_bot_token":   "123456789:" + strings.Repeat("A", 35),
+		"platform_virtual_key": "v" + "k-" + strings.Repeat("0a", 16),
+	}
+	var cases []regCase
+	for name, sh := range shapes {
+		sh := sh
+		cases = append(cases, regCase{allow: deny, msg: msg, req: rq("deny: a reason with a "+name, "bob", "CREATE", "registryapprovals", rgTeam,
+			approvalObj("ok", func(s m) { s["reason"] = "Checked the tool list, token " + sh + " was in the ticket" }), nil)})
+	}
+	for _, ok := range []string{"Use sk-short and AKIA alone.", "Send the bearer of this message a friendly answer.", strings.Repeat("word ", 200), "Endpoint owner and tool list reviewed"} {
+		ok := ok
+		cases = append(cases, regCase{allow: allow, req: rq("allow: a plain reason ("+ok[:12]+")", "bob", "CREATE", "registryapprovals", rgTeam, approvalObj("ok", func(s m) { s["reason"] = ok }), nil)})
+	}
+	// the shapes are those of policy.go: the rendered rule holds every one of its patterns
+	src, err := os.ReadFile("../../../services/control-plane/internal/policy/policy.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := ""
+	for _, p := range e.policies {
+		if p.pol.Name == "openagentix-registry-guard" {
+			for _, v := range p.pol.Spec.Validations {
+				rendered += v.Expression + "\n"
+			}
+		}
+	}
+	n := 0
+	for _, mm := range regexp.MustCompile("(?m)^\\t\\{\"[a-z_]+\", regexp\\.MustCompile\\(`([^`]+)`\\)\\}").FindAllStringSubmatch(string(src), -1) {
+		n++
+		if !strings.Contains(rendered, mm[1]) {
+			t.Errorf("the pattern %q of policy.go is not in the rendered guard", mm[1])
+		}
+	}
+	if n != 11 {
+		t.Errorf("expected the 11 secret shapes of policy.go, found %d", n)
+	}
+	a, d := runReg(t, e, cases)
+	t.Logf("secret shapes in a reason: %d cases (%d allowed, %d refused)", len(cases), a, d)
+}
+
 func TestRegistryGuardStatusAndTheControllersRights(t *testing.T) {
 	e := regEngine(t)
 	var cases []regCase
@@ -388,6 +491,21 @@ func TestRegistryGuardStatusAndTheControllersRights(t *testing.T) {
 		c = st("deny: the controller adds a finalizer to "+res, controller, func() map[string]any {
 			o := withStatus(base, status(res))
 			o["metadata"].(m)["finalizers"] = []any{"openagentix.io/x"}
+			return o
+		}())
+		c.allow, c.msg = deny, onlyChange
+		cases = append(cases, c)
+		// labels and annotations stay as they are on a status write (a rule of its own: the API server also copies them, the guard does not rely on it)
+		c = st("deny: the controller changes a label of "+res+" through the status", controller, func() map[string]any {
+			o := withStatus(base, status(res))
+			o["metadata"].(m)["labels"] = m{"openagentix.io/x": "y"}
+			return o
+		}())
+		c.allow, c.msg = deny, onlyChange
+		cases = append(cases, c)
+		c = st("deny: the controller changes an annotation of "+res+" through the status", controller, func() map[string]any {
+			o := withStatus(base, status(res))
+			o["metadata"].(m)["annotations"] = m{"openagentix.io/x": "y"}
 			return o
 		}())
 		c.allow, c.msg = deny, onlyChange
@@ -458,31 +576,84 @@ func TestRegistryGuardStatusAllowlistEqualsTheCRDs(t *testing.T) {
 	}
 }
 
-// The cost of the guard on the largest objects: the policy must stay far below the API server's budget.
+// The cost of the guard on objects built at the schema maxima (the longest names, the most entries, the longest strings the schemas allow). The policies must
+// stay far below the API server's budget: the bound asserted here is 5,000 units, measured by lowering the budget until the write is allowed.
+const costBound = 5_000
+
+func maxName(n int, fill string) string { return strings.Repeat(fill, n) }
+
 func TestRegistryGuardCostOfTheLargestObjects(t *testing.T) {
 	e := regEngine(t)
+	long := func(n int) string { return strings.Repeat("a", n) }
+	// a server version: names of 40, a user of 256, a URL of 2048, 256 tools of 64 characters, the longest credential header and key
 	var l []any
-	for _, n := range toolNames(256, strings.Repeat("n", 61)) {
-		l = append(l, m{"name": n, "effect": "read"})
+	for i := 0; i < 256; i++ {
+		l = append(l, m{"name": fmt.Sprintf("%s%03d", long(61), i), "effect": "read"})
 	}
-	tsv := edit(tsvBy("alice"), func(s m) {
+	item := long(40)
+	ver := long(40)
+	tsv := edit(tsvBy(long(256)), func(s m) {
+		s["toolServer"], s["version"] = item, ver
 		s["tools"] = l
-		s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 2028)
+		s["source"] = m{"remote": m{"url": "https://mcp.example/" + long(2048-len("https://mcp.example/")), "transport": "streamable-http",
+			"credential": m{"header": "A" + long(63), "key": long(253)}}}
 	})
+	tsv["metadata"] = m{"name": item + "." + ver, "namespace": long(63)}
+	// a profile version: 16 servers with names of 81 characters, namespaces of 63, 16 tools of 64 characters each (256 in all, the schema's total)
 	var servers []any
 	for i := 0; i < 16; i++ {
-		servers = append(servers, m{"toolServerVersion": m{"namespace": rgTeam, "name": fmt.Sprintf("s%02d.1", i), "hash": hashB}, "tools": toolNames(16, "t")})
+		var tl []any
+		for j := 0; j < 16; j++ {
+			tl = append(tl, fmt.Sprintf("%s%02d%02d", long(60), i, j))
+		}
+		servers = append(servers, m{"toolServerVersion": m{"namespace": long(63), "name": fmt.Sprintf("%s.%s%02d", long(40), long(38), i), "hash": hashB}, "tools": tl})
 	}
-	tpv := edit(tpvBy("alice"), func(s m) { s["servers"] = servers })
-	for name, req := range map[string]request{
-		"the largest server version, create":  rq("big tsv create", "alice", "CREATE", "toolserverversions", rgTeam, tsv, nil),
-		"the largest server version, update":  rq("big tsv update", "alice", "UPDATE", "toolserverversions", rgTeam, tsv, tsv),
-		"the largest profile version, create": rq("big tpv create", "alice", "CREATE", "toolprofileversions", rgTeam, tpv, nil),
-		"the largest profile version, update": rq("big tpv update", "alice", "UPDATE", "toolprofileversions", rgTeam, tpv, tpv),
-	} {
+	tpv := edit(tpvBy(long(256)), func(s m) { s["toolProfile"], s["version"], s["servers"] = item, ver, servers })
+	tpv["metadata"] = m{"name": item + "." + ver, "namespace": long(63)}
+	// an approval: a subject name of 81, a user of 256, a reason of 1024 characters
+	ra := approvalObj("x", func(s m) {
+		s["subject"].(m)["name"] = long(40) + "." + long(40)
+		s["approver"] = m{"user": long(256)}
+		s["reason"] = strings.Repeat("a reason of plain words. ", 41)[:1024]
+	})
+	ra["metadata"] = m{"name": long(63), "namespace": long(63)}
+	// the worst case of the reason rule: every literal that starts a secret shape is in the reason (so every pattern runs), and no complete secret is
+	raTrig := approvalObj("x", func(s m) {
+		s["subject"].(m)["name"] = long(40) + "." + long(40)
+		s["approver"] = m{"user": long(256)}
+		s["reason"] = (strings.Join([]string{"AKIA", "ASIA", "earer", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "AIza", "eyJ", "-----BEGIN", "sk-", "xox", "sk_", "rk_", ":", "vk-"}, " ") + " ") + strings.Repeat("a ", 512)
+		s["reason"] = s["reason"].(string)[:1024]
+	})
+	raTrig["metadata"] = m{"name": long(63), "namespace": long(63)}
+	big := func(name, user, op, res string, o, old map[string]any) request {
+		r := rq(name, user, op, res, long(63), o, old)
+		return r
+	}
+	st := func(o map[string]any, status m) map[string]any { return withStatus(o, status) }
+	var tools256 []any
+	for i := 0; i < 256; i++ {
+		tools256 = append(tools256, long(160))
+	}
+	tpvStatus := st(tpv, m{"observedGeneration": int64(1), "conditions": []any{}, "hash": hashB, "state": "Approved", "approvals": []any{}, "tools": tools256, "gateway": "g", "controller": m{"a": "b"}})
+	sreq := big("big tpv status", controller, "UPDATE", "toolprofileversions", tpvStatus, tpv)
+	sreq.Sub = "status"
+	cases := map[string]request{
+		"the largest server version, create":  big("big tsv create", long(256), "CREATE", "toolserverversions", tsv, nil),
+		"the largest server version, update":  big("big tsv update", long(256), "UPDATE", "toolserverversions", tsv, tsv),
+		"the largest profile version, create": big("big tpv create", long(256), "CREATE", "toolprofileversions", tpv, nil),
+		"the largest profile version, update": big("big tpv update", long(256), "UPDATE", "toolprofileversions", tpv, tpv),
+		"the largest approval, create":        big("big ra create", long(256), "CREATE", "registryapprovals", ra, nil),
+		"the largest profile status write":    sreq,
+	}
+	// bound of its own: with every literal present the regex of every shape runs over 1,024 characters, still far below the API server's budget
+	const costBoundTriggered = 25_000
+	bounds := map[string]int64{}
+	cases["the largest approval with every secret literal in the reason, create"] = rq("big ra triggers", long(256), "CREATE", "registryapprovals", long(63), raTrig, nil)
+	bounds["the largest approval with every secret literal in the reason, create"] = costBoundTriggered
+	for name, req := range cases {
 		saved := costBudget
 		var found int64
-		for _, b := range []int64{1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000} {
+		for _, b := range []int64{100, 200, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 7_500, 10_000, 15_000, 20_000, 25_000, 50_000, 100_000, 1_000_000} {
 			costBudget = b
 			if v := e.eval(req); v.Allowed {
 				found = b
@@ -491,8 +662,12 @@ func TestRegistryGuardCostOfTheLargestObjects(t *testing.T) {
 		}
 		costBudget = saved
 		t.Logf("%s: allowed with a cost budget of %d (the API server's is %d)", name, found, saved)
-		if found == 0 || found > 1_000_000 {
-			t.Errorf("%s: the cost is above 1,000,000 (first budget that allows it: %d): the policy must keep a wide margin to the API server's budget", name, found)
+		bound := int64(costBound)
+		if b, ok := bounds[name]; ok {
+			bound = b
+		}
+		if found == 0 || found > bound {
+			t.Errorf("%s: first budget that allows it: %d, above the bound of %d units", name, found, bound)
 		}
 	}
 }

@@ -20,8 +20,11 @@ that it exists, and a missing field makes the expression an error, which refuses
 {{- $pol := include "oa.regPolicy" . | fromJson }}
 {{- $plat := $pol.platform | toJson }}
 {{- $brk := $pol.breakGlass | toJson }}
+{{- $metaKeysRA := "['name', 'generateName', 'namespace', 'labels', 'annotations', 'ownerReferences', 'uid', 'resourceVersion', 'generation', 'creationTimestamp', 'deletionTimestamp', 'deletionGracePeriodSeconds', 'finalizers', 'managedFields']" }}
 {{- $metaKeys := "['name', 'namespace', 'labels', 'annotations', 'ownerReferences', 'uid', 'resourceVersion', 'generation', 'creationTimestamp', 'deletionTimestamp', 'deletionGracePeriodSeconds', 'finalizers', 'managedFields']" }}
 {{- $same := "(has(variables.cur.metadata.%[1]s) ? (has(variables.prev.metadata.%[1]s) && variables.cur.metadata.%[1]s == variables.prev.metadata.%[1]s) : !has(variables.prev.metadata.%[1]s))" }}
+{{- /* the shapes of services/control-plane/internal/policy/policy.go (secretShapes) as RE2 raw strings; a test compares the two lists */ -}}
+{{- $shapes := `[[r'\b(AKIA|ASIA)[0-9A-Z]{16}\b', 'AKIA', 'ASIA'], [r'[Bb]earer[ ]+[A-Za-z0-9._~+/=-]{24,}', 'earer'], [r'\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_'], [r'\bAIza[0-9A-Za-z_-]{35}', 'AIza'], [r'\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}', 'eyJ'], [r'-----BEGIN [A-Z ]*PRIVATE KEY-----', '-----BEGIN'], [r'\bsk-[A-Za-z0-9_-]{32,}', 'sk-'], [r'\bxox[abeprs]-[A-Za-z0-9-]{10,}', 'xox'], [r'\b(sk|rk)_(live|test)_[0-9A-Za-z]{16,}', 'sk_', 'rk_'], [r'\b[0-9]{8,10}:[A-Za-z0-9_-]{35}', ':'], [r'\bvk-[0-9a-f]{32}\b', 'vk-']]` }}
 {{- $kinds := list "toolservers" "toolserverversions" "toolprofiles" "toolprofileversions" "registryapprovals" }}
 {{- $allowItem := "variables.cur.spec.all(k, k in ['description', 'owner']) && (!has(variables.cur.spec.owner) || variables.cur.spec.owner.all(k, k in ['team']))" }}
 {{- $allowTSV := "variables.cur.spec.all(k, k in ['toolServer', 'version', 'publishedBy', 'source', 'tools']) && variables.cur.spec.source.all(k, k in ['remote', 'image']) && (!has(variables.cur.spec.source.remote) || (variables.cur.spec.source.remote.all(k, k in ['url', 'transport', 'credential']) && (!has(variables.cur.spec.source.remote.credential) || variables.cur.spec.source.remote.credential.all(k, k in ['header', 'key'])))) && (!has(variables.cur.spec.source.image) || variables.cur.spec.source.image.all(k, k in ['reference', 'port'])) && variables.cur.spec.tools.all(t, t.all(k, k in ['name', 'effect']))" }}
@@ -85,8 +88,8 @@ spec:
           (!has(variables.cur.metadata.finalizers) || size(variables.cur.metadata.finalizers) == 0) &&
           (!has(variables.cur.metadata.ownerReferences) || size(variables.cur.metadata.ownerReferences) == 0))
     # the key allowlists: top level and metadata, then the spec of each kind
-    - message: "only the documented fields are allowed in a registry object: apiVersion, kind, metadata, spec and status, and the usual metadata keys"
-      expression: {{ printf "variables.del || (variables.cur.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status']) && variables.cur.metadata.all(k, k in %s))" $metaKeys | toJson }}
+    - message: "only the documented fields are allowed in a registry object: apiVersion, kind, metadata, spec and status, and the usual metadata keys (generateName only on a RegistryApproval)"
+      expression: {{ printf "variables.del || (variables.cur.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status']) && variables.cur.metadata.all(k, k in (variables.res == 'registryapprovals' ? %s : %s)))" $metaKeysRA $metaKeys | toJson }}
     - message: "only the documented fields are allowed in the spec of this kind of registry object (see the reference page; a field that the kind does not have is refused, whatever its value)"
       expression: |-
         variables.del || (
@@ -116,6 +119,12 @@ spec:
       expression: "request.operation != 'UPDATE' || variables.res != 'registryapprovals' || variables.cur.spec == variables.prev.spec"
     - message: "a version cannot be changed: publish a new version"
       expression: "request.operation != 'UPDATE' || !variables.isVersion || variables.cur.spec == variables.prev.spec"
+    # version strings that start with chart- belong to the platform (seeded by the chart)
+    - message: {{ printf "version strings that start with chart- are reserved to the platform approver identities of the policy, in the platform namespace %s" $cpns | quote }}
+      expression: {{ printf "request.operation != 'CREATE' || !variables.isVersion || !variables.cur.spec.version.startsWith('chart-') || (variables.platformUser && request.namespace == %s)" ($cpns | toJson) | toJson }}
+    # a reason is plain words: the secret shapes the platform scans for elsewhere (policy.go, memory-expiry.sh) are refused; a cheap literal check comes before each pattern, so the pattern runs only when its literal is there
+    - message: "reason contains something shaped like a secret: remove it (a reason is plain words about why the version is approved or stopped)"
+      expression: {{ printf "request.operation != 'CREATE' || variables.res != 'registryapprovals' || !%s.exists(p, p.exists(x, x != p[0] && variables.cur.spec.reason.contains(x)) && variables.cur.spec.reason.matches(p[0]))" $shapes | toJson }}
     # the image source: seeded items only (slice 1)
     - message: {{ printf "source.image is accepted only from the platform approver identities of the policy, in the platform namespace %s (chart seeding): a team publishes a remote server" $cpns | quote }}
       expression: {{ printf "request.operation != 'CREATE' || variables.res != 'toolserverversions' || !has(variables.cur.spec.source.image) || (variables.platformUser && request.namespace == %s)" ($cpns | toJson) | toJson }}

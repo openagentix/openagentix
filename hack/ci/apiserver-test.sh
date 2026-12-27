@@ -951,8 +951,14 @@ allowed "an approver approves in their own name" kubectl apply --as=bob --valida
 jq '.metadata.name="x"|.spec.approver.user="carol"' "$TMP/rg-ra.json" > "$TMP/rg-ra-other.json"
 refused "an approval in another user's name is refused" "approver.user must be the name of the user who decides" kubectl apply --as=bob --validate=false --dry-run=server -f "$TMP/rg-ra-other.json"
 jq '.metadata.name="y"|.spec.approver={platform:{}}' "$TMP/rg-ra.json" > "$TMP/rg-ra-platform.json"
+jq 'del(.metadata.name)|.metadata.generateName="vulndb-1-0-0-"' "$TMP/rg-ra.json" > "$TMP/rg-ra-gen.json"
+allowed "an approval may be made with generateName (the API server keeps it)" kubectl create --as=bob --validate=false --dry-run=server -f "$TMP/rg-ra-gen.json"
+jq '.metadata.name="x"|.spec.reason="token ghp_"+([range(36)|"A"]|join(""))' "$TMP/rg-ra.json" > "$TMP/rg-ra-secret.json"
+refused "an approval with a secret shape in its reason is refused" "reason contains something shaped like a secret" kubectl apply --as=bob --validate=false --dry-run=server -f "$TMP/rg-ra-secret.json"
+rgtsv vulndb chart-1a2b3c4d alice > "$TMP/rg-tsv-chart.json"
+refused "a version string that starts with chart- is refused for a team user" "version strings that start with chart- are reserved" kubectl apply --as=alice --validate=false --dry-run=server -f "$TMP/rg-tsv-chart.json"
 refused "an approval as the platform from an unlisted user is refused" "approver.platform is accepted only from the platform approver identities" kubectl apply --as=bob --validate=false --dry-run=server -f "$TMP/rg-ra-platform.json"
-refused "an approval cannot be changed (append-only)" "a RegistryApproval cannot be changed" kubectl -n "$RGT" patch registryapproval vulndb-1-0-0-ok --type=merge -p '{"spec":{"reason":"other"}}'
+refused "an approval cannot be changed, even by the administrator of the cluster (append-only: the schema rule, and the guard)" "a RegistryApproval cannot be changed" kubectl -n "$RGT" patch registryapproval vulndb-1-0-0-ok --type=merge -p '{"spec":{"reason":"other"}}'
 # status: the controller only
 STATUS_RG='{"status":{"observedGeneration":1,"state":"Draft"}}'
 refused "a user cannot write a status (even the administrator of the cluster)" "only the control plane may write the status of a registry object" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --subresource=status --type=merge -p "$STATUS_RG"
@@ -963,8 +969,12 @@ refused "a delete of an approval is refused" "registry objects cannot be deleted
 allowed "a break-glass identity may delete" kubectl -n "$RGT" delete toolserverversion vulndb.1.0.0 --as=break-glass-admin --as-group=system:masters --dry-run=server
 # a namespace delete still completes (the namespace controller deletes the registry objects while the namespace is terminating)
 kubectl create namespace rg-gone >/dev/null
-sed 's/"namespace":"team-a"/"namespace":"rg-gone"/' "$TMP/rg-item.json" | kubectl apply -f - >/dev/null
-sed 's/"namespace":"team-a"/"namespace":"rg-gone"/' "$TMP/rg-tsv.json" | jq -c '.spec.publishedBy="kubernetes-admin"' | kubectl apply --as=kubernetes-admin --as-group=system:masters -f - >/dev/null 2>&1 || true
+sed 's/"namespace":"team-a"/"namespace":"rg-gone"/' "$TMP/rg-item.json" > "$TMP/rg-gone-item.json"
+sed 's/"namespace":"team-a"/"namespace":"rg-gone"/' "$TMP/rg-tsv.json" | jq -c '.spec.publishedBy="kubernetes-admin"' > "$TMP/rg-gone-tsv.json"
+allowed "an item is created in the namespace that is deleted next" kubectl apply -f "$TMP/rg-gone-item.json"
+allowed "a version is created in the namespace that is deleted next (in the name of the administrator)" kubectl apply --as=kubernetes-admin --as-group=system:masters --validate=false -f "$TMP/rg-gone-tsv.json"
+# the objects must exist before the delete, or the next line would pass without proving anything
+[ "$(kubectl -n rg-gone get toolservers.openagentix.io,toolserverversions.openagentix.io -o name 2>/dev/null | wc -l | tr -d ' ')" = 2 ] && ok "both registry objects exist in the namespace before it is deleted" || bad "both registry objects exist in the namespace before it is deleted" "$(kubectl -n rg-gone get toolservers.openagentix.io,toolserverversions.openagentix.io -o name 2>&1 | head -5)"
 kubectl delete namespace rg-gone --wait=false >/dev/null
 GONE=no
 for _ in $(seq 1 120); do

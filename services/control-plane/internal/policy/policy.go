@@ -151,6 +151,11 @@ func Validate(in Input) []string {
 		}
 	}
 
+	// ADR 0033: a reference to a registry tool profile is refused on every runtime until the controller acts on it (never silently ignored)
+	if s.ToolProfileRef != nil {
+		add("toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile")
+	}
+
 	// model
 	switch {
 	case !c.HasModel(s.Model):
@@ -249,9 +254,6 @@ func validateBuiltin(in Input, add func(string, ...any)) {
 	feature("knowledge", s.Knowledge.Enabled, p.AllowKnowledge, c.Knowledge)
 	feature("notify", s.Notify.Enabled, p.AllowNotify, c.Notify)
 	// reserved lists: refused with a clear sentence rather than silently ignored
-	if s.ToolProfileRef != nil {
-		add("toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile")
-	}
 	if len(s.Knowledge.Collections) > 0 {
 		add("knowledge.collections: selecting collections is not available yet; leave the list empty")
 	}

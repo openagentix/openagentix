@@ -414,3 +414,9 @@ A second independent review of the same pull request led to three more changes (
 - In every failed log the answer was the text of the old policy ("admits only the A2A gate ... DNS and the model gateway") and the step before had taken 0.08 s. In a green log that step took 1.3 s. The test waited for the Deployment guard to admit a Deployment, then asserted on the NetworkPolicy guard, which is a second policy that the API server reloads on its own.
 - What changed: the test also waits (at most 60 s, and prints how long it waited) until the NetworkPolicy guard admits the third egress rule, before the two cases run.
 - What was learned: when a test updates several admission policies, wait for each one by the object it guards. One policy being live says nothing about the next.
+
+## 2026-12-28: hardening of the registry kinds after review
+
+- An independent review of the registry kinds (pull request #439) led to a short list of changes, all inside the design. An approval is now append-only by a rule of its schema too, so the rule holds when the registry switch is turned off and the guard is gone. A reference to a registry tool profile is refused on every runtime, not only the built-in one. Version strings that start with `chart-` belong to the platform. A secret shape in an approval's reason is refused. `generateName` is allowed on approvals only.
+- The cost test now builds each object at the schema maxima and asserts at most 5,000 units. Measured: server version 4,000, profile version 1,000, approval 3,000. The secret-shape rule first cost 20,000 units for the longest reason. A cheap literal check before each pattern brought it to 3,000, and 15,000 when every literal is present.
+- What was learned: a test that replaces a rule by `true` and stays green shows a rule with no test. Two cases for the labels and annotations of a status write closed such a gap. The decisions are in ADR 0033, Amendment 2.

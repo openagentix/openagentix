@@ -180,12 +180,12 @@ func TestVersionKindsAreImmutableByASchemaRule(t *testing.T) {
 			m := r.(map[string]any)
 			if m["rule"] == "self == oldSelf" {
 				found = true
-				if !strings.Contains(m["message"].(string), "publish a new version") {
+				if k.file != "registryapproval.yaml" && !strings.Contains(m["message"].(string), "publish a new version") {
 					t.Errorf("%s: the refusal must say what to do: %v", k.kind, m["message"])
 				}
 			}
 		}
-		if found != k.version {
+		if found != (k.version || k.file == "registryapproval.yaml") {
 			t.Errorf("%s: self == oldSelf on spec: got %v, want %v", k.kind, found, k.version)
 		}
 	}
@@ -324,8 +324,15 @@ func TestApprovalRules(t *testing.T) {
 	if !strings.Contains(joined, "self.state != 'Approved' || has(self.subject.hash)") || !strings.Contains(joined, "self.state == 'Approved' || !has(self.subject.hash)") {
 		t.Errorf("hash is required for Approved and refused otherwise: %s", joined)
 	}
-	if strings.Contains(joined, "oldSelf") {
-		t.Error("append-only is the guard's rule, as ADR 0033 says (a schema rule would hide the guard's refusal)")
+	if !strings.Contains(joined, "self == oldSelf") {
+		t.Error("an approval is append-only by a schema rule too: the CRDs stay when the registry switch is turned off, the guard does not")
+	}
+	var msgs []string
+	for _, r := range dig(t, sp, "x-kubernetes-validations").([]any) {
+		msgs = append(msgs, r.(map[string]any)["message"].(string))
+	}
+	if !strings.Contains(strings.Join(msgs, "\n"), "a RegistryApproval cannot be changed: create another one") {
+		t.Errorf("the refusal sentence of the approval rule: %v", msgs)
 	}
 	ap := dig(t, sp, "properties", "approver")
 	if r := rulesOf(t, ap); len(r) != 1 || !strings.Contains(r[0], "self.user") || !strings.Contains(r[0], "self.platform") {

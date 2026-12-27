@@ -338,6 +338,12 @@ func TestRegistryApprovalCRD(t *testing.T) {
 		s["state"] = "Deprecated"
 		s["subject"] = m{"kind": "ToolProfileVersion", "name": "lookup.3"}
 	}))
+	// append-only without the guard too: the CRDs stay when the registry switch is turned off, the policies do not
+	good := approvalObj("vulndb-1-4-0-ok")
+	c.allow(t, "an update that keeps the spec of an approval", good, good)
+	c.refuse(t, "an approval edited from Retired into Approved", "a RegistryApproval cannot be changed", good,
+		approvalObj("vulndb-1-4-0-ok", func(s m) { s["state"] = "Retired"; delete(s["subject"].(m), "hash") }))
+	c.refuse(t, "a change of the reason of an approval", "a RegistryApproval cannot be changed", approvalObj("vulndb-1-4-0-ok", func(s m) { s["reason"] = "other" }), good)
 	c.refuse(t, "Approved without a hash", "an Approved decision must carry subject.hash", approvalObj("x", func(s m) { delete(s["subject"].(m), "hash") }))
 	c.refuse(t, "Retired with a hash", "subject.hash is only for an Approved decision", approvalObj("x", func(s m) { s["state"] = "Retired" }))
 	c.refuse(t, "Deprecated with a hash", "subject.hash is only for an Approved decision", approvalObj("x", func(s m) { s["state"] = "Deprecated" }))
@@ -351,8 +357,6 @@ func TestRegistryApprovalCRD(t *testing.T) {
 	c.refuse(t, "a reason of 1025 characters", "Too long", approvalObj("x", func(s m) { s["reason"] = strings.Repeat("r", 1025) }))
 	c.allow(t, "a reason of 1024 characters", approvalObj("x", func(s m) { s["reason"] = strings.Repeat("r", 1024) }))
 	c.refuse(t, "a malformed hash", "should match", approvalObj("x", func(s m) { s["subject"].(m)["hash"] = "md5:abc" }))
-	// Append-only is the admission guard's rule (guard test and apiserver-test), not the schema's: a schema rule would hide the guard's refusal.
-	c.allow(t, "(the schema alone allows a change of the spec: the guard refuses it)", approvalObj("x", func(s m) { s["reason"] = "changed" }), approvalObj("x"))
 }
 
 // ---- AgentDefinition: toolProfileRef ----

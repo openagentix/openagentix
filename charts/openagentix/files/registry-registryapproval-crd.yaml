@@ -46,6 +46,8 @@ spec:
               type: object
               required: [subject, state, approver, reason]
               x-kubernetes-validations:
+                - rule: "self == oldSelf"
+                  message: "a RegistryApproval cannot be changed: create another one (a decision is deprecated or retired by a new approval, and the most restrictive decision wins)"
                 - rule: "self.state != 'Approved' || has(self.subject.hash)"
                   message: "an Approved decision must carry subject.hash"
                 - rule: "self.state == 'Approved' || !has(self.subject.hash)"

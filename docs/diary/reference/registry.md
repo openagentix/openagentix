@@ -353,6 +353,7 @@ The controller writes the status. Nobody else can.
 <!-- generated:begin rg-registryapproval-object-rules -->
 | Rule (CEL) | Applies to | Refusal sentence |
 |---|---|---|
+| `self == oldSelf` | `spec` | a RegistryApproval cannot be changed: create another one (a decision is deprecated or retired by a new approval, and the most restrictive decision wins) |
 | `self.state != 'Approved' || has(self.subject.hash)` | `spec` | an Approved decision must carry subject.hash |
 | `self.state == 'Approved' || !has(self.subject.hash)` | `spec` | subject.hash is only for an Approved decision: Deprecated and Retired name the version object, whatever its content |
 <!-- generated:end rg-registryapproval-object-rules -->
@@ -405,7 +406,7 @@ Two policies, both with `failurePolicy: Fail` and the action Deny. They are rend
 
 | Policy | Applies to | What it does |
 |---|---|---|
-| `openagentix-registry-guard` | every user | Only the documented fields are allowed at every level. `publishedBy` and `approver.user` must be the name of the user who writes. `approver.platform` only from the platform approver identities in the platform namespace, or a break-glass identity. `source.image` only from the platform approver identities in the platform namespace. A profile version names server versions only in its own namespace or the platform namespace. A version and a `RegistryApproval` cannot be changed. An `Approved` decision carries `subject.hash`; `Deprecated` and `Retired` do not. No finalizers and no owner references. `spec.sharing` is refused. A status is written by the control plane only. A delete is refused, except when the namespace is being deleted or the user is a break-glass identity. |
+| `openagentix-registry-guard` | every user | Only the documented fields are allowed at every level. `publishedBy` and `approver.user` must be the name of the user who writes. `approver.platform` only from the platform approver identities in the platform namespace, or a break-glass identity. `source.image` only from the platform approver identities in the platform namespace. A profile version names server versions only in its own namespace or the platform namespace. A version and a `RegistryApproval` cannot be changed (the schema says so too, so this holds when the registry switch is off). Version strings that start with `chart-` only from the platform approver identities in the platform namespace. A secret shape in an approval's `reason` is refused. `metadata.generateName` is allowed on an approval only. An `Approved` decision carries `subject.hash`; `Deprecated` and `Retired` do not. No finalizers and no owner references. `spec.sharing` is refused. A status is written by the control plane only. A delete is refused, except when the namespace is being deleted or the user is a break-glass identity. |
 | `openagentix-control-plane-guard-registry` | the controller's ServiceAccount | It may write the status of the five kinds and nothing else. It cannot create, change or delete an object, and in this release it cannot create a `RegistryApproval`. The status keys are an allowlist, and `status.controller` holds at most 32 keys. |
 
 The controller's catch-all policy `openagentix-control-plane-guard-other` leaves the five kinds to the second policy.
@@ -421,7 +422,7 @@ With the registry on, each served namespace gets these Roles. Nothing binds them
 | `openagentix-registry-viewer` | read everything, including status |
 | `openagentix-control-plane-registry` | for the controller: read the five kinds and patch their status. No Secret |
 
-No Role has a delete verb. A delete is possible only for a break-glass identity or when the namespace is deleted.
+No Role has a delete verb. A delete is possible only for a break-glass identity or when the namespace is deleted. The delete protection is the guard's alone: with the registry switch off, or after the chart is removed, the kept objects can be deleted by whoever has the rights, and deleting a registry CRD removes its objects. Labels and annotations on registry objects carry no trust: whoever may write the object may set them.
 
 ## What is not built
 
