@@ -385,6 +385,13 @@ A second independent review of the same pull request led to three more changes (
 - The console now reads `KeySuspended` as not a failure, so the state is Pending with the reason and the page keeps polling. A unit test came first. Run 52154741290 passed all seven stages.
 - What was learned: the API-only run on GKE could not see this. A real browser against a real controller shows what a person sees, including a state word that is wrong for a short time.
 
+## 2026-12-28: the trace content check failed once in the positive control, and it now waits for a complete trace
+
+- Run 52155824611, attempt 1: the `on` phase found the trace of its turn but not the marker, and the same commit passed on attempt 2. At the end of that install the agent showed `READY False`, and the install had taken 35 s (a green run took 56 s).
+- What was checked: in 10 later runs the agent was `READY False` at the end of the install in 5 of them and the first turn still carried the text. In 20 turns with a log of the waits, the model call span was in the trace from the first reading, and the trace grew from 14 to 32 spans in the first seven seconds and was complete after 11 to 13 s. So neither cause (the setting not yet in effect, or the model call span not yet in the store) was seen again, and the one failure is not explained.
+- What changed: both phases wait until the trace holds the model call span and the agent span and its span count has not changed over two polls, and say what they wait for. An `off` phase that finds no marker is only asserted on such a trace. The `on` phase waits for the agent to be Ready and then sends probe turns until one shows capture in effect, so a turn sent before the setting applies is not counted against the search.
+- What was learned: an absence check needs proof that the thing that could hold the text was in what was searched; and a positive control must wait for the setting it tests. It is not known if a restart of the runtime can leave capture off for a while after the install ends; the probe turns now show it in the log if it happens (a line `probe N: capture not in effect yet`).
+
 ## 2026-12-28: the registry spike showed that a gateway needs its own network policy
 
 - Issue #431 asked whether the controller can render a team's tool gateway next to the chart's gateways (ADR 0033, slice 1). The opt-in CI script `hack/ci/registry-spike-live.sh` made the objects for one remote server as a stand-in account with the planned rights. Run 52161735687 passed 76 checks. The chart's gateways stayed as they were, and one delete retired all eleven objects.
@@ -400,3 +407,10 @@ A second independent review of the same pull request led to three more changes (
 - The guard cannot see the author of another object. The modes `self` and `two-person` are therefore the controller's check and not the guard's. The guard checks what one object says about itself: the user in `publishedBy` and `approver.user`, the append-only rules, the allowlists of keys, and the delete rule.
 - The delete rule uses the namespace object (`namespaceObject.metadata.deletionTimestamp`), not the name of the namespace controller's identity, so it holds whatever identity a cluster gives that controller. A test case for it needed the test engine to pass a namespace object, which it did not do before.
 - `make test-apiserver` runs the cases that need a real API server (the CRDs install, a version cannot change, a bad name, a delete, a namespace delete, both profile fields). The author did not run it: the brief banned a local cluster, so CI runs it first.
+
+## 2026-12-28: two guard cases failed because only one of two policies was waited for
+
+- Issue #194. In the `apiserver` job, "the controller may create the NetworkPolicy with the third egress rule" and "egress to the profile's server for Substrate agents is refused" failed now and then and passed on a rerun. Seen in runs 52172106762, 147778375504's run, 147769578389's run, 147672861848's run and a December 1 run (job logs 142902648371), in about 6 of 28 failed pull request runs.
+- In every failed log the answer was the text of the old policy ("admits only the A2A gate ... DNS and the model gateway") and the step before had taken 0.08 s. In a green log that step took 1.3 s. The test waited for the Deployment guard to admit a Deployment, then asserted on the NetworkPolicy guard, which is a second policy that the API server reloads on its own.
+- What changed: the test also waits (at most 60 s, and prints how long it waited) until the NetworkPolicy guard admits the third egress rule, before the two cases run.
+- What was learned: when a test updates several admission policies, wait for each one by the object it guards. One policy being live says nothing about the next.
