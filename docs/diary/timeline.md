@@ -399,3 +399,10 @@ A second independent review of the same pull request led to three more changes (
 - What the spike changed in the design (ADR 0033 Amendment 1): the controller needs create and delete on network policies, because the tools namespace denies ingress by default and a new gateway has no policy. The guard cannot check that a credential Secret's name is the hash of its origin, since CEL has no `sha256`; only its shape. Agent-side tool names carry the entry's hash.
 - The offline test of the script was written after the script, not before. It could not have found either of these live faults.
 
+
+## 2026-12-28: two guard cases failed because only one of two policies was waited for
+
+- Issue #194. In the `apiserver` job, "the controller may create the NetworkPolicy with the third egress rule" and "egress to the profile's server for Substrate agents is refused" failed now and then and passed on a rerun. Seen in runs 52172106762, 147778375504's run, 147769578389's run, 147672861848's run and a December 1 run (job logs 142902648371), in about 6 of 28 failed pull request runs.
+- In every failed log the answer was the text of the old policy ("admits only the A2A gate ... DNS and the model gateway") and the step before had taken 0.08 s. In a green log that step took 1.3 s. The test waited for the Deployment guard to admit a Deployment, then asserted on the NetworkPolicy guard, which is a second policy that the API server reloads on its own.
+- What changed: the test also waits (at most 60 s, and prints how long it waited) until the NetworkPolicy guard admits the third egress rule, before the two cases run.
+- What was learned: when a test updates several admission policies, wait for each one by the object it guards. One policy being live says nothing about the next.

@@ -411,6 +411,15 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 [ -z "$probe" ] && ok "the controller may create a Deployment with a tool profile (token, label, env) once the profile is opened" || bad "the controller may create a Deployment with a tool profile once the profile is opened" "$(printf '%s' "$probe" | head -3 | cut -c1-300)"
+# the NetworkPolicy guard is a second policy: it can reach admission later than the Deployment guard (a CI flake: the old two-rule text was seen), so wait for it on its own
+wait_started=$SECONDS
+probe=""
+for _ in $(seq 1 60); do
+  probe=$(asctl create --dry-run=server -f "$TMP/tp-NetworkPolicy.json" 2>&1) && { probe=""; break; }
+  sleep 1
+done
+echo "  (waited $((SECONDS - wait_started))s for the NetworkPolicy guard with the opened profile)"
+[ -z "$probe" ] || echo "  the NetworkPolicy guard did not admit the third egress rule within 60s; last answer: $(printf '%s' "$probe" | head -3 | cut -c1-300)"
 allowed "the controller may create the NetworkPolicy with the third egress rule" asctl create --dry-run=server -f "$TMP/tp-NetworkPolicy.json"
 allowed "an agent without a profile is still admitted" asctl create --dry-run=server -f "$TMP/ca-Deployment.json"
 tp_refused() { # tp_refused <desc> <pattern> <jq filter on the Deployment>
