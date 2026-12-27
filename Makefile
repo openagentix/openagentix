@@ -123,6 +123,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/msgid-scope-test.sh
 	hack/ci/controller-netpol-live-test.sh
 	hack/ci/runtime-identity-live-test.sh
+	hack/ci/trace-content-live-test.sh
 	hack/ci/identity-token-test.sh
 	hack/ci/use-case-class-live-test.sh
 	python3 -m unittest discover -s components/bench -p 'test_*.py'

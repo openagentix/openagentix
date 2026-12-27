@@ -116,6 +116,7 @@ jobs:
           QUICKSTART_BYO: ${{ matrix.byo }}   # 1: also the sample container agent (bring your own agent, ADR 0015)
           AGENT_WAIT: 300s
           CHECK_NETPOL: ${{ matrix.profile == 'quickstart' && '1' || '0' }}   # issue #212: prints PASS, FAIL or INCONCLUSIVE for NetworkPolicy; not required here (kind's default plugin may not enforce it)
+          STUB_SCENARIOS: ${{ matrix.profile == 'quickstart' && 'hack/ci/trace-content-scenarios' || '' }}   # issue #419: one scripted answer for hack/ci/trace-content-live.sh; it matches only that script's text
         run: |
           set -o pipefail
           start=$(date +%s)
@@ -147,6 +148,30 @@ jobs:
         run: |
           set -o pipefail
           hack/demo.sh 2>&1 | tee demo.log
+      - name: a stored trace holds no message text with content capture off (issue #419)
+        # One turn with a marker in the question and a second marker in the stub model's scripted answer; the whole stored trace (both views of the bundled Jaeger) is searched.
+        if: matrix.profile == 'quickstart'
+        env:
+          TRACE_CONTENT_LIVE: "1"
+        run: |
+          set -o pipefail
+          hack/ci/trace-content-live.sh off 2>&1 | tee trace-content-off.log
+      - name: the same search finds the marker with content capture on (positive control, issue #419)
+        # The documented switch (observability.capture.content=true) through the same install, last in the job because it changes the install.
+        if: matrix.profile == 'quickstart'
+        env:
+          PROFILE: quickstart
+          QUICKSTART_BYO: "1"
+          AGENT_WAIT: 300s
+          STUB_SCENARIOS: hack/ci/trace-content-scenarios
+          VALUES_FILE: hack/ci/trace-content-on-values.yaml
+          TRACE_CONTENT_LIVE: "1"
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          ./install.sh 2>&1 | tee install-trace-content-on.log
+          echo "the install with content capture on took $(( $(date +%s) - start )) s" | tee -a trace-content-on.log
+          hack/ci/trace-content-live.sh on 2>&1 | tee -a trace-content-on.log
       - name: node-settings manifest validates (dry run only, not applied; issue #163)
         run: kubectl apply --dry-run=client --validate=strict -f components/runtime/node-settings.yaml
       - name: runner resources after the install
@@ -204,6 +229,10 @@ jobs:
             echo "### Demo walkthrough (hack/demo.sh)"
             echo '```'
             cat demo.log 2>/dev/null || true
+            echo '```'
+            echo "### Stored traces and message text (issue #419)"
+            echo '```'
+            cat trace-content-off.log trace-content-on.log 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: diagnostics
