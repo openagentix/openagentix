@@ -58,6 +58,7 @@ cleanup() {
   for kind in networkpolicy rolebinding serviceaccount mcpserverentry mcpexternalauthconfig mcpgroup virtualmcpserver role mcpoidcconfig secret; do
     $K delete "$kind" -n "$NS" -l openagentix.io/registry-spike=1 --ignore-not-found --wait=false >/dev/null 2>&1
   done
+  $K delete clusterrolebinding spike-registry-jwks-anonymous --ignore-not-found >/dev/null 2>&1
   $K delete validatingadmissionpolicybinding,validatingadmissionpolicy openagentix-spike-registry-gateway-guard --ignore-not-found >/dev/null 2>&1
   for p in $PROBES; do $K delete pod "$p" -n "$NS" --ignore-not-found --wait=false >/dev/null 2>&1; $K delete pod "$p" -n default --ignore-not-found --wait=false >/dev/null 2>&1; done
   $K delete secret "$SEC" -n "$NS" --ignore-not-found >/dev/null 2>&1
@@ -133,6 +134,15 @@ metadata: {name: spike-registry-sa, namespace: $NS, labels: {openagentix.io/regi
 spec:
   type: kubernetesServiceAccount
   kubernetesServiceAccount: {issuer: "$ISS", jwksUrl: "https://kubernetes.default.svc/openid/v1/jwks", useClusterAuth: true}
+EOF
+# ToolHive 0.67.1's gateway fetches the signing keys of the API server without a token, so the spike's own tokens need the same binding the chart makes with
+# controlPlane.containerAgents.serviceAccountTokens.anonymousKeys (the quick start without the sample container agent does not have it). Removed on exit.
+$K apply -f - >/dev/null <<EOF || bad "the keys of the API server are readable for the spike's tokens" "kubectl apply failed"
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: spike-registry-jwks-anonymous, labels: {openagentix.io/registry-spike: "1"}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:service-account-issuer-discovery}
+subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: system:unauthenticated}]
 EOF
 # the credential Secret is made by the operator of the cluster, not by the controller; the value never goes into argv or output
 $K create secret generic "$SEC" -n "$NS" --from-file=value="$PRIV/val" >/dev/null 2>&1 || bad "the credential Secret $SEC is made" "kubectl create secret failed"
@@ -253,6 +263,10 @@ tok "$AUD" > "$PRIV/tg"; tok "spike-registry-another" > "$PRIV/tw"
 check "the tokens were made" "$([ -s "$PRIV/tg" ] && [ -s "$PRIV/tw" ] && echo yes || echo no)" yes
 SID=-; for _ in $(seq 1 12); do SID=$(mcp_open "$PRIV/tg"); [ "$SID" != - ] && break; sleep "$NAP"; done
 check "a session opens with the token of the gateway's audience (the control for the refusals below)" "$([ "$SID" != - ] && echo yes || echo no)" yes
+if [ "$SID" = - ]; then
+  echo "       the answer to initialize: $(mcp_post "$PRIV/tg" - "$INIT" | head -c 700)"
+  echo "       the gateway log (tail, tokens cut):"; $K logs -n "$NS" "deploy/$GW" --all-containers --tail=30 2>&1 | sed -E 's/eyJ[A-Za-z0-9._-]+/<jwt>/g' | cut -c1-300 | sed 's/^/         /'
+fi
 check "a token of another audience is refused (HTTP 401)" "$(mcp_code "$PRIV/tw")" 401
 check "no token is refused (HTTP 401)" "$(mcp_code -)" 401
 LIST=$(mcp_call "$PRIV/tg" "$SID" 2 tools/list '{}')
@@ -262,12 +276,14 @@ OK=false; for _ in 1 2 3; do
   CALL=$(mcp_call "$PRIV/tg" "$SID" 3 tools/call '{"name":"'"$ENTRY"'_query_vulnerability","arguments":{"package_name":"lodash","ecosystem":"npm","version":"4.17.15"}}')
   [ "$(jq -r '(.error==null and .result!=null and ((.result.isError//false)==false))|tostring' <<<"$CALL" 2>/dev/null)" = true ] && { OK=true; break; }; sleep "$NAP"
 done
-echo "       the call answered: $(printf '%s' "$CALL" | cut -c1-160)"
+echo "       the call answered: $(printf '%s' "$CALL" | cut -c1-500)"
 check "a call of the tool answers (the gateway reached the remote server through its entry)" "$OK" true
 HID=$(mcp_call "$PRIV/tg" "$SID" 4 tools/call '{"name":"'"$ENTRY"'_get_vulnerability","arguments":{"id":"GHSA-jf85-cpcp-j695"}}')
 check "a tool of the same server that the profile version does not list is refused (the control: the listed call answered above)" "$(jq -r '((.error!=null) or (.result.isError==true))|tostring' <<<"$HID" 2>/dev/null)" true
 kill $PF 2>/dev/null; PF=""
 
+$K logs -n "$NS" "deploy/$GW" --all-containers --tail=400 2>&1 | sed -E 's/eyJ[A-Za-z0-9._-]+/<jwt>/g' > "$TD/gateway.log"
+$K get virtualmcpserver,mcpserverentry,mcpgroup,mcpexternalauthconfig,serviceaccount,rolebinding -n "$NS" -l openagentix.io/registry-spike=1 -o json 2>/dev/null | jq '.items|=map(del(.metadata.managedFields))' > "$TD/objects-as-stored.json"
 echo "# 8 the chart's gateways are untouched while the controller's objects exist, and the two groups are separate"
 snap > "$TD/s1"
 check "the chart's gateways, their backends, their pods and their group are exactly as before (status, uids, restarts)" "$(cmp -s "$TD/s0" "$TD/s1" && echo same || echo different)" same
@@ -327,10 +343,13 @@ else
 fi
 
 echo "# 11 a retirement is one delete: the gateway object goes, and everything it owns goes with it"
+left_count() { $K get deployment,service,configmap,secret,serviceaccount,rolebinding,networkpolicy,mcpgroup,mcpserverentry,mcpexternalauthconfig,virtualmcpserver -n "$NS" -o name 2>/dev/null | grep -c -E "$GW|$ENTRY" || true; }
+BEFORE=$(left_count)
+check "the control: before the delete the same listing finds the objects of the gateway (at least 10: 11 with the network policy)" "$([ "${BEFORE:-0}" -ge 10 ] && echo yes || echo "no ($BEFORE)")" yes
 T0=$(date +%s)
 $KC delete virtualmcpserver "$GW" -n "$NS" --wait=false >/dev/null 2>&1; check "the controller deletes the gateway object (create, patch, delete only: the guard does not stand in the way)" "$?" 0
 LEFT=x; for _ in $(seq 1 60); do
-  LEFT=$($K get deployment,service,configmap,secret,serviceaccount,rolebinding,networkpolicy,mcpgroup,mcpserverentry,mcpexternalauthconfig,virtualmcpserver -n "$NS" -o name 2>/dev/null | grep -c -E "$GW|$ENTRY")
+  LEFT=$(left_count)
   [ "$LEFT" = 0 ] && break; sleep "$NAP"
 done
 check "after the delete none of the 11 objects of the gateway is left (Deployment, Service, ConfigMap, session Secret, ServiceAccount, RoleBinding, NetworkPolicy, group, entry, auth config, gateway; took $(( $(date +%s) - T0 )) s)" "$LEFT" 0

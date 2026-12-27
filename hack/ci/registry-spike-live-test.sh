@@ -106,7 +106,8 @@ case "$a" in
   "delete virtualmcpserver "*) [ "$AS" = ctrl ] && touch "$S/deleted"; exit 0 ;;
   delete*) exit 0 ;;
   "get deployment,service,configmap,secret,serviceaccount,rolebinding,networkpolicy,mcpgroup,mcpserverentry,mcpexternalauthconfig,virtualmcpserver -n $NS -o name")
-    if [ "$FAKE_MODE" = left ] || [ ! -f "$S/deleted" ]; then echo "deployment/$(gw)"; echo "mcpserverentry/$(entry)"; fi; exit 0 ;;
+    if [ ! -f "$S/deleted" ]; then for k in deployment service configmap secret serviceaccount rolebinding mcpgroup mcpexternalauthconfig virtualmcpserver; do echo "$k/$(gw)"; done; echo "mcpserverentry/$(entry)"
+    elif [ "$FAKE_MODE" = left ]; then echo "deployment/$(gw)"; echo "mcpserverentry/$(entry)"; fi; exit 0 ;;
   exec*)
     ns=${args[2]}; pod=${args[3]}
     if [ "$ns" = "$NS" ]; then echo 401; exit 0; fi
