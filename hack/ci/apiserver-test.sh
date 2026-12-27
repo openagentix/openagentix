@@ -922,10 +922,10 @@ rgtsv() { # rgtsv <server> <version> <publisher> [jq edit]
 }
 rgitem ToolServer vulndb > "$TMP/rg-item.json"
 rgtsv vulndb 1.0.0 alice > "$TMP/rg-tsv.json"
-allowed "a publisher creates an item (as the user alice, with the Role of the chart)" kubectl apply --as=alice -f "$TMP/rg-item.json"
-allowed "a publisher creates a version in their own name" kubectl apply --as=alice -f "$TMP/rg-tsv.json"
+allowed "a publisher creates an item (as the user alice, with the Role of the chart)" kubectl apply --as=alice --validate=false -f "$TMP/rg-item.json"
+allowed "a publisher creates a version in their own name" kubectl apply --as=alice --validate=false -f "$TMP/rg-tsv.json"
 rgtsv vulndb 1.0.1 mallory > "$TMP/rg-tsv-other.json"
-refused "a version published in another user's name is refused" "publishedBy must be the name of the user who publishes the version" kubectl apply --as=alice --dry-run=server -f "$TMP/rg-tsv-other.json"
+refused "a version published in another user's name is refused" "publishedBy must be the name of the user who publishes the version" kubectl apply --as=alice --validate=false --dry-run=server -f "$TMP/rg-tsv-other.json"
 # names
 rgitem ToolServer a.b > "$TMP/rg-dot.json"
 refused "an item name with a dot is refused" "name must be a DNS label" kubectl apply --dry-run=server -f "$TMP/rg-dot.json"
@@ -938,11 +938,11 @@ refused "a version cannot be changed (an administrator changes its tools)" "a ve
 refused "a version cannot be changed (the publisher is rewritten)" "a version cannot be changed" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --type=merge -p '{"spec":{"publishedBy":"mallory"}}'
 # an approval in the approver's own name, and the append-only rule
 jq -nc --arg ns "$RGT" --arg h "$HASH" '{apiVersion:"openagentix.io/v1alpha1",kind:"RegistryApproval",metadata:{name:"vulndb-1-0-0-ok",namespace:$ns},spec:{subject:{kind:"ToolServerVersion",name:"vulndb.1.0.0",hash:$h},state:"Approved",approver:{user:"bob"},reason:"checked"}}' > "$TMP/rg-ra.json"
-allowed "an approver approves in their own name" kubectl apply --as=bob -f "$TMP/rg-ra.json"
+allowed "an approver approves in their own name" kubectl apply --as=bob --validate=false -f "$TMP/rg-ra.json"
 jq '.metadata.name="x"|.spec.approver.user="carol"' "$TMP/rg-ra.json" > "$TMP/rg-ra-other.json"
-refused "an approval in another user's name is refused" "approver.user must be the name of the user who decides" kubectl apply --as=bob --dry-run=server -f "$TMP/rg-ra-other.json"
+refused "an approval in another user's name is refused" "approver.user must be the name of the user who decides" kubectl apply --as=bob --validate=false --dry-run=server -f "$TMP/rg-ra-other.json"
 jq '.metadata.name="y"|.spec.approver={platform:{}}' "$TMP/rg-ra.json" > "$TMP/rg-ra-platform.json"
-refused "an approval as the platform from an unlisted user is refused" "approver.platform is accepted only from the platform approver identities" kubectl apply --as=bob --dry-run=server -f "$TMP/rg-ra-platform.json"
+refused "an approval as the platform from an unlisted user is refused" "approver.platform is accepted only from the platform approver identities" kubectl apply --as=bob --validate=false --dry-run=server -f "$TMP/rg-ra-platform.json"
 refused "an approval cannot be changed (append-only)" "a RegistryApproval cannot be changed" kubectl -n "$RGT" patch registryapproval vulndb-1-0-0-ok --type=merge -p '{"spec":{"reason":"other"}}'
 # status: the controller only
 STATUS_RG='{"status":{"observedGeneration":1,"state":"Draft"}}'

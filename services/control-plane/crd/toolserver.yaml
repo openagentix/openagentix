@@ -52,7 +52,7 @@ spec:
                 - rule: "!has(self.sharing)"
                   message: "spec.sharing is not available yet"
               properties:
-                description: {type: string, minLength: 1, maxLength: 512, description: What the server does, in one or two sentences.}
+                description: {type: string, minLength: 1, maxLength: 512, description: "What the server does, in one or two sentences."}
                 owner:
                   type: object
                   required: [team]

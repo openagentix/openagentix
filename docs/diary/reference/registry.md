@@ -61,7 +61,7 @@ The item: a tool server that a team owns. It holds only what may change. Its con
 <!-- generated:begin rg-toolserver-spec-fields -->
 | Path | Type | Required | Limits and checks | Meaning |
 |---|---|---|---|---|
-| `spec.description` | string | yes | min length 1; max length 512 | What the server does |
+| `spec.description` | string | yes | min length 1; max length 512 | What the server does, in one or two sentences. |
 | `spec.owner` | object | yes |  | Who looks after the server. Informational, like the label openagentix.io/team; it never decides access. |
 | `spec.owner.team` | string | yes | min length 1; max length 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |  |
 | `spec.sharing` | object | no |  | Reserved. Which other namespaces may use the server. Not available yet; any value is refused. |
@@ -195,7 +195,7 @@ The item: a named set of tools for agents. Its content is in versions.
 <!-- generated:begin rg-toolprofile-spec-fields -->
 | Path | Type | Required | Limits and checks | Meaning |
 |---|---|---|---|---|
-| `spec.description` | string | yes | min length 1; max length 512 | What the profile is for |
+| `spec.description` | string | yes | min length 1; max length 512 | What the profile is for, in one or two sentences. |
 | `spec.owner` | object | yes |  | Who looks after the profile. Informational, like the label openagentix.io/team; it never decides access. |
 | `spec.owner.team` | string | yes | min length 1; max length 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |  |
 | `spec.sharing` | object | no |  | Reserved. Which other namespaces may use the profile. Not available yet; any value is refused. |

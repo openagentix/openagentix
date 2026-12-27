@@ -421,3 +421,34 @@ func TestToolProfileRefBesideTheStringAndNeverBoth(t *testing.T) {
 		t.Fatal("setting both toolProfile and toolProfileRef must be refused by a schema rule")
 	}
 }
+
+// A schema keyword "description" is always a string. A flow mapping such as {description: Say what, in two words} parses as a map with an odd key, which only
+// a real API server refuses ("field not declared in schema"); this test finds it offline.
+func TestRegistryCRDDescriptionsAreStrings(t *testing.T) {
+	var walk func(path string, v any, inProperties bool)
+	walk = func(path string, v any, inProperties bool) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, c := range x {
+				if c == nil || strings.ContainsAny(k, " ,") {
+					t.Errorf("%s: odd key %q (value %v): a flow mapping was split by a comma or a colon; quote the text", path, k, c)
+				}
+				if k == "description" && !inProperties {
+					if _, ok := c.(string); !ok {
+						t.Errorf("%s: the keyword description is %T, not a string (quote it: a comma or a colon splits a flow mapping)", path, c)
+					}
+					continue
+				}
+				walk(path+"."+k, c, k == "properties" && !inProperties)
+			}
+		case []any:
+			for i, c := range x {
+				walk(path+"[]", c, false)
+				_ = i
+			}
+		}
+	}
+	for _, k := range regKinds {
+		walk(k.file, loadFile(t, k.file), false)
+	}
+}
