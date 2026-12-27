@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -175,7 +176,21 @@ func TestNumberOfChatsWithAWorkerIsCappedWithAllowAll(t *testing.T) {
 	if c := strings.Count(buf.String(), "dropping messages"); c != 1 {
 		t.Fatalf("log lines in one window = %d:\n%s", c, buf.String())
 	}
-	if strings.Contains(buf.String(), "777") || strings.Contains(buf.String(), `"chat_id"`) {
+	// Look for a chat id in the fields that could hold one. The time and the chat hash are digits
+	// and hex letters that can contain "777" by chance, so a text search over the whole line is wrong.
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(buf.String())), &rec); err != nil {
+		t.Fatalf("log line is not one JSON object: %v\n%s", err, buf.String())
+	}
+	if _, has := rec["chat_id"]; has {
+		t.Fatalf("a chat id is in the log:\n%s", buf.String())
+	}
+	if h, _ := rec["chat_hash"].(string); len(h) != 8 || strings.Trim(h, "0123456789abcdef") != "" {
+		t.Fatalf("chat_hash %q is not an 8 character hex hash:\n%s", h, buf.String())
+	}
+	delete(rec, "time")
+	delete(rec, "chat_hash")
+	if rest, _ := json.Marshal(rec); strings.Contains(string(rest), "777") {
 		t.Fatalf("a chat id is in the log:\n%s", buf.String())
 	}
 	// a chat that already has a worker still queues
