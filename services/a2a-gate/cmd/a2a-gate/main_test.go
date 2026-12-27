@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -43,7 +45,15 @@ func (s *syncBuf) waitFor(t *testing.T, want string) string {
 func TestRunServesAndStops(t *testing.T) {
 	var gotUser string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotUser = r.Header.Get("X-User-Id")
+		// the runtime reads the user id from the token's "sub" (ADR 0006 Amendment 6), never from X-User-Id
+		if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && r.Header.Get("X-User-Id") == "" {
+			if parts := strings.Split(tok, "."); len(parts) == 3 {
+				pl, _ := base64.RawURLEncoding.DecodeString(parts[1])
+				var c struct{ Sub string }
+				_ = json.Unmarshal(pl, &c)
+				gotUser = c.Sub
+			}
+		}
 		io.WriteString(w, "{}")
 	}))
 	defer up.Close()

@@ -7,8 +7,10 @@ connection from the internet. Go, standard library only.
 ## Behaviour
 
 - One A2A conversation (`contextId`) per Telegram chat, kept in memory.
-- **One user identity per chat.** Every A2A request carries the header `X-User-Id: <prefix><chat id>` (default
-  `telegram:<chat id>`, for example `telegram:42`). kagent keys its sessions and its long-term memory by (agent, user
+- **One user identity per chat.** Every A2A request names the user `<prefix><chat id>` (default
+  `telegram:<chat id>`, for example `telegram:42`): in the header `X-User-Id` when it goes to the A2A gate (the bridge has a gate token), and
+  in an unsigned identity token (`Authorization: Bearer <token>`, claim `sub`) when it goes to the runtime's controller with the gate off, because
+  the controller no longer reads `X-User-Id` (ADR 0006 Amendment 6). kagent keys its sessions and its long-term memory by (agent, user
   id), so one chat never sees what another chat asked the agent to remember. The id comes only from the chat id Telegram
   puts on the update (a number), never from message text. A **group chat is one identity**, keyed by the group's chat id
   (a negative number such as `telegram:-1001234567890`): everyone in the group shares the group's sessions and memory,

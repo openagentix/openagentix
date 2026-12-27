@@ -30,3 +30,8 @@ ac0bb518dc10fdef9fb330c3e6fb8a44267f9391:services/console/internal/server/sessio
 # Two fixed test keys (a run of hex digits) in the first version of the audit key tests (issue #335). Not credentials. The file now builds them at run time; this entry is only for that one commit.
 021c1b7e646e288e113b31a78d38e92896ff8df3:services/a2a-gate/internal/gate/userkey_test.go:generic-api-key:13
 021c1b7e646e288e113b31a78d38e92896ff8df3:services/a2a-gate/internal/gate/userkey_test.go:generic-api-key:14
+# A fixed unsigned test token (alg none, no signature) that names the user telegram:42: it pins the bytes every component sends. Not a credential. The files now keep the two parts apart.
+8849cd3f0db2c1e7b4bdeaf4406f0bc0ccd15ec5:bridges/telegram/internal/identity/identity_test.go:jwt:45
+8849cd3f0db2c1e7b4bdeaf4406f0bc0ccd15ec5:tools/a2a-call/internal/identity/identity_test.go:jwt:45
+8849cd3f0db2c1e7b4bdeaf4406f0bc0ccd15ec5:services/a2a-gate/internal/gate/identity_test.go:jwt:158
+54b279a2974ecd79211680434f5d79f0fe83fbdc:hack/ci/identity-token-test.sh:jwt:19

@@ -56,7 +56,7 @@ networkPolicy:
   # {namespace: <ns>, podLabels: {k: v}} (podLabels optional; omitted admits every pod of that namespace).
   extraA2ACallers: []
   controllerPort: 8083                   # A2A, REST API and the sandbox task-store gRPC share this port
-  # The kagent UI (nginx) proxies /api/, /a2a/ and /mcp to the controller and forwards X-User-Id, and the controller serves
+  # The kagent UI (nginx) proxies /api/, /a2a/ and /mcp to the controller, and the controller serves
   # every API (memory, sessions, A2A) on /api/ over gRPC-Web. A pod that could reach the UI could therefore go around the
   # A2A gate, so the UI is closed to every pod by default (round 1 review, ADR 0006). Open it with `kubectl port-forward`
   # (the kubelet connects inside the pod, no policy applies), or list the peers that may reach it here, each
@@ -148,7 +148,7 @@ bridge:
   agentNamespace: kagent
   a2aUrl: ""
   agentTimeout: ""                # e.g. "170s"; empty = bridge default
-  # Prefix of the per-chat user id the bridge sends to kagent (X-User-Id = prefix + Telegram chat id); kagent keys
+  # Prefix of the per-chat user id of the bridge (prefix + Telegram chat id; X-User-Id to the A2A gate, an identity token to the controller when the gate is off); kagent keys
   # sessions and long-term memory by it. Empty = the bridge default "telegram:". Set it to tell several bots apart.
   userIdPrefix: ""
   # /memories (list what is stored for this chat) and /forget, then /forget confirm (delete it), answered by the bridge itself
@@ -168,7 +168,7 @@ bridge:
 
 # ---- Schedules (CronJobs that call an agent over A2A) -------------------------------------------
 # Declarative schedules: each entry of `schedules` renders a ConfigMap (the prompt) and a CronJob whose pod runs the
-# a2a-call image (tools/a2a-call): one A2A SendMessage to the agent with X-User-Id = userId, then exit 0 only if the task
+# a2a-call image (tools/a2a-call): one A2A SendMessage to the agent as the user userId (X-User-Id to the A2A gate, an identity token to the controller when the gate is off), then exit 0 only if the task
 # completed. Empty by default: nothing renders. Why not kagent's own scheduler: docs/decisions/0002. See README "Schedules".
 # Fields per entry:
 #   name (DNS label, max 40 chars, unique), agent (an agents[].name, else the render fails), schedule (5-field cron),
@@ -656,6 +656,8 @@ governance:
     # its user id) and each Kourier binding (its user id, fixed by the gate). Extra callers, for example a service of your own
     # in networkPolicy.extraA2ACallers (the render fails when an extra caller has no matching rule here):
     callers: []
+    #  A caller that goes to the gate needs no identity token of its own: the gate sends the runtime one. A caller that reaches the controller
+    #  on 8083 (networkPolicy.extraA2ACallers with the gate off) sends an identity token (ADR 0006 Amendment 6): without one it is refused.
     #  - name: ci-smoke                              # not "bridge", not starting with "schedule-" or "kourier-"
     #    serviceAccount: {namespace: ci, name: smoke}   # its projected token: kubectl create token smoke -n ci --audience openagentix-a2a
     #    agents: [assistant]                         # agents[] names (or namespace/name)

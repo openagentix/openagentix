@@ -76,7 +76,7 @@ func TestAccessGrantLetsAResourceCallerReachItsAgentOnly(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("granted agent: %d", resp.StatusCode)
 	}
-	if got := r.upstreamCalls()[0].Header.Get("X-User-Id"); got != "access:ci:smoke:ci:smoke" {
+	if got := upstreamUser(t, r.upstreamCalls()[0].Header); got != "access:ci:smoke:ci:smoke" {
 		t.Fatalf("the gate sets the user id of the grant, got %q", got)
 	}
 	if resp, _ := r.do("POST", "/agents/kagent/assistant", tokSmoke, h, msg("c1")); resp.StatusCode != 403 {

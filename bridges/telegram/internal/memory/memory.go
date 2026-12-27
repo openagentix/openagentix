@@ -2,8 +2,9 @@
 // the A2A gate (ADR 0006, round 3). It needs no protobuf library: the request is one string field and the answer is read
 // with a small bounded decoder.
 //
-// Which user is meant is not part of the message. kagent takes it from the X-User-Id header, which the gate checks against
-// the caller's rule and sets itself. The message names only the agent.
+// Which user is meant is not part of the message. Through the gate, the gate takes it from the X-User-Id header, checks it against
+// the caller's rule and tells the runtime itself. Without a gate token (gate off) the call goes to the runtime's controller, which
+// reads the user from one identity token (ADR 0006 Amendment 6). The message names only the agent.
 //
 // Errors carry numbers only (an HTTP status, a gRPC status). Text from a response, which may hold memory content, is never
 // put in an error.
@@ -23,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/openagentix/openagentix/bridges/telegram/internal/httpx"
+	"github.com/openagentix/openagentix/bridges/telegram/internal/identity"
 )
 
 const (
@@ -130,9 +132,11 @@ func (c *Client) call(ctx context.Context, op, path, userID string) ([]byte, err
 	req.Header.Set("Content-Type", "application/grpc-web+proto")
 	req.Header.Set("Accept", "application/grpc-web+proto")
 	req.Header.Set("X-Grpc-Web", "1")
-	req.Header.Set("X-User-Id", userID)
 	if token != "" {
+		req.Header.Set("X-User-Id", userID) // a call to the gate
 		req.Header.Set("Authorization", "Bearer "+token)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+identity.Token(userID)) // a call to the runtime's controller (gate off)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

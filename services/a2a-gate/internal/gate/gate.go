@@ -1,7 +1,8 @@
 // Package gate is the A2A gate: a reverse proxy in front of the kagent controller's port 8083 that
 //   - authenticates the caller (see package auth),
 //   - lets through only the A2A paths for the agents the caller's rule names,
-//   - removes every credential and identity header the caller sent and sets X-User-Id itself,
+//   - removes every credential and identity header the caller sent and tells the runtime the user itself, with one
+//     identity token (identity.go); a container agent of a route gets X-User-Id instead,
 //   - passes SSE through with an immediate flush,
 //   - writes one JSON audit line per request, never with message text.
 //
@@ -173,12 +174,14 @@ var stripHeaders = []string{
 
 func (h *handler) rewrite(up *url.URL) func(*httputil.ProxyRequest) {
 	return func(pr *httputil.ProxyRequest) {
+		workload := false
 		if ec, ok := pr.In.Context().Value(keyEvent).(*eventCall); ok {
 			// an event call: the runtime gets the gate's own headers, never the caller's
 			pr.SetURL(up)
 			pr.Out.Header = eventRequestHeaders(ec)
 		} else if t, ok := pr.In.Context().Value(keyTarget).(*target); ok {
 			// a listed agent: scheme, host and path come from the fixed template and the route, never from the request
+			workload = true
 			pr.SetURL(&url.URL{Scheme: "http", Host: t.host})
 			pr.Out.URL.Path, pr.Out.URL.RawPath = t.path, ""
 			// foreign code gets an allowlist of request headers, not the caller's whole set
@@ -204,9 +207,20 @@ func (h *handler) rewrite(up *url.URL) func(*httputil.ProxyRequest) {
 				delete(pr.Out.Header, k)
 			}
 		}
-		if u, ok := pr.In.Context().Value(keyUser).(userVal); ok && u.set {
-			pr.Out.Header.Set("X-User-Id", u.id)
+		u, _ := pr.In.Context().Value(keyUser).(userVal)
+		if workload {
+			// a container agent is not the runtime: it reads the user id from X-User-Id, as before
+			if u.set {
+				pr.Out.Header.Set("X-User-Id", u.id)
+			}
+			return
 		}
+		// the runtime reads the user id from one identity token, never from X-User-Id (identity.go, ADR 0006 Amendment 6)
+		user := cardUser
+		if u.set {
+			user = u.id
+		}
+		pr.Out.Header.Set("Authorization", "Bearer "+identityToken(user))
 	}
 }
 

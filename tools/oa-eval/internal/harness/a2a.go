@@ -27,7 +27,7 @@ type answer struct {
 const maxFailure = 300
 
 // sendMessage posts one A2A 1.0 SendMessage and returns the task state and the answer text. It follows the same
-// wire format as tools/a2a-call (JSON-RPC, A2A-Version 1.0, X-User-Id, optional bearer token, no redirects). That
+// wire format as tools/a2a-call (JSON-RPC, A2A-Version 1.0, X-User-Id and a bearer token for the gate or an identity token for the controller, no redirects). That
 // module keeps its client in an internal package, so the small client is repeated here.
 func sendMessage(ctx context.Context, hc *http.Client, url, userID, token, prompt string) (answer, error) {
 	var out answer
@@ -45,9 +45,12 @@ func sendMessage(ctx context.Context, hc *http.Client, url, userID, token, promp
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("A2A-Version", "1.0")
-	req.Header.Set("X-User-Id", userID)
 	if token != "" {
+		req.Header.Set("X-User-Id", userID) // a call to the A2A gate: the gate takes the caller from the token and the user from this header
 		req.Header.Set("Authorization", "Bearer "+token)
+	} else {
+		// a call to the runtime's controller: it reads the user from one identity token and not from X-User-Id (ADR 0006 Amendment 6)
+		req.Header.Set("Authorization", "Bearer "+identityToken(userID))
 	}
 	c := *hc
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

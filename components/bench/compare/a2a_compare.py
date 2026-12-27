@@ -5,14 +5,14 @@ JSONL file named by --answers.
 
   # sequential: N runs per prompt group, backends alternated, order rotated per run
   python3 a2a_compare.py --groups a,b --runs 5 --backends kagent=URL,ax-claude=URL --answers answers.jsonl \
-      --header 'kagent:X-User-Id:bench:{backend}:{rid}' --warmup --load 1.2
+      --header 'kagent:Identity-Token:bench:{backend}:{rid}' --warmup --load 1.2
   # concurrency: K identical plain questions at once, ROUNDS times, per backend
   python3 a2a_compare.py --backends kagent=URL --concurrency 4 --rounds 2
 
 Every request carries a fresh W3C `traceparent` (kagent propagates it into Jaeger); its trace id is recorded in the CSV.
 HTTP 429 and the gateway's "429 Too Many Requests" answer are recorded as throttled and are never retried.
 """
-import argparse, csv, json, math, re, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
+import argparse, base64, csv, json, math, re, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
 
 PROMPTS = {
     "a": ["What is the capital of Kenya? Answer in one word."],
@@ -52,11 +52,21 @@ def parse_header_specs(specs):
     return out
 
 
+def identity_token(user):
+    """The unsigned identity token the runtime's controller reads: claims iss=openagentix and sub=<user>, no signature (alg none)."""
+    b64 = lambda o: base64.urlsafe_b64encode(json.dumps(o, separators=(",", ":")).encode()).rstrip(b"=").decode()
+    return b64({"alg": "none", "typ": "JWT"}) + "." + b64({"iss": "openagentix", "sub": user}) + "."
+
+
 def headers_for(backend, rid, header_specs):
     if backend not in header_specs:
         return {}
     name, tpl = header_specs[backend]
-    return {name: tpl.format(backend=backend, rid=rid)}
+    value = tpl.format(backend=backend, rid=rid)
+    if name.lower() == "identity-token":
+        # not a header: the user id for the runtime's controller, which reads it from one identity token (ADR 0006 Amendment 6)
+        return {"Authorization": "Bearer " + identity_token(value)}
+    return {name: value}
 
 
 def is_throttled(http_status, state, text):
@@ -180,7 +190,8 @@ def main(argv=None):
     ap.add_argument("--backends", required=True, help="name=url,name=url (any names)")
     ap.add_argument("--header", action="append", default=[],
                     help="per-backend header, 'backend:Header-Name:template'; template vars {backend} and {rid} (run id + group + run, "
-                         "distinct per run), e.g. 'kagent:X-User-Id:bench:{backend}:{rid}'")
+                         "distinct per run), e.g. 'kagent:Identity-Token:bench:{backend}:{rid}' (the name Identity-Token sends the value as the user id in an "
+                         "identity token, the way the runtime's controller wants it)")
     ap.add_argument("--run-id", default=time.strftime("%Y%m%d%H%M%S"), help="prefix of {rid}")
     ap.add_argument("--warmup", action="store_true", help="one untimed plain request per backend first (not recorded)")
     ap.add_argument("--concurrency", type=int, default=0, help="K>0: fire K identical plain questions at once per backend and round")

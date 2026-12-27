@@ -311,6 +311,8 @@ func validateBuiltin(in Input, add func(string, ...any)) {
 				add("egress.allow entry %q is not an origin: use https://host[:port] or http://host[:port], a lower case DNS name (a wildcard replaces exactly one leftmost label), no path, no query, no address", o)
 			case seen[o]:
 				add("egress.allow lists %q twice", o)
+			case catalog.ControllerPortOrigin(o):
+				add("egress.allow entry %q uses a port of the runtime controller (%s): no origin may use it, whatever the host (it can never be listed)", o, catalog.ControllerPorts)
 			case egressForbidden(o, c.Namespaces) != "":
 				add("egress.allow entry %q is %s (it can never be listed)", o, egressForbidden(o, c.Namespaces))
 			case p.InClusterAllowed(hostPort(o)):
@@ -366,6 +368,9 @@ func egressHost(origin string) string {
 
 // egressForbidden says why the origin may never be used (catalog.ForbiddenEgressHost), "" when it may.
 func egressForbidden(origin string, ns catalog.Namespaces) string {
+	if u, err := url.Parse(origin); err == nil && catalog.ClusterNameWildcard(strings.ToLower(u.Hostname())) {
+		return "a wildcard over service or pod names of the cluster"
+	}
 	why, bad := catalog.ForbiddenEgressHost(egressHost(origin), ns)
 	if !bad {
 		return ""

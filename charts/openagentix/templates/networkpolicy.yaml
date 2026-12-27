@@ -243,8 +243,9 @@ spec:
         {{- end }}
         {{- end }}
 ---
-# kagent UI: closed to every pod. Its nginx forwards X-User-Id and proxies the controller's whole API (memory, sessions, A2A over
-# gRPC-Web), so an open UI is an open relay around the A2A gate. `kubectl port-forward` still works (the kubelet connects
+# kagent UI: closed to every pod. Its nginx proxies the controller's whole API (memory, sessions, A2A over
+# gRPC-Web), so an open UI is an open relay around the A2A gate. The controller takes a caller only with an identity token (ADR 0006
+# Amendment 6) and the UI sends none, so the UI needs an authenticating proxy in front of it to work at all. `kubectl port-forward` still works (the kubelet connects
 # inside the pod's network namespace). Peers that may reach it: networkPolicy.kagentUI.allowFrom.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

@@ -263,10 +263,13 @@ func TestIdentityHeadersAreRewritten(t *testing.T) {
 	if u.URL != agentPath {
 		t.Errorf("upstream URL %q: the query (and user_id with it) must be dropped", u.URL)
 	}
-	if got := u.Header.Values("X-User-Id"); len(got) != 1 || got[0] != "telegram:42" {
-		t.Errorf("X-User-Id = %v", got)
+	if got := upstreamUser(t, u.Header); got != "telegram:42" {
+		t.Errorf("the runtime sees the user %q", got)
 	}
-	for _, h := range []string{"Authorization", "X-Agent-Name", "X-Share-Token", "Cookie", "Proxy-Authorization", "Baggage", "X-Kagent-Insecure-Runtime-Identity"} {
+	if strings.Contains(u.Header.Get("Authorization"), tokBridge) {
+		t.Error("the caller's own token reached the runtime")
+	}
+	for _, h := range []string{"X-Agent-Name", "X-Share-Token", "Cookie", "Proxy-Authorization", "Baggage", "X-Kagent-Insecure-Runtime-Identity"} {
 		if v := u.Header.Values(h); len(v) != 0 {
 			t.Errorf("%s was forwarded: %v", h, v)
 		}
@@ -308,8 +311,8 @@ func TestUserIDRules(t *testing.T) {
 		}
 		calls := r.upstreamCalls()
 		if tc.status == 200 {
-			if got := calls[len(calls)-1].Header.Get("X-User-Id"); got != tc.upstreamID {
-				t.Errorf("%s: upstream X-User-Id %q want %q", tc.name, got, tc.upstreamID)
+			if got := upstreamUser(t, calls[len(calls)-1].Header); got != tc.upstreamID {
+				t.Errorf("%s: the runtime sees the user %q want %q", tc.name, got, tc.upstreamID)
 			}
 		} else if len(calls) != before {
 			t.Errorf("%s: a refused request reached the upstream", tc.name)
@@ -391,8 +394,12 @@ func TestAgentCardAndRESTSubpaths(t *testing.T) {
 		t.Fatalf("calls = %d", len(c))
 	}
 	for _, u := range c {
-		if len(u.Header.Values("X-User-Id")) != 0 || len(u.Header.Values("Authorization")) != 0 {
-			t.Errorf("card request carried identity headers: %v", u.Header)
+		// a card request names no user: the runtime still needs a token, with the gate's own fixed user
+		if got := upstreamUser(t, u.Header); got != cardUser {
+			t.Errorf("card request: the runtime sees the user %q, want %q", got, cardUser)
+		}
+		if strings.Contains(u.Header.Get("Authorization"), tokBridge) {
+			t.Error("the caller's own token reached the runtime")
 		}
 	}
 	for _, p := range []string{agentPath + "/message:send", agentPath + "/message:stream", agentPath + "/v1/message:send", agentPath + "/"} {

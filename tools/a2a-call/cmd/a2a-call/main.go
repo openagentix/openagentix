@@ -3,7 +3,7 @@
 // Configuration comes from the environment (the CronJobs of the OpenAgentix chart set it):
 //
 //	A2A_URL              agent endpoint, http or https (required)
-//	A2A_USER_ID          caller identity sent as X-User-Id (required: kagent scopes sessions and memory by it)
+//	A2A_USER_ID          caller identity (required: kagent scopes sessions and memory by it): X-User-Id to the gate, an identity token to the runtime with no token file
 //	PROMPT_FILE          file holding the prompt; wins over PROMPT
 //	PROMPT               the prompt itself
 //	A2A_TIMEOUT          whole-call timeout, Go duration (default 300s)

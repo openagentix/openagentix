@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openagentix/openagentix/bridges/telegram/internal/identity"
 )
 
 type captured struct {
@@ -69,8 +72,8 @@ func TestSend_RequestShape(t *testing.T) {
 	if cap.header.Get("Content-Type") != "application/json" {
 		t.Fatalf("content-type = %q", cap.header.Get("Content-Type"))
 	}
-	if cap.header.Get("Authorization") != "" {
-		t.Fatalf("unexpected auth header")
+	if got := subOf(t, cap.header); got != identity.Default { // no token: a call to the runtime, which needs an identity token
+		t.Fatalf("user = %q", got)
 	}
 	if cap.body["jsonrpc"] != "2.0" || cap.body["method"] != "SendMessage" {
 		t.Fatalf("body = %v", cap.body)
@@ -289,7 +292,27 @@ func TestSend_OversizedBodyIsError(t *testing.T) {
 	}
 }
 
-func TestSend_UserIDHeaderFromContext(t *testing.T) {
+// subOf reads the user id the runtime reads from an identity token (the "sub" claim of the Authorization bearer token).
+func subOf(t *testing.T, h http.Header) string {
+	t.Helper()
+	tok, ok := strings.CutPrefix(h.Get("Authorization"), "Bearer ")
+	p := strings.Split(tok, ".")
+	if !ok || len(p) != 3 {
+		t.Fatalf("Authorization = %q: not an identity token", h.Get("Authorization"))
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(p[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct{ Sub, Iss string }
+	if err := json.Unmarshal(raw, &c); err != nil || c.Iss != identity.Issuer {
+		t.Fatalf("claims %s (%v)", raw, err)
+	}
+	return c.Sub
+}
+
+// Without a gate token (gate off) the bridge calls the runtime's controller directly: the user is in an identity token, not in X-User-Id.
+func TestSend_DirectCallNamesTheUserInAnIdentityToken(t *testing.T) {
 	var cap captured
 	srv := fakeAgent(t, 200, `{"jsonrpc":"2.0","id":"1","result":{"message":{"role":"ROLE_AGENT","parts":[{"text":"ok"}]}}}`, &cap)
 	defer srv.Close()
@@ -297,20 +320,40 @@ func TestSend_UserIDHeaderFromContext(t *testing.T) {
 	if _, _, err := NewClient(srv.URL, "", srv.Client()).Send(ctx, "", "hi"); err != nil {
 		t.Fatal(err)
 	}
-	if got := cap.header.Get("X-User-Id"); got != "telegram:42" {
-		t.Fatalf("X-User-Id = %q, want telegram:42", got)
+	if got := subOf(t, cap.header); got != "telegram:42" {
+		t.Fatalf("the runtime sees the user %q, want telegram:42", got)
+	}
+	if v := cap.header.Values("X-User-Id"); len(v) != 0 {
+		t.Fatalf("X-User-Id = %v: the runtime does not read it", v)
+	}
+	if v := cap.header.Values("Authorization"); len(v) != 1 {
+		t.Fatalf("Authorization headers = %v", v)
 	}
 }
 
-func TestSend_NoUserIDHeaderWithoutContextValue(t *testing.T) {
+func TestSend_DirectCallWithoutAUserUsesTheDefaultUser(t *testing.T) {
 	var cap captured
 	srv := fakeAgent(t, 200, `{"jsonrpc":"2.0","id":"1","result":{"message":{"role":"ROLE_AGENT","parts":[{"text":"ok"}]}}}`, &cap)
 	defer srv.Close()
 	if _, _, err := NewClient(srv.URL, "", srv.Client()).Send(context.Background(), "", "hi"); err != nil {
 		t.Fatal(err)
 	}
-	if _, present := cap.header["X-User-Id"]; present {
-		t.Fatalf("X-User-Id must be absent, got %q", cap.header.Get("X-User-Id"))
+	if got := subOf(t, cap.header); got != identity.Default {
+		t.Fatalf("the runtime sees the user %q, want %q", got, identity.Default)
+	}
+}
+
+// With a gate token the bridge calls the gate: the gate takes the user from X-User-Id and the caller from the token.
+func TestSend_GateCallKeepsTheUserHeaderAndTheGateToken(t *testing.T) {
+	var cap captured
+	srv := fakeAgent(t, 200, `{"jsonrpc":"2.0","id":"1","result":{"message":{"role":"ROLE_AGENT","parts":[{"text":"ok"}]}}}`, &cap)
+	defer srv.Close()
+	ctx := WithUserID(context.Background(), "telegram:42")
+	if _, _, err := NewClient(srv.URL, "gate-token", srv.Client()).Send(ctx, "", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if cap.header.Get("X-User-Id") != "telegram:42" || cap.header.Get("Authorization") != "Bearer gate-token" {
+		t.Fatalf("headers %v", cap.header)
 	}
 }
 

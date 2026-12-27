@@ -25,7 +25,10 @@ cat > "$D/bin/curl" <<'EOS'
 #!/usr/bin/env bash
 # fake runtime: state in $FAKE_DIR (one file per user+messageId holding "<task>|<text>|<context>")
 body=""; user=""
-while [ $# -gt 0 ]; do case "$1" in -d) body=$2; shift ;; -H) case "$2" in X-User-Id:*) user=${2#X-User-Id: } ;; esac; shift ;; esac; shift; done
+# the user is the "sub" claim of the identity token (the runtime does not read X-User-Id)
+while [ $# -gt 0 ]; do case "$1" in -d) body=$2; shift ;; -H) case "$2" in
+  Authorization:\ Bearer\ *) c=$(printf '%s' "${2##*Bearer }" | cut -d. -f2 | tr '_-' '/+'); user=$(printf '%s' "$c" | { cat; printf '=='; } | base64 -d 2>/dev/null | jq -r .sub) ;;
+  X-User-Id:*) echo "X-User-Id was sent: the runtime does not read it" >&2; exit 99 ;; esac; shift ;; esac; shift; done
 [ -n "$body" ] || exit 0                        # the health probe
 method=$(jq -r .method <<<"$body")
 reply() { printf '%s\n200' "$1"; exit 0; }

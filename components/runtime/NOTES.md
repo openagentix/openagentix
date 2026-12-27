@@ -146,3 +146,11 @@ What stays on the list, and why (the chart does not offer a value, and we do not
 | `local-path-storage/local-path-provisioner`, `kube-system/kindnet`, `kube-system/kube-proxy` | no probe, some no requests | kind's own components, not installed by us. They do not exist on other clusters. |
 
 Everything else the installer brings (kagent controller, tools and UI, kagent PostgreSQL, agentgateway, the ToolHive operator and vMCPs, the Substrate API server, egress, router, atelet, PostgreSQL, k8s-credential-provider, and the observability stack) already had a probe and requests on that cluster.
+
+## Auth mode and `kubectl-ate` (ADR 0006 Amendment 6)
+
+- `values/kagent.yaml` sets `config.server.auth.mode: trusted-proxy`. The controller names the user from the `sub` claim of one `Authorization: Bearer` token and reads no `X-User-Id` and no `user_id` query. It checks no signature (kagent `go/core/internal/httpserver/auth/proxy_authn.go`), so the platform sends an unsigned token with the issuer `openagentix` and no `exp` (the controller checks `exp` at every use). A request with no token is refused.
+- The controller's own tool server `kagent-api` (it calls `/mcp` on the controller) has no token to give itself, so `kagent-postrender.sh` adds the label `kagent.dev/discovery: disabled` to that one object. It stays `Accepted`.
+- The kagent UI sends no token. It needs an authenticating proxy in front of it to work. It is closed by default and nothing in CI uses it.
+- `up.sh` uses the `kubectl-ate` of the pinned Substrate release (`SUBSTRATE_VERSION`). A binary on the path that reports another version is not used and not replaced: the pinned one is downloaded (SHA-256 checked) into `${KUBECTL_ATE_DIR:-$HOME/.local/share/openagentix/kubectl-ate}` and put first on `PATH` for the run.
+- The shell tool of agents stays on: kagent 1.1.1 has one global switch (`config.runtimeDefaults.builtinTools.disableBash`), no per-agent field, and skills run through the shell.

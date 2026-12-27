@@ -127,7 +127,7 @@ func TestEventAcceptedBodyIsTheGatesOwnSerialisation(t *testing.T) {
 	if c[0].URL != agentPath {
 		t.Errorf("upstream path %q", c[0].URL)
 	}
-	if h := c[0].Header; h.Get("X-User-Id") != "event:fault-events" || h.Get("Content-Type") != "application/json" || h.Get("A2A-Version") != "1.0" {
+	if h := c[0].Header; upstreamUser(t, h) != "event:fault-events" || h.Get("Content-Type") != "application/json" || h.Get("A2A-Version") != "1.0" {
 		t.Errorf("headers %v", h)
 	}
 	if got := c[0].Header.Get("Content-Length"); got != fmt.Sprint(len(c[0].Body)) {
@@ -193,7 +193,7 @@ func TestEventOnlyAllowlistedHeadersReachTheUpstream(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 	h := r.upstreamCalls()[0].Header
-	allowed := map[string]bool{"Content-Type": true, "A2a-Version": true, "X-User-Id": true, "Traceparent": true, "Tracestate": true,
+	allowed := map[string]bool{"Content-Type": true, "A2a-Version": true, "Authorization": true, "Traceparent": true, "Tracestate": true,
 		"Content-Length": true, "User-Agent": true, "Accept-Encoding": true}
 	for k := range h {
 		if !allowed[k] {
@@ -203,7 +203,7 @@ func TestEventOnlyAllowlistedHeadersReachTheUpstream(t *testing.T) {
 	if h.Get("Traceparent") != tp || h.Get("Tracestate") != "" {
 		t.Errorf("trace headers %v", h)
 	}
-	if h.Get("A2A-Version") != "1.0" || h.Get("Content-Type") != "application/json" || h.Get("X-User-Id") != "event:fault-events" {
+	if h.Get("A2A-Version") != "1.0" || h.Get("Content-Type") != "application/json" || upstreamUser(t, h) != "event:fault-events" {
 		t.Errorf("headers %v", h)
 	}
 	if u := r.upstreamCalls()[0].URL; strings.Contains(u, "?") {
@@ -513,7 +513,7 @@ func TestEventCallerUserIDIsFixedAndCannotBeChosen(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if got := r.upstreamCalls()[0].Header.Get("X-User-Id"); got != "event:fault-events" {
+	if got := upstreamUser(t, r.upstreamCalls()[0].Header); got != "event:fault-events" {
 		t.Errorf("user id %q", got)
 	}
 }

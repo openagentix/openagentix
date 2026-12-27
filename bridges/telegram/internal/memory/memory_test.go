@@ -2,8 +2,10 @@ package memory
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/openagentix/openagentix/bridges/telegram/internal/identity"
 )
 
 const canary = "CANARY-MEMORY-TEXT-5521"
@@ -135,6 +139,35 @@ func TestListSendsTheFrameAndDecodesTheItems(t *testing.T) {
 	}
 	if h.Get("Content-Type") != "application/grpc-web+proto" || h.Get("X-Grpc-Web") != "1" {
 		t.Errorf("content type %q, x-grpc-web %q", h.Get("Content-Type"), h.Get("X-Grpc-Web"))
+	}
+}
+
+// Without a gate token (gate off) the call goes to the runtime's controller: the user is in an identity token (ADR 0006 Amendment 6),
+// the same token the A2A client sends, so the memory call and the chat call are one principal.
+func TestDirectCallNamesTheUserInAnIdentityToken(t *testing.T) {
+	g := newFakeGate(t)
+	g.body = func(string) []byte { return append(gframe(0, nil), okTrailer()...) }
+	c := NewClient(g.srv.URL, "kagent/assistant", g.srv.Client()) // no token
+	if _, err := c.List(context.Background(), "telegram:42"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(context.Background(), "telegram:42"); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range g.calls() {
+		if v := call.Header.Values("X-User-Id"); len(v) != 0 {
+			t.Errorf("%s: X-User-Id = %v", call.Path, v)
+		}
+		tok, ok := strings.CutPrefix(call.Header.Get("Authorization"), "Bearer ")
+		p := strings.Split(tok, ".")
+		if !ok || len(p) != 3 {
+			t.Fatalf("%s: Authorization = %q", call.Path, call.Header.Get("Authorization"))
+		}
+		raw, _ := base64.RawURLEncoding.DecodeString(p[1])
+		var cl struct{ Sub, Iss string }
+		if json.Unmarshal(raw, &cl) != nil || cl.Sub != "telegram:42" || cl.Iss != identity.Issuer {
+			t.Errorf("%s: claims %s", call.Path, raw)
+		}
 	}
 }
 

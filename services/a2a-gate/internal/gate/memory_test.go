@@ -56,11 +56,11 @@ func TestMemoryRPCPassesWithTheMemoryFlag(t *testing.T) {
 		if c.URL != p || c.Method != "POST" {
 			t.Errorf("upstream saw %s %s", c.Method, c.URL)
 		}
-		if got := c.Header.Get("X-User-Id"); got != "telegram:42" {
-			t.Errorf("upstream X-User-Id = %q", got)
+		if got := upstreamUser(t, c.Header); got != "telegram:42" {
+			t.Errorf("the runtime sees the user %q", got)
 		}
-		if c.Header.Get("Authorization") != "" {
-			t.Error("the caller's Authorization reached the controller")
+		if strings.Contains(c.Header.Get("Authorization"), tokBridgeMem) {
+			t.Error("the caller's own token reached the controller")
 		}
 		if string(c.Body) != memReq("kagent/assistant") {
 			t.Error("the body that reached the controller is not the verified frame")
@@ -129,7 +129,7 @@ func TestMemoryRPCUserIDRules(t *testing.T) {
 		t.Fatalf("query: status %d", resp.StatusCode)
 	}
 	calls := r.upstreamCalls()
-	if len(calls) != 1 || calls[0].URL != listPath || calls[0].Header.Get("X-User-Id") != "telegram:42" {
+	if len(calls) != 1 || calls[0].URL != listPath || upstreamUser(t, calls[0].Header) != "telegram:42" {
 		t.Errorf("query reached the controller: %+v", calls)
 	}
 }

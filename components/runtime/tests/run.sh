@@ -151,6 +151,25 @@ spec:
         - name: controller
           image: ghcr.io/kagent-dev/kagent/controller:1.0.1
           args: ["--config=/etc/kagent/controller.yaml"]
+---
+# Source: kagent/templates/toolserver-api.yaml
+apiVersion: kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: kagent-api
+  namespace: kagent
+  labels: {app.kubernetes.io/name: kagent}
+spec:
+  url: "http://kagent-controller.kagent:8083/mcp"
+---
+# Source: kagent/templates/toolserver-kagent.yaml
+apiVersion: kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: kagent-tool-server
+  namespace: kagent
+spec:
+  url: "http://kagent-tools.kagent:8084/mcp"
 EOF
 PR="$HERE/kagent-postrender.sh"
 OUT=$(bash "$PR" < "$D/rendered.yaml" 2>"$D/pr-err"); RC=$?
@@ -158,7 +177,7 @@ eq "the post-renderer succeeds" "$RC" 0
 PDOCS=$(yq -c 'select(.!=null)' <<<"$OUT" 2>/dev/null)
 ctl() { jq -c 'select(.kind=="Deployment" and .metadata.name=="kagent-controller")' <<<"$PDOCS"; }
 INIT=$(ctl | jq -c '.spec.template.spec.initContainers[0] // {}')
-eq "every object is still there" "$(jq -r '.kind+"/"+.metadata.name' <<<"$PDOCS" | sort | tr '\n' ' ')" "ConfigMap/kagent-controller Deployment/kagent-controller Deployment/kagent-ui "
+eq "every object is still there" "$(jq -r '.kind+"/"+.metadata.name' <<<"$PDOCS" | sort | tr '\n' ' ')" "ConfigMap/kagent-controller Deployment/kagent-controller Deployment/kagent-ui RemoteMCPServer/kagent-api RemoteMCPServer/kagent-tool-server "
 eq "the controller gets one init container, wait-for-ate-api" "$(ctl | jq -r '[.spec.template.spec.initContainers[]?.name]|join(",")')" wait-for-ate-api
 eq "it waits for the Substrate API Service address the controller dials" "$(jq -r '.command|join(" ")' <<<"$INIT" | grep -c 'nc -z -w 2 api.ate-system.svc 443')" 1
 eq "it gives up after a bounded time (the pod then shows Init:Error, not a silent hang)" "$(jq -r '.command|join(" ")' <<<"$INIT" | grep -cE 'exit 1')" 1
@@ -169,7 +188,7 @@ eq "it is not root, cannot escalate, has a read-only root and no capabilities" "
 eq "it has small resource requests and limits" "$(jq -c '[.resources.requests.cpu,.resources.limits.memory]' <<<"$INIT")" '["5m","32Mi"]'
 eq "the controller container is unchanged" "$(ctl | jq -c '.spec.template.spec.containers')" '[{"args":["--config=/etc/kagent/controller.yaml"],"image":"ghcr.io/kagent-dev/kagent/controller:1.0.1","name":"controller"}]'
 eq "the UI is unchanged" "$(jq -c 'select(.metadata.name=="kagent-ui")|.spec.template.spec|has("initContainers")' <<<"$PDOCS")" false
-grep -v 'kagent-controller' "$D/rendered.yaml" | sed '/^# Source: kagent\/templates\/controller-deployment.yaml/,$d' > "$D/no-ctl.yaml"
+sed '/^# Source: kagent\/templates\/controller-deployment.yaml/,/^---$/d' "$D/rendered.yaml" > "$D/no-ctl.yaml"
 bash "$PR" < "$D/no-ctl.yaml" >/dev/null 2>&1; eq "without the controller Deployment it fails (a renamed object must not drop the wait silently)" "$?" 1
 eq "kagent-helm.sh always passes the post-renderer" "$(grep -c -- '--post-renderer ./kagent-postrender.sh' "$HERE/kagent-helm.sh")" 1
 
@@ -387,6 +406,69 @@ eq "kagent-helm.sh: it names the serving certificate on 8444 as a cause and look
 
 echo "# the CA pools use the key type of Substrate 1.1.0 (P-384, as its own installer creates them)"
 eq "up.sh: five CA pools, all ECDSAP384 (one key type for the pools, as upstream 1.1.0)" "$(grep -E '^mkpool ' "$HERE/up.sh" | awk '{print $NF}' | sort | uniq -c | tr -s ' ' | tr '\n' ';')" " 5 ECDSAP384;"
+
+echo "# the runtime takes an identity token and no identity header (ADR 0006 Amendment 6)"
+eq "kagent values: the controller's auth mode is trusted-proxy" "$(yq -r '.config.server.auth.mode' "$HERE/values/kagent.yaml")" trusted-proxy
+eq "kagent values: the user id claim is the default (sub), not changed" "$(yq -r '.config.server.auth.userIdClaim // "default"' "$HERE/values/kagent.yaml")" default
+eq "kagent values: the ServiceAccount authority is not enabled (the principal would be the ServiceAccount)" "$(yq -r '.config.server.auth.serviceAccount // "off"' "$HERE/values/kagent.yaml")" off
+eq "kagent values: the shell tool switch is not set here (kagent 1.1.1 has it for the whole install only, ADR 0006 Amendment 6)" "$(yq -r '.config.runtimeDefaults.builtinTools.disableBash // "unset"' "$HERE/values/kagent.yaml")" unset
+# The pinned chart, rendered with our values. Needs the network (helm pulls the chart); without it the check says so and is skipped.
+# shellcheck source=../versions.sh
+. "$HERE/versions.sh"
+if command -v helm >/dev/null 2>&1 && timeout 60 helm template kagent "$KAGENT_OCI/kagent" --version "$KAGENT_VERSION" -n kagent -f "$HERE/values/kagent.yaml" > "$D/kagent-render.yaml" 2> "$D/kagent-render.err"; then
+  eq "the pinned kagent chart renders the controller with server.auth.mode trusted-proxy" "$(yq -r 'select(.kind=="ConfigMap" and .metadata.name=="kagent-controller")|.data["controller.yaml"]' "$D/kagent-render.yaml" | yq -r '.server.auth.mode')" trusted-proxy
+else
+  echo "  skip the pinned chart render (helm could not pull $KAGENT_OCI/kagent $KAGENT_VERSION: $(head -c 120 "$D/kagent-render.err"))"
+fi
+# the controller cannot send a token to itself: its own tool server's discovery is off, by the label the post-renderer sets
+eq "kagent-api: discovery is switched off by label" "$(jq -r 'select(.kind=="RemoteMCPServer" and .metadata.name=="kagent-api")|.metadata.labels["kagent.dev/discovery"]' <<<"$PDOCS")" disabled
+eq "kagent-api keeps its other labels" "$(jq -r 'select(.kind=="RemoteMCPServer" and .metadata.name=="kagent-api")|.metadata.labels["app.kubernetes.io/name"]' <<<"$PDOCS")" kagent
+eq "the other tool server is untouched" "$(jq -c 'select(.kind=="RemoteMCPServer" and .metadata.name=="kagent-tool-server")|.metadata|has("labels")' <<<"$PDOCS")" false
+sed '/^# Source: kagent\/templates\/toolserver-api.yaml/,/^---$/d' "$D/rendered.yaml" > "$D/no-api.yaml"
+bash "$PR" < "$D/no-api.yaml" >/dev/null 2>&1; eq "without the kagent-api tool server the post-renderer fails (a renamed object must not leave discovery on)" "$?" 1
+
+echo "# kubectl-ate: the pinned version is used, whatever is on the PATH (ADR 0006 Amendment 6)"
+# shellcheck source=../kubectl-ate.sh
+. "$HERE/kubectl-ate.sh"
+mkdir -p "$D/ka/path-old" "$D/ka/path-new" "$D/ka/net" "$D/ka/tools"
+mkfake() { # dir version
+  printf '#!/bin/sh\n[ "$1" = "--version" ] && echo "kubectl-ate version v%s commit=abc built=x linux/amd64"\nexit 0\n' "$2" > "$1/kubectl-ate"; chmod +x "$1/kubectl-ate"; }
+mkfake "$D/ka/path-old" 1.0.1
+mkfake "$D/ka/path-new" 1.1.0
+eq "version of a binary, read with --version" "$(ate_cli_version "$D/ka/path-new/kubectl-ate")" 1.1.0
+eq "version of an old binary" "$(ate_cli_version "$D/ka/path-old/kubectl-ate")" 1.0.1
+eq "version of something that is not kubectl-ate is empty" "$(ate_cli_version /bin/echo)" ""
+mkdir -p "$D/ka/gnu"; printf '#!/bin/sh\necho "echo (GNU coreutils) 9.4"\necho "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>."\n' > "$D/ka/gnu/echo"; chmod +x "$D/ka/gnu/echo"
+eq "a tool that prints 'version 3' on a later line is not a kubectl-ate version" "$(ate_cli_version "$D/ka/gnu/echo")" ""
+# a fake curl serves the pinned release asset (a script that says it is 1.1.0) and its checksum
+cp "$D/ka/path-new/kubectl-ate" "$D/ka/net/asset"
+ASSUM=$(shasum -a 256 "$D/ka/net/asset" | awk '{print $1}')
+mkdir -p "$D/ka/bin"
+cat > "$D/ka/bin/curl" <<EOS
+#!/usr/bin/env bash
+echo "curl \$*" >> "$D/ka/curl.log"
+out=""; url=""
+while [ \$# -gt 0 ]; do case "\$1" in -o) out=\$2; shift;; http*) url=\$1;; esac; shift; done
+case "\$url" in
+  *.sha256) printf '%s  asset\n' "\${FAKE_SUM:-$ASSUM}" > "\$out";;
+  *) cp "$D/ka/net/asset" "\$out";;
+esac
+EOS
+chmod +x "$D/ka/bin/curl"
+run_ensure() { # dir-on-the-PATH ; prints the version of the kubectl-ate that the shell runs afterwards
+  ( export PATH="$1:$D/ka/bin:/usr/bin:/bin" SUBSTRATE_VERSION=1.1.0 KUBECTL_ATE_DIR="$D/ka/tools"; ate_cli_ensure >"$D/ka/out" 2>&1; ate_cli_version "$(command -v kubectl-ate)" ); }
+: > "$D/ka/curl.log"
+eq "the right version on the PATH is used, nothing is downloaded" "$(run_ensure "$D/ka/path-new")/$(wc -l < "$D/ka/curl.log" | tr -d ' ')" "1.1.0/0"
+eq "an older version on the PATH is not used: the pinned one is downloaded into the tool directory and runs" "$(run_ensure "$D/ka/path-old")/$(wc -l < "$D/ka/curl.log" | tr -d ' ')" "1.1.0/2"
+eq "the message names both versions" "$(grep -c '1.0.1.*1.1.0' "$D/ka/out")" 1
+eq "the copy is in the install's own directory, and the PATH binary was not changed" "$(ls "$D"/ka/tools/*/kubectl-ate 2>/dev/null | wc -l | tr -d ' ')/$(ate_cli_version "$D/ka/path-old/kubectl-ate")" "1/1.0.1"
+: > "$D/ka/curl.log"
+eq "a copy already in the tool directory is reused, nothing is downloaded" "$(run_ensure "$D/ka/path-old")/$(wc -l < "$D/ka/curl.log" | tr -d ' ')" "1.1.0/0"
+rm -rf "$D/ka/tools"
+eq "no kubectl-ate on the PATH: the pinned one is downloaded" "$(run_ensure /nonexistent)" 1.1.0
+rm -rf "$D/ka/tools"
+( export PATH="/nonexistent:$D/ka/bin:/usr/bin:/bin" SUBSTRATE_VERSION=1.1.0 KUBECTL_ATE_DIR="$D/ka/tools" FAKE_SUM=0000; ate_cli_ensure >"$D/ka/out" 2>&1 ); eq "a checksum that does not match stops the install" "$?" 1
+eq "up.sh uses the helper and has no download of its own left" "$(grep -c '^ate_cli_ensure' "$HERE/up.sh")/$(grep -c 'releases/download' "$HERE/up.sh")" "1/0"
 
 echo
 echo "passed=$PASS failed=$FAIL"

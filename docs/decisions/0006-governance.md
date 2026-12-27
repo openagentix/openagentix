@@ -812,3 +812,84 @@ A caller that is added later states its own rule. Any port that upstream adds la
 ### Limits
 
 The live check proves what the plugin of the cluster enforces. On a cluster whose plugin does not enforce policies, the chart renders the same policy and nothing is closed.
+
+## Amendment 6 (2026-12-25): the runtime takes no identity header, only an identity token
+
+Status: Proposed. An independent review comes before merge. It builds on F4 and Amendments 3 to 5, and it applies to kagent 1.1.1 (the runtime pin of this release) on fresh installs. It has no migration: an install made earlier is reinstalled.
+
+### Design rule
+
+The runtime trusts no identity header from a sandbox. A sandbox runs code that the model chose, so what it sends to the runtime cannot be believed to name a user. Every request that reaches the runtime's controller on the A2A port must carry exactly one `Authorization: Bearer <token>` header. The user id is the `sub` claim of that token. `X-User-Id` and `?user_id=` are not read.
+
+### Why
+
+The controller used to take the user from a request header. It is now hardened: it requires an identity token, and a request with no token names no user.
+
+### Decision
+
+1. **The runtime is set to `config.server.auth.mode: trusted-proxy`** in `components/runtime/values/kagent.yaml`. A test renders the pinned kagent chart with our values and checks the mode.
+2. **What that mode checks**, read in kagent v1.1.1 (`go/core/internal/httpserver/auth/proxy_authn.go`, `go/core/internal/runtimeauth/provider.go`, `go/core/pkg/auth/credential.go`) and run against the real provider code in a scratch copy of v1.1.1 with our token (the request shapes and answers are in "Proof"):
+   - exactly one `Authorization` header with the scheme `Bearer`, else refused (no header: refused; two headers: refused);
+   - the token is parsed **without checking a signature**; the user id is the `sub` claim (`server.auth.userIdClaim` can name another claim; we keep `sub`); the issuer is the `iss` claim; a token with no `sub` is refused; an `exp` in the past is refused, and `exp` is checked again each time the controller reuses the token for the same request;
+   - `X-User-Id` and `?user_id=` are not read for such a request;
+   - a token with the claim `actor.ate.dev`, or whose issuer is the Substrate actor issuer, takes the runtime's own verified path and never falls back to this one;
+   - the principal id is `base64url("trusted-proxy:" + iss) + "." + base64url(sub)`.
+3. **The token is an identity carrier, not a credential.** It is unsigned (`alg` `none`), has the claims `iss` and `sub` only, and has no `exp` (the controller checks `exp` at each use, and one turn can last longer than any short lifetime; a token with no `exp` has no lifetime to outlast). `iss` is the fixed value `openagentix` for every caller, so one user id is one principal, whichever of our components sends it and whichever gate replica handles it.
+4. **Who may name a user, since the mode checks no signature.** (a) A sandbox gets its identity from the platform's egress path, and the controller refuses a request that has no token. (b) Every other pod is held by the network policy on port 8083, which names the gate, the egress proxy, the runtime's own pods and the callers the operator lists. A pod that is one of those sources can name any user. That is the trust each of them had before this amendment. On a cluster whose network plugin does not enforce policies (kind's default), any pod can reach 8083.
+5. **Who sends the token.**
+
+   | Component | Before | Now |
+   |---|---|---|
+   | A2A gate: A2A calls, agent card, event calls, memory routes | `X-User-Id` | one identity token for the user the caller's rule resolved (the card uses the fixed id `a2a-gate`). It removes every caller-sent identity header, the query and `Authorization` as before. A container agent of a route (ADR 0015) is not the runtime and still gets `X-User-Id` |
+   | Telegram bridge with the gate off (A2A and memory) | `X-User-Id` | the same token. With the gate on it calls the gate and nothing changes |
+   | Schedules (`tools/a2a-call`) with the gate off | `X-User-Id` | the same token. With the gate on (a token file is set) it calls the gate and nothing changes |
+   | `tools/oa-eval` | through the gate (`X-User-Id`, bearer token) | with a token file: unchanged. With none (`--agent-url` to the controller): the same token |
+   | Console Playground | through the gate | unchanged |
+   | `hack/ask.sh` | through the gate | unchanged |
+   | Kourier broker | `X-User-Id`, or a key to the gate | **needs the gate.** The broker is not ours and cannot send an identity token; with the gate off the render fails and says so |
+   | `networkPolicy.extraA2ACallers` | `X-User-Id` | the operator's component sends the token (`docs/` and the values comment give the shape). Without a token the controller refuses it |
+   | kagent UI | `X-User-Id` through its proxy | **does not work** without an authenticating proxy in front (kagent's own `oauth2-proxy` option). Its policy admits nobody by default, as before. The UI strips `X-User-Id` in this mode by design |
+   | the controller's own `kagent-api` tool server | no header | the controller cannot send a token to itself, so its tool discovery is switched off for that one object (the label `kagent.dev/discovery: disabled`, set by the post-renderer). The object stays `Accepted` and agents that use it list its tools at run time with their own token |
+   | CI scripts that call 8083 directly (`msgid-scope.sh`, event live checks, bench, use case helpers) | `X-User-Id` | the same token, built by one shell helper (`hack/ci/lib/identity-token.sh`; the bench client and the verify sender have the same few lines in Python) |
+
+6. **Egress origins.** An agent's `egress.allow` entry (chart agents) and an origin the control plane writes are refused in three places: the chart render (`oa.agentEgress`), the controller's check (`catalog.ForbiddenEgressHost`) and the admission guard (a key allowlist, written in CEL and run in `hack/ci/guardtest`). One table of cases (`services/control-plane/testdata/egress-hosts.json`) drives the Go check and the guard test. The forms:
+   - refused in all three, whatever the operator lists: a name of the agents namespace (`<ns>`, `<ns>.svc`, a name under either, with any cluster domain); a pod DNS name; a wildcard over service or pod names (`*.svc...`, `*.pod...`); any origin on the controller's ports (`networkPolicy.controllerPort`, 8083, and the TLS port 8444), whatever the host;
+   - refused by the controller check and the guard unless the operator lists exactly its host:port in `egress.inClusterDestinations`, and rendered by the chart (chart agent entries are written by the operator): other names that are not public (an address, a name without a dot, a last label such as `.local` or `.internal`, a wildcard under one of those, a `.pod.` name outside the listed namespaces).
+   A render with no such entry is byte for byte what it was. A platform policy should not list a host whose DNS the operator does not control: a name that resolves to a cluster address is the operator's to prevent, and only the port rule above holds for it.
+7. **The shell tool stays on, and this is narrowing that is not done.** kagent 1.1.1 has one switch for the built-in shell tool, `config.runtimeDefaults.builtinTools.disableBash`, in the controller's configuration. It has no per-agent field. Skills run through the shell tool, and the quick start and the use cases use skills, so setting it for the whole install would break them. It is left on. This amendment does not rely on it: step 1 is what closes the path, and any other tool that can send an HTTP request is covered the same way.
+8. **`components/runtime/up.sh`** used any `kubectl-ate` it found on the path without looking at its version, and an older one cannot create the P-384 pools. It now runs `kubectl-ate --version`. A binary on the path is used only when its version is the pinned one. Otherwise the pinned one is taken from the install's own tool directory (`KUBECTL_ATE_DIR`, default `$HOME/.local/share/openagentix/kubectl-ate/v<version>/`) or downloaded there with its SHA-256 checked as before, and put first on the path for this run. The binary on the path is never replaced.
+
+### Places that read the user id as the runtime has it
+
+The principal id at the runtime is a function of the user id (`sub`) and the fixed issuer, so it is stable. It has a different form from before: the raw string became `base64url(...).base64url(...)`. Every place that handles the id is listed here with how it is covered.
+
+| Place | What it holds | Covered by |
+|---|---|---|
+| Gate: conversation binding key (Amendment 3) | the gate's own user id (the rule's id), not the runtime's | unchanged code path, `conversation_test.go`; `identity_test.go` shows one user is one principal in two gate processes and across the A2A and memory routes |
+| Gate: audit line `user_id` hash, `user_key` | the gate's own user id | unchanged, `gate_test.go` audit tests |
+| Runtime sessions (creator) and the session ownership check (`msgid-scope.sh`) | the principal | the script sends the same token on both calls; live in CI |
+| Runtime long-term memory rows and the gate's memory `List` and `Delete` | the principal | the A2A call and the memory call carry the same token (`identity_test.go`); the memory expiry job selects by `expires_at` and content, not by user, so its code is unchanged |
+| Tool server audit subjects (`actor/kagent/session-...`) | the sandbox's actor token, not the user | unchanged |
+| Model gateway key metadata (`user_id` of a virtual key) | the agent's key | unchanged |
+| Quotas and budgets (ADR 0029) | per agent key | unchanged |
+| Console (users, Playground) | the gate's caller and user | unchanged, it uses the gate |
+
+A user's rows written before this amendment are not visible after it (a fresh install has none).
+
+### Scale
+
+There is no new component, no extra hop and no state per agent or per replica. The token is a pure function of the user id, so any number of gate replicas, Telegram bridge pods and schedule pods send the same token for the same user. The refusal in the controller is one header check per request. The egress checks are in the render, the controller and the guard, and cost nothing per request. A fleet with many clusters sets the mode once in the runtime values file.
+
+### What remains
+
+- A pod that is a named source on 8083 can still name any user, as before (point 4b). The network policy is the boundary, and it is only as strong as the cluster's network plugin.
+- The controller does not check the token's signature in this mode. A signature check would need the controller to hold a key that every caller shares or a key per caller, and the controller never reads Secrets. If the runtime later adds verification, the tokens can be signed then.
+- An allowlist entry that names a host whose DNS the operator does not control is not covered by the host rules (point 6). The port rule still refuses it on the controller's ports.
+- The runtime forwards a user's identity token to the agent runtime. It is not a credential.
+- The shell tool is on (point 7).
+
+### Proof
+
+- Offline: the gate, bridge and `a2a-call` tests decode what they send with a copy of the runtime's rules (`kagentPrincipal` in `services/a2a-gate/internal/gate/identity_test.go`); the chart tests render the runtime values and the egress refusals; `make test-guard` runs the guard on the Kubernetes CEL code with the shared host table.
+- The real provider code of kagent v1.1.1 (a scratch test in a clone, not in this repository) with our token: no `Authorization` header gives "unauthenticated: missing or invalid Authorization header", also with `X-User-Id` and `?user_id=` set; our token gives the principal `dHJ1c3RlZC1wcm94eTpvcGVuYWdlbnRpeA.dGVsZWdyYW06NDI` for `telegram:42` and ignores `X-User-Id` and `?user_id=`.
+- Live, on k3s in CI, which enforces network policy: `hack/ci/runtime-identity-live.sh`, after an install with the probe scenario (`components/runtime/tests/identity-probe`, a scripted run of the stub model that drives the bash tool from inside the sandbox). The result is in `docs/diary/what-works.md` once the run has passed.

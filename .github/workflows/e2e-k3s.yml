@@ -19,6 +19,12 @@ on:
       - hack/ci/netpol-test.sh
       - hack/ci/servers-namespace-netpol.sh
       - hack/ci/controller-netpol-live.sh
+      - hack/ci/runtime-identity-live.sh
+      - hack/ci/lib/identity-token.sh
+      - components/runtime/tests/identity-probe/**
+      - components/runtime/values/kagent.yaml
+      - components/runtime/kagent-postrender.sh
+      - services/a2a-gate/**
       - hack/servers-namespace-check.sh
       - components/tools/servers-namespace-values.yaml
       - charts/openagentix/templates/networkpolicy.yaml
@@ -94,6 +100,21 @@ jobs:
         run: |
           set -o pipefail
           hack/ci/controller-netpol-live.sh 2>&1 | tee controller-netpol.log
+      - name: the runtime names a caller from one identity token and from nothing else (ADR 0006 Amendment 6)
+        # The same install again with the stub model's probe scenario (a scripted run, components/runtime/tests/identity-probe): the bash tool of the quick start agent sends two
+        # requests from the sandbox to the controller. The script then shows, from here and from the sandbox, that a request with no token is refused, that a token names its
+        # user and only that user sees the task, and that the agent still answers through the A2A gate.
+        if: always() && steps.smoke.outcome == 'success'
+        env:
+          PROFILE: quickstart
+          QUICKSTART_BYO: "1"
+          AGENT_WAIT: 300s
+          STUB_SCENARIOS: components/runtime/tests/identity-probe
+          RUNTIME_IDENTITY_LIVE: "1"
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install-runtime-identity.log
+          hack/ci/runtime-identity-live.sh 2>&1 | tee runtime-identity.log
       - name: the MCP servers in a namespace of their own, on a plugin that enforces NetworkPolicy (ADR 0031 Amendment 1)
         # The upgrade path as a user does it: the same install again, with components/tools/servers-namespace-values.yaml in the list. install.sh makes and labels the namespace,
         # moves fetch and osv, restarts the tool servers that call them and runs its install check; then the smoke test makes a real call of osv through the profile
@@ -105,6 +126,7 @@ jobs:
           QUICKSTART_BYO: "1"
           AGENT_WAIT: 300s
           VALUES_FILE: components/tools/servers-namespace-values.yaml
+          STUB_SCENARIOS: components/runtime/tests/identity-probe   # the same values as the step before: Helm replaces the release values on every run
           SERVERS_NAMESPACE_LIVE: "1"
           SMOKE_BYO: "1"
         run: |

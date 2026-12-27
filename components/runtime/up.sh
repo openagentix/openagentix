@@ -22,6 +22,8 @@ cluster_check_type || exit 1
 . ./auth-config.sh        # ate_issuer, ate_auth_config (issue #164)
 # shellcheck source=kagent-db.sh
 . ./kagent-db.sh          # kagent_pg_admin_secret, kagent_db_secrets (no password in a process argument)
+# shellcheck source=kubectl-ate.sh
+. ./kubectl-ate.sh        # ate_cli_version, ate_cli_ensure: kubectl-ate at the pinned version
 # shellcheck source=retry.sh
 . ./retry.sh              # oa_retry: a bounded retry for the steps that use a database right after it is Ready (issue #100)
 # rtk (user's shell hook) rewrites some kubectl invocations; use the real binary when run interactively.
@@ -30,17 +32,8 @@ t0=$(date +%s)
 log(){ printf '\n=== %s (+%ss)\n' "$*" "$(( $(date +%s) - t0 ))"; }
 
 # --- 0. kubectl-ate plugin (needed to mint CA/JWT pools) -------------------------------------
-if ! command -v kubectl-ate >/dev/null; then
-  BIN=${KUBECTL_ATE_DIR:-$HOME/.local/bin}; mkdir -p "$BIN"
-  OS=$(uname -s | tr '[:upper:]' '[:lower:]'); ARCH=$(uname -m); case "$ARCH" in x86_64) ARCH=amd64;; aarch64) ARCH=arm64;; esac
-  # Plain curl of the public release asset plus its .sha256: no GitHub login needed.
-  ASSET="kubectl-ate-$OS-$ARCH"; URL="https://github.com/kagent-dev/substrate/releases/download/v$SUBSTRATE_VERSION/$ASSET"
-  DL=$(mktemp -d)
-  curl -fsSL -o "$DL/$ASSET" "$URL" && curl -fsSL -o "$DL/$ASSET.sha256" "$URL.sha256"
-  [ "$(shasum -a 256 "$DL/$ASSET" | awk '{print $1}')" = "$(awk '{print $1}' "$DL/$ASSET.sha256")" ] \
-    || { echo "kubectl-ate checksum mismatch" >&2; exit 1; }
-  install -m 0755 "$DL/$ASSET" "$BIN/kubectl-ate"; rm -rf "$DL"; export PATH="$BIN:$PATH"
-fi
+# The pinned version (versions.sh), whatever is on the PATH: an older one fails on the P-384 pools (kubectl-ate.sh).
+ate_cli_ensure || exit 1
 
 # --- 1. kind cluster: v1.37 node, no feature gates needed (CTB/PodCertificateRequest are GA in certificates.k8s.io/v1)
 log "$CLUSTER_TYPE cluster"

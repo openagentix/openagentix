@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/openagentix/openagentix/tools/a2a-call/internal/identity"
 )
 
 // DefaultMaxResponse is the largest response body accepted when Config.MaxResponse is 0.
@@ -151,9 +153,13 @@ func Run(ctx context.Context, c Config) (res Result, _ error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("A2A-Version", "1.0")
-	req.Header.Set("X-User-Id", c.UserID)
 	if token != "" {
+		// a call to the A2A gate: the gate takes the caller from the token and the user from X-User-Id
+		req.Header.Set("X-User-Id", c.UserID)
 		req.Header.Set("Authorization", "Bearer "+token)
+	} else {
+		// a call to the runtime's controller (gate off): it reads the user from one identity token and not from X-User-Id (ADR 0006 Amendment 6)
+		req.Header.Set("Authorization", "Bearer "+identity.Token(c.UserID))
 	}
 	tp, traceID := newTraceparent(c.Traceparent)
 	req.Header.Set("traceparent", tp) // traceparent only: no baggage, so no id or user id rides to model providers
