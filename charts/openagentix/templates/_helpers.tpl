@@ -98,7 +98,9 @@ numbers, month/weekday names, ranges, steps and lists. The API server validates 
 {{/* OTLP endpoint every component exports to: observability.otlp.endpoint, else the bundled Jaeger; fails when neither exists. */}}
 {{- define "oa.obsEndpoint" -}}
 {{- $o := .Values.observability -}}
-{{- if $o.otlp.endpoint -}}{{ $o.otlp.endpoint }}
+{{- if $o.otlp.endpoint -}}
+{{- if regexMatch "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@" (toString $o.otlp.endpoint) }}{{ fail "observability.otlp.endpoint must not contain a user name or password (scheme://user:password@host): collector credentials are not supported, and the value is copied into a ConfigMap and the gateway policy" }}{{ end -}}
+{{ $o.otlp.endpoint }}
 {{- else if $o.bundled.enabled -}}http://jaeger.{{ $o.namespace }}.svc.cluster.local:{{ if eq $o.otlp.protocol "grpc" }}4317{{ else }}4318{{ end }}
 {{- else -}}{{ fail "observability.enabled needs observability.otlp.endpoint or observability.bundled.enabled" }}
 {{- end -}}

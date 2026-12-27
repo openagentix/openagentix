@@ -28,7 +28,7 @@ A review counts only with evidence. Dates are the dates of the review. "Agent" m
 | Console | Playground through the A2A gate | 2026-12-08, agent, #310 | reviewed, fixes merged |
 | Console | Playground stream (ADR 0007 Amendment 3) | 2026-12-09, agent, #330 and #339 | reviewed, fixes merged |
 | Console | Knowledge page (read-only) | 2026-12-08, agent, #316 | reviewed, fixes merged |
-| Console | Read routes for traces, metrics, schedules and access | none | NOT reviewed |
+| Console | Read routes for traces, metrics, schedules and access | 2026-12-27, independent review (agent), #420 | reviewed, follow-ups open |
 | Control plane | Controller RBAC (namespaced Roles, no Secret read) | 2026-11 (0.2.0), agent, first review; changelog 0.2.0 Security. 2026-12-10, agent, rendered full demo | reviewed 2026-12-10, no open finding |
 | Control plane | Admission guard policies (key allowlists, run with the Kubernetes CEL code and on a real API server) | 2026-11 (0.2.0), agent, second review (#10); 2026-11-28, agent, #267 and #271 (budget classes); 2026-12-08, agent, #319 (guard first on upgrade) | reviewed, fixes merged |
 | Control plane | Container agent runtime (ADR 0015) and its tool server (ADR 0019) | 2026-11-25 and 2026-11-26, agent, slice 1 of ADR 0015 and #134 | reviewed, follow-ups open |
@@ -43,14 +43,15 @@ A review counts only with evidence. Dates are the dates of the review. "Agent" m
 | Chart | NetworkPolicies (kagent UI and port 8083, tools, diagnostics, knowledge, servers namespace) | 2026-11 (0.2.0), agent; changelog 0.2.0 Security. Per feature in #248, #300 and #316 | reviewed, fixes merged |
 | Chart | Pod security settings of every workload | 2026-12-10, agent, rendered full demo | reviewed 2026-12-10, no open finding |
 | Chart | Two replicas and disruption budgets (ADR 0024) | 2026-11-26, agent, ADR review (#221); 2026-12-09, agent, #332 | reviewed, fixes merged |
-| Chart | Observability (metrics, traces, content capture) | none (only its RBAC was looked at on 2026-12-10) | NOT reviewed |
+| Chart | Observability (metrics, traces, content capture) | 2026-12-27, independent review (agent), #420 | reviewed, follow-ups open |
 | Installer | Handling of keys and tokens (Secrets from the environment, generated values, gate key hashes, console token) | 2026-11-27, agent, diagnostics bearer in #248; 2026-11-27, agent, #255 (Secrets are not rotated on an error); 2026-12-10, agent | reviewed 2026-12-10, no open finding |
 | Installer | Images from a registry, pinned by digest (ADR 0022) | 2026-11-26, agent, #188 | reviewed, fixes merged |
 | Installer | Install from release images (`RELEASE_VERSION`) | 2026-12-08, agent, #313 | reviewed, fixes merged |
 | Installer | k3d API server serves the signing keys anonymously (#190) | 2026-12-10, agent | reviewed 2026-12-10, no open finding |
 | Release pipeline | Image signing, SBOM, verification (ADR 0018), multi-arch images | 2026-12-08, agent, #313 and #315 | reviewed, fixes merged |
 | Sample `records` service | Approvals, REST guard, desk page | 2026-11-27, agent, #233 and #238; 2026-11-28, agent, #268; 2026-12-09, agent, #325 | reviewed, fixes merged |
-| Stub model | Scripted model for tests and the quick start | none | NOT reviewed |
+| Stub model | Scripted model for tests and the quick start | 2026-12-27, independent review (agent), #420 | reviewed, follow-ups open |
+| AgentAccess | Per-agent access rules and their delivery to the A2A gate | 2026-12-24, agent, three reviews in #363 (merged 2026-12-24) | reviewed, follow-ups open (#398, #406) |
 
 ## Not covered here
 

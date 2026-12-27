@@ -526,6 +526,7 @@ Tabs: Policy (the platform policy as a key-value list and YAML), Gate callers (c
 - One turn: header with trace id and context id (copy), the waterfall, and a detail panel for the selected span (attributes in platform names; tool arguments are not shown because content capture is off).
 - Fixed notice when content capture is off: "Prompts and answers are not stored (content capture is off)."
 - Limit notice for the bundled Jaeger: "The bundled trace store keeps the last 2,000 traces in memory."
+- Limit of the design (docs, not a page notice): spans are written by the senders and are not authenticated, so a workload that may send OTLP can add turns this page shows, and a flood can push old turns out of the in-memory store. Traces are diagnostics. The A2A gate's audit log is the record.
 
 ### 6.14 Costs
 
