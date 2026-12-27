@@ -18,6 +18,9 @@
 #      key ConfigMap entry, a Secret that is not a key Secret, a takeover of a foreign object, any other resource).
 #   7. AgentAccess (ADR 0016): the CRD and its schema refusals, the status subresource, the namespace rule, and the guard of the access list and of the status
 #      as the controller (impersonated), including the largest list.
+#   8. The registry (ADR 0033, slice 1): the five CRDs install; a version object cannot be changed; a too long or a dotted name is refused; an ordinary user cannot
+#      delete a registry object while a deleted namespace still completes; the guard refuses a publishedBy of another user; and setting both toolProfile and
+#      toolProfileRef on an AgentDefinition is refused.
 # Needs: kind, kubectl, helm, docker, jq, yq (the Python jq wrapper), curl. Time: about 3-5 minutes.
 # Environment: KIND_CLUSTER (default oa-ci-test), KIND_NODE_IMAGE (default: kind's own), KAGENT_CRDS_DIR, KEEP=1.
 set -euo pipefail
@@ -867,6 +870,105 @@ done
 [ "$(kubectl -n kagent get rolebindings -o json | jq '[.items[]|select(.roleRef.name|test("access-(admin|viewer)"))]|length')" = 0 ] && ok "no binding gives access-admin or access-viewer to anyone" || bad "no binding gives access-admin or access-viewer" "a binding exists"
 [ "$(kubectl auth can-i create agentaccesses -n kagent --as=system:serviceaccount:openagentix-system:nobody 2>/dev/null || true)" = no ] && ok "an unbound ServiceAccount may not create a rule" || bad "an unbound ServiceAccount may not create a rule" "the API server says yes"
 kubectl -n kagent delete agentaccess smoke >/dev/null 2>&1 || true
+
+# ---- The registry (ADR 0033, slice 1): the kinds and their guard, on a real API server ----
+echo "# registry: the CRDs, the name and immutability rules, the guard of deletes and of identities, toolProfileRef (a real API server)"
+RGT=team-a
+kubectl get namespace "$RGT" >/dev/null 2>&1 || kubectl create namespace "$RGT" >/dev/null
+RGARGS=("${ARGS[@]}" --set controlPlane.registry.enabled=true --set mcp.virtual.ownServiceAccounts=true --set mcp.serversNamespace=mcp-servers
+        --set "controlPlane.registry.namespaces={openagentix-system,$RGT}"
+        --set 'controlPlane.policy.registry.platformApproverIdentities={system:serviceaccount:openagentix-system:platform-applier}'
+        --set 'controlPlane.policy.registry.breakGlassIdentities={break-glass-admin}')
+helm "${RGARGS[@]}" | yq -c 'select(.!=null)' > "$TMP/rg.jsonl"
+RGPLURALS='^(toolservers|toolserverversions|toolprofiles|toolprofileversions|registryapprovals)$'
+jq -c "select(.kind==\"CustomResourceDefinition\" and (.spec.names.plural|test(\"$RGPLURALS\")))" "$TMP/rg.jsonl" > "$TMP/rg-crds.jsonl"
+[ "$(jq -s length "$TMP/rg-crds.jsonl")" = 5 ] && ok "the render has the five registry CRDs" || bad "the render has the five registry CRDs" "got $(jq -s length "$TMP/rg-crds.jsonl")"
+allowed "the five registry CRDs are accepted (strict validation; metadata is {type: object}; the CEL rules are within the cost budget)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-crds.jsonl'"
+for c in toolservers toolserverversions toolprofiles toolprofileversions registryapprovals; do
+  for _ in $(seq 1 90); do
+    [ "$(kubectl get crd "$c.openagentix.io" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)" = True ] && break
+    sleep 1
+  done
+done
+# the AgentDefinition CRD of this render carries toolProfileRef: apply it again so the field is known to the API server
+jq -c 'select(.kind=="CustomResourceDefinition" and .metadata.name=="agentdefinitions.openagentix.io")' "$TMP/rg.jsonl" | kubectl apply --server-side --validate=strict --force-conflicts -f - >/dev/null
+jq -c 'select(.kind|IN("Role","RoleBinding")) | select(.metadata.name|test("^openagentix-(control-plane-registry|registry-(publisher|approver|viewer))$"))' "$TMP/rg.jsonl" > "$TMP/rg-rbac.jsonl"
+allowed "the registry Roles are accepted (strict validation)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-rbac.jsonl'"
+jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding")' "$TMP/rg.jsonl" > "$TMP/rg-policies.jsonl"
+allowed "the policies of the guard with the registry on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-policies.jsonl'"
+for p in openagentix-registry-guard openagentix-control-plane-guard-registry; do
+  j=""
+  for _ in $(seq 1 90); do
+    j=$(kubectl get validatingadmissionpolicy "$p" -o json)
+    jq -e '(.status.observedGeneration // 0) >= .metadata.generation' >/dev/null <<<"$j" && break
+    sleep 1
+  done
+  if jq -e '(.status.observedGeneration // 0) >= .metadata.generation' >/dev/null <<<"$j"; then
+    w=$(jq -c '[.status.typeChecking.expressionWarnings[]?|{fieldRef,warning}]' <<<"$j")
+    [ "$w" = "[]" ] && ok "$p: no type-checking warning" || bad "$p: type-checking warnings" "$w"
+  else
+    bad "$p: the API server did not report typeChecking in 90 s" ""
+  fi
+done
+# two people: a publisher and an approver, bound by this test (the chart binds nobody)
+kubectl create rolebinding rg-alice -n "$RGT" --role=openagentix-registry-publisher --user=alice >/dev/null
+kubectl create rolebinding rg-bob -n "$RGT" --role=openagentix-registry-approver --user=bob >/dev/null
+HASH=sha256:$(printf 'a%.0s' $(seq 1 64))
+rgitem() { # rgitem <Kind> <name>
+  jq -nc --arg k "$1" --arg n "$2" --arg ns "$RGT" '{apiVersion:"openagentix.io/v1alpha1",kind:$k,metadata:{name:$n,namespace:$ns},spec:{description:"d",owner:{team:"security"}}}'
+}
+rgtsv() { # rgtsv <server> <version> <publisher> [jq edit]
+  jq -nc --arg s "$1" --arg v "$2" --arg u "$3" --arg ns "$RGT" "{apiVersion:\"openagentix.io/v1alpha1\",kind:\"ToolServerVersion\",metadata:{name:(\$s+\".\"+\$v),namespace:\$ns},spec:{toolServer:\$s,version:\$v,publishedBy:\$u,source:{remote:{url:\"https://mcp.example/mcp\",transport:\"streamable-http\"}},tools:[{name:\"query\",effect:\"read\"}]}} | ${4:-.}"
+}
+rgitem ToolServer vulndb > "$TMP/rg-item.json"
+rgtsv vulndb 1.0.0 alice > "$TMP/rg-tsv.json"
+allowed "a publisher creates an item (as the user alice, with the Role of the chart)" kubectl apply --as=alice -f "$TMP/rg-item.json"
+allowed "a publisher creates a version in their own name" kubectl apply --as=alice -f "$TMP/rg-tsv.json"
+rgtsv vulndb 1.0.1 mallory > "$TMP/rg-tsv-other.json"
+refused "a version published in another user's name is refused" "publishedBy must be the name of the user who publishes the version" kubectl apply --as=alice --dry-run=server -f "$TMP/rg-tsv-other.json"
+# names
+rgitem ToolServer a.b > "$TMP/rg-dot.json"
+refused "an item name with a dot is refused" "name must be a DNS label" kubectl apply --dry-run=server -f "$TMP/rg-dot.json"
+rgitem ToolServer "$(printf 'a%.0s' $(seq 1 41))" > "$TMP/rg-long.json"
+refused "an item name of 41 characters is refused" "name must be at most 40 characters" kubectl apply --dry-run=server -f "$TMP/rg-long.json"
+rgtsv vulndb 1.0.2 alice '.metadata.name="vulndb.9.9.9"' > "$TMP/rg-tsv-name.json"
+refused "a version object whose name is not <item>.<version> is refused" "the name of a version must be" kubectl apply --dry-run=server -f "$TMP/rg-tsv-name.json"
+# immutability
+refused "a version cannot be changed (an administrator changes its tools)" "a version cannot be changed" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --type=merge -p '{"spec":{"tools":[{"name":"query","effect":"write"}]}}'
+refused "a version cannot be changed (the publisher is rewritten)" "a version cannot be changed" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --type=merge -p '{"spec":{"publishedBy":"mallory"}}'
+# an approval in the approver's own name, and the append-only rule
+jq -nc --arg ns "$RGT" --arg h "$HASH" '{apiVersion:"openagentix.io/v1alpha1",kind:"RegistryApproval",metadata:{name:"vulndb-1-0-0-ok",namespace:$ns},spec:{subject:{kind:"ToolServerVersion",name:"vulndb.1.0.0",hash:$h},state:"Approved",approver:{user:"bob"},reason:"checked"}}' > "$TMP/rg-ra.json"
+allowed "an approver approves in their own name" kubectl apply --as=bob -f "$TMP/rg-ra.json"
+jq '.metadata.name="x"|.spec.approver.user="carol"' "$TMP/rg-ra.json" > "$TMP/rg-ra-other.json"
+refused "an approval in another user's name is refused" "approver.user must be the name of the user who decides" kubectl apply --as=bob --dry-run=server -f "$TMP/rg-ra-other.json"
+jq '.metadata.name="y"|.spec.approver={platform:{}}' "$TMP/rg-ra.json" > "$TMP/rg-ra-platform.json"
+refused "an approval as the platform from an unlisted user is refused" "approver.platform is accepted only from the platform approver identities" kubectl apply --as=bob --dry-run=server -f "$TMP/rg-ra-platform.json"
+refused "an approval cannot be changed (append-only)" "a RegistryApproval cannot be changed" kubectl -n "$RGT" patch registryapproval vulndb-1-0-0-ok --type=merge -p '{"spec":{"reason":"other"}}'
+# status: the controller only
+STATUS_RG='{"status":{"observedGeneration":1,"state":"Draft"}}'
+refused "a user cannot write a status (even the administrator of the cluster)" "only the control plane may write the status of a registry object" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --subresource=status --type=merge -p "$STATUS_RG"
+# deletes
+refused "a delete of a version is refused, even for the administrator of the cluster (no Role is enough: the guard refuses it)" "registry objects cannot be deleted" kubectl -n "$RGT" delete toolserverversion vulndb.1.0.0
+refused "a delete of an item is refused" "registry objects cannot be deleted" kubectl -n "$RGT" delete toolserver vulndb
+refused "a delete of an approval is refused" "registry objects cannot be deleted" kubectl -n "$RGT" delete registryapproval vulndb-1-0-0-ok
+allowed "a break-glass identity may delete" kubectl -n "$RGT" delete toolserverversion vulndb.1.0.0 --as=break-glass-admin --as-group=system:masters --dry-run=server
+# a namespace delete still completes (the namespace controller deletes the registry objects while the namespace is terminating)
+kubectl create namespace rg-gone >/dev/null
+sed 's/"namespace":"team-a"/"namespace":"rg-gone"/' "$TMP/rg-item.json" | kubectl apply -f - >/dev/null
+sed 's/"namespace":"team-a"/"namespace":"rg-gone"/' "$TMP/rg-tsv.json" | jq -c '.spec.publishedBy="kubernetes-admin"' | kubectl apply --as=kubernetes-admin --as-group=system:masters -f - >/dev/null 2>&1 || true
+kubectl delete namespace rg-gone --wait=false >/dev/null
+GONE=no
+for _ in $(seq 1 120); do
+  kubectl get namespace rg-gone >/dev/null 2>&1 || { GONE=yes; break; }
+  sleep 2
+done
+[ "$GONE" = yes ] && ok "a namespace with registry objects is deleted (the guard lets the namespace controller delete them)" || bad "a namespace with registry objects is deleted" "still there after 240 s: $(kubectl get namespace rg-gone -o jsonpath='{.status.conditions}' 2>&1 | cut -c1-400)"
+# toolProfileRef beside toolProfile
+BOTH=$(jq -c '.spec.toolProfileRef={namespace:"team-a",name:"lookup"}|.spec.toolProfile="lookup"' <<<"$DEF")
+refused "setting both toolProfile and toolProfileRef is refused" "set only one of toolProfile and toolProfileRef" kubectl apply --dry-run=server -f - <<<"$BOTH"
+ONLYREF=$(jq -c '.metadata.name="rg-ref"|del(.spec.toolProfile)|.spec.toolProfileRef={namespace:"team-a",name:"lookup"}' <<<"$DEF")
+allowed "toolProfileRef alone is accepted by the schema (the controller refuses it, not the schema)" kubectl apply --dry-run=server -f - <<<"$ONLYREF"
+kubectl delete rolebinding rg-alice rg-bob -n "$RGT" >/dev/null 2>&1 || true
 
 echo
 echo "apiserver-test: passed=$PASS failed=$FAIL"

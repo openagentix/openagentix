@@ -369,6 +369,21 @@ func TestReservedNamesAreScopedToTheDefinitionsNamespace(t *testing.T) {
 	}
 }
 
+// ADR 0033: toolProfileRef is in the schema, but nothing resolves a registry profile yet, so a definition that sets it is refused with a sentence, never
+// run with the reference silently ignored. The string field is not affected.
+func TestToolProfileRefIsNotAvailableYet(t *testing.T) {
+	v := run(t, func(d *api.AgentDefinition, c *catalog.Catalog, _ *catalog.Policy) {
+		d.Spec.ToolProfile = ""
+		d.Spec.ToolProfileRef = &api.ToolProfileRef{Namespace: "security-tools", Name: "lookup", Version: "3"}
+	})
+	if !has(v, "toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile") {
+		t.Fatalf("%q", v)
+	}
+	if v := run(t, func(d *api.AgentDefinition, _ *catalog.Catalog, _ *catalog.Policy) {}); has(v, "toolProfileRef") {
+		t.Fatalf("a definition without toolProfileRef is not told about it: %q", v)
+	}
+}
+
 func TestKnowledgeAndNotifyCollectionsAndDestinationsAreNotAvailableYet(t *testing.T) {
 	v := run(t, func(d *api.AgentDefinition, c *catalog.Catalog, _ *catalog.Policy) {
 		d.Spec.Knowledge = api.Knowledge{Collections: []string{"docs"}}

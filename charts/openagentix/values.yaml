@@ -757,6 +757,15 @@ controlPlane:
     # How many AgentAccess objects may exist in the agents namespace (a ResourceQuota on count/agentaccesses.openagentix.io). Refused objects count too.
     # Keep it above policy.access.maxGrants.
     maxObjects: 100
+  # The governed registry of tool servers and tool profiles (ADR 0033, slice 1): the kinds ToolServer, ToolServerVersion, ToolProfile, ToolProfileVersion and
+  # RegistryApproval, their admission guard and their Roles. OFF by default and nothing is rendered while it is off. In this release the CRDs, the guard and the
+  # Roles exist and the controller does not act on the kinds yet. It needs controlPlane.enabled, mcp.virtual.ownServiceAccounts=true and mcp.serversNamespace
+  # (ADR 0031: without both, every tool gateway pod could read every team's credential Secret). The platform's own settings are in policy.registry below.
+  registry:
+    enabled: false
+    # The namespaces whose registry objects the controller serves, each with its own Roles (publisher, approver, viewer: nothing binds them). They must exist before
+    # the install. Empty: the controller's namespace only, which is also the platform namespace.
+    namespaces: []
   # What kagent uses as the lifetime of a saved memory when a definition sets none (kagent default 15). The controller needs it to check
   # `ttlDays` against policy.memory.maxTtlDays.
   memoryDefaultTtlDays: 15
@@ -813,6 +822,20 @@ controlPlane:
       allowedMethods: [SendMessage, SendStreamingMessage]
       # Accepted rules in the namespace; the oldest keep their place. At most 31: maxGrants times 16 agents per rule may not pass the 500 entries of the access list.
       maxGrants: 30
+    # The policy of the registry (ADR 0033). Read only when controlPlane.registry.enabled; it has no effect otherwise.
+    registry:
+      approval:
+        # How a version gets approved, per namespace. self (default): any person with the approver Role, the author included. two-person: not the author.
+        # The third mode, policy, follows in release 0.5 and is refused. The controller applies the mode (it is not enforced by the admission guard, which cannot
+        # see the author of another object).
+        defaultMode: self
+        # Per namespace: <namespace>: {mode: self|two-person, approverContact: "a team or group name shown in status, never a person"}
+        namespaces: {}
+      # Usernames (as the API server knows them, for example system:serviceaccount:<namespace>:<name>) that may write approver.platform in the platform namespace and
+      # may publish a server by image (chart seeding). The Helm or GitOps applier of the platform namespace.
+      platformApproverIdentities: []
+      # Usernames that may delete registry objects anywhere and write approver.platform in any namespace. Empty by default; each use is a logged API request.
+      breakGlassIdentities: []
     reservedNames: []                 # more names a definition may not use: "name" in every namespace, "namespace/name" in one (the chart agents and kb, kb-extract, memory are always reserved in the agents namespace)
     suspendAll: false                 # the operator's stop switch: every definition is STOPPED: its agent object is removed (conversations end) and its gateway key is cut (resume: the same key, a fresh start), see the README
 

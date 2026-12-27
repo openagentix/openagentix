@@ -12,6 +12,7 @@ Exact names, types, defaults and limits. Every item says if it is **available**,
 |---|---|---|
 | [AgentDefinition](./agentdefinition.md) | The resource `openagentix.io/v1alpha1`: spec, status, conditions, life cycle, roles | available but off by default |
 | [AgentAccess](./agentaccess.md) | The resource `openagentix.io/v1alpha1` that lets a caller reach some agents through the A2A gate: spec, status, conditions, the policy, the access list | available but off by default |
+| [Registry](./registry.md) | The five kinds `ToolServer`, `ToolServerVersion`, `ToolProfile`, `ToolProfileVersion` and `RegistryApproval`: spec, status, the admission guard, the roles. Kinds and guard only, the controller does not act on them yet | available but off by default |
 | [Platform policy](./platform-policy.md) | `controlPlane.policy`: what a definition may ask for | available but off by default |
 | [Platform catalog](./platform-catalog.md) | What exists on the platform. Internal contract between chart and controller | available but off by default (internal) |
 | [Console HTTP API](./console-api.md) | Routes, errors, limits, headers and extension interfaces of the console | available but off by default |

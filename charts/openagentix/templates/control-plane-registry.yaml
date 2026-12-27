@@ -1,0 +1,99 @@
+{{- /*
+The governed registry of tool servers and tool profiles (ADR 0033, slice 1): the five CRDs and the Roles. The admission guard is control-plane-guard-registry.yaml.
+Renders nothing unless controlPlane.enabled and controlPlane.registry.enabled are true (with the registry off, the chart renders byte-identically to a chart
+without this file). In this release the kinds, the guard and the Roles exist; the controller does not act on the kinds yet.
+What it renders: the CRDs (byte copies of services/control-plane/crd/*.yaml, kept on uninstall); and, in each namespace the controller serves
+(controlPlane.registry.namespaces, default the controller's namespace): the controller's own Role and RoleBinding (read the five kinds, patch their status, no
+Secret, no write of a spec) and three Roles for people, rendered WITHOUT bindings and WITHOUT aggregation labels (publisher, approver, viewer).
+*/ -}}
+{{- $_ := include "oa.regCheck" . }}
+{{- if include "oa.regOn" . }}
+{{- $cpns := include "oa.cpNamespace" . }}
+{{- $sa := "openagentix-control-plane" }}
+{{- range $k := list "toolserver" "toolserverversion" "toolprofile" "toolprofileversion" "registryapproval" }}
+{{- $crd := $.Files.Get (printf "files/registry-%s-crd.yaml" $k) | fromYaml }}
+{{- if not $crd.metadata }}{{ fail (printf "files/registry-%s-crd.yaml is missing from the chart (it is a copy of services/control-plane/crd/%s.yaml)" $k $k) }}{{ end }}
+{{- $_ := set $crd.metadata "annotations" (dict "helm.sh/resource-policy" "keep") }}
+---
+# {{ $crd.spec.names.kind }} (ADR 0033), a byte copy of services/control-plane/crd/{{ $k }}.yaml (files/registry-{{ $k }}-crd.yaml; tests/run.sh fails when they differ). Kept on uninstall.
+{{ $crd | toYaml }}
+{{- end }}
+{{- range $ns := include "oa.regNamespaces" . | fromJsonArray }}
+---
+# The controller's Role in a served namespace: read the five kinds and patch their status. No create, update or delete of an object, no Secret. The controller
+# creates no RegistryApproval in slice 1 (the admission guard refuses it too).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}-registry
+  namespace: {{ $ns }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [openagentix.io]
+    resources: [toolservers, toolserverversions, toolprofiles, toolprofileversions, registryapprovals]
+    verbs: [get, list, watch]
+  - apiGroups: [openagentix.io]
+    resources: [toolservers/status, toolserverversions/status, toolprofiles/status, toolprofileversions/status, registryapprovals/status]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}-registry
+  namespace: {{ $ns }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" $ | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}-registry}
+subjects:
+  - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $cpns }}}
+---
+# For people, rendered WITHOUT bindings and WITHOUT aggregation labels (they are never folded into the built-in admin or edit roles): an operator binds them
+# per namespace (kubectl create rolebinding ... --role openagentix-registry-publisher -n {{ $ns }}). In mode self one person usually holds both the publisher and the
+# approver Role. No Role here deletes anything: the admission guard refuses the delete of a registry object for everyone but the namespace being deleted and the
+# break-glass identities of the policy, and a status is written by the controller only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openagentix-registry-publisher
+  namespace: {{ $ns }}
+  labels: {{- include "oa.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [openagentix.io]
+    resources: [toolservers, toolprofiles]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [openagentix.io]
+    resources: [toolserverversions, toolprofileversions]
+    verbs: [get, list, watch, create]
+  - apiGroups: [openagentix.io]
+    resources: [registryapprovals, toolservers/status, toolserverversions/status, toolprofiles/status, toolprofileversions/status, registryapprovals/status]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openagentix-registry-approver
+  namespace: {{ $ns }}
+  labels: {{- include "oa.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [openagentix.io]
+    resources: [registryapprovals]
+    verbs: [get, list, watch, create]
+  - apiGroups: [openagentix.io]
+    resources: [toolservers, toolserverversions, toolprofiles, toolprofileversions, toolservers/status, toolserverversions/status, toolprofiles/status, toolprofileversions/status, registryapprovals/status]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openagentix-registry-viewer
+  namespace: {{ $ns }}
+  labels: {{- include "oa.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [openagentix.io]
+    resources: [toolservers, toolserverversions, toolprofiles, toolprofileversions, registryapprovals, toolservers/status, toolserverversions/status, toolprofiles/status, toolprofileversions/status, registryapprovals/status]
+    verbs: [get, list, watch]
+{{- end }}
+{{- end }}

@@ -1,0 +1,190 @@
+{{- if include "oa.regOn" . }}
+{{- /*
+The admission guard of the governed registry (ADR 0033, slice 1). TWO policies, each with a Deny binding, both failurePolicy Fail (a policy that cannot be
+evaluated refuses the write):
+  openagentix-registry-guard                 for EVERY user (no match condition): who may publish and approve in whose name, the append-only rules, what may be
+                                             deleted and by whom, the key allowlists, the image source, the namespaces a profile may draw from, who writes a status
+  openagentix-control-plane-guard-registry   for the controller's ServiceAccount only: it writes the status of the five kinds and nothing else (no create, no
+                                             change of a spec, no delete, no RegistryApproval in slice 1)
+An ALLOWLIST OF KEYS at every level of the spec: a field that the kind does not have is refused, whatever its value. The identity lists (the platform approver
+identities and the break-glass identities) are rendered in from controlPlane.policy.registry; the guard compares the user name only (groups and extra fields of the
+user are not used). The guard cannot read other objects, so what needs another object (the author of a version, a hash that matches, the approval mode, a subject that
+exists) is the controller's check (ADR 0033, section 3), not this guard's. The mode of a namespace is not used here for that reason.
+The tests that EXECUTE these expressions are hack/ci/guardtest/registry_guard_test.go (make test-guard) and hack/ci/apiserver-test.sh (a real API server).
+CEL notes: `object` and `oldObject` are read through the variables cur and prev; on DELETE `object` is null; a field is read only behind has(...) or after a check
+that it exists, and a missing field makes the expression an error, which refuses the write (fail closed).
+*/ -}}
+{{- $cpns := include "oa.cpNamespace" . }}
+{{- $sa := "openagentix-control-plane" }}
+{{- $ctl := printf "system:serviceaccount:%s:%s" $cpns $sa }}
+{{- $pol := include "oa.regPolicy" . | fromJson }}
+{{- $plat := $pol.platform | toJson }}
+{{- $brk := $pol.breakGlass | toJson }}
+{{- $metaKeys := "['name', 'namespace', 'labels', 'annotations', 'ownerReferences', 'uid', 'resourceVersion', 'generation', 'creationTimestamp', 'deletionTimestamp', 'deletionGracePeriodSeconds', 'finalizers', 'managedFields']" }}
+{{- $same := "(has(variables.cur.metadata.%[1]s) ? (has(variables.prev.metadata.%[1]s) && variables.cur.metadata.%[1]s == variables.prev.metadata.%[1]s) : !has(variables.prev.metadata.%[1]s))" }}
+{{- $kinds := list "toolservers" "toolserverversions" "toolprofiles" "toolprofileversions" "registryapprovals" }}
+{{- $allowItem := "variables.cur.spec.all(k, k in ['description', 'owner']) && (!has(variables.cur.spec.owner) || variables.cur.spec.owner.all(k, k in ['team']))" }}
+{{- $allowTSV := "variables.cur.spec.all(k, k in ['toolServer', 'version', 'publishedBy', 'source', 'tools']) && variables.cur.spec.source.all(k, k in ['remote', 'image']) && (!has(variables.cur.spec.source.remote) || (variables.cur.spec.source.remote.all(k, k in ['url', 'transport', 'credential']) && (!has(variables.cur.spec.source.remote.credential) || variables.cur.spec.source.remote.credential.all(k, k in ['header', 'key'])))) && (!has(variables.cur.spec.source.image) || variables.cur.spec.source.image.all(k, k in ['reference', 'port'])) && variables.cur.spec.tools.all(t, t.all(k, k in ['name', 'effect']))" }}
+{{- $allowTPV := "variables.cur.spec.all(k, k in ['toolProfile', 'version', 'publishedBy', 'codeMode', 'servers']) && variables.cur.spec.servers.all(s, s.all(k, k in ['toolServerVersion', 'tools']) && s.toolServerVersion.all(k, k in ['namespace', 'name', 'hash']))" }}
+{{- $allowRA := "variables.cur.spec.all(k, k in ['subject', 'state', 'approver', 'reason']) && variables.cur.spec.subject.all(k, k in ['kind', 'name', 'hash']) && variables.cur.spec.approver.all(k, k in ['user', 'platform'])" }}
+{{- $statusKeys := dict
+      "toolservers" "['conditions', 'observedGeneration', 'versions', 'usedBy', 'controller']"
+      "toolserverversions" "['conditions', 'observedGeneration', 'hash', 'state', 'approvals', 'credentialSecret', 'reachable', 'controller']"
+      "toolprofiles" "['conditions', 'observedGeneration', 'servedVersion', 'usedBy', 'controller']"
+      "toolprofileversions" "['conditions', 'observedGeneration', 'hash', 'state', 'approvals', 'tools', 'gateway', 'controller']"
+      "registryapprovals" "['conditions', 'observedGeneration', 'evaluatedMode', 'approvedVia', 'controller']" }}
+{{- $resources := list }}{{ range $k := $kinds }}{{ $resources = append (append $resources $k) (printf "%s/status" $k) }}{{ end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-registry-guard
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [openagentix.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: {{ $resources | toJson }}
+  variables:
+    - name: cur
+      expression: "dyn(object)"
+    - name: prev
+      expression: "dyn(oldObject)"
+    - name: res
+      expression: "request.resource.resource"
+    - name: user
+      expression: "request.userInfo.username"
+    - name: del
+      expression: "request.operation == 'DELETE'"
+    - name: status
+      expression: "has(request.subResource) && request.subResource == 'status'"
+    - name: isVersion
+      expression: "variables.res in ['toolserverversions', 'toolprofileversions']"
+    - name: isItem
+      expression: "variables.res in ['toolservers', 'toolprofiles']"
+    - name: platformUser
+      expression: {{ printf "variables.user in %s" $plat | toJson }}
+    - name: breakGlass
+      expression: {{ printf "variables.user in %s" $brk | toJson }}
+  validations:
+    # who writes a status
+    - message: "only the control plane may write the status of a registry object"
+      expression: {{ printf "!variables.status || variables.user == %s" ($ctl | toJson) | toJson }}
+    # deletes: nobody, except the deletion of the whole namespace (whatever identity the cluster's namespace controller has) and the break-glass identities
+    - message: "registry objects cannot be deleted: retire a version with a RegistryApproval instead (only the deletion of the whole namespace, or a break-glass identity of the platform policy, removes one)"
+      expression: "!variables.del || has(namespaceObject.metadata.deletionTimestamp) || variables.breakGlass"
+    # no finalizers and no owner references: nothing waits on a registry object and no garbage collector tries to delete one
+    - message: "registry objects carry no finalizers and no owner references"
+      expression: |-
+        variables.del || (
+          (!has(variables.cur.metadata.finalizers) || size(variables.cur.metadata.finalizers) == 0) &&
+          (!has(variables.cur.metadata.ownerReferences) || size(variables.cur.metadata.ownerReferences) == 0))
+    # the key allowlists: top level and metadata, then the spec of each kind
+    - message: "only the documented fields are allowed in a registry object: apiVersion, kind, metadata, spec and status, and the usual metadata keys"
+      expression: {{ printf "variables.del || (variables.cur.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status']) && variables.cur.metadata.all(k, k in %s))" $metaKeys | toJson }}
+    - message: "only the documented fields are allowed in the spec of this kind of registry object (see the reference page; a field that the kind does not have is refused, whatever its value)"
+      expression: |-
+        variables.del || (
+          variables.isItem ? ({{ $allowItem }}) :
+          variables.res == 'toolserverversions' ? ({{ $allowTSV }}) :
+          variables.res == 'toolprofileversions' ? ({{ $allowTPV }}) :
+          ({{ $allowRA }}))
+    # spec.sharing is reserved (slice 2)
+    - message: "spec.sharing is not available yet"
+      expression: "variables.del || !variables.isItem || !has(variables.cur.spec.sharing)"
+    # identities
+    - message: "publishedBy must be the name of the user who publishes the version (the API server sets the user from authentication): set it to your own user name"
+      expression: "request.operation != 'CREATE' || !variables.isVersion || variables.cur.spec.publishedBy == variables.user"
+    - message: "approver.user must be the name of the user who decides (the API server sets the user from authentication): set it to your own user name"
+      expression: "request.operation != 'CREATE' || variables.res != 'registryapprovals' || !has(variables.cur.spec.approver.user) || variables.cur.spec.approver.user == variables.user"
+    - message: "set exactly one of user and platform in approver"
+      expression: "request.operation != 'CREATE' || variables.res != 'registryapprovals' || has(variables.cur.spec.approver.user) != has(variables.cur.spec.approver.platform)"
+    - message: {{ printf "approver.platform is accepted only from the platform approver identities of the policy, in the platform namespace %s (or from a break-glass identity)" $cpns | quote }}
+      expression: {{ printf "request.operation != 'CREATE' || variables.res != 'registryapprovals' || !has(variables.cur.spec.approver.platform) || (variables.platformUser && request.namespace == %s) || variables.breakGlass" ($cpns | toJson) | toJson }}
+    # a decision binds a hash when it approves, and the version when it deprecates or retires
+    - message: "an Approved decision must carry subject.hash"
+      expression: "request.operation != 'CREATE' || variables.res != 'registryapprovals' || variables.cur.spec.state != 'Approved' || has(variables.cur.spec.subject.hash)"
+    - message: "subject.hash is only for an Approved decision: Deprecated and Retired name the version object, whatever its content"
+      expression: "request.operation != 'CREATE' || variables.res != 'registryapprovals' || variables.cur.spec.state == 'Approved' || !has(variables.cur.spec.subject.hash)"
+    # append-only and immutable
+    - message: "a RegistryApproval cannot be changed: create another one (a decision is deprecated or retired by a new approval, and the most restrictive decision wins)"
+      expression: "request.operation != 'UPDATE' || variables.res != 'registryapprovals' || variables.cur.spec == variables.prev.spec"
+    - message: "a version cannot be changed: publish a new version"
+      expression: "request.operation != 'UPDATE' || !variables.isVersion || variables.cur.spec == variables.prev.spec"
+    # the image source: seeded items only (slice 1)
+    - message: {{ printf "source.image is accepted only from the platform approver identities of the policy, in the platform namespace %s (chart seeding): a team publishes a remote server" $cpns | quote }}
+      expression: {{ printf "request.operation != 'CREATE' || variables.res != 'toolserverversions' || !has(variables.cur.spec.source.image) || (variables.platformUser && request.namespace == %s)" ($cpns | toJson) | toJson }}
+    # a profile version draws from its own namespace or the platform namespace (slice 1)
+    - message: {{ printf "a profile version may name server versions only in its own namespace or in the platform namespace %s" $cpns | quote }}
+      expression: {{ printf "request.operation != 'CREATE' || variables.res != 'toolprofileversions' || variables.cur.spec.servers.all(s, s.toolServerVersion.namespace == request.namespace || s.toolServerVersion.namespace == %s)" ($cpns | toJson) | toJson }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-registry-guard
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  policyName: openagentix-registry-guard
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-control-plane-guard-registry
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [openagentix.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: {{ $resources | toJson }}
+  {{- include "oa.cpGuardHead" (dict "ns" $cpns "sa" $sa) }}
+  variables:
+    - name: cur
+      expression: "dyn(object)"
+    - name: prev
+      expression: "dyn(oldObject)"
+    - name: res
+      expression: "request.resource.resource"
+  validations:
+    # the status subresource of a registry object, nothing else: no create (so no RegistryApproval in slice 1), no delete, no write of the object itself
+    - message: "the control plane may only write the status of a registry object: it creates, changes and deletes none of them, and in slice 1 it creates no RegistryApproval"
+      expression: "request.operation == 'UPDATE' && has(request.subResource) && request.subResource == 'status'"
+    - message: "the control plane may only change the status of a registry object: the spec, the labels, the annotations, the owner references and the finalizers stay as they are"
+      expression: |-
+        request.operation != 'UPDATE' || (
+          variables.cur.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec', 'status']) &&
+          variables.cur.metadata.all(k, k in {{ $metaKeys }}) &&
+          {{ printf $same "labels" }} && {{ printf $same "annotations" }} && {{ printf $same "ownerReferences" }} && {{ printf $same "finalizers" }} &&
+          variables.cur.spec == variables.prev.spec)
+    - message: "status.conditions, observedGeneration and the facts of the kind are the only status fields; status.controller holds at most 32 keys"
+      expression: |-
+        request.operation != 'UPDATE' || !has(variables.cur.status) || (
+          (variables.res == 'toolservers' ? variables.cur.status.all(k, k in {{ $statusKeys.toolservers }}) :
+           variables.res == 'toolserverversions' ? variables.cur.status.all(k, k in {{ $statusKeys.toolserverversions }}) :
+           variables.res == 'toolprofiles' ? variables.cur.status.all(k, k in {{ $statusKeys.toolprofiles }}) :
+           variables.res == 'toolprofileversions' ? variables.cur.status.all(k, k in {{ $statusKeys.toolprofileversions }}) :
+           variables.cur.status.all(k, k in {{ $statusKeys.registryapprovals }})) &&
+          (!has(variables.cur.status.controller) || size(variables.cur.status.controller) <= 32))
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-control-plane-guard-registry
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  policyName: openagentix-control-plane-guard-registry
+  validationActions: [Deny]
+{{- end }}

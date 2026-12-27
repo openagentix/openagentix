@@ -392,3 +392,11 @@ A second independent review of the same pull request led to three more changes (
 - What the spike changed in the design (ADR 0033 Amendment 1): the controller needs create and delete on network policies, because the tools namespace denies ingress by default and a new gateway has no policy. The guard cannot check that a credential Secret's name is the hash of its origin, since CEL has no `sha256`; only its shape. Agent-side tool names carry the entry's hash.
 - The offline test of the script was written after the script, not before. It could not have found either of these live faults.
 
+
+## 2026-12-28: the registry kinds and their guard, tested without a cluster
+
+- Issue #432 added the five registry kinds, their guard and their Roles (ADR 0033, slice 1). The controller does not act on them yet.
+- A CRD rule that the API server refuses is found only on a real API server, and this work had no cluster. The guard test module now loads the API server's own CRD code (`k8s.io/apiextensions-apiserver`). It runs the static validation of each CRD, which compiles the CEL rules and checks their cost, and it validates objects with the schema, the list-map keys, the pruning and the rules, a transition rule (`self == oldSelf`) included. It showed the real size of the largest objects: the guard costs at most 5,000 units for a profile or a server version at the size limits, far under the budget.
+- The guard cannot see the author of another object. The modes `self` and `two-person` are therefore the controller's check and not the guard's. The guard checks what one object says about itself: the user in `publishedBy` and `approver.user`, the append-only rules, the allowlists of keys, and the delete rule.
+- The delete rule uses the namespace object (`namespaceObject.metadata.deletionTimestamp`), not the name of the namespace controller's identity, so it holds whatever identity a cluster gives that controller. A test case for it needed the test engine to pass a namespace object, which it did not do before.
+- `make test-apiserver` runs the cases that need a real API server (the CRDs install, a version cannot change, a bad name, a delete, a namespace delete, both profile fields). The author did not run it: the brief banned a local cluster, so CI runs it first.

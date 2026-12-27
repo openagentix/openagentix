@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	v1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -37,6 +38,8 @@ type request struct {
 	ObjName   string
 	Object    map[string]any
 	Old       map[string]any
+	// Terminating: the namespace has a deletionTimestamp (the policy variable namespaceObject, ADR 0033). Only read when Namespace is set.
+	Terminating bool
 }
 
 type verdict struct {
@@ -164,6 +167,15 @@ func (e *engine) eval(r request) verdict {
 	if r.Old != nil {
 		old = &unstructured.Unstructured{Object: deepCopy(r.Old)}
 	}
+	var nsObj *corev1.Namespace
+	if r.Namespace != "" {
+		nsObj = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: r.Namespace}}
+		if r.Terminating {
+			now := metav1.Now()
+			nsObj.DeletionTimestamp = &now
+			nsObj.Status.Phase = corev1.NamespaceTerminating
+		}
+	}
 	v := verdict{Allowed: true}
 	for _, p := range e.policies {
 		if !p.matches(r) {
@@ -171,7 +183,7 @@ func (e *engine) eval(r request) verdict {
 		}
 		attrs := admission.NewAttributesRecord(obj, old, gvk, r.Namespace, r.ObjName, gvr, r.Sub, admission.Operation(r.Op), &metav1.CreateOptions{}, false, &user.DefaultInfo{Name: r.User})
 		va := &admission.VersionedAttributes{Attributes: attrs, VersionedKind: gvk, VersionedObject: admission.NewLazyObject(obj), VersionedOldObject: admission.NewLazyObject(old)}
-		res := p.validator.Validate(context.Background(), gvr, va, nil, nil, costBudget, nil)
+		res := p.validator.Validate(context.Background(), gvr, va, nil, nsObj, costBudget, nil)
 		if len(res.Decisions) == 0 {
 			continue // the policy's matchConditions did not select the user
 		}

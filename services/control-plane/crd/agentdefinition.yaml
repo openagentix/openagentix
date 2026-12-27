@@ -69,6 +69,10 @@ spec:
                 # controller refuses both with a sentence). Every other agent sets exactly one.
                 - rule: "(has(self.runtime) && has(self.runtime.type) && self.runtime.type == 'container') || has(self.instructions) != has(self.instructionsFrom)"
                   message: "set exactly one of instructions and instructionsFrom"
+                # ADR 0033: toolProfile (a chart-managed profile, by name) and toolProfileRef (a registry profile, by namespace, name and version) never both,
+                # so neither wins silently.
+                - rule: "!(has(self.toolProfile) && has(self.toolProfileRef))"
+                  message: "set only one of toolProfile and toolProfileRef"
               properties:
                 description:
                   type: string
@@ -104,6 +108,14 @@ spec:
                   maxLength: 20
                   pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
                   description: Required when tools are listed. Names a tool profile of the platform catalog.
+                toolProfileRef:
+                  type: object
+                  required: [namespace, name]
+                  description: "Reserved until the registry is built (ADR 0033): the controller refuses a value with \"not available yet\". Names a registry tool profile by namespace, name and, optionally, version. Set only one of toolProfile and toolProfileRef."
+                  properties:
+                    namespace: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                    name: {type: string, minLength: 1, maxLength: 40, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                    version: {type: string, minLength: 1, maxLength: 40, pattern: '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$', description: "Pins one version. Without it the profile's served version applies."}
                 tools:
                   type: array
                   maxItems: 64

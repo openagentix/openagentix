@@ -2760,6 +2760,8 @@ done
 . "$(dirname "$0")/dns-extra.sh"   # ADR 0006 Amendment: networkPolicy.dnsExtraCIDRs (issue #387)
 # shellcheck source=charts/openagentix/tests/agent-access.sh
 . "$(dirname "$0")/agent-access.sh"   # ADR 0016, slice 3b: AgentAccess (controlPlane.agentAccess)
+# shellcheck source=charts/openagentix/tests/registry.sh
+. "$(dirname "$0")/registry.sh"   # ADR 0033, slice 1: registry kinds, guard and Roles (controlPlane.registry)
 
 echo
 echo "passed=$PASS failed=$FAIL"

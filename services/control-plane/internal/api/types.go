@@ -152,6 +152,14 @@ func (s Spec) RuntimeType() string {
 	return s.Runtime.Type
 }
 
+// ToolProfileRef names a registry tool profile by namespace, name and, optionally, version (ADR 0033). It is a separate field beside the
+// ToolProfile string, and the schema refuses both set.
+type ToolProfileRef struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Version   string `json:"version,omitempty"`
+}
+
 // Spec is the whole builder surface. There is deliberately no field for a model config, image, tool server, egress
 // policy reference, namespace, caller, gateway user or budget.
 type Spec struct {
@@ -160,12 +168,14 @@ type Spec struct {
 	Instructions     string            `json:"instructions,omitempty"`
 	InstructionsFrom *InstructionsFrom `json:"instructionsFrom,omitempty"`
 	ToolProfile      string            `json:"toolProfile,omitempty"`
-	Tools            []string          `json:"tools,omitempty"`
-	Knowledge        Knowledge         `json:"knowledge,omitzero"`
-	Notify           Notify            `json:"notify,omitzero"`
-	Memory           Memory            `json:"memory,omitzero"`
-	Skills           []Skill           `json:"skills,omitempty"`
-	Egress           Egress            `json:"egress,omitzero"`
+	// ToolProfileRef names a registry tool profile (ADR 0033). Reserved: the controller refuses it until the registry is built.
+	ToolProfileRef *ToolProfileRef `json:"toolProfileRef,omitempty"`
+	Tools          []string        `json:"tools,omitempty"`
+	Knowledge      Knowledge       `json:"knowledge,omitzero"`
+	Notify         Notify          `json:"notify,omitzero"`
+	Memory         Memory          `json:"memory,omitzero"`
+	Skills         []Skill         `json:"skills,omitempty"`
+	Egress         Egress          `json:"egress,omitzero"`
 	// Suspend keeps the definition accepted and its objects in place, but the agent takes no new work.
 	Suspend bool `json:"suspend,omitempty"`
 	// Runtime is optional: absent means builtin. ADR 0015.

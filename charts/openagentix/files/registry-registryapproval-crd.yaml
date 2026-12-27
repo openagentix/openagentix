@@ -1,0 +1,110 @@
+# CustomResourceDefinition of RegistryApproval (ADR 0033, slice 1). Group openagentix.io, version v1alpha1.
+# A decision about ONE version of one item: Approved, Deprecated or Retired. It is its own kind so that Kubernetes RBAC can give the right to decide to
+# other people than the right to publish. Approvals are APPEND-ONLY: the admission guard refuses any change of the spec after create (to deprecate, someone
+# creates a second object). Off by default: the chart installs this CRD only when controlPlane.registry.enabled is true. In this release the kinds and the
+# admission guard exist and the controller does not act on them yet.
+#   - subject.hash is required for Approved (an Approved decision binds the content) and refused for Deprecated and Retired (those bind the version object);
+#   - approver: exactly one of user (must equal the requesting user; the guard checks it) and platform (only from the listed platform identities);
+#   - the mode (self, two-person) is the controller's check, not the schema's;
+#   - the controller creates no RegistryApproval in slice 1, and a status can be written only by the controller.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: registryapprovals.openagentix.io
+  labels:
+    app.kubernetes.io/part-of: openagentix
+spec:
+  group: openagentix.io
+  scope: Namespaced
+  names:
+    kind: RegistryApproval
+    listKind: RegistryApprovalList
+    plural: registryapprovals
+    singular: registryapproval
+    shortNames: [ora]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Kind, type: string, jsonPath: .spec.subject.kind}
+        - {name: Subject, type: string, jsonPath: .spec.subject.name}
+        - {name: State, type: string, jsonPath: .spec.state}
+        - {name: Accepted, type: string, jsonPath: '.status.conditions[?(@.type=="Accepted")].status'}
+        - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [subject, state, approver, reason]
+              x-kubernetes-validations:
+                - rule: "self.state != 'Approved' || has(self.subject.hash)"
+                  message: "an Approved decision must carry subject.hash"
+                - rule: "self.state == 'Approved' || !has(self.subject.hash)"
+                  message: "subject.hash is only for an Approved decision: Deprecated and Retired name the version object, whatever its content"
+              properties:
+                subject:
+                  type: object
+                  required: [kind, name]
+                  description: The version the decision is about. It must be in the namespace of this object.
+                  properties:
+                    kind: {type: string, enum: [ToolServerVersion, ToolProfileVersion]}
+                    name: {type: string, minLength: 3, maxLength: 81, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?$', description: "The name of the version object: <item>.<version>."}
+                    hash: {type: string, maxLength: 71, pattern: '^sha256:[0-9a-f]{64}$', description: The content hash the approval binds. Required for Approved; not allowed for Deprecated and Retired.}
+                state: {type: string, enum: [Approved, Deprecated, Retired]}
+                approver:
+                  type: object
+                  description: Who decides. Exactly one member.
+                  x-kubernetes-validations:
+                    - rule: "(has(self.user) ? 1 : 0) + (has(self.platform) ? 1 : 0) == 1"
+                      message: "set exactly one of user and platform"
+                  properties:
+                    user: {type: string, minLength: 1, maxLength: 256, description: The approving user. The admission guard requires it to equal the requesting user.}
+                    platform:
+                      type: object
+                      maxProperties: 0
+                      description: A decision by the platform itself (the Helm or GitOps applier). Accepted only from the listed platform approver identities, and from a break-glass identity.
+                reason: {type: string, minLength: 1, maxLength: 1024, description: Why. Plain text; the console escapes it. Never put a credential in it.}
+            status:
+              type: object
+              description: The public fields are the contract; everything the controller keeps for itself is under controller and may change without notice.
+              properties:
+                observedGeneration: {type: integer, format: int64}
+                conditions:
+                  type: array
+                  maxItems: 4 # Accepted, Synced
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  description: >-
+                      Accepted=True means the approval is valid and counts. Reasons. Accepted: Accepted; SubjectNotFound; HashMismatch; SelfApproval (mode two-person, Approved only); SharedIdentity (mode two-person, Approved only); PlatformApprovalNotAllowed.
+                  items:
+                    type: object
+                    required: [type, status, reason]
+                    properties:
+                      type: {type: string, maxLength: 32}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      reason: {type: string, maxLength: 64}
+                      message: {type: string, maxLength: 1024}
+                      observedGeneration: {type: integer, format: int64}
+                      lastTransitionTime: {type: string, format: date-time}
+                evaluatedMode:
+                  type: string
+                  enum: [self, two-person]
+                  description: The approval mode under which the controller first accepted the approval. A later mode change never revokes it.
+                approvedVia:
+                  type: string
+                  maxLength: 32
+                  description: "GitOps when the controller accepted the approval because both the publisher and the approver are listed GitOps identities: the cluster did not see two people."
+                controller:
+                  type: object
+                  maxProperties: 32
+                  x-kubernetes-preserve-unknown-fields: true
+                  description: What the controller remembers between passes. None of it is secret. Not part of the contract.
