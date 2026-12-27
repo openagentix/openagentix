@@ -110,12 +110,12 @@ spec:
           {{- $mem := regexMatch "^[0-9]+(Mi|Gi)$" $lim }}
           {{- if or $mem $scnFiles }}
           env:
+            {{- if $scnFiles }}
+            - {name: STUB_MODEL_SCENARIOS, value: /etc/stub-model/scenarios}
+            {{- end }}
             {{- if $mem }}
             {{- $mi := mul (int (regexFind "^[0-9]+" $lim)) (ternary 1024 1 (hasSuffix "Gi" $lim)) }}
             - {name: GOMEMLIMIT, value: {{ printf "%dMiB" (div (mul $mi 80) 100) | quote }}}
-            {{- end }}
-            {{- if $scnFiles }}
-            - {name: STUB_MODEL_SCENARIOS, value: /etc/stub-model/scenarios}
             {{- end }}
           {{- end }}
           {{- if $scnFiles }}
