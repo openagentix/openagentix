@@ -1,0 +1,69 @@
+name: spike-registry
+
+# Spike of issue #431 (ADR 0033, section 6): the tool gateway objects that the controller of registry slice 1 would render, next to the ones the chart renders.
+# The quick start on a throwaway kind cluster of a hosted runner (stub model, no key, no token), then hack/ci/registry-spike-live.sh, which writes the objects as a
+# stand-in for the controller and checks them. NOT part of `ci-ok`: it never gates a merge. It runs only when its own files change, and by hand.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/spike-registry.yml
+      - hack/ci/registry-spike-live.sh
+      - hack/ci/registry-spike/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-registry-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    name: spike (registry slice 1, tool gateway objects)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - run: hack/ci/install-tools.sh yq kind
+      - name: install (PROFILE=quickstart, no key, no token)
+        env:
+          PROFILE: quickstart
+          AGENT_WAIT: 300s
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install.log
+      - name: spike
+        env:
+          REGISTRY_SPIKE_LIVE: "1"
+          REGISTRY_SPIKE_OUT: ${{ github.workspace }}/spike-out
+        run: |
+          set -o pipefail
+          hack/ci/registry-spike-live.sh 2>&1 | tee spike.log
+          rc=${PIPESTATUS[0]}
+          { echo '## registry spike (issue #431)'; echo '```'; grep -E '^(#|  ok|  FAIL|  observed|registry-spike-live)' spike.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: diagnostics
+        if: always()
+        run: |
+          mkdir -p spike-out
+          kubectl get pods,svc,networkpolicy,virtualmcpserver,mcpgroup,mcpserverentry -n mcp-tools -o wide > spike-out/objects.txt 2>&1 || true
+          kubectl get virtualmcpserver -n mcp-tools -o yaml | sed -E 's/(authorization|token|Bearer)[^ ]*/\1<cut>/I' > spike-out/vmcp.yaml 2>&1 || true
+          kubectl logs -n toolhive-system deploy/toolhive-operator --tail=3000 > spike-out/log-operator.txt 2>&1 || true
+          kubectl get pods -n mcp-tools -o name | grep -E 'tp-|tools-lookup' | while read -r p; do kubectl logs -n mcp-tools "$p" --all-containers --tail=300 > "spike-out/log-$(basename "$p").txt" 2>&1 || true; done
+      - name: upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-spike
+          path: |
+            spike-out/
+            spike.log
+            install.log
+          if-no-files-found: ignore
+          retention-days: 30

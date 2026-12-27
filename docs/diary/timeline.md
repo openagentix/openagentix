@@ -384,3 +384,11 @@ A second independent review of the same pull request led to three more changes (
 - Two causes. The controller cuts the key on purpose while a resume waits (`KeyReady=False`, reason `KeySuspended`, with `Ready=False`, reason `ResumeDelayed`), and the console mapped any `KeyReady=False` to Failed. And the page polls only while a status is pending, so it stopped on that wrong word.
 - The console now reads `KeySuspended` as not a failure, so the state is Pending with the reason and the page keeps polling. A unit test came first. Run 52154741290 passed all seven stages.
 - What was learned: the API-only run on GKE could not see this. A real browser against a real controller shows what a person sees, including a state word that is wrong for a short time.
+
+## 2026-12-28: the registry spike showed that a gateway needs its own network policy
+
+- Issue #431 asked whether the controller can render a team's tool gateway next to the chart's gateways (ADR 0033, slice 1). The opt-in CI script `hack/ci/registry-spike-live.sh` made the objects for one remote server as a stand-in account with the planned rights. Run 52161735687 passed 76 checks. The chart's gateways stayed as they were, and one delete retired all eleven objects.
+- The first run, 52160171466, failed three checks. The gateway could not fetch the signing keys of the API server, because they are served to signed-in callers only and this operator version asks without a token. The chart already has a setting for it (`anonymousKeys`). A spike on a cluster with only the quick start had not turned it on.
+- What the spike changed in the design (ADR 0033 Amendment 1): the controller needs create and delete on network policies, because the tools namespace denies ingress by default and a new gateway has no policy. The guard cannot check that a credential Secret's name is the hash of its origin, since CEL has no `sha256`; only its shape. Agent-side tool names carry the entry's hash.
+- The offline test of the script was written after the script, not before. It could not have found either of these live faults.
+
