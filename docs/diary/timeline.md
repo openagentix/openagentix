@@ -350,3 +350,9 @@ A second independent review of the same pull request led to three more changes (
 - `TestAccessGrantedCallerGetsTheConversationBinding` (A2A gate, AgentAccess) failed now and then with a 200 where it wanted 403 `context`. The cause was in the test. The runtime id was random, and the gate's shape check refuses a foreign conversation id only 31 times in 32, as ADR 0006 Amendment 3 says: the other ids reach the runtime and get "not found". 4000 tries in one run sent 121 such ids to the runtime (3.0 percent, 1 in 32 is 3.1), and none of them was the owner's id.
 - The test now picks the runtime id for each case: one where the gate refuses the foreign id and one where the runtime does. Both cases check that the owner's conversation gets no turn from the other identity. 500 runs with `-race` passed. A change that gives two identities one key fails both cases.
 - What was learned: a test that asserts a check that holds "31 times in 32" fails about 3 percent of the time. Pin the input when a property is probabilistic.
+
+## 2026-12-27: an audit test that assumed the lines come in send order
+
+- `TestEventAuditLine` (A2A gate) failed in the nightly sweep, 1 run in 20. It sent four requests one after the other and read the audit lines as 0 to 3. The gate writes the line when the handler returns, which can be after the client has its answer. So the line of request 1 can land after the line of request 2. Under load the test failed about 5 times in 3000 runs, with the shape line in first place.
+- The gate is right: it does not promise an order across requests. The test now finds each line by its caller and status.
+- What was learned: waiting for the right number of audit lines is not enough. Do not index them by send order either.
