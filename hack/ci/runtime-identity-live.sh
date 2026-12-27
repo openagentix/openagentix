@@ -86,18 +86,20 @@ echo "# from inside the agent's sandbox (the stub model's scripted probe: the ba
 ASK=${RUNTIME_IDENTITY_ASK:-$HERE/../ask.sh}
 OUT=$("$ASK" "$AGENT" "oa-runtime-identity-probe" 2>&1); RC=$?
 check "the probe ran in the sandbox and returned its output (ask exit 0)" "$RC" 0
+PH=$(grep -o 'OA_PROBE health [A-Za-z0-9_]*' <<<"$OUT" | head -1 | awk '{print $3}')
 P1=$(grep -o 'OA_PROBE no-token [A-Za-z0-9_]* [^ ]*' <<<"$OUT" | head -1)
 P2=$(grep -o 'OA_PROBE made-up-token [A-Za-z0-9_]* [^ ]*' <<<"$OUT" | head -1)
-if [ -z "$P1" ] || [ -z "$P2" ]; then
-  bad "the probe output has both lines (is the scenario installed: STUB_SCENARIOS=components/runtime/tests/identity-probe ./install.sh ?)" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"
+if [ -z "$P1" ] || [ -z "$P2" ] || [ -z "$PH" ]; then
+  bad "the probe output has all three lines (is the scenario installed: STUB_SCENARIOS=components/runtime/tests/identity-probe ./install.sh ?)" "$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"
 else
+  S1=$(awk '{print $3}' <<<"$P1"); S2=$(awk '{print $3}' <<<"$P2"); X2=$(awk '{print $4}' <<<"$P2")
   BODY2=$(grep -o 'OA_BODY made-up-token .*' <<<"$OUT" | head -1 | cut -c1-240)
   [ -z "$BODY2" ] || printf '       (the sandbox saw: %s)\n' "$BODY2"
-  S1=$(awk '{print $3}' <<<"$P1"); S2=$(awk '{print $3}' <<<"$P2"); X2=$(awk '{print $4}' <<<"$P2")
-  case "$S1" in 401|403) ok "a request from the sandbox with no identity token is refused ($S1)";; *) bad "a request from the sandbox with no identity token is refused" "status $S1";; esac
-  ok "the request from the sandbox with a made-up identity token ended with status $S2 (what matters is whose scope it had: next check)"
-  if [ "$X2" = - ]; then ok "the made-up token made no conversation for the user it names (the answer carries no conversation id)"
-  else check "the user the made-up token names cannot see the conversation the sandbox made with it" "$(sees_none "$VICTIM" "$X2")" yes; fi
+  check "the sandbox reaches the controller (a plain GET of its health path answers 200): the control for the refusals below" "$PH" 200
+  check "a request from the sandbox with no identity token is refused with 401 (not 403: that is not the controller's answer)" "$S1" 401
+  check "a request from the sandbox with a made-up identity token is answered by the controller with HTTP 200" "$S2" 200
+  check "...as a JSON-RPC error -31403 (permission denied): the sandbox has its own scope, not the made-up user's" "$(grep -c '"code":-31403' <<<"$BODY2")" 1
+  check "...and no conversation of the made-up user was made" "$X2" -
   # the control: the same list call finds a task of the same kind when the token is the user's own
   CT=$(call "$VICTIM" - - "$(send_body "$RUN-c1" "Say hello in one short sentence.")")
   check "the control: the same user sees its own task with a token of its own" "$([ "$(has_result "$CT")" = yes ] && [ "$(count_tasks "$VICTIM" "$(ctx_of "$CT")")" = 1 ] && echo yes || echo no)" yes

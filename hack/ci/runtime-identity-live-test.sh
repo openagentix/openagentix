@@ -7,6 +7,10 @@
 #   sandbox    a request from the sandbox with a made-up token creates a task for the user it names: the script must FAIL
 #   nolist     ListTasks is not answered: the controls cannot show what they name, the script must FAIL
 #   noprobe    the stub scenario is not installed: no probe output, the script must FAIL
+#   e403       the no-token request from the sandbox is answered 403 (an egress denial, not the controller): the script must FAIL
+#   unreach    the sandbox cannot reach the controller at all (connect failure): the script must FAIL
+#   egress403  the made-up token is refused by something other than the controller (403, no JSON-RPC error): the script must FAIL
+#   okmade     the made-up token is accepted as the victim's own scope (HTTP 200 with a result): the script must FAIL
 # Usage: hack/ci/runtime-identity-live-test.sh (exit 1 on a failure). Needs bash, jq, python3.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"; PASS=0; FAIL=0
@@ -67,8 +71,17 @@ cat > "$D/ask" <<'EOS'
 case "$2" in
   *oa-runtime-identity-probe*)
     [ "$FAKE_MODE" != noprobe ] || { echo "[stub model] nothing matched"; exit 0; }
-    echo "OA_PROBE no-token 401 -"
-    if [ "$FAKE_MODE" = sandbox ]; then echo "oa-sandbox-victim|task-leak|ctx-leak" > "$FAKE_DIR/t.leak"; echo "OA_PROBE made-up-token 200 ctx-leak"; else echo "OA_PROBE made-up-token 403 -"; fi ;;
+    case "$FAKE_MODE" in
+      unreach) echo "OA_PROBE health connect_failed -"; echo "OA_PROBE no-token connect_failed -"; echo "OA_PROBE made-up-token connect_failed -"; exit 0 ;;
+    esac
+    echo "OA_PROBE health 200 -"
+    if [ "$FAKE_MODE" = e403 ]; then echo "OA_PROBE no-token 403 -"; else echo "OA_PROBE no-token 401 -"; fi
+    case "$FAKE_MODE" in
+      sandbox) echo "oa-sandbox-victim|task-leak|ctx-leak" > "$FAKE_DIR/t.leak"; echo "OA_PROBE made-up-token 200 ctx-leak"; echo 'OA_BODY made-up-token {"jsonrpc":"2.0","id":"1","result":{"task":{}}}' ;;
+      okmade) echo "OA_PROBE made-up-token 200 -"; echo 'OA_BODY made-up-token {"jsonrpc":"2.0","id":"1","result":{"message":{}}}' ;;
+      egress403) echo "OA_PROBE made-up-token 403 -"; echo 'OA_BODY made-up-token forbidden' ;;
+      *) echo "OA_PROBE made-up-token 200 -"; echo 'OA_BODY made-up-token {"jsonrpc":"2.0","id":"1","error":{"code":-31403,"message":"permission denied"}}' ;;
+    esac;;
   *) echo hello ;;
 esac
 EOS
@@ -79,9 +92,13 @@ chk good 0 "a controller that reads only the identity token passes, sandbox incl
 chk insecure 1 "a controller that takes the user from X-User-Id without a token fails" "FAIL  *a request with no identity token and an X-User-Id is refused"
 chk headerwins 1 "a controller that lets X-User-Id win over the token fails" "next to an X-User-Id\|with an X-User-Id that names the first user"
 chk shared 1 "users that see each other's tasks fail" "second user"
-chk sandbox 1 "a made-up token from the sandbox that makes a task for the user it names fails" "made-up token"
+chk sandbox 1 "a made-up token from the sandbox that makes a task for the user it names fails" "no conversation of the made-up user"
 chk nolist 1 "a list call that is not answered fails the controls, it does not pass" "control"
 chk noprobe 1 "no probe output (scenario not installed) fails" "probe output"
+chk e403 1 "a 403 for the no-token request from the sandbox fails (only 401 is the controller's answer)" "FAIL.*no identity token is refused"
+chk unreach 1 "a sandbox that cannot reach the controller fails, it does not pass" "reaches the controller"
+chk egress403 1 "a made-up token refused by something that is not the controller fails" "-31403"
+chk okmade 1 "a made-up token that the controller accepts as a user fails" "-31403"
 # the guards
 out=$(env -u GITHUB_ACTIONS -u RUNTIME_IDENTITY_LIVE KUBECTL="$D/bin/kubectl" bash "$HERE/runtime-identity-live.sh" 2>&1); rc=$?
 if [ "$rc" = 0 ] && grep -q 'RUNTIME_IDENTITY_LIVE=1' <<<"$out"; then ok "without RUNTIME_IDENTITY_LIVE=1 it does nothing and exits 0"; else bad "without the opt-in it does nothing" "rc=$rc $out"; fi

@@ -1630,6 +1630,13 @@ for bad in 'https://x.kagent' 'https://x.kagent.svc' 'https://x.kagent.svc.clust
   eq "egress entry $bad fails the render (a cluster name)" "$([ -n "$(render_err -f "$PX")" ] && echo failed || echo rendered)" failed
   eq "...and the failure says it is a name inside the cluster" "$(render_err -f "$PX" | command grep -c 'egress.allow entry')" 1
 done
+# The controller's ports (A2A 8083, TLS 8444) are never an egress port, whatever the host.
+for bad in 'https://api.example.com:8083' 'http://api.example.com:8083' 'https://api.example.com:8444' 'http://api.example.com:8444' 'https://*.example.com:8083'; do
+  eg "{allow: [\"$bad\"]}"
+  eq "egress entry $bad (the controller's port) fails the render" "$([ -n "$(render_err -f "$PX")" ] && echo failed || echo rendered)" failed
+done
+eg '{allow: ["https://api.example.com:8084"]}'
+eq "a port next to the controller's is allowed" "$([ -z "$(render_err -f "$PX")" ] && echo rendered || echo failed)" rendered
 eg '{allow: ["https://pod.example.com", "https://pods.example.com", "https://*.pod-data.example.com", "https://*.svc-data.example.com", "https://docs.kagent.dev", "https://kagent.example.com"]}'
 eq "public names that contain pod, svc or kagent as a part stay allowed" "$([ -z "$(render_err -f "$PX")" ] && echo rendered || echo failed)" rendered
 eg '{allow: ["https://example.com", "https://example.com"]}'
@@ -2079,6 +2086,8 @@ cpfail "memory allowed with maxTtlDays 0 fails"        --set controlPlane.policy
 cpfail "memory allowed while the expiry job is off (requireExpiry) fails" --set controlPlane.policy.memory.allowed=true --set memory.expiry.enabled=false
 cpfail "an egress origin that is not an origin fails"  --set 'controlPlane.policy.egress.allowedOrigins={http://x/y}'
 cpfail "an egress origin inside the tools namespace fails" --set 'controlPlane.policy.egress.allowedOrigins={https://vmcp.mcp-tools.svc}'
+cpfail "a policy egress origin on the controller port fails" --set 'controlPlane.policy.egress.allowedOrigins={https://api.example.com:8083}'
+cpfail "a policy egress origin on the controller TLS port fails" --set 'controlPlane.policy.egress.allowedOrigins={http://api.example.com:8444}'
 cpfail "a policy egress origin that is a pod name fails" --set 'controlPlane.policy.egress.allowedOrigins={https://10-1-2-3.kagent.pod.example.com}'
 cpfail "a policy egress origin that is a wildcard over service names fails" --set 'controlPlane.policy.egress.allowedOrigins={https://*.svc.example.com}'
 cpfail "an allow list that is not a list fails"        --set controlPlane.policy.allowedModels=claude-haiku

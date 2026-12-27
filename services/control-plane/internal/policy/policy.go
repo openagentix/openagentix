@@ -311,6 +311,8 @@ func validateBuiltin(in Input, add func(string, ...any)) {
 				add("egress.allow entry %q is not an origin: use https://host[:port] or http://host[:port], a lower case DNS name (a wildcard replaces exactly one leftmost label), no path, no query, no address", o)
 			case seen[o]:
 				add("egress.allow lists %q twice", o)
+			case catalog.ControllerPortOrigin(o):
+				add("egress.allow entry %q uses a port of the runtime controller (%s): no origin may use it, whatever the host (it can never be listed)", o, catalog.ControllerPorts)
 			case egressForbidden(o, c.Namespaces) != "":
 				add("egress.allow entry %q is %s (it can never be listed)", o, egressForbidden(o, c.Namespaces))
 			case p.InClusterAllowed(hostPort(o)):

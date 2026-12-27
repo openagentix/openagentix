@@ -386,6 +386,7 @@ spec:
             [authority.contains(':') ? authority : authority + (d.origin.startsWith('https://') ? ':443' : ':80')].all(hp,
               !{{ concat (list $cat.namespaces.tools $cat.namespaces.agents $cat.namespaces.gateway "kube-system") ($cat.namespaces.endpoints | default list) (and $cat.namespaces.servers (list $cat.namespaces.servers) | default list) | toJson }}.exists(n, host.endsWith('.' + n) || ('.' + host + '.').contains('.' + n + '.svc.') || ('.' + host + '.').contains('.' + n + '.pod.')) &&
               !(h0.startsWith('*.') && (host == 'svc' || host == 'pod' || host.startsWith('svc.') || host.startsWith('pod.'))) &&
+              !(authority.contains(':') && authority.split(':')[1] in ['{{ $.Values.networkPolicy.controllerPort }}', '8444']) &&
               host != 'kubernetes' && host != 'kubernetes.default' && !host.startsWith('kubernetes.default.') &&
               ((host.contains('.') && !host.matches('^[0-9.]+$') && !host.contains('.svc.') && !host.contains('.pod.') && !host.endsWith('.pod') && !({{ $internalSuffixes | toJson }}.exists(s, host.endsWith('.' + s))) && host.matches('[.]([a-z]{2,63}|xn--[a-z0-9-]{1,59})$')) ||
                hp in {{ $inCluster | toJson }})))))))

@@ -561,6 +561,9 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- if and $sns (or (eq $host $sns) (eq $host (printf "%s.svc" $sns)) (eq $host (printf "%s.svc.cluster.local" $sns)) (hasSuffix (printf ".%s" $sns) $host) (hasSuffix (printf ".%s.svc" $sns) $host) (hasSuffix (printf ".%s.svc.cluster.local" $sns) $host)) }}{{ fail (printf "agent %q: egress.allow entry %q is inside the servers namespace %q (mcp.serversNamespace): that would reach an unauthenticated tool server proxy around the profile" $a.name $o $sns) }}{{ end -}}
 {{- if or (eq $host $ns) (eq $host (printf "%s.svc" $ns)) (eq $host (printf "%s.svc.cluster.local" $ns)) (hasSuffix (printf ".%s" $ns) $host) (hasSuffix (printf ".%s.svc" $ns) $host) (hasSuffix (printf ".%s.svc.cluster.local" $ns) $host) }}{{ fail (printf "agent %q: egress.allow entry %q is inside the tools namespace %q: that would reach a vMCP or a tool server around the profile" $a.name $o $ns) }}{{ end -}}
 {{- /* The runtime's own names (ADR 0006 Amendment 6): a name of the agents namespace in any form under any cluster domain, a pod name (".pod." label, or ending in ".pod"), a wildcard over service or pod names. Same rule as catalog.ForbiddenEgressHost and the admission guard. */ -}}
+{{- /* Never the controller's own ports (A2A, and the TLS port 8444), whatever the host. */ -}}
+{{- $oport := regexReplaceAll "^https?://[^:/]+:?([0-9]*)$" $o "${1}" -}}
+{{- if or (eq $oport (toString $.root.Values.networkPolicy.controllerPort)) (eq $oport "8444") }}{{ fail (printf "agent %q: egress.allow entry %q uses port %s, a port of the agents runtime controller. No egress entry may use it, whatever the host" $a.name $o $oport) }}{{ end -}}
 {{- $an := $.root.Values.kagent.namespace -}}
 {{- $hp := printf ".%s." $host -}}
 {{- $wild := hasPrefix "*." (regexReplaceAll "^https?://([^:/]+).*$" $o "${1}") -}}

@@ -472,6 +472,16 @@ func HostInNamespace(host, ns string) bool {
 	return strings.HasSuffix(host, "."+ns) || strings.Contains(p, "."+ns+".svc.") || strings.Contains(p, "."+ns+".pod.")
 }
 
+// ControllerPorts are the ports of the runtime controller (A2A and TLS). No egress origin may use one, whatever its host: a name that
+// resolves inside the cluster would otherwise reach the controller by a route that has no identity of its own.
+const ControllerPorts = "8083, 8444"
+
+// ControllerPortOrigin reports whether the origin (scheme://host[:port]) names a port of the runtime controller.
+func ControllerPortOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	return err == nil && (u.Port() == "8083" || u.Port() == "8444")
+}
+
 // ClusterNameWildcard reports whether host (lower case, no port, as written in the origin) is a wildcard over service or pod
 // names: "*." followed by the label svc or pod. One wildcard label would stand for any service or pod of a namespace.
 func ClusterNameWildcard(host string) bool {

@@ -462,6 +462,36 @@
    "origin": "https://*.svc-data.example.com",
    "allow": true,
    "why": "a wildcard over a label that only starts with svc"
+  },
+  {
+   "origin": "https://api.example.com:8083",
+   "allow": false,
+   "why": "the controller's port, whatever the host"
+  },
+  {
+   "origin": "http://api.example.com:8083",
+   "allow": false,
+   "why": "the controller's port over http"
+  },
+  {
+   "origin": "https://api.example.com:8444",
+   "allow": false,
+   "why": "the controller's TLS port"
+  },
+  {
+   "origin": "http://api.example.com:8444",
+   "allow": false,
+   "why": "the controller's TLS port over http"
+  },
+  {
+   "origin": "https://*.example.com:8083",
+   "allow": false,
+   "why": "a wildcard on the controller's port"
+  },
+  {
+   "origin": "https://api.example.com:8084",
+   "allow": true,
+   "why": "a port next to the controller's is not the controller's"
   }
  ]
 }
