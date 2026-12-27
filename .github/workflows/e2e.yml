@@ -70,6 +70,10 @@ on:
         description: 'Run the live proof of AgentAccess (ADR 0016, hack/ci/agent-access-live.sh) instead of the profiles: the quick start with the stub model, two gate replicas and AgentAccess on; a caller with no rule gets 403 from every gate pod, the first rule right after the install is accepted, the caller then gets 200, and after the rule is deleted every pod refuses (the time is printed and checked against the stated bound)'
         type: boolean
         default: false
+      console_builder:
+        description: 'Run the live check of the console agent builder and Playground in a real browser (issue #1, hack/ci/console-builder-live.sh) instead of the profiles: the quick start with the stub model and AgentAccess for the console; Chromium creates an agent in the builder, an AgentAccess lets the console call it, the Playground answers, then edit, Pause and Resume, each seen in the page and in the AgentDefinition status'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,7 +87,7 @@ concurrency:
 jobs:
   e2e:
     name: e2e (${{ matrix.profile }})
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.diagnostics && !inputs.endpoints && !inputs.bank && !inputs.rca && !inputs.equipment && !inputs.equipment_with_bank && !inputs.budget_classes && !inputs.event_triggers && inputs.adr_spikes == 'none' && !inputs.adr0031 && !inputs.kb_access && !inputs.tool_accounts && !inputs.agent_access) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.diagnostics && !inputs.endpoints && !inputs.bank && !inputs.rca && !inputs.equipment && !inputs.equipment_with_bank && !inputs.budget_classes && !inputs.event_triggers && inputs.adr_spikes == 'none' && !inputs.adr0031 && !inputs.kb_access && !inputs.tool_accounts && !inputs.agent_access && !inputs.console_builder) }}
     runs-on: ubuntu-24.04          # 4 vCPU / 16 GB for public repositories
     timeout-minutes: 45
     strategy:
@@ -1311,6 +1315,83 @@ jobs:
             kind-logs
             live.log
             install.log
+          retention-days: 7
+
+  # Opt-in (workflow_dispatch with the input `console_builder`; CONSOLE_BUILDER_LIVE=1 for the script): the console's agent builder and Playground in a real browser (issue #1).
+  # The quick start (stub model, no key, no token) with hack/ci/console-builder-ci-values.yaml (the console takes AgentAccess grants), then hack/ci/console-builder-live.sh: Chromium
+  # (Playwright, console/e2e-live) signs in with the console token, creates an agent in the builder, waits for Ready, an operator's AgentAccess lets the console call it, the
+  # Playground answers with the stub model's text, then edit, Pause (the documented refusal) and Resume, each checked in the page and in the AgentDefinition status. Nothing here uses a paid model.
+  e2e-console-builder:
+    name: e2e (console builder in a browser)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.console_builder }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: console/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: console/pnpm-lock.yaml
+      - run: hack/ci/install-tools.sh yq kind
+      - name: Playwright and Chromium (the same steps as the console-e2e job of ci.yml)
+        working-directory: console
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - name: cluster
+        run: kind create cluster --name openagentix --config hack/kind-config.yaml
+      - name: install (PROFILE=quickstart plus the console grant values, no key, no token)
+        env:
+          PROFILE: quickstart
+          VALUES_FILE: hack/ci/console-builder-ci-values.yaml
+          AGENT_WAIT: 300s
+        run: |
+          set -o pipefail
+          ./install.sh 2>&1 | tee install.log
+      - name: live check (the builder in a browser)
+        env:
+          CONSOLE_BUILDER_LIVE: "1"
+        run: |
+          set -o pipefail
+          hack/ci/console-builder-live.sh 2>&1 | tee live.log
+      - name: job summary
+        if: always()
+        run: |
+          {
+            echo "## Console agent builder and Playground in Chromium on kind (stub model)"
+            echo '```'
+            grep -E '^  (ok|FAIL)  |passed=|^#' live.log 2>/dev/null || echo "did not run"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: diagnostics
+        if: always()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl get agentdefinition,agentaccess -A -o yaml | head -200 || true
+          kubectl logs -n openagentix-gateway -l app=a2a-gate --tail=100 --prefix || true
+          kubectl logs -n openagentix-system deploy/openagentix-console --tail=100 || true
+          kubectl logs -n openagentix-system deploy/openagentix-control-plane --tail=100 || true
+          kind export logs ./kind-logs --name openagentix || true
+      - name: upload cluster logs and the results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-logs-console-builder
+          path: |
+            kind-logs
+            live.log
+            install.log
+            console-builder-report.json
+            console/test-results
           retention-days: 7
 
   # Opt-in (workflow_dispatch with the input `kb_access`; KB_ACCESS=1 for the scripts): the knowledge base isolation on a real cluster (ADR 0030, slice 3, issue #272).

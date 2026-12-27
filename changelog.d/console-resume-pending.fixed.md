@@ -1,0 +1,1 @@
+The console no longer shows "Failed" for an agent whose resume is waiting (the two minutes between two creations of the runtime agent). It shows "Pending" with the reason, and the page keeps refreshing until the agent is Ready.

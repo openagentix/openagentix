@@ -55,6 +55,7 @@ hack/ci/cluster-test.sh	offline	-	-		tests with fakes, fixtures or no cluster ca
 hack/ci/compose-values-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/default-storageclass-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/console-kb-reader-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/console-builder-live-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/diagnostics-bearer-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/gate-audit-key-check-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/mk-random-secret-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
@@ -170,6 +171,7 @@ uninstall.sh	user	-	-		the uninstaller, keep policy and context rules of its own
 hack/ci/live-sweep-test.sh	offline	-	-		this test
 hack/ci/kb-access-ci-setup.sh	guard	KB_ACCESS=1	KB_ACCESS_CI_CONTEXT		
 hack/ci/agent-access-live.sh	guard	AGENT_ACCESS_LIVE=1	AGENT_ACCESS_CI_CONTEXT		
+hack/ci/console-builder-live.sh	guard	CONSOLE_BUILDER_LIVE=1	CONSOLE_BUILDER_CI_CONTEXT		
 hack/ci/kb-access-live.sh	guard	KB_ACCESS=1	KB_ACCESS_CI_CONTEXT		
 hack/ci/kb-callers-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/kb-callers.sh	user	-	-		a helper that install.sh and the use case installers call, or a read-only check, on the cluster they were given
