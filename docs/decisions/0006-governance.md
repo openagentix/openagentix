@@ -815,7 +815,7 @@ The live check proves what the plugin of the cluster enforces. On a cluster whos
 
 ## Amendment 6 (2026-12-25): the runtime takes no identity header, only an identity token
 
-Status: Proposed. An independent review comes before merge. It builds on F4 and Amendments 3 to 5, and it applies to kagent 1.1.1 (the runtime pin of this release) on fresh installs. It has no migration: an install made earlier is reinstalled.
+Status: Accepted. Merged 2026-12-27 in #412. An independent review came before merge; its fixes are in this text. It builds on F4 and Amendments 3 to 5, and it applies to kagent 1.1.1 (the runtime pin of this release) on fresh installs. It has no migration: an install made earlier is reinstalled.
 
 ### Design rule
 

@@ -23,6 +23,11 @@ channels:
         actor: {from: [/user/login]}
         thread: {field: conversation, prefix: conv-}
         delivery: {header: X-Demo-Delivery}
+        # Fields of `kind: id` may be read in the instruction part of a prompt template (the two bindings below read `conversation` and
+        # `deliverTo` there). Agent Kourier 0.6.0 limits such a value before it renders: ASCII letters, digits and "_.-:/" only, at most 128
+        # bytes (idValue in internal/chat/webhook/decode.go lines 110 to 123, maxIDValue in internal/chat/webhook/webhook.go line 66); an id field
+        # that has a value which fails the check refuses the render (internal/render/prompt.go lines 121 to 124). Free text is `kind: text`
+        # (the default) and reaches only the untrusted data block. Re-read those lines when the pinned Kourier version changes.
         fields:
           - {name: event, from: [/event], kind: id}
           - {name: conversation, from: [/conversation], kind: id}
