@@ -6,7 +6,7 @@ description: What a throwaway-cluster spike showed about the tool gateway object
 
 # Registry slice 1 gateway spike
 
-Issue [#431](https://github.com/openagentix/openagentix/issues/431), [ADR 0033](../../decisions/0033-governed-registry.md) sections 4 and 6, and its Amendment 1 (written from this spike). This page is the record of one spike. It does not describe a feature of the product. Nothing in the chart, the CRDs or the services was changed. The controller does not render these objects yet.
+Issue [#431](https://github.com/openagentix/openagentix/issues/431), [ADR 0033](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0033-governed-registry.md) sections 4 and 6, and its Amendment 1 (written from this spike). This page is the record of one spike. It does not describe a feature of the product. Nothing in the chart, the CRDs or the services was changed. The controller does not render these objects yet.
 
 The question: in slice 1 the controller must render the tool gateway objects for a team's `ToolProfileVersion` (remote tool servers only) in the tools namespace, next to the profiles the chart renders from values. Can the two live side by side, and exactly which objects must the controller render?
 
