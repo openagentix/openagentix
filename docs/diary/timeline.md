@@ -363,6 +363,11 @@ A second independent review of the same pull request led to three more changes (
 - The bridge is right: the log holds only the hash. The test now reads the line as JSON, checks there is no `chat_id` key, checks the hash has the form of a hash, and searches the other fields.
 - What was learned: a "must not contain" check on a short digit string needs to skip the fields that are random by design.
 
+## 2026-12-27: the trace content check now reads the whole stored trace
+
+- The first proof of "no message text in stored traces" looked at span attribute keys on kagent 1.0.x. `hack/ci/trace-content-live.sh` now sends a turn with a marker in the question and one in the scripted answer, reads every trace of the window from the bundled Jaeger in two forms, and searches the raw text. With content capture off it found nothing (kagent 1.1.1, run 52152144386). With capture on it found the marker in `gen_ai.input.messages`.
+- What was learned: a "not found" proves little unless the same search finds the text when it is there, so the script tries its search on a made-up document first and the second phase turns capture on. Its failures print the place (span, kind of field, key) and never the text, because the log of a public run must not hold content.
+
 ## 2026-12-27: what a survey of governed registries taught
 
 - Before writing ADR 0033 (proposed), we read how managed platforms and open projects keep a catalog of approved tools: AWS Agent Registry in AgentCore, Azure Foundry's toolbox and private tool catalog, Google Agent Registry, Databricks, the official MCP Registry, the ToolHive registry server, agentregistry, Docker's MCP catalogs and GitHub's MCP policy. The sources are in the record.

@@ -162,7 +162,7 @@ func TestBadRequests(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(strings.Repeat("a", 3<<20)))
 	rec = httptest.NewRecorder()
 	New().ServeHTTP(rec, req)
-	if rec.Code != 400 {
+	if rec.Code != 413 {
 		t.Fatalf("oversize body: %d", rec.Code)
 	}
 }

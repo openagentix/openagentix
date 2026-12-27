@@ -1,0 +1,5 @@
+# The positive control of hack/ci/trace-content-live.sh (issue #419): the documented switch for content capture, and nothing else.
+# Pass it as VALUES_FILE next to the values of the first install (Helm replaces the release values on every run). Never use it outside a throwaway cluster.
+observability:
+  capture:
+    content: true

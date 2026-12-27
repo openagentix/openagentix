@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrBadTraceID is a trace id that is not 32 lower-case hex characters. It never reaches the store.
@@ -377,7 +378,7 @@ func (j *Jaeger) Trace(ctx context.Context, id string) (TraceDetail, error) {
 		if i >= maxSpans {
 			break
 		}
-		sp := Span{ID: s.SpanID, Service: t.Processes[s.ProcessID].ServiceName, Name: s.OperationName,
+		sp := Span{ID: s.SpanID, Service: capStr(t.Processes[s.ProcessID].ServiceName), Name: capStr(s.OperationName),
 			OffsetMs: (s.StartTime - first) / 1000, DurationMs: s.Duration / 1000, Attrs: map[string]string{}}
 		for _, r := range s.References {
 			if r.RefType == "CHILD_OF" {
@@ -386,7 +387,7 @@ func (j *Jaeger) Trace(ctx context.Context, id string) (TraceDetail, error) {
 		}
 		for _, tg := range s.Tags {
 			if attrAllow[tg.Key] {
-				sp.Attrs[tg.Key] = tagStr([]jTag{tg}, tg.Key)
+				sp.Attrs[tg.Key] = capStr(tagStr([]jTag{tg}, tg.Key))
 			}
 		}
 		sp.Error = sp.Attrs["error.type"] != ""
@@ -394,4 +395,19 @@ func (j *Jaeger) Trace(ctx context.Context, id string) (TraceDetail, error) {
 	}
 	sort.Slice(d.Spans, func(a, b int) bool { return d.Spans[a].OffsetMs < d.Spans[b].OffsetMs })
 	return d, nil
+}
+
+// maxStr is the most bytes of one sender-written string (span name, service name, attribute value) the console passes on.
+const maxStr = 200
+
+// capStr cuts s to maxStr bytes on a UTF-8 boundary. Senders write these strings and the console does not trust their size.
+func capStr(s string) string {
+	if len(s) <= maxStr {
+		return s
+	}
+	n := maxStr
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

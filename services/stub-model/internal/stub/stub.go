@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	maxBody   = 2 << 20
-	maxResult = 400 // bytes of a tool result echoed back
-	label     = "[stub model] "
-	footer    = " (This answer comes from the built-in stub model, not a real LLM.)"
+	maxBody         = 256 << 10 // bytes of one request; more gets 413
+	maxParsedResult = 64 << 10  // a tool result longer than this stays text and is cut; it is never parsed into a tree
+	maxResult       = 400       // bytes of a tool result echoed back
+	label           = "[stub model] "
+	footer          = " (This answer comes from the built-in stub model, not a real LLM.)"
 )
 
 type message struct {
@@ -72,7 +73,11 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 func chat(w http.ResponseWriter, r *http.Request, set *Set) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
-	if err != nil || len(body) > maxBody {
+	if err == nil && len(body) > maxBody {
+		http.Error(w, `{"error":{"message":"request body too large"}}`, http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err != nil {
 		http.Error(w, `{"error":{"message":"request body too large or unreadable"}}`, http.StatusBadRequest)
 		return
 	}

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxDelayMS is the longest wait a scenario may script for one model call (ADR 0007 Amendment 3 live proofs need a turn of tens of seconds).
@@ -282,6 +283,14 @@ func (a answ) holds(c *render) bool {
 
 func parseResult(s string) any {
 	s = strings.TrimSpace(s)
+	if len(s) > maxParsedResult {
+		for i := maxParsedResult; i > 0 && i > maxParsedResult-4; i-- {
+			if utf8.RuneStart(s[i]) {
+				return s[:i]
+			}
+		}
+		return s[:maxParsedResult]
+	}
 	var v any
 	if json.Unmarshal([]byte(s), &v) == nil {
 		return v
