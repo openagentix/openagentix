@@ -363,10 +363,24 @@ A second independent review of the same pull request led to three more changes (
 - The bridge is right: the log holds only the hash. The test now reads the line as JSON, checks there is no `chat_id` key, checks the hash has the form of a hash, and searches the other fields.
 - What was learned: a "must not contain" check on a short digit string needs to skip the fields that are random by design.
 
+## 2026-12-27: the trace content check now reads the whole stored trace
+
+- The first proof of "no message text in stored traces" looked at span attribute keys on kagent 1.0.x. `hack/ci/trace-content-live.sh` now sends a turn with a marker in the question and one in the scripted answer, reads every trace of the window from the bundled Jaeger in two forms, and searches the raw text. With content capture off it found nothing (kagent 1.1.1, run 52152144386). With capture on it found the marker in `gen_ai.input.messages`.
+- What was learned: a "not found" proves little unless the same search finds the text when it is there, so the script tries its search on a made-up document first and the second phase turns capture on. Its failures print the place (span, kind of field, key) and never the text, because the log of a public run must not hold content.
+
+## 2026-12-27: what a survey of governed registries taught
+
+- Before writing ADR 0033 (proposed), we read how managed platforms and open projects keep a catalog of approved tools: AWS Agent Registry in AgentCore, Azure Foundry's toolbox and private tool catalog, Google Agent Registry, Databricks, the official MCP Registry, the ToolHive registry server, agentregistry, Docker's MCP catalogs and GitHub's MCP policy. The sources are in the record.
+- What they share: a thin layer of metadata (a pointer, a tool list, a state), private to the organisation, with an approval step and deprecation; visibility that depends on who asks; a gateway that enforces it at run time; credentials held centrally. Organisations use such a registry first to allow-list, then to reuse.
+- What surprised us: knowledge sources mostly get no catalog treatment, and in two open projects the approval and access control are the part that is not open, or the project does not state its maturity. The official MCP Registry holds public entries only and tells organisations to run their own.
+- What we took from it: the platform already has the parts most of them build (a resource API with RBAC, namespaces, an admission guard executed in tests, a gateway per tool profile). So the record proposes resources in the control plane as the one source of truth, with an open registry API only as a reader or exporter later. Nothing is built.
+- The first draft made a second person the only way to approve. The maintainer changed that the same day: a one-person install would never get past its first tool. Approval is now a mode per namespace (`self` by default, `two-person`, or `policy` with automatic checks where an unknown result fails), and the record states that an agent is never stuck waiting for one: it keeps what it resolved, a missing approval is a named status reason, and only retire stops a tool. The first slice moved to release 0.4.
+- An independent design review before acceptance changed the design in two places worth remembering. A retirement must name the version, not the content hash, and a version string must never come back; otherwise a retired tool could return under a version that is removed and added again. And a list of versions inside one object grows past what etcd stores in one value once its limits multiply, so each version is now its own object, kept unchanged by a schema rule.
+- The review also shrank the first slice to what can be proven in 0.4: remote tool servers and profiles, the modes `self` and `two-person`, the deny list and retire. The third mode and sharing across namespaces moved to 0.5. The record was accepted with nothing built.
+
 ## 2026-12-27: the first browser run of the builder on a cluster found a "Failed" that was not a failure
 
 - The live check `hack/ci/console-builder-live.sh` drives Chromium against the real console on the CI cluster (issue #1). Run 52152374101 passed six of seven stages. After Resume the badge said "Failed" for 10 minutes while the agent was Ready at the right generation.
 - Two causes. The controller cuts the key on purpose while a resume waits (`KeyReady=False`, reason `KeySuspended`, with `Ready=False`, reason `ResumeDelayed`), and the console mapped any `KeyReady=False` to Failed. And the page polls only while a status is pending, so it stopped on that wrong word.
 - The console now reads `KeySuspended` as not a failure, so the state is Pending with the reason and the page keeps polling. A unit test came first. Run 52154741290 passed all seven stages.
 - What was learned: the API-only run on GKE could not see this. A real browser against a real controller shows what a person sees, including a state word that is wrong for a short time.
-

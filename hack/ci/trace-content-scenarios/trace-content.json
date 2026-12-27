@@ -1,0 +1,12 @@
+{
+  "scenarios": [
+    {
+      "name": "trace-content",
+      "match": {"user": "oa-trace-content .*OA-MARKER-(?P<id>[0-9A-F]+)"},
+      "steps": [],
+      "answers": [
+        {"text": "Noted. OA-ANSWER-{{user.id}}"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,644 @@
+# ADR 0033: a governed registry of tool servers, tool profiles, knowledge sources and skills
+
+Status: Accepted (2026-12-27), not built. Slice 1 is planned for release 0.4 and slice 2 for 0.5. Nothing here is built; every statement about behaviour is a design and is *unverified* until its slice is proven.
+Date: 2026-12-27
+Issue: https://github.com/openagentix/openagentix/issues/140 (design: should tool profiles be creatable from the console?); release tracking #67
+Replaces: none. Fills in the `ToolServer`, `ToolProfile`, `KnowledgeCollection`, `KnowledgeSource` and `Skill` rows of the "Scope" table of [ADR 0007](0007-control-plane-and-agent-builder.md) and its "Skill registry" section, and changes ADR 0007, ADR 0010 and ADR 0031 in the points named under "Relation to other records".
+
+The approved tool servers, tool profiles, knowledge sources and skills of an organisation become `openagentix.io` resources in the control plane. Each version is its own object and cannot change. A version is used only after a `RegistryApproval` resource approves it, and a later approval can deprecate or retire it. How a version gets approved is an **approval mode** that the platform team sets per namespace: `self` (the default: the author may approve) or `two-person` (the author may not); a third mode, `policy` (the controller approves when fixed checks pass), follows in release 0.5. Nothing that runs is stopped by a missing or late approval. A retire stops a version at the next controller pass and the publisher cannot undo it; the platform deny list stops a server under any version or name; both act on controller-built agents. The console shows the registry; Git, `kubectl` and the console write the same resources.
+
+Accepted on 2026-12-27 after the maintainer's decisions and an independent design review, whose fixes are in this text. See "Decisions of the maintainer".
+
+## Context
+
+### Who this is for
+
+OpenAgentix aims to be an open, self-hosted alternative to Amazon Bedrock AgentCore, Microsoft Foundry and Google's agent platform (`docs/roadmap.md`, "Aim"). The target is an organisation with thousands of agents, many teams and many clusters. Such an organisation asks three questions about tools before it lets agents use them: which tool servers, skills and knowledge sources are approved, who approved them and when, and which agents use each one. Today the platform cannot answer any of the three from a resource.
+
+### What the platform does today
+
+Read on `main` on 2026-12-27.
+
+- **The catalog is an internal file.** The chart renders `openagentix-control-plane-catalog` (key `catalog.json`) from values: models, tool profiles with their tool names, skills with digests, and the adapter sections. The controller reads it once at start; a change replaces the pod. It is documented as an internal contract that products must not read ([platform catalog](https://github.com/openagentix/openagentix/blob/main/docs/diary/reference/platform-catalog.md)).
+- **Approval means a Helm upgrade.** A tool server is an entry of `mcp.servers[]` (an image) or `mcp.endpoints[]` (an MCP endpoint that already runs, ADR 0026). A profile is an entry of `mcp.profiles[]`. A skill is a digest in the top-level `skills` map. Whoever can run the installer decides. There is no owner, no lifecycle state, no record of who approved what, and no way to retire one item without a full upgrade.
+- **The policy allow-lists names.** `controlPlane.policy.allowedProfiles` and `allowedSkills` list names; `"*"` means all ([platform policy](https://github.com/openagentix/openagentix/blob/main/docs/diary/reference/platform-policy.md)). A name has no namespace. The policy is chart values rendered into a ConfigMap and loaded once at controller start.
+- **`AgentDefinition` refers by bare name.** `spec.toolProfile` is a string (at most 20 characters), `spec.skills` is `[{name, version}]` where `version` is the catalog's digest, and `spec.knowledge.collections` is reserved: a value is refused with "not available yet".
+- **A refused change keeps what runs.** When a new generation of a definition is refused and an earlier one was applied, the controller keeps the earlier one running and sets `Applied=True` with reason `PreviousGenerationRunning` (`keepPrevious` in `services/control-plane/internal/core/core.go`, reasons in `internal/api/reasons.go`). When the catalog or the policy changes so that what ran is no longer allowed, it removes the agent's objects and key (`PolicyRemoved`).
+- **The chart renders the tool gateway objects.** `charts/openagentix/templates/mcp.yaml` renders one tool gateway per profile (ToolHive `VirtualMCPServer`) and the runtime's object that points at it. Endpoint credentials reach the tool gateway as environment values from Secret references, which the kubelet resolves (ADR 0026 A4, ADR 0031). With the defaults of ADR 0031 (`mcp.virtual.ownServiceAccounts: false`, `mcp.serversNamespace: ""`), every tool gateway pod in the tools namespace can read every Secret there. The controller never reads a Secret (ADR 0007) and writes nothing in the tools namespace (ADR 0031).
+- **The controller** serves one agents namespace, uses namespaced Roles only, runs one replica, and is a small standard-library Go program with list and watch (ADR 0007, "Controller").
+- **The console** has read-only Tools and Skills pages. Issue #140 asks whether a person may create a tool profile in the console. It names the blocker: creating one touches tool access, so it needs a resource kind and an ADR first.
+- **Plans so far.** ADR 0007 planned `ToolServer`, `ToolProfile`, `KnowledgeCollection`, `KnowledgeSource` and `Skill`, and an organisation skill registry with the states `draft`, `approved`, `retired`. ADR 0013 postponed these kinds to the Backlog, by demand. The roadmap put "registries for agents, tools and MCP servers" in release 0.5.
+
+### What the survey found
+
+A survey of managed platforms and open projects was made on 2026-12-27. The sources and what each supports are in "Evidence" at the end; every vendor row is a summary of that survey, and the AWS and Microsoft items are previews. The common pattern:
+
+1. A **thin metadata layer**: a pointer to the server or skill, its schema or tool list, and a lifecycle state. The registry does not run the tool.
+2. **Private and scoped** to an organisation, with an **approval step** (AWS names publisher and curator roles) and **deprecation**. Whether an author-is-not-approver rule is enforced was not shown by the survey.
+3. **Visibility follows identity**: what a team sees depends on who it is, not one global list.
+4. **A gateway enforces it at run time**: AWS, Microsoft and Google each put a tool or agent gateway behind the registry.
+5. **Credentials are held centrally** and injected by the gateway, not handed to the agent.
+6. **Knowledge sources mostly get no catalog treatment** elsewhere. Tool servers, tools, agents and skills do.
+7. Enterprises use such a registry **first for governance and allow-listing**, then for reuse. Public marketplaces are where candidates come from, not where approval happens. The official MCP Registry holds public metadata only and tells organisations to run their own registry with the same API.
+
+Of the open projects, the ToolHive registry server (Apache-2.0) implements the MCP Registry API and can read from Kubernetes; its maturity is not stated. The open edition of Solo.io's agentregistry has a catalog and a command-line tool; approval and access control are in its Enterprise edition.
+
+### The problem
+
+An organisation that runs OpenAgentix cannot let a team propose a tool server, have it approved in the way that team needs, see who uses it, and retire it in one step. Without that, a platform team either keeps every tool decision to itself (a bottleneck at scale) or opens the chart to everyone (no governance).
+
+## Options
+
+| Option | What it gives | What it costs | Checked how |
+|---|---|---|---|
+| A. No catalog: keep chart values and the internal file | Nothing to build. One path, already tested | Every tool decision is an operator's Helm upgrade. No owner, state, history or per-team view. Issue #140 stays a dead end. Does not hold at thousands of agents and many teams | Read the chart, the catalog loader and the console on `main` |
+| B. Resource kinds in the control plane are the source of truth | Same mechanism as `AgentDefinition` and `AgentAccess`: schema, admission guard, a narrow controller, status. Kubernetes RBAC, namespaces, quotas and the API audit log come for free. GitOps works per object. No new database or service. Fits rule 1 of the roadmap principles | The controller grows: caches for more kinds, rendering of tool gateway objects, more RBAC, writes in the tools namespace. The approval rules must be built and tested with care. Etcd holds the metadata, so object counts and sizes need limits | Read ADR 0007, 0016 and the guard tests. The admission features used are standard (the existing guard already reads `request.userInfo`), but the exact expressions are *unverified* until `make test-guard` and `make test-apiserver` run them |
+| C. Adopt an open registry behind an adapter (ToolHive registry server, agentregistry) | An MCP Registry API from day one; search and a UI may come with it | A second store (PostgreSQL for the ToolHive server) and a second source of truth next to the resources, or a sync between them. Approval and access control are not in agentregistry's open edition. The ToolHive server's maturity is not stated, and adopting it before a spike breaks "adopt after proof". Upstream vocabulary would reach the spec unless wrapped | Read the projects' public pages (see "Evidence"); nothing run |
+| D. A separate catalog service of our own, multi-cluster from the start | One registry for many clusters; free choice of store and API | A new service, store, backup, identity and API to secure and run before one team gets value. It duplicates Kubernetes RBAC and audit. Off the "less, finished" rule of the roadmap | Design reading only |
+
+## Decision
+
+### 1. Direction: resources in the control plane are the source of truth
+
+**Option B.** The registry is a set of `openagentix.io` resource kinds, reconciled by the control plane, shown by the console. An open registry API (option C) and a multi-cluster service (option D) stay possible later, **behind an adapter, as readers or exporters of these resources, never as a second place where approval happens**. Many clusters share one registry through Git (section 7), not through a central service.
+
+Why: it is the mechanism the platform already has and tests, it gives RBAC, namespaces, quotas and audit without new parts, and it keeps one source of truth. Its cost is a larger controller, which section 7 bounds.
+
+### 2. Kinds and scope
+
+#### Rules every registry kind follows
+
+- Group `openagentix.io`, version `v1alpha1`, namespaced, and the rules of [the API conventions](https://github.com/openagentix/openagentix/blob/main/docs/api-conventions.md): platform words only in the spec, `status.observedGeneration`, `status.conditions` with a documented `Ready` promise and a reason table, private data under `status.controller`, and the explicit value `unknown` for a fact the platform cannot verify.
+- **An item and its versions are separate objects.** The item (`ToolServer`, `ToolProfile`) holds what may change: description, owner, and the reserved sharing field. Each version is its own object (`ToolServerVersion`, `ToolProfileVersion`), named `<item>.<version>`, with the CRD rule `self == oldSelf` on its whole `spec`, so the API server itself refuses any change. A new version is a new object. Why not a list of versions inside the item: the object would grow with every version, an etcd value is limited to about 1.5 MiB by default, a cap on the list would force a team to remove a version that agents still pin, and comparing list entries with the old object in an admission rule is costly. One object per version has none of these problems.
+- **Names.** An item name is a DNS label of at most 40 characters. A version string is 1 to 40 characters of lower case letters, digits, `.` and `-`, starting and ending with a letter or digit. A version object's name must equal `<item>.<version>` (a CRD rule on `metadata.name`), so the API server keeps a version string unique per item.
+- **A version string is never reused.** Version objects and items cannot be deleted by any Role the chart renders, and the guard refuses their deletion by anyone except the namespace controller (when the namespace is deleted) and the break-glass identities of the policy. So the object stays, and its name stays taken. A version that is no longer wanted is retired, never removed.
+- **No defaults** on any field of a version kind's spec. What is stored is what was written, so the hash (below) never changes after create.
+- **The state of a version** (`Draft`, `Approved`, `Deprecated`, `Lapsed`, `Retired`) is in its status and comes from `RegistryApproval` objects (section 3), never from the version's own spec.
+- **`spec.owner.team`** on the item: a team name, informational, like the reserved label `openagentix.io/team`. It never decides access.
+- **`spec.sharing`** on the item is **reserved** in slice 1: a value is refused with "not available yet". In slice 1 visibility is the policy allow-list (section 5).
+- **`status.usedBy`** holds counts, not lists. Lists of users are a paged console query (section 7).
+
+**Why namespaced, not cluster scoped.** A namespace is how Kubernetes gives a team its own write rights, quotas (`count/toolserverversions.openagentix.io` in a ResourceQuota) and a folder in Git. Deleting a team's namespace removes its items. A cluster-scoped kind would be one global list that only cluster administrators write, which is the problem we have today.
+
+#### Size limits, with the arithmetic
+
+| Object | Largest content | Worst case |
+|---|---|---|
+| `ToolServerVersion` | URL at most 2,048 bytes; at most 256 tools, each a name of at most 64 characters and an `effect` | about 256 x 100 bytes + 2 KiB = about 28 KiB of spec; status adds conditions and a few short fields, under 8 KiB |
+| `ToolProfileVersion` | at most 16 server references; at most 128 tools per reference; **at most 256 tools in total** (a CRD rule on the sum) | spec about 256 x 100 bytes + 16 x 200 bytes = about 29 KiB; status repeats the agent-side tool names, about 26 KiB; together under 64 KiB |
+| `ToolServer`, `ToolProfile` (items) | description at most 512 bytes, owner, reserved sharing | under 4 KiB |
+| `RegistryApproval` | subject, state, approver, reason at most 1,024 bytes | under 4 KiB |
+
+Every object stays more than 20 times below the default etcd limit. There is no limit on the number of versions per item; an operator caps object counts per namespace with a ResourceQuota.
+
+#### First slice (release 0.4): `ToolServer`, `ToolProfile`, their versions, `RegistryApproval`
+
+**`ToolServer`** and **`ToolServerVersion`**: one MCP server and its versions. In slice 1 people create **remote** servers only (an MCP endpoint that already runs). An image server exists only as a chart-seeded item (section 6); team image servers come in slice 2.
+
+```yaml
+apiVersion: openagentix.io/v1alpha1
+kind: ToolServer
+metadata:
+  name: vulndb
+  namespace: security-tools              # a served registry namespace (section 5)
+spec:
+  description: Looks up known vulnerabilities in open-source packages   # at most 512 characters
+  owner: {team: security-tools}
+  # sharing: reserved in slice 1
+status:
+  observedGeneration: 1
+  conditions: []                         # Ready, Synced
+  versions: {approved: 1, draft: 1, deprecated: 0, lapsed: 0, retired: 1}   # counts
+  usedBy: {profiles: 3, agents: 41}
+---
+apiVersion: openagentix.io/v1alpha1
+kind: ToolServerVersion
+metadata:
+  name: vulndb.1.4.0                     # must equal <toolServer>.<version>
+  namespace: security-tools
+spec:                                    # immutable: CRD rule self == oldSelf
+  toolServer: vulndb
+  version: "1.4.0"
+  publishedBy: "user:example-publisher"  # must equal the requesting user; checked by the guard
+  source:                                # exactly one member
+    remote:
+      url: https://mcp.vulndb.example/mcp   # origin must match policy; https outside the cluster
+      transport: streamable-http         # streamable-http | sse
+      credential: {header: Authorization, key: value}   # section 4: the Secret name is derived, never written here
+    # image:                             # only on chart-seeded items in slice 1 (section 6)
+    #   reference: ghcr.io/example/osv-mcp@sha256:<64 hex>
+    #   port: 8080
+  tools:                                 # 1..256 names the version is expected to offer
+    - name: query_vulnerability
+      effect: read                       # read | write | unknown; a hint for reviewers, not enforced
+status:
+  observedGeneration: 1
+  conditions: []                         # Accepted
+  hash: "sha256:<64 hex>"                # see "The hash"; an approval and a profile pin it
+  state: Approved                        # Draft | Approved | Deprecated | Lapsed | Retired
+  approvals: [vulndb-1-4-0-ok]           # names of the RegistryApproval objects that apply
+  credentialSecret: "toolserver.security-tools.vulndb.<8 hex>"   # opaque; section 4
+  reachable: "unknown"                   # true | false | unknown, from the tool gateway's report
+```
+
+The image field is the **second stated exception** to the API convention "no image field in a spec" (the first is `spec.runtime.container.image`, ADR 0015), decided by the maintainer on 2026-12-27. It is pinned by digest only (the schema refuses a tag), and the repository must match an operator allow-list (`policy.registry.allowedImageRepositories`). In slice 1 the guard accepts `source.image` only from the platform approver identities in a platform namespace, so it is used only by chart seeding. The API conventions page and ADR 0007 get a pointer to this exception in the first build pull request.
+
+What a version does not hold: environment values, Secret mounts and settings for an image server. ADR 0026 decision C left those out of `mcp.servers[]`, and this record keeps them out.
+
+**`ToolProfile`** and **`ToolProfileVersion`**: a named set of tools drawn from approved tool server versions. The profile is what an agent names, and so the unit of fan-out.
+
+```yaml
+apiVersion: openagentix.io/v1alpha1
+kind: ToolProfile
+metadata:
+  name: lookup
+  namespace: security-tools
+spec:
+  description: Read-only vulnerability lookup
+  owner: {team: security-tools}
+status:
+  conditions: []                         # Ready, Synced
+  servedVersion: "3"                     # section 3, "Which profile version is served"
+  usedBy: {agents: 41}
+---
+apiVersion: openagentix.io/v1alpha1
+kind: ToolProfileVersion
+metadata:
+  name: lookup.3
+  namespace: security-tools
+spec:                                    # immutable
+  toolProfile: lookup
+  version: "3"
+  publishedBy: "user:example-publisher"
+  codeMode: false
+  servers:                               # 1..16
+    - toolServerVersion:
+        namespace: security-tools        # slice 1: the profile's own namespace or a platform namespace
+        name: vulndb.1.4.0
+        hash: "sha256:<64 hex>"          # copied from that version's status; must match
+      tools: [query_vulnerability]       # a subset of that version's tools
+status:
+  hash: "sha256:<64 hex>"
+  state: Approved
+  approvals: [lookup-3-ok]
+  tools: [vulndb_query_vulnerability]    # agent-side names
+  gateway: "tp-lookup-<8 hex>"           # opaque name of the rendered tool gateway
+```
+
+**In slice 1 a profile version may name server versions only in its own namespace or in a platform namespace.** While `sharing` is reserved, no team can build a profile on another team's server (which would send that team's credential). The guard checks the namespace field against the profile's own namespace and the platform namespaces, and the controller checks it again. Wider references come with sharing in slice 2.
+
+A profile version names exact server versions **and their hash**. So even a server version re-created after its namespace was deleted and made again cannot change what an approved profile serves: the hash would not match, and the profile reference fails.
+
+**`RegistryApproval`**: a decision about one version of one item. It is its own kind so that Kubernetes RBAC can give the right to decide to different people than the right to publish.
+
+```yaml
+apiVersion: openagentix.io/v1alpha1
+kind: RegistryApproval
+metadata:
+  name: vulndb-1-4-0-ok
+  namespace: security-tools              # the namespace of the version it decides on
+spec:
+  subject:
+    kind: ToolServerVersion              # ToolServerVersion | ToolProfileVersion (later SkillVersion, KnowledgeSource)
+    name: vulndb.1.4.0
+    hash: "sha256:<64 hex>"              # required for Approved; not used for Deprecated and Retired
+  state: Approved                        # Approved | Deprecated | Retired
+  approver:                              # exactly one member
+    user: "user:example-approver"        # must equal the requesting user; checked by the guard
+    # platform: {}                       # only from the platform approver identities (section 3)
+  reason: "Endpoint owner and tool list reviewed"   # at most 1024 characters; scanned for secret shapes
+status:
+  observedGeneration: 1
+  conditions: []                         # Accepted
+  evaluatedMode: self                    # the mode under which the controller first accepted it
+```
+
+**An `Approved` decision binds the content; `Deprecated` and `Retired` bind the version.** An `Approved` approval counts only if its `hash` equals the version's hash. A `Deprecated` or `Retired` approval names the version object and applies whatever its content, so a retirement can never be escaped by changing content.
+
+#### The hash
+
+The hash identifies the exact content of a version. It must be the same in the controller, in the chart (for seeded items), in a Git repository before apply, and across clusters on different controller versions. So it is specified, not left to the code:
+
+- Input: the text `openagentix.io/registry-hash/v1` followed by one newline byte, then the JSON encoding of the version object's `spec`.
+- JSON: object keys sorted by their bytes, no whitespace outside strings, strings as stored (no Unicode normalisation) and escaped exactly as Go's `encoding/json` escapes them (so `<`, `>` and `&` become `\u003c`, `\u003e` and `\u0026`; other JSON tools that do not do this give another hash), lists in stored order. This is what Go's `encoding/json` gives for a decoded map and what Helm's `toJson` gives.
+- Numbers: integers only, below 2^53, in plain decimal. The version kinds have no float field, and the schema refuses a float.
+- Fields: the whole `spec` and nothing else. No metadata, no status. There are no defaults on version kinds, so the stored `spec` is the written one.
+- Output: `sha256:` followed by 64 lower-case hex characters.
+- The hash is of the `v1alpha1` form of the spec. A new API version of a version kind, or a new field whose absence has a meaning, is a new prefix, never a change of `v1`.
+- Every mismatch fails closed: an `Approved` approval whose hash does not match the version counts as no approval, and a profile reference whose hash does not match does not resolve. A wrong hash can stop a use; it can never let other content pass as approved.
+
+Slice 1 ships one Go function for it, a small command (`tools/oa-registry`, `oa-registry hash version.yaml`) for people and Git repositories, which hashes what the API server will store: it drops `null` values (the API server drops them) and refuses a field the schema does not know (the API server would prune it), and a test that the chart's template computes the same value as the Go function for the seeded items. 
+#### Conditions
+
+The full reason tables are written with the build. Their promises are fixed here.
+
+| Kind | Promise | Reasons that make it False or Unknown |
+|---|---|---|
+| `ToolServer` | `Ready=True`: at least one version is `Approved`, `Deprecated` or `Lapsed`, and, where the tool gateway can report on it, the gateway reports it reachable | `AwaitingApproval`, `AllRetired`, `Blocked`, `NotReachable`, `ReachabilityUnknown` (Unknown) |
+| `ToolServerVersion`, `ToolProfileVersion` | `Accepted=True`: the version passes the schema, the policy and its reference checks | `PolicyViolation`, `ReferenceNotFound`, `HashMismatch`, `Blocked` |
+| `ToolProfile` | `Ready=True`: `status.servedVersion` is rendered on the tool gateway, no server version it names is `Retired` or blocked, and the gateway reports it ready | `AwaitingApproval`, `ServerRetired`, `Blocked`, `NotRendered`, `GatewayNotReady`, `GatewayUnknown` (Unknown) |
+| `RegistryApproval` | `Accepted=True`: the approval is valid and counts | `SubjectNotFound`, `HashMismatch`, `SelfApproval`, `SharedIdentity`, `PlatformApprovalNotAllowed` |
+
+#### Second slice (release 0.5): `KnowledgeSource` and `Skill`
+
+**`Skill`** and **`SkillVersion`** follow ADR 0007's skill registry with the lifecycle of this record: one object per version with an OCI reference pinned by digest (the existing skill rule), a source (Git URL and commit, or upload), `publishedBy`, and approvals. It replaces the top-level `skills` map as the source of what an agent may name. A skill runs code in the agent's sandbox, so it never resolves without an approval.
+
+**`KnowledgeSource`** is the registry entry for one knowledge base collection: name, description, owner, a data class label (informational), and the collection it stands for. It is what `AgentDefinition.spec.knowledge.collections` resolves to, and what the controller turns into the per-caller collection lists of ADR 0030. Knowledge content changes all the time, so a `KnowledgeSource` has **no versions**: an approval names the hash of its spec, and a spec change that changes the collection needs a new approval before it applies (until then the last approved spec keeps applying). Ingest connectors are a reserved field `spec.sync`, refused with "not available yet".
+
+ADR 0007 planned two kinds, `KnowledgeCollection` and `KnowledgeSource`. This record plans one, `KnowledgeSource` (decided by the maintainer on 2026-12-27), because a collection and its registry entry have one owner and one lifecycle. The exact fields of both kinds of this slice come in an amendment before the slice starts.
+
+#### Left out, and why
+
+| Left out | Why |
+|---|---|
+| Prompts | Instructions live in `AgentDefinition.spec.instructions` and will be versioned with agent versions (roadmap 0.5, "immutable agent versions"). No user asks for a prompt registry here |
+| Models | Model providers, routes and budgets belong to the model gateway (ADR 0008, `ModelProvider` and `ModelRoute`). A model is reached through the gateway's key, not through a tool profile, so the approval point is different |
+| An agent registry beyond `AgentDefinition` | In one cluster, `AgentDefinition` and its status already are the agent registry: owner labels, endpoint, revision, effective tools. Registering agents that run elsewhere is a later question with identity (0.4) and fleets (0.9) |
+| A public marketplace | Approval and reuse happen inside the organisation. Public registries are a source of candidates, which the import path covers (section 8) |
+
+### 3. Lifecycle and approval
+
+#### States
+
+| State | Meaning |
+|---|---|
+| `Draft` | published, no approval counts |
+| `Approved` | an `Approved` approval counts and nothing more restrictive applies |
+| `Deprecated` | a `Deprecated` approval applies: what runs keeps it, a new reference to it is refused |
+| `Lapsed` | it was approved, its approval no longer counts, and it is not retired (for example a break-glass identity deleted the approval, or, in slice 2, a provisional approval expired). What runs keeps it; a new reference is refused, with reason `Lapsed` |
+| `Retired` | a `Retired` approval applies: it stops at the next pass, everywhere, and stays stopped |
+
+A version reaches `Retired` only through an approval. Approval objects are **append-only**: the guard refuses any change of `spec` after create. To deprecate, someone creates a second object with `state: Deprecated`. When several valid objects name one version, **the most restrictive state wins** (Retired, then Deprecated, then Approved). So a record can never be edited into a weaker state, and the set of objects is the history.
+
+**The platform deny list wins over every approval.** `policy.registry.blocked` lists image digests and remote origins. A version whose image digest or origin is on it is `Blocked`, whatever its approvals, in every namespace, under every version string and item name; it stops like a retired version. So a harmful artefact cannot come back as `1.4.1` or under another item's name.
+
+#### Approval modes
+
+Decided by the maintainer on 2026-12-27: approval is part of the open project, and how strict it is can be configured. The platform team sets an **approval mode per namespace**. Teams cannot set their own.
+
+| Mode | Who approves | For whom | Slice |
+|---|---|---|---|
+| `self` | any person with the approver Role, the author included. Still a deliberate, recorded act: an approval object with the person's name | a one-person install, a small team, namespaces where speed matters more than a second pair of eyes | 1 (0.4) |
+| `two-person` | a person with the approver Role who is not the author of the version | teams that need separation of author and approver. Opt-in | 1 (0.4) |
+| `policy` | the controller, with no person, when a fixed set of checks passes (section 3c) | namespaces with many routine items | 2 (0.5) |
+
+**Where the mode is set.** In the platform policy (chart values, rendered into the policy ConfigMap, as `allowedProfiles` already is; nobody edits that ConfigMap by hand):
+
+```yaml
+controlPlane:
+  policy:
+    registry:
+      approval:
+        defaultMode: self                # self | two-person (policy from release 0.5)
+        namespaces:
+          payments-tools:
+            mode: two-person
+            approverContact: "payments platform team"   # a team or group name shown in status; never a person
+      platformApproverIdentities: []     # identities that may write approver.platform (the Helm or GitOps applier)
+      breakGlassIdentities: []           # identities that may delete registry objects and write platform approvals anywhere
+      gitOpsIdentities: []               # section 3, "GitOps"
+      blocked: {digests: [], origins: []}
+```
+
+The cost of this place: a mode change is a Helm upgrade and a controller restart, because the controller loads the policy once at start. That is against the aim that a tool change needs no restart, and it is accepted for a setting that changes rarely. The guard gets the modes rendered in literally, as ADR 0016 does with caller namespaces. When the reserved `PlatformPolicy` kind is built, the guard reads it through a parameter resource (`paramKind` and `paramRef`) instead, so this is not a dead end.
+
+**The default is `self`**, in the chart, the quick start and a fresh install. Why: the goal is adoption, and the first person who tries the registry is usually alone. With `two-person` as the default, a one-person install could never approve anything, and the registry would look broken. `self` still makes every approval a recorded act by a named person, and the platform team raises a namespace to `two-person` with one line of policy. The registry itself is off by default (`controlPlane.registry.enabled: false`), so the default render does not change; the mode matters only once it is on. **The full demo** uses `self` as its default and sets one team namespace to `two-person`, so a person can see both.
+
+**How a mode applies.** The controller evaluates a new approval under the mode in force at that moment, and records it in `status.evaluatedMode`. Once it has accepted an approval, a later mode change never revokes it; a stricter mode applies to new approvals only. A platform team that wants items approved again under a stricter mode deprecates or retires them. Two windows follow from the restart: between a Helm upgrade and the controller's restart, the guard already knows the new mode and the controller still the old one; and if an approval's status is lost (a restore from a backup), it is evaluated again under the current mode, and if it no longer passes, the version becomes `Lapsed` (nothing that runs stops).
+
+#### Who may do what
+
+Three Roles, rendered without bindings, as ADR 0007 does for agents; the operator binds them per namespace. They carry no aggregation labels, so they are never folded into the built-in `admin` or `edit` roles.
+
+| Role | May | May not |
+|---|---|---|
+| `openagentix-registry-publisher` | create items and version objects; update items | create `RegistryApproval`; write status; delete anything |
+| `openagentix-registry-approver` | create `RegistryApproval`; read the registry | write items or versions; delete anything |
+| `openagentix-registry-viewer` | read all registry kinds | write anything |
+
+In mode `self` one person usually holds both the publisher and the approver Role.
+
+**Deletion.** The guard refuses DELETE of items, version objects and approvals for everyone, except when the namespace itself is being deleted (`namespaceObject.metadata.deletionTimestamp` is set) and except for `breakGlassIdentities`. The namespace rule works whatever identity the cluster's namespace controller uses. Registry objects carry **no finalizers and no owner references**, so nothing waits on them and no garbage collector tries to delete them. A wildcard Role in a team namespace (many organisations give team owners every verb on every resource there) therefore still cannot delete a retirement. GitOps users mark registry objects as not pruned, so a removed file never tries a delete that the guard refuses: in Argo CD the annotation `argocd.argoproj.io/sync-options: Prune=false`, in Flux `kustomize.toolkit.fluxcd.io/prune: disabled` (see "Evidence"). If a break-glass identity deletes an approval, the version becomes `Lapsed` (it never springs back to Approved, and a deleted Retired approval is logged and shown in the console).
+
+What a delete of the whole does: deleting a namespace removes all its registry objects (the guard allows it, and the version strings of that namespace become free again, a stated limit). `helm uninstall` leaves the chart-seeded objects in place, because they carry `helm.sh/resource-policy: keep` (section 6); `uninstall.sh` deletes the platform namespace, which removes them.
+
+**Platform approvals.** `approver: {platform: {}}` is accepted only from `platformApproverIdentities` (the Helm or GitOps applier of the platform namespaces) and from `breakGlassIdentities`. The first may write it only in the platform namespaces; a break-glass identity may write it in any namespace. That is the break-glass path when the approvers of a `two-person` namespace are gone.
+
+#### What enforces the modes
+
+1. **RBAC**: the publisher Role cannot create approvals; the approver Role cannot write items or versions; no rendered Role deletes registry objects.
+2. **The admission guard** (a ValidatingAdmissionPolicy for all users, an allowlist of keys, executed in `make test-guard` and on a real API server in `make test-apiserver`):
+   - a version object must have `publishedBy` equal to `request.userInfo.username` on create; its spec cannot change (the CRD rule, checked again here);
+   - a `RegistryApproval` with `approver.user` must have it equal to `request.userInfo.username`; `approver.platform` only from the identities above; `spec` may not change after create; `subject.hash` is required for `Approved`;
+   - DELETE of registry objects as above;
+   - `source.image` only from `platformApproverIdentities` in a platform namespace (slice 1);
+   - the status of every registry kind may be written only by the controller's ServiceAccount, and the controller may create no `RegistryApproval` in slice 1.
+3. **The controller**, which is the authority: an approval counts only when its subject exists in the same namespace and, for `Approved`, its `hash` equals the version's. In mode `two-person` it also refuses, **for `Approved` only**:
+   - `SelfApproval`: `approver.user` equals the version's `publishedBy`;
+   - `SharedIdentity`: either `publishedBy` or `approver.user` is a ServiceAccount (`system:serviceaccount:...`), unless both are listed in `gitOpsIdentities`. Without this rule one person could publish through a GitOps applier (or a ServiceAccount they can mint a token for) and approve with their own account, and the cluster would see two names.
+
+`Deprecated` and `Retired` may be written by any person with the approver Role, the author included, in every mode: an author must be able to stop their own tool in an emergency, and a stop never needs a second person.
+
+The guard compares only the username. Groups and extra fields of the user are not used. The username is set by the API server from authentication; impersonation needs the `impersonate` right, and the audit log keeps the impersonator.
+
+**What `two-person` assumes.** One human per username, and nobody who holds the approver Role also holding the publisher Role under a second account. A shared human account, or an identity provider that mints a new name for the same person, defeats the rule; the cluster cannot see that. An install check (slice 1) lists the subjects bound to both Roles in each `two-person` namespace. It reports; it does not refuse.
+
+**GitOps.** When Argo CD or Flux apply objects, the requesting user is the applier's ServiceAccount, for publish and for approve.
+
+- In a **platform namespace**, the chart's items and any approval in Git use `approver: {platform: {}}`, from a listed applier. The separation of duties then lives in the Git review.
+- In a **team namespace in mode `two-person`**, the operator may list applier identities in `gitOpsIdentities` (empty by default; opt-in, decided by the maintainer on 2026-12-27). For a version whose publisher and approver are both listed, the controller accepts the approval and the status says `approvedVia: GitOps`, which means the cluster did not see two people.
+
+#### Audit
+
+- The `RegistryApproval` objects themselves: who (a person, checked against the request, or the platform), when (`creationTimestamp`), what (`subject`, with `hash` for an approval), why (`reason`), and under which mode. They stay until the namespace is deleted. The controller never deletes an approval.
+- The Kubernetes API audit log, where the operator has turned it on, records the request.
+- The controller writes one log line per state change it acts on: kind, namespace, name, new state, approval object name, mode. Never the approver's username in the log (it is in the object), never a credential.
+- The console shows the history of each version from the approval objects.
+- What it is not: a tamper-evident record with retention and export for auditors. That stays commercial (see "Relation to other records").
+
+**What cannot be pinned.** An image and a skill are pinned by digest. **A remote server cannot be pinned**: whoever runs it can change its behaviour behind the same URL. The registry pins the URL, the transport, the credential declaration and the expected tool names, and the tool gateway's report shows which backends are ready (ADR 0007 Amendment 5). Whether tool definitions (descriptions and input schemas) changed since approval is **not detected**; a check of a schema hash is open work.
+
+### 3b. Never stuck
+
+Decided by the maintainer on 2026-12-27: an agent must never be stuck waiting for an approval. **What it means here** (a reading by the project coordinator on 2026-12-27, which the maintainer can change): nothing that runs is stopped by an approval that is missing or late, and nothing waits without a stated reason and a named way forward. In the default mode `self` there is no waiting at all: the author can approve at once.
+
+The rules, each one a test:
+
+1. **A running agent keeps what it resolved.** The resolved versions are part of the agent's applied revision. A new version changes nothing for the agent until it is approved and served; a pinned agent never moves on its own.
+2. **A new draft never interrupts anyone.** Publishing `lookup.4` while `lookup.3` is approved changes nothing until `lookup.4` is approved.
+3. **A changed definition that names an unapproved version keeps the old one running.** The controller refuses the new generation and keeps the previous one, as it already does for any refused change: `Applied=True`, reason `PreviousGenerationRunning`, and `status.violations` says which version waits, under which mode, the Role that can approve (`openagentix-registry-approver` in that namespace) and the `approverContact`.
+4. **A new agent whose only choice is a draft is not Ready**, with reason `AwaitingApproval` and the same message. It never starts with tools missing, because an agent that starts without the tools it was built for can do the wrong thing. This is a wait with a named reason and a way forward, not a hang.
+5. **Deprecated refuses only a change of the reference itself**, or a new definition that names it. Editing the instructions of an agent on a deprecated profile is allowed.
+6. **Narrowing never hard-stops.** When the policy allow-list stops admitting an item an agent already uses (section 5), or a break-glass delete removes an approval, the agent keeps what runs and new use is refused (`Lapsed`). For registry references the controller does not use `PolicyRemoved`.
+7. **Only `Retired` and the deny list stop a tool** (for controller-built agents; chart agents stop with a chart change, see Limits). A `Retired` approval takes effect at the next pass, with no grace period, because it is the emergency stop. The controller never renders a retired or blocked version again, even if the gateway object is missing or was removed by hand.
+
+**What happens to agents.**
+
+| Version state | Agents and profiles that already use it | A new definition, or a changed reference |
+|---|---|---|
+| `Draft` | nothing uses a draft | new definition: `Ready=False`, `AwaitingApproval`. Changed definition: `PreviousGenerationRunning` |
+| `Approved` | works | allowed |
+| `Deprecated` | keeps working. Each user gets `RegistryCurrent=False`, reason `Deprecated`, naming the version, and the console lists them | refused |
+| `Lapsed` | keeps working, with `RegistryCurrent=False`, reason `Lapsed` | refused |
+| `Retired` or blocked | **stops**. A retired server version is removed from every profile that names it at the next pass. A retired profile version is no longer served; agents fall back to the newest version that is still `Approved`, `Deprecated` or `Lapsed`, or keep no profile tools if there is none. Agents show `ToolsAvailable=False` with the new reason `ToolRetired` (or `ToolBlocked`) and `RegistryCurrent=False` | refused |
+
+**Which profile version is served.** The newest version (by creation time) that is `Approved`, `Deprecated` or `Lapsed` **and is rendered on a gateway**. `servedVersion` moves to a new version only after its gateway is rendered and reports ready; a version held back by a gateway cap (section 7) is never served, so unpinned agents keep the version they have. An agent may pin one with `toolProfileRef.version`; a pinned version that is retired gives the agent no profile tools and `ToolsAvailable=False`.
+
+If the controller is down, a retirement waits for it. An operator can remove the tool gateway object by hand, and the controller will not render it again. Running the controller with two replicas is its own work (issue #426, a change to ADR 0024), not part of this record's slices.
+
+### 3c. Mode `policy` (slice 2, release 0.5)
+
+The controller approves a version with no person when every check of a **fixed minimum set** passes. The set is not configurable downwards and never empty; an operator may add optional checks.
+
+| Check | Passes when | Applies to |
+|---|---|---|
+| `schemaValid` | the version is `Accepted=True` | all |
+| `notBlocked` | no digest or origin of the version is on the deny list | all |
+| `digestPinned` | the image or skill reference ends in `@sha256:` and 64 hex characters | image `ToolServerVersion`, `SkillVersion` |
+| `imageRepositoryAllowed` | the reference's registry host and path equal an entry of `allowedImageRepositories` or start with it followed by `/` (exact match on a path boundary: `ghcr.io/example` does not match `ghcr.io/example-evil`) | image `ToolServerVersion`, `SkillVersion` |
+| `remoteOriginAllowed` | the origin equals an entry of `allowedRemoteOrigins`, and is `https` outside the cluster | remote `ToolServerVersion` |
+| `serverVersionsApproved` | every server version the profile version names is `Approved` | `ToolProfileVersion` |
+| `noCodeMode` (optional) | the profile version has `codeMode: false` | `ToolProfileVersion` |
+
+Each check gives `pass`, `fail` or `unknown`; **`unknown` counts as a fail**. A check that does not apply passes and says why. The checks run **once, when the version is created**; a version is immutable, so the result does not change, and a later policy change does not revoke an automatic approval (the deny list stops a harmful one). The controller then creates a `RegistryApproval` with `approver: {automatic: {checks: [...]}}`, every check and its result, and `reason: "automatic"`, named by `generateName` so nobody can take its name first. The guard accepts `approver.automatic` only from the controller's ServiceAccount and only in a namespace in mode `policy`. An item that fails a check can still be approved by a person under the namespace's `fallback` mode (`self` or `two-person`, default `two-person`).
+
+What the checks do not show: that a tool is safe, that its descriptions are honest, or that a remote server behaves as before. A namespace in mode `policy` accepts that the checks stand in for a person.
+
+### 3d. Other ways to run safely without waiting for a person
+
+| Way | What it promises | What it does not promise | Slice |
+|---|---|---|---|
+| **Mode `self`** (the default) | the author approves at once, and the record names them | a second pair of eyes | 1 (0.4) |
+| **Automatic policy approval** (mode `policy`) | versions that pass every check are usable at once, with a record of the checks | that a checked version is safe; checks see form and source, not behaviour | 2 (0.5) |
+| **Scoped approval**: `spec.scope.namespaces` on a `RegistryApproval` | an approver can say yes for named namespaces only. The scope applies to the **direct referrer** (the agent of a profile, the profile of a server version). A `Retired` approval ignores any scope: it stops everywhere | that the item is visible there: the policy allow-list and, later, sharing still apply on top | 2 (0.5) |
+| **Deprecation with a date**: `retireAfter` on a `Deprecated` approval, at least a grace period (default 14 days) after it | users see the date from the first day and have time to move | that nothing stops: at the date the version is retired | 2 (0.5) |
+| **Trial lane**: draft versions usable in sandbox namespaces (`policy.registry.trialNamespaces`) | people can try a draft before approval. The policy refuses a trial namespace whose agents have egress beyond the platform, a budget class without a low cap (ADR 0029), a knowledge source outside trial namespaces, or an `AgentAccess` caller from outside. Trial gateways are rendered apart. **A draft resolves there only without a credential, or with a separate trial Secret name**, because the tool gateway, not the agent, sends the credential: agent egress limits would not stop a draft remote server with a real credential from writing to production | that the sandbox holds no production data: the platform cannot see what a person types into a conversation | 2 (0.5) |
+| **Provisional approval**: `expiresAt` on an `Approved` approval | an approver can let a version be used now, with a date by which someone must confirm it with a normal approval | a stop at expiry: an expired provisional approval makes the version `Lapsed` (users keep it, new use is refused) | 2 (0.5) |
+
+In every way above, retire and the deny list stay available and stop use at once.
+
+### 4. Credentials
+
+- **The controller never reads a Secret** (ADR 0007). This does not change.
+- **The registry needs both switches of ADR 0031.** The chart refuses `controlPlane.registry.enabled: true` unless `mcp.virtual.ownServiceAccounts: true` (no tool gateway account can read Secrets) and `mcp.serversNamespace` is set (image servers and their runners live apart from the tool gateways' Secrets). With the defaults of ADR 0031, every tool gateway pod could read every team's credential Secret, and a derived name would isolate nothing.
+- A remote version names only the **header name and the key** of its credential: `credential: {header: Authorization, key: value}`. The Secret's name is **derived, not written**: `toolserver.<namespace>.<name>.<first 8 hex of sha256 of the origin>`, in the tools namespace. Namespaces and item names cannot hold dots, so the name parses one way. It is bound to the origin: a later version that points at another origin needs another Secret, so a team cannot move an operator-provisioned credential to a new host by publishing a version. `status.credentialSecret` shows the derived name (an opaque string). Seeded items keep the Secret names of their chart values, and their status says so.
+- **How the credential reaches the tool gateway.** The tools adapter writes the gateway objects for the server: an entry with a header from a Secret reference (ADR 0026 A4) and its auth config. The kubelet resolves the reference into an environment value of the gateway pod, as today. No process of the platform reads the value through the API.
+- **What the controller writes in the tools namespace, and the RBAC it needs.** This changes ADR 0031's statement that the control plane writes nothing there. In the tools namespace: the tool gateway object per served profile version, its entries and auth configs, a ServiceAccount per gateway, and a RoleBinding per gateway to **one Role the chart renders** (`openagentix-registry-gateway`, the tool gateway rights of ADR 0031 with no rule on Secrets). The controller gets create, patch and delete on those kinds, create and delete on ServiceAccounts and RoleBindings, and `bind` on the one Role by `resourceNames`. It gets no `escalate` and no right on Secrets. The output guard limits each object to derived names: a gateway object's service account, each ServiceAccount the controller creates and each RoleBinding subject must carry the derived `tp-` name of that gateway, in the tools namespace; each RoleBinding's `roleRef` must be the one Role `openagentix-registry-gateway`. So the controller cannot run a gateway as another account, or bind the Role to an account it did not make. Team image servers (an `MCPServer` in `mcp.serversNamespace`) come with slice 2 and add that kind there. Limit of the shared Role: each gateway can update the status of other gateway objects in the namespace (status only); a Role per gateway with `resourceNames` would need the controller to hold those rights itself, and the spike of section 6 decides.
+- **Who creates the Secret.** The operator, or a secret sync tool the operator runs (for example External Secrets), in the tools namespace. Teams cannot write that namespace. This is a bottleneck for many teams and a stated limit: a tools namespace per team comes with tenancy (0.7), and short-lived credentials with `CredentialGrant` (issue #14, 0.4).
+- **What the controller can say.** Whether the Secret exists is `unknown`: the controller cannot get a Secret without reading its data. Whether the backend works is the tool gateway's report, shown in `reachable`.
+- Header names follow ADR 0026 A4. No credential value appears in any spec, status, log, event or console answer.
+
+### 5. Visibility and references
+
+**Slice 1: one agents namespace, visibility by the policy allow-list.** The controller serves registry objects in the namespaces the operator lists in `controlPlane.registry.namespaces` (default: the controller's namespace), with one namespaced Role each; objects elsewhere are ignored. Agents stay in the one agents namespace of ADR 0007. Which items an agent may use is the policy allow-list, in the form `namespace/name` or `namespace/*`. `spec.sharing` is reserved.
+
+**References carry a namespace.** `AgentDefinition` keeps `spec.toolProfile` (a string) unchanged and gains a separate field, `spec.toolProfileRef: {namespace, name, version}` (`version` optional). This is additive, so with the registry off nothing changes for existing values, use cases, the console builder or the docs; with the registry off, `toolProfileRef` is refused with "not available yet". The schema allows only one of the two to be set, so neither ever wins silently. With the registry on, `toolProfile: <name>` names **only a chart-managed profile** of that name in the platform namespace, never a team item of the same name, so the quick start and chart agents work as written. Both fields resolve through the same steps below: the allow-list, the deny list and the state of the version. `spec.skills` and `spec.knowledge.collections` get the same kind of reference field in slice 2.
+
+A reference resolves when all of these hold, in this order, and the first failure is the reason in `violations`: the target exists; it is in a served namespace; the policy allow-list admits it; it is not blocked; the version is in a state that allows the use (section 3b).
+
+**How today's policy maps onto it.**
+
+| Policy key today | With the registry |
+|---|---|
+| `allowedProfiles` (names, `"*"`) | entries `namespace/name` or `namespace/*`; `"*"` keeps meaning every served profile. Default `[]`: none. A bare name means the platform namespace |
+| `allowedSkills` | the same form, slice 2 |
+| `requireToolProfile` | unchanged |
+| (new) `registry.allowedRemoteOrigins` | origins a remote server may name, with the rules of `mcp.egress.allow` (ADR 0026 A7). Default `[]` |
+| (new) `registry.allowedImageRepositories` | registry hosts and paths an image server may use, matched on a path boundary. Default `[]` |
+| (new) `registry.approval.*`, `platformApproverIdentities`, `breakGlassIdentities`, `gitOpsIdentities`, `blocked` | section 3 |
+| (new, slice 2) `registry.trialNamespaces`, `registry.sharingNamespaces` | section 3d and below |
+
+Removing an entry from an allow-list does not stop agents that use the item; it refuses new use (section 3b, rule 6). An operator who wants a stop uses the deny list or asks for a retirement.
+
+**Slice 2: sharing across namespaces.** With tenancy and more than one consumer namespace, `spec.sharing` (`namespaces`, or a `namespaceSelector`) opens. Only items in `sharingNamespaces` may share outside their own namespace. **Widening** the sharing of an item in a `two-person` or `policy` namespace needs an approval of the new sharing set before it applies. **Narrowing** acts like a deprecation for the consumers it drops: what runs keeps running, new use is refused. The mode that applies is the item's namespace's; a consumer namespace that wants more can set a minimum mode for what it uses (`registry.approval.consumers.<namespace>.minimumMode`), and until that is built the limit is stated: an item approved under `self` can be used by a consumer whose own namespace is `two-person`. With more namespaces than namespaced Roles can serve, the served list becomes a selector with a read-only ClusterRole on the registry kinds only (with tenancy, 0.7).
+
+### 6. The catalog file, chart seeding and the quick start
+
+- With `controlPlane.registry.enabled: false` (the default), nothing changes and the chart's default render is byte-identical. The chart tests check this.
+- With it on, the catalog file keeps only the platform level: adapters, namespaces, gateway URL, models, the knowledge, notify and memory sections, reserved names. `tools.<adapter>.profiles`, `chartProfiles` and `skills` leave the file. The controller builds that part of its catalog in memory from its caches, and no longer needs a restart when a tool changes.
+- **The chart seeds the registry by content hash.** It renders each `mcp.servers[]`, `mcp.endpoints[]` and `mcp.profiles[]` entry as an item in the platform namespace with one version object whose version string is `chart-<first 8 hex of its hash>`, and a `RegistryApproval` named after that hash with `approver: {platform: {}}`. The chart computes the hash with the same algorithm as the Go function (a test checks this), and writes the list of current seed hashes into the catalog. Every seeded object carries `helm.sh/resource-policy: keep`, so Helm never tries to delete one (the guard would refuse it).
+- **What a changed value does on the next install run**, step by step: (1) the chart renders the new entry with a new hash, so a new version object and a new approval appear next to the old ones; (2) Helm no longer renders the old version and its approval, and because of `keep` it leaves them in the cluster instead of deleting them, so the upgrade succeeds; (3) the catalog's seed list holds only the new hash; (4) the controller treats a chart-seeded version whose hash is not in the current seed list as `Retired`, so it is never served again and its version string is never reused; (5) a second run with the same values renders the same objects and changes nothing.
+- Seeded items carry `app.kubernetes.io/managed-by: Helm`. The controller validates them, shows their status and resolves references to them, and does not render tool gateway objects for them: the chart still does, so chart agents keep working without the controller. The label means this only in a platform namespace; elsewhere it is ignored. The console marks them chart-managed and read-only.
+- Items created by people get their tool gateway objects from the controller's tools adapter (section 4). Gateway object names carry a hash, `tp-<profile name, cut to 20 characters>-<first 8 hex of sha256 of namespace/name/version>`, so two profiles of one name in two registry namespaces never collide in the shared tools namespace.
+- **Spike before slice 1 code:** how a controller-rendered profile gateway combines backends that the chart rendered in the shared tool group with team remote servers in a group of its own (ToolHive groups, ADR 0026 A3). This adapter behaviour has not been read. If the spike shows they cannot be combined safely, slice 1 refuses a profile version that mixes seeded and team servers, with a sentence.
+- **No migration.** There are no installs to move (owner, 2026-12-27).
+- **The quick start** (`PROFILE=quickstart`) keeps working with no key, no chat token and no extra step. With the registry on, its tool server and profile are seeded items with platform approvals, and `hack/ci/smoke.sh` gains a check that the quick start agent's profile resolves. Its mode is `self`, so a person who adds a tool can approve it alone. Whether the quick start turns the registry on by default is decided after slice 1 is proven.
+
+### 7. Enterprise scale
+
+**Design targets per cluster.** These are targets to measure against, not claims.
+
+| Object | Target per cluster |
+|---|---|
+| `AgentDefinition` | 10,000 |
+| `ToolServerVersion` | 10,000 (1,000 servers with about 10 versions each) |
+| `ToolProfileVersion` | 10,000 (2,000 profiles) |
+| `RegistryApproval` | 50,000 |
+| Tool gateways (pods) | one per served or pinned profile version in use; capped per namespace (`registry.maxGatewaysPerNamespace`, default 20) and per cluster (`registry.maxGateways`, default 200) |
+| Served namespaces | 50 in slice 1 (one Role each) |
+
+**The tool gateway pods are the largest cost**, not the objects. Each served profile version is one gateway Deployment, and a pinned old version that is still in use is one more, because its tool filter differs. At a measured 64 MiB per pod (to be measured, not assumed), 200 gateways need about 12.5 GiB, and 2,000 would need about 125 GiB. Hence the caps: a version past the cap is not rendered, and its profile shows `NotRendered` with the cap in the message. A retirement of one server version rewrites every gateway that uses it, each a rollout.
+
+**How it holds.**
+
+- **Caches, not calls.** The controller keeps list-and-watch caches of the registry kinds and of definitions (paged lists of 500, watch with re-list on 410, as ADR 0007 does). Resolving a reference reads only the cache. There is **no API read per agent** and no API read on any request path of an agent.
+- **Reverse indexes in memory**: server version to profile versions, profile to definitions. A change finds its users without a scan.
+- **Fan-out through profiles.** A change of one server version's state rewrites the gateways of the profiles that name it, not one object per agent. Agent status follows, batched and rate-limited (default 20 patches per second, a chart value), so 10,000 agents get their status in about eight minutes while their tools already changed.
+- **Small objects**: section 2 gives the arithmetic. One object per version also keeps watch events small.
+- **Console API.** Every list route takes `limit` (default 50, at most 500) and `continue`, and filters by namespace on the server. Users of an item are a paged route; an item's answer carries counts only.
+
+**Many clusters through Git.** A hub repository holds the registry objects of the organisation, reviewed by pull request, and a GitOps tool applies it to each cluster with an overlay per cluster. Each cluster's controller resolves locally. Said plainly: through one hub repository, the per-namespace modes are decided in the Git review, because the cluster sees the applier, not the people (section 3, "GitOps"). An overlay that leaves out a `Retired` approval keeps the tool live on that cluster. The mitigation: `Retired` approvals and the deny list live in the base, never in an overlay, and the hub repository's CI runs a drift check that every rendered overlay contains every `Retired` approval and every deny entry of the base. The hash is the same on every cluster because it is specified (section 2).
+
+**What slice 1 measures.** A generator creates a stated fraction of the targets, **10 percent** (1,000 definitions, 1,000 server versions, 1,000 profile versions, 5,000 approvals), against a real API server in a throwaway kind cluster in CI (the `oa-ci-test` pattern of `make test-apiserver`), with a fake tool gateway adapter; and separately runs 10 real tool gateway pods to measure memory per pod. It records controller memory, API requests while nothing changes (list and watch only, from the API server's request metrics), the time from a `Retired` approval to the rewritten gateway objects, the time to the last agent status, and the console list time for one page of 500. The numbers are written down as measured, with no extrapolation. The full 10,000-agent proof is later work.
+
+### 8. Import and export (slice 2 and later)
+
+- **Import** (slice 2). A small command (in `tools/oa-registry`) reads a public registry entry (`server.json` in the MCP Registry schema) and writes YAML for an item and one version, for Git or `kubectl apply`. It never writes an approval: an imported version is a `Draft`. It requires a digest for an image package (it refuses a tag, or resolves the digest only when asked to), maps a remote entry to `source.remote`, and refuses package types the platform cannot run as an image (for example an npm or PyPI package started by a command), with a sentence. It runs on the person's machine.
+- **Export, optional** (later). A read-only view of the approved items in the shape of the MCP Registry API (`/v0.1/servers`), served by the console API, after per-user console login (0.4), because what a caller may see depends on who they are. One use: developer tools that can be pointed at an organisation's registry URL (GitHub documents such a setting for Copilot, see "Evidence") would see the same approved list as the agents. Compatibility with any client is *unverified*.
+- **Open work, not decided:** a spike on the ToolHive registry server as that export, or as the reader behind it: can it read our resources, does it need PostgreSQL for this use, how mature is it, and does its identity filter map onto namespaces.
+
+### 9. Run-time discovery and tool search
+
+Left to the tool gateway (ToolHive vMCP behind the `Tools` adapter).
+
+- **Promised:** the registry decides which tools a profile version holds; its gateway offers those tools and no others; an agent cannot add tools to itself at run time. If a tool search feature of the gateway is turned on later, it searches only within the profile's tools.
+- **Not promised:** a search over the whole registry for agents, an MCP endpoint of the registry that agents call, semantic search quality, or that a tool is found by a search. ADR 0026 A6 keeps the gateway's tool optimizer off on profiles that list endpoint tools; this record does not change that.
+
+## Security
+
+This change decides who may let agents use which tools, so it is security-relevant. Each built slice needs an independent review before merge.
+
+| Threat | Mitigation | What remains |
+|---|---|---|
+| A team lowers its own approval mode | The mode is in the platform policy, which only the platform team writes; the guard has the modes rendered in | Whoever controls the chart values or the policy repository decides the modes |
+| One person approves their own version in mode `two-person` | RBAC (two Roles); guard (identity fields equal the requesting user); controller (`SelfApproval`, and `SharedIdentity` for any ServiceAccount side unless both sides are listed GitOps identities) | A shared human account, a second account of the same person, or an identity provider that mints names. The install check reports subjects bound to both Roles |
+| Self-approval in mode `self` | By design: allowed and recorded with the person's name. It is the default, so a platform team must raise a namespace that needs more | A careless approval; the record shows who made it |
+| An approved version is changed afterwards | One object per version with the CRD rule `self == oldSelf`; an `Approved` decision binds the hash; profiles pin server versions by hash | A remote server can change behind its URL; tool definition changes are not detected |
+| A retired tool comes back | `Retired` binds the version, not the hash; version objects cannot be deleted, so a version string is never reused; the deny list blocks a digest or origin under any version or name; the controller never renders a retired or blocked version again | In mode `self` a team can approve the same content again under a new version or item name; only the deny list stops content (for a remote server, the whole origin). A namespace deleted and made again frees its names |
+| A retirement is undone | Approvals are append-only; nobody but the namespace controller and break-glass identities may delete them; a deleted approval makes a version `Lapsed`, never Approved again; most restrictive state wins | A break-glass identity, which is logged |
+| A forged approver or publisher | The guard compares with `request.userInfo.username`, which the API server sets from authentication | Usernames are only as good as the cluster's authentication |
+| A forged platform approval | `approver.platform` only from listed identities | Whoever holds a listed identity |
+| One team uses another team's credential | The registry requires both ADR 0031 switches; derived, origin-bound Secret names; the output guard allows only the derived name for each gateway entry | Every gateway pod that serves a server holds its header value (ADR 0026 A3) |
+| A compromised controller | Output guard bound to its ServiceAccount, an allowlist of keys: gateway objects only in the tools namespace and only with derived names; ServiceAccounts and RoleBindings only to the one chart Role; no Secret references but derived names; no inline credential fields; no image but from seeded items; status writes on registry kinds only; no `RegistryApproval` in slice 1 | It can render any approved, allowed item into any gateway it writes, within those rules. The guard cannot see other objects |
+| A team image server runs code in a shared namespace | Not offered to teams in slice 1. In slice 2 it needs `mcp.serversNamespace` and an image allow-list; even then an image approved under `self` runs code chosen by one person, without an egress policy of its own (ADR 0031 Amendment 1 adds none) | The reason team images wait for slice 2 |
+| A wildcard Role in a team namespace | Such a Role can publish and approve, but cannot delete registry objects (guard) | It satisfies both Roles: `two-person` then depends on the install check and on the operator not binding wildcards |
+| An overlay drops a retirement on one cluster | Retirements and the deny list in the base; a drift check in the hub repository's CI | A cluster applied by hand |
+| A malicious public entry (slice 2) | Import writes a draft only; digest required; approval under the namespace's mode | The reviewer's judgement, or the checks in mode `policy` |
+| Text in descriptions or reasons | Length limits; secret-shape scan on `reason`; the console escapes all text | Tool descriptions the server sends at run time can carry prompt injection, as today |
+| Very large or very many objects | One object per version, size limits with the arithmetic of section 2, ResourceQuota per namespace, gateway caps | Etcd load at the targets is measured, not assumed |
+| The console as a relay | The console writes only registry kinds, through fixed routes (ADR 0007 rules). It may not create approvals while every console user is one identity; console approval waits for per-user login (0.4) | |
+
+Defaults: the registry is off; with it on, the mode is `self`; every new policy list is empty; no remote origin or image repository is allowed; nothing is shared. Nothing new leaves the cluster: the registry makes no outbound call, and import runs on a person's machine.
+
+## Consequences
+
+- An organisation can let teams propose tools, approve them in the way each namespace needs, see who uses them and retire them in one step, with Kubernetes RBAC and Git.
+- Issue #140 gets its answer: yes, a tool profile becomes a resource that a person with the publisher Role may create, in the console too once the console writes it (slice 2). It does nothing until it is approved under the namespace's mode.
+- A one-person install is not blocked: mode `self` lets the author approve, and seeded items need no step.
+- The controller becomes larger and writes in the tools namespace. Its output guard and tests grow with it.
+- Turning the registry on requires both ADR 0031 switches.
+- `AgentDefinition` gains `toolProfileRef` (additive) and the condition `RegistryCurrent`; `toolProfile` is unchanged.
+- Registry objects are never deleted in normal use; a namespace keeps its history until it is deleted.
+- Compatibility: none needed; there are no installs (owner, 2026-12-27).
+
+## Relation to other records
+
+- **ADR 0007.** Fills in the planned kinds and the skill registry. Changes: one object per version; one `KnowledgeSource` instead of `KnowledgeCollection` and `KnowledgeSource`; the skill states become the states here, set by `RegistryApproval`. The ADR 0015 amendment in ADR 0007 says "no other image field is added"; this record narrows that again with the `ToolServerVersion` image field. A short note in ADR 0007 points here.
+- **ADR 0010.** Decided by the maintainer on 2026-12-27: approval, in every mode, is part of the open project. That is wider than ADR 0010's line "skill approval by one approver" in community and narrower than its line "separation of duties" in the commercial product. What stays commercial: signed provenance that is enforced, a private marketplace across tenants, approval policies with routing, escalation and response times, a quorum of several approvers, policy packs mapped to regulations, and a tamper-evident approval history with retention. A short note in ADR 0010 points here.
+- **ADR 0013.** It postponed these kinds by demand. The maintainer scheduled slice 1 for 0.4 and slice 2 for 0.5; the roadmap says so.
+- **ADR 0016.** Same mechanism (a kind, a controller, a guard executed in tests); `AgentAccess` decides who calls an agent, this record decides what an agent may use.
+- **ADR 0024.** A second controller replica with leader election is its own change (issue #426), not part of this record.
+- **ADR 0026, 0029, 0030.** `mcp.endpoints[]` becomes a seeded `ToolServer` (ADR 0026 A9). The trial lane uses the budget classes of ADR 0029. `KnowledgeSource` feeds the per-caller collection lists of ADR 0030.
+- **ADR 0031.** Its statement "the control plane ... writes nothing in `mcp.namespace`" changes when the registry is on: the controller writes the objects listed in section 4, with no right on Secrets. The registry requires both ADR 0031 switches. A short note in ADR 0031 points here.
+
+## Slices
+
+Each slice: tests first, chart tests (default render unchanged), Go tests with `-race`, guard cases executed, an independent security review, a live proof, a diary entry and a `what-works.md` row.
+
+1. **Release 0.4.** Before code: the spike of section 6. Then: `ToolServer` with remote sources for teams (image servers only as seeded items); `ToolProfile` with server references pinned by hash; their version kinds with `self == oldSelf`; `RegistryApproval` with `Approved`, `Deprecated` and `Retired`; version strings never reused; the platform deny list; modes `self` (default) and `two-person` with the shared-identity rule; platform and break-glass identities; the never-stuck rules with `PreviousGenerationRunning`, `AwaitingApproval`, `Lapsed` and `RegistryCurrent`; one agents namespace with visibility through the allow-list (`namespace/name`) and `spec.sharing` reserved; `toolProfileRef`; the hash algorithm and the `oa-registry hash` command; chart seeding by content hash; the ADR 0031 switches required; the install check for subjects bound to both Roles; a read-only console page with the approval history; the live proof on kind in CI with the stub model; the scale run at 10 percent of the targets, reported as measured. Off by default.
+   The claim slice 1 may make, once proven: **"Tool servers and profiles have immutable versions and are used only after a recorded approval under a per-namespace mode. A retire stops a version at the next controller pass and the publisher cannot undo it. The platform deny list stops a server under any version or name. Both act on controller-built agents."**
+2. **Release 0.5.** Mode `policy` with its fixed minimum checks; scoped approval; `retireAfter`; sharing across namespaces with the widening and narrowing rules; team image servers; import; provisional approval; the trial lane; `Skill` and `KnowledgeSource` (after an amendment with their exact fields); console writes (drafts under the publisher Role, approval in the console once per-user login of 0.4 exists).
+3. **Later.** The export and the ToolHive registry server spike; the full 10,000-agent proof; served namespaces by selector with tenancy (0.7).
+
+Order: tools first, because they carry the most risk (a tool acts) and the most requests (#140); skills next, because they run code; knowledge last, because ADR 0030 already isolates it per caller.
+
+Why slice 1 is in 0.4 (decided by the maintainer on 2026-12-27): the goal is adoption, and the platforms OpenAgentix is compared with offer a governed registry, in preview (see "Evidence"). A platform team that evaluates OpenAgentix asks for it early.
+
+## Proof plan
+
+Before slice 1 is called done:
+
+- **Offline, schema and guard** (`make test-guard`, then `make test-apiserver`): a version spec change refused by the CRD rule; a version object whose name is not `<item>.<version>`; a second object with a used version string; a forged `publishedBy`; a forged `approver.user`; a change of an approval's `spec`; `Approved` without `hash`; `approver.platform` from an identity that is not listed, and in a team namespace from a listed applier; DELETE of an item, a version and an approval by a publisher, an approver and a wildcard Role (all refused), and by the namespace controller and a break-glass identity (allowed); `source.image` from a team; a profile version that names a server version in another team's namespace (refused; a platform namespace is allowed); DELETE of each registry kind while the namespace has a `deletionTimestamp` (allowed); any `RegistryApproval` from the controller's ServiceAccount; status writes by anyone but the controller.
+- **Offline, controller**: resolution order and the allow-list; `self` accepts the author's approval; `two-person` refuses it (`SelfApproval`) and refuses a ServiceAccount on either side (`SharedIdentity`) unless both are listed, then marks `approvedVia: GitOps`; in `two-person` the author's own `Retired` and `Deprecated` approvals count; a profile reference to another team's namespace is refused; `toolProfile` (string) and `toolProfileRef` both go through the allow-list, the deny list and the state, and the string never resolves to a team item; `servedVersion` does not move to a version held back by a gateway cap; a mode change keeps accepted approvals and judges new ones under the new mode; `Retired` applies whatever the hash; a blocked digest or origin stops a version under another version string and another item name; a profile reference with a wrong hash fails; the never-stuck rules (a running agent keeps its revision with `PreviousGenerationRunning` when its changed definition names a draft; a new agent with only a draft is `Ready=False`, `AwaitingApproval`, with mode, Role and contact; a new draft does not change the served version; an edit of instructions on a deprecated profile is allowed; an allow-list entry removed keeps the agent and refuses new use, never `PolicyRemoved`; a deleted approval makes `Lapsed`); a retired version is not rendered again after its gateway object is deleted by hand; fan-out counts; gateway caps; `unknown` values. The hash function against fixed vectors. The vocabulary test.
+- **Chart**: the byte-identical default render; the registry refused without both ADR 0031 switches; the default mode `self`; seeded items and approvals by hash, and the hash equal to the Go function's; a second install run with a changed seed value succeeds, the old seeded version stays in the cluster and is treated as `Retired`, and a third run with the same values changes nothing (in `make test-apiserver`); the modes rendered into the guard; the exact RBAC, including `bind` on the one Role only; the output guard refusing a gateway service account, a ServiceAccount or a RoleBinding subject without the derived name, and a `roleRef` to any other Role; the hash command against fixed vectors with `&`, `<` and `>` in a URL, a `null` value and an unknown field.
+- **Scale**: the 10 percent run of section 7, with the numbers recorded as measured.
+- **Live on kind with the stub model** (no paid calls): the quick start with the registry on and no approval step. In `self`: the author publishes a remote server and a profile, approves both, and the agent becomes Ready and calls the tool. In `two-person`: a new definition that names a draft shows `Ready=False`, `AwaitingApproval`; the author's own approval is refused; an approval by a person whose publisher was a GitOps applier is refused (`SharedIdentity`); a second person approves and the agent becomes Ready. A running agent keeps working while a new draft version waits. A deprecation keeps the agent and refuses a new reference. A retirement removes the tool within the measured time, the agent shows `ToolsAvailable=False`, reason `ToolRetired`, and re-publishing the same content as a new version on the deny list does not bring it back. The remote server reaches its endpoint with the derived Secret. A canary credential is absent from every log, status and event.
+- **Before slice 2 is done**, in addition: an item cannot be approved automatically when any check is `unknown` (one test per check with the input that makes it unknown); a `policy` namespace without the minimum checks is refused by the chart; `ghcr.io/example` does not match `ghcr.io/example-evil`; a definition in a namespace that is not a trial namespace cannot resolve a draft, and the policy refuses a trial namespace without its limits or with a real credential on a draft; widening sharing in a `two-person` namespace waits for an approval and narrowing keeps running users; an expired provisional approval keeps running users and refuses new use.
+- **A managed cloud run** (GKE or another) before any claim beyond kind.
+
+## Limits
+
+- Not built. No claim in the README or `what-works.md` until the proof above.
+- One agents namespace until tenancy (0.7); sharing across namespaces is slice 2.
+- In the default mode `self`, nobody but the author looks at an item. The platform team must raise namespaces that need more.
+- `two-person` assumes one human per username; it cannot see shared accounts or minted names.
+- An item's namespace sets the mode, not the consumer's (until the consumer minimum of slice 2).
+- A mode change needs a Helm upgrade and a controller restart.
+- Remote servers cannot be pinned; tool definition changes are not detected.
+- **A retire stops a version, not content.** In mode `self` a team can publish the same content again as a new version or under a new item name and approve it itself. Only the platform deny list stops content, and for a remote server it blocks the whole origin.
+- **For chart-seeded items, retire and the deny list stop controller-built agents only.** Chart agents and the chart's gateways stop with a chart change (remove or change the value and run the installer).
+- Credentials for team servers need the operator or a secret sync in the tools namespace.
+- The approval history is not tamper-evident.
+- Through a Git hub repository, the cluster sees the applier, not the people; the modes then live in the Git review.
+- A retirement needs a running controller to take effect; an operator can remove the gateway object by hand meanwhile.
+- Tool gateway pods cost memory per served profile version; the caps bound it, and a capped version is not rendered.
+
+## Decisions of the maintainer
+
+Decided on 2026-12-27, on the seven open questions of the first draft. Each is written into the text above.
+
+1. Approval is in the open project and configurable per namespace, and an agent is never stuck waiting for an approval (section 3b). Release 0.4 delivers this with `self` as the default and `two-person` as the opt-in; the third mode, `policy`, follows in 0.5. Moving `policy` to 0.5 is a scoping call by the project coordinator after the design review, with the maintainer's delegation. Other ways to run safely without a person are in section 3d. What stays commercial is named under "Relation to other records".
+2. One-person self-approval: yes, as mode `self`, which is the default.
+3. GitOps applier identities for team namespaces: yes, opt-in (`gitOpsIdentities`, empty by default).
+4. One `KnowledgeSource` kind instead of two: yes.
+5. Release: slice 1 in 0.4; slice 2 in 0.5. The roadmap is updated.
+6. The image field in the `ToolServerVersion` spec: yes, digest-pinned only, recorded as the second stated exception.
+7. The kind name `RegistryApproval`: kept.
+
+The independent design review of 2026-12-27 asked for fixes before acceptance; they are in this text: the shared-identity rule, a retire that binds the version, version strings never reused, profiles pinned by hash, the deny list, narrowing that never hard-stops, the ADR 0031 switches, one object per version with the size arithmetic, the `Lapsed` state, a specified hash, gateway costs, the limits of one Git hub repository, and a smaller slice 1.
+
+## Evidence
+
+Read for the survey of 2026-12-27. Every row is a summary of that survey and was not read again for this record. Vendor products change often and the AWS and Microsoft items are previews; read the page again before quoting a line.
+
+| Source | What it supports |
+|---|---|
+| AWS Agent Registry in Bedrock AgentCore, <https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/registry.html> | A private catalog of MCP servers, tools, agents and skills; an approval workflow with publisher and curator roles; deprecation; hybrid search; its own MCP endpoint; visibility by IAM or JWT. Preview since April 2026. Not shown: whether an author-is-not-approver rule is enforced |
+| AWS Well-Architected agentic AI lens, <https://docs.aws.amazon.com/wellarchitected/latest/agentic-ai-lens/agentops04-bp01.html> | A tool registry named as a best practice |
+| AgentCore Gateway (same documentation set) | One MCP endpoint with semantic tool search |
+| Microsoft Foundry toolbox, <https://learn.microsoft.com/azure/foundry/agents/concepts/toolbox-overview> | A curated, versioned tool set behind one MCP endpoint; central credential injection; a `tool_search` tool |
+| Microsoft Foundry private tool catalog, <https://learn.microsoft.com/azure/foundry/agents/how-to/private-tool-catalog> | A private tool catalog backed by Azure API Center; preview |
+| Entra Agent ID registry convergence, <https://learn.microsoft.com/entra/agent-id/agent-registry-convergence> | Microsoft's agent registry is converging under Agent 365 and Entra Agent ID |
+| Google Agent Registry, <https://docs.cloud.google.com/agent-registry/overview> | Agents, MCP servers, tools and skills; auto-registration; the Agent Gateway reads the registry at run time. Release status not recorded by the survey |
+| Databricks managed MCP, <https://docs.databricks.com/aws/en/agents/mcp-tools/managed-mcp> | External MCP servers as Unity Catalog securables |
+| Official MCP Registry, <https://modelcontextprotocol.io/registry/about> | Public metadata only, no private servers; organisations are told to run their own registry with the same API |
+| ToolHive registry server, <https://github.com/stacklok/toolhive-registry-server> | Apache-2.0; MCP Registry API v0.1; sources include Kubernetes; visibility by OIDC claims; PostgreSQL. Maturity not stated |
+| agentregistry editions, <https://docs.solo.io/agentregistry/latest/about/oss-enterprise/> | The open edition has a catalog and a command-line tool; approval and access control are Enterprise only |
+| Docker MCP Catalog, <https://docs.docker.com/ai/mcp-catalog-and-toolkit/catalog/> and <https://www.docker.com/blog/private-mcp-catalogs-oci-composable-enterprise-ai/> | An organisation builds or forks a catalog and ships it as an OCI artifact; the gateway can be limited to that catalog. Custom catalogs are marked Beta |
+| GitHub Copilot MCP policy, <https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-mcp-usage/restrict-based-on-registry> and <https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-mcp-usage/configure-enterprise-allowlist> | An enterprise registry URL setting (public preview, not the recommended method) and an allowlist of MCP servers in managed settings (recommended) |
+
+Two GitOps settings named in section 3, read on 2026-12-28: Argo CD's per-resource annotation `argocd.argoproj.io/sync-options: Prune=false` (<https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/>), and Flux's label or annotation `kustomize.toolkit.fluxcd.io/prune: disabled` (<https://fluxcd.io/flux/components/kustomize/kustomizations/>).
+
+What these sources do not show: how any of these products performs at scale, how their approval is enforced inside their gateways, or whether their registry APIs are compatible with each other. No claim about those is made here.
+
+## Not checked
+
+- The CRD rules (`self == oldSelf` on a version's spec, the name rule, the sum of tools) and the guard expressions are standard Kubernetes features, but their cost and behaviour on our CRDs are *unverified* until `make test-guard` and `make test-apiserver` run them.
+- Whether Helm's `toJson` and Go's `encoding/json` give the same bytes for every seeded spec (numbers and escaping in particular) is *unverified* until the chart test runs.
+- Whether `helm.sh/resource-policy: keep` and the guard together let every upgrade and `helm uninstall` finish on the Helm version we pin is *unverified* until the chart test runs.
+- How a controller-rendered profile gateway combines chart-rendered backends with team servers (the spike of section 6).
+- Whether the tool gateway reloads its objects quickly enough for a retirement to reach every gateway in the measured time, and its memory per pod.
+- Whether a ResourceQuota object count on these kinds works as expected on the clusters we target.
+- The MCP Registry API version and the `server.json` schema must be read again before the import tool is built.
+- The default grace period of 14 days (slice 2) is a choice, not a measured need.
+- All vendor facts in "Evidence" must be read again before they are quoted.
