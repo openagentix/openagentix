@@ -4,6 +4,8 @@ Status: Accepted as direction (2026-11-25). The licence text of the enterprise e
 
 > **Changed by [ADR 0011](0011-foundation-readiness.md) (2026-11-25).** The project aims at a foundation, which will own the name OpenAgentix. So in this record read "community edition" as **OpenAgentix, the project**, and "enterprise edition" as **the commercial product built on OpenAgentix**, under its own brand (not yet chosen), in the company's own GitHub organisation, with its resource kinds in an API group under the company's own domain, not `enterprise.openagentix.io`. The product is named in the form "`<name>` for OpenAgentix". After acceptance the project's roadmap is decided by its maintainers in the open; the commitments below (security is never commercial-only, no limits by count, nothing moves out of the project) are then rules of the project, not promises of one company.
 
+> **Note (2026-12-27), from [ADR 0033](0033-governed-registry.md).** Approval of registry items, in every mode (`self`, `two-person`, `policy`), is in the open project. Still commercial: enforced signed provenance, a private marketplace across tenants, approval routing with escalation and response times, a quorum of approvers, policy packs and a tamper-evident approval history.
+
 ## Context
 
 The product brief asks for an open-source core with an enterprise version and a revenue model around it. The roadmap (`docs/roadmap.md`) now lists far more than one edition can sensibly gate. The project owner asked for the split to be decided and is ready to build both editions at the same time.

@@ -80,6 +80,6 @@ Follow the style of the existing records:
 | [0030](0030-knowledge-base-isolation-and-graph-schema.md) | Knowledge base isolation per tool group, and an optional graph schema per collection | Accepted | 2026-11-28 |
 | [0031](0031-tool-server-secret-reach.md) | Credentials of tool endpoints, and tool servers that cannot read the Secrets of the tools namespace (Amendment 1, the proxies of `mcp.servers[]` in a namespace of their own: accepted 2026-11-29, **not built**) | Accepted | 2026-11-28 |
 | [0032](0032-coding-workspace.md) | A coding workspace that an agent reuses across turns of one conversation (Amendment 1, 2026-12-19: the runtime's own coding harness is the proposed default engine, after a spike; the template and workspace kinds are on hold) | Accepted as a design (not scheduled) | 2026-12-09 |
-| [0033](0033-governed-registry.md) | A governed registry of tool servers, tool profiles, knowledge sources and skills, as resources with immutable versions, a separate approval and an approval mode per namespace (not built) | Proposed | 2026-12-27 |
+| [0033](0033-governed-registry.md) | A governed registry of tool servers, tool profiles, knowledge sources and skills: one immutable object per version, approval by a separate resource under a mode per namespace, retire as a kill switch (slice 1 in 0.4, slice 2 in 0.5; **not built**) | Accepted (not built) | 2026-12-27 |
 
 Dates and statuses are copied from the first lines of each file. If they differ, the file is right; fix this table.

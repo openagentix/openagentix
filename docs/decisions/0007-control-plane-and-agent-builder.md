@@ -64,6 +64,8 @@ Planned kinds, one per slice, in this order:
 | `NotifyDestination` | the destinations Secret created by the installer | notify service destinations | creating a way to message a person stays an explicit opt-in |
 | `PlatformPolicy` | `controlPlane.policy`, gate caller rules, egress limits | the policy the controllers enforce | written by operators only; the console shows it and, later, edits it under a separate role |
 
+> Note (2026-12-27): the `ToolServer`, `ToolProfile`, `KnowledgeCollection`, `KnowledgeSource` and `Skill` rows are designed in [ADR 0033](0033-governed-registry.md) (accepted, not built; slice 1 in release 0.4).
+
 Each kind gets its own short decision record when its slice starts, because each has its own security questions (who may add a provider key, who may add a tool server image, what a connector may fetch). The mechanism is the one decided here: schema, policy, narrow controller, status, admission guard.
 
 Two changes to the existing platform follow from this and are part of the slices that need them:
@@ -151,6 +153,8 @@ status:
 There is deliberately no field for a ModelConfig reference, a harness or image, a RemoteMCPServer name, an EgressPolicy reference, an output namespace, A2A callers, a gateway user id or a budget. Those come from the platform, so a definition cannot reach around the policy.
 
 > Amendment (2026-11-25, [ADR 0015](0015-bring-your-own-agent.md)): "no field for a harness or image" is now narrowed by one exception. `spec.runtime.container.image` is the user's own agent image, pinned by digest and matched against an operator allowlist. What changed: a definition may name that one image when the operator allows the `container` runtime. What did not change: there is still no field for a harness image, a platform component image, a ModelConfig, a RemoteMCPServer, an EgressPolicy reference, a gateway user or a budget, and no other image field is added.
+
+> Note (2026-12-27, [ADR 0033](0033-governed-registry.md)): a second image field is added, the digest-pinned image of a `ToolServerVersion` (in release 0.4 only for chart-seeded items). The registry kinds below are designed in ADR 0033, with one object per version and one `KnowledgeSource` kind instead of two.
 
 Refused, with `Accepted=False` and a sentence in `violations`:
 
