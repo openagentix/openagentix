@@ -864,6 +864,10 @@ eq "policy: tracing random sampling from values"       "$(q "$D" "$POL|.spec.fro
 eq "policy: tracing adds NO span attributes (no content)" "$(q "$D" "$POL|.spec.frontend.tracing|has(\"attributes\")")" false
 eq "policy: user_id access log attribute is kept"      "$(q "$D" "$POL|.spec.frontend.accessLog.attributes.add[0].name")" user_id
 eq "policy: traffic section unchanged (apikey auth)"   "$(q "$D" "$POL|.spec.traffic.apiKeyAuthentication.mode")" Strict
+E=$(render_err "${OE[@]}" --set 'observability.otlp.endpoint=https://user:PLACEHOLDER@collector.example:4318')
+eq "an otlp.endpoint with user info is refused and the message names the value" "$(/usr/bin/grep -c 'observability.otlp.endpoint must not contain a user name or password' <<<"$E")" 1
+eq "the refusal does not repeat the credential"          "$(/usr/bin/grep -c 'PLACEHOLDER' <<<"$E")" 0
+eq "an otlp.endpoint without user info still renders"    "$(render_err "${OE[@]}" | wc -c | tr -d ' ')" 0
 D2=$(docs "${OE[@]}" --set observability.otlp.protocol=grpc --set observability.otlp.endpoint=http://otel.example.svc:4317)
 eq "policy: grpc protocol maps to GRPC"                "$(q "$D2" "$POL|.spec.frontend.tracing.protocol")" GRPC
 D2=$(docs "${OE[@]}" --set observability.tracing.enabled=false)
@@ -2339,7 +2343,11 @@ SMD='.[]|select(.kind=="Deployment" and .metadata.name=="stub-model")'
 SMC="$SMD|.spec.template.spec.containers[0]"
 D0=$(docs --set gateway.stubModel.enabled=true)
 eq "scenarios off: no scenario ConfigMap"                "$(count "$D0" '.kind=="ConfigMap" and .metadata.name=="stub-model-scenarios"')" 0
-eq "scenarios off: no env value on the stub"             "$(q "$D0" "$SMC|has(\"env\")")" false
+eq "scenarios off: no scenario env value on the stub"      "$(q "$D0" "[$SMC|.env[]?|select(.name==\"STUB_MODEL_SCENARIOS\")]|length")" 0
+eq "stub: GOMEMLIMIT is 80 percent of the 32Mi limit"     "$(q "$D0" "$SMC|.env[]|select(.name==\"GOMEMLIMIT\")|.value")" 25MiB
+eq "stub: GOMEMLIMIT follows a limit in Gi"               "$(q "$(docs --set gateway.stubModel.enabled=true --set gateway.stubModel.resources.limits.memory=1Gi)" "$SMC|.env[]|select(.name==\"GOMEMLIMIT\")|.value")" 819MiB
+eq "stub: no GOMEMLIMIT when the limit is not in Mi or Gi" "$(q "$(docs --set gateway.stubModel.enabled=true --set gateway.stubModel.resources.limits.memory=50M)" "[$SMC|.env[]?|select(.name==\"GOMEMLIMIT\")]|length")" 0
+eq "no GOMEMLIMIT for the stub while it is off"           "$(count "$(docs)" '.metadata.name=="stub-model"')" 0
 eq "scenarios off: no volume and no mount on the stub"   "$(q "$D0" "$SMD|.spec.template.spec|has(\"volumes\")")/$(q "$D0" "$SMC|has(\"volumeMounts\")")" false/false
 eq "scenarios off: no pod annotations without a source hash" "$(q "$D0" "$SMD|.spec.template.metadata|has(\"annotations\")")" false
 eq "scenarios off: an explicit empty map renders byte for byte the same" "$(cmp -s <(helm template openagentix "$CHART" -n openagentix-system --set gateway.stubModel.enabled=true) <(helm template openagentix "$CHART" -n openagentix-system --set gateway.stubModel.enabled=true --set-json 'gateway.stubModel.scenarios.files={}') && echo same || echo different)" same

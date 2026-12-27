@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/openagentix/openagentix/services/console/internal/observe"
 )
@@ -152,5 +153,38 @@ func TestJaegerErrorsAreUnavailable(t *testing.T) {
 	}
 	if _, err := j.Trace(context.Background(), tid); !errors.Is(err, observe.ErrUnavailable) {
 		t.Fatalf("trace: %v", err)
+	}
+}
+
+// A sender writes its own span names, service names and tag values. The console passes at most 200 bytes of each to the browser.
+func TestTraceDetailCapsSenderStrings(t *testing.T) {
+	big := strings.Repeat("A", 100_000)
+	wide := strings.Repeat("é", 100_000) // two bytes each: the cut must not split one
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{
+			"traceID":   tid,
+			"processes": map[string]any{"p1": map[string]any{"serviceName": big}},
+			"spans": []any{map[string]any{"spanID": "a1", "processID": "p1", "operationName": wide, "startTime": 1, "duration": 2,
+				"tags": []any{tag("gen_ai.request.model", big), tag("gen_ai.agent.name", wide)}}},
+		}}})
+	}))
+	defer srv.Close()
+	d, err := observe.NewJaeger(srv.URL, nil).Trace(context.Background(), tid)
+	if err != nil || len(d.Spans) != 1 {
+		t.Fatalf("detail=%+v err=%v", d, err)
+	}
+	s := d.Spans[0]
+	vals := []string{s.Service, s.Name, s.Attrs["gen_ai.request.model"], s.Attrs["gen_ai.agent.name"]}
+	for i, v := range vals {
+		if len(v) == 0 || len(v) > 200 {
+			t.Fatalf("value %d has %d bytes, want 1..200", i, len(v))
+		}
+		if !utf8.ValidString(v) {
+			t.Fatalf("value %d was cut inside a UTF-8 character", i)
+		}
+	}
+	raw, _ := json.Marshal(d)
+	if len(raw) > 4096 {
+		t.Fatalf("trace detail is %d bytes", len(raw))
 	}
 }

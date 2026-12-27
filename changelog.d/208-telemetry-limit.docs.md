@@ -1,0 +1,1 @@
+Docs: telemetry is diagnostics, not a record (issue #208). Senders write traces and metrics and are not authenticated, so a workload that may send OTLP can add turns the console Traces page shows, and the bounded in-memory trace store can lose old turns. The A2A gate's audit log is the record. Stated in the README, the console README, the console design and `what-works.md`.

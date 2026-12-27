@@ -105,9 +105,20 @@ spec:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 20
           resources: {{- toYaml $s.resources | nindent 12 }}
-          {{- if $scnFiles }}
+          {{- /* the Go runtime keeps its heap under 80 percent of the pod's memory limit (a limit in Mi or Gi), so a burst of large bodies is collected before the pod is killed */ -}}
+          {{- $lim := toString (dig "limits" "memory" "" $s.resources) }}
+          {{- $mem := regexMatch "^[0-9]+(Mi|Gi)$" $lim }}
+          {{- if or $mem $scnFiles }}
           env:
+            {{- if $mem }}
+            {{- $mi := mul (int (regexFind "^[0-9]+" $lim)) (ternary 1024 1 (hasSuffix "Gi" $lim)) }}
+            - {name: GOMEMLIMIT, value: {{ printf "%dMiB" (div (mul $mi 80) 100) | quote }}}
+            {{- end }}
+            {{- if $scnFiles }}
             - {name: STUB_MODEL_SCENARIOS, value: /etc/stub-model/scenarios}
+            {{- end }}
+          {{- end }}
+          {{- if $scnFiles }}
           volumeMounts:
             - {name: scenarios, mountPath: /etc/stub-model/scenarios, readOnly: true}
           {{- end }}
