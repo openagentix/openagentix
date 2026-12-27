@@ -605,21 +605,42 @@ func TestEventAuditLine(t *testing.T) {
 	r.do("POST", agentPath, tokFault, nil, strings.Replace(goodBody, "0007", "0007 x", 1)) // shape
 	r.do("POST", agentPath, tokDesk, map[string]string{"X-User-Id": "desk:1"}, msg("c1"))  // not an event caller
 	r.do("POST", agentPath, "garbage", nil, goodBody)                                      // not authenticated
+	// The line is written when the handler returns, which can be after the client has its answer. So the
+	// line of request 1 can land after the line of request 2. Order is not a promise: find each line by what it says.
 	lines := r.auditLines()
 	if len(lines) != 4 {
 		t.Fatalf("lines %d", len(lines))
 	}
-	if lines[0]["event_id"] != "fault-SVC-2026-0007" || lines[0]["caller"] != "fault-events" || lines[0]["rpc"] != "SendMessage" || lines[0]["status"] != float64(200) {
-		t.Errorf("accepted line %v", lines[0])
+	pick := func(name string, match func(map[string]any) bool) map[string]any {
+		var found map[string]any
+		for _, l := range lines {
+			if match(l) {
+				if found != nil {
+					t.Fatalf("%s: more than one line matches: %v", name, lines)
+				}
+				found = l
+			}
+		}
+		if found == nil {
+			t.Fatalf("%s: no line matches: %v", name, lines)
+		}
+		return found
 	}
-	if lines[1]["event_id"] != "invalid" || lines[1]["reason"] != "message_shape" || lines[1]["status"] != float64(403) {
-		t.Errorf("shape line %v", lines[1])
+	accepted := pick("accepted", func(l map[string]any) bool { return l["caller"] == "fault-events" && l["status"] == float64(200) })
+	shape := pick("shape", func(l map[string]any) bool { return l["caller"] == "fault-events" && l["status"] == float64(403) })
+	desk := pick("desk", func(l map[string]any) bool { return l["caller"] == "desk" })
+	anon := pick("unauthenticated", func(l map[string]any) bool { return l["status"] == float64(401) })
+	if accepted["event_id"] != "fault-SVC-2026-0007" || accepted["rpc"] != "SendMessage" {
+		t.Errorf("accepted line %v", accepted)
 	}
-	if _, has := lines[2]["event_id"]; has {
-		t.Errorf("a caller without event has an event_id: %v", lines[2])
+	if shape["event_id"] != "invalid" || shape["reason"] != "message_shape" {
+		t.Errorf("shape line %v", shape)
 	}
-	if _, has := lines[3]["event_id"]; has {
-		t.Errorf("an unauthenticated request has an event_id: %v", lines[3])
+	if _, has := desk["event_id"]; has {
+		t.Errorf("a caller without event has an event_id: %v", desk)
+	}
+	if _, has := anon["event_id"]; has {
+		t.Errorf("an unauthenticated request has an event_id: %v", anon)
 	}
 	all := r.audit.String()
 	for _, bad := range []string{"Work case", "SVC-2026-0007 x", hash16("Work case SVC-2026-0007"), canary} {

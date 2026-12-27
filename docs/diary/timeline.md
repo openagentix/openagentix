@@ -351,6 +351,12 @@ A second independent review of the same pull request led to three more changes (
 - The test now picks the runtime id for each case: one where the gate refuses the foreign id and one where the runtime does. Both cases check that the owner's conversation gets no turn from the other identity. 500 runs with `-race` passed. A change that gives two identities one key fails both cases.
 - What was learned: a test that asserts a check that holds "31 times in 32" fails about 3 percent of the time. Pin the input when a property is probabilistic.
 
+## 2026-12-27: an audit test that assumed the lines come in send order
+
+- `TestEventAuditLine` (A2A gate) failed in the nightly sweep, 1 run in 20. It sent four requests one after the other and read the audit lines as 0 to 3. The gate writes the line when the handler returns, which can be after the client has its answer. So the line of request 1 can land after the line of request 2. Under load the test failed about 5 times in 3000 runs, with the shape line in first place.
+- The gate is right: it does not promise an order across requests. The test now finds each line by its caller and status.
+- What was learned: waiting for the right number of audit lines is not enough. Do not index them by send order either.
+
 ## 2026-12-27: a log test that searched for "777" in digits that change every run
 
 - `TestNumberOfChatsWithAWorkerIsCappedWithAllowAll` (Telegram bridge) failed in the nightly sweep, 1 run in 20. It checks that no chat id (the test ids start with 777) is in the log, by searching the whole line for "777". The line also holds the time with microseconds and the 8 character chat hash. Either can contain "777" by chance. Under load it failed 16 times in 3000 runs.
