@@ -229,9 +229,10 @@ The controller returns these sentences in `status.violations`, in this order of 
 | 40 | egress.allow has %d origins; at most %d are allowed |
 | 41 | egress.allow entry %q is not an origin: use `https://host[:port]` or `http://host[:port]`, a lower case DNS name (a wildcard replaces exactly one leftmost label), no path, no query, no address |
 | 42 | egress.allow lists %q twice |
-| 43 | egress.allow entry %q is %s (it can never be listed) |
-| 44 | egress.allow entry %q names a cluster-internal or local host (an address, a name without a dot, .svc or .cluster.local, or a last label such as .internal, .local, .lan or .corp that only looks public); the policy cannot allow it unless the operator lists exactly host:port in egress.inClusterDestinations |
-| 45 | egress.allow entry %q is not matched by the platform policy |
+| 43 | egress.allow entry %q uses a port of the runtime controller (%s): no origin may use it, whatever the host (it can never be listed) |
+| 44 | egress.allow entry %q is %s (it can never be listed) |
+| 45 | egress.allow entry %q names a cluster-internal or local host (an address, a name without a dot, .svc or .cluster.local, or a last label such as .internal, .local, .lan or .corp that only looks public); the policy cannot allow it unless the operator lists exactly host:port in egress.inClusterDestinations |
+| 46 | egress.allow entry %q is not matched by the platform policy |
 <!-- generated:end ad-violations -->
 
 ## `status`
