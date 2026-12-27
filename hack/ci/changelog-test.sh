@@ -92,6 +92,19 @@ printf 'x.\n' > "$CHANGELOG_DIR/w.fixed.md"
 rm "$CHANGELOG_DIR/w.fixed.md"
 "$S" check --release >/dev/null 2>&1; t "check --release passes with none" "$?" 0
 
+# a heading that appears twice (a pasted copy of the file) is refused
+cp "$CHANGELOG_FILE" "$D/keep.md"
+printf '\n## [Unreleased]\n\n### Fixed\n- Pasted copy.\n' >> "$CHANGELOG_FILE"
+"$S" check >/dev/null 2>&1; t "check refuses a second [Unreleased] heading" "$?" 1
+"$S" check --release >/dev/null 2>&1; t "check --release refuses a second [Unreleased] heading" "$?" 1
+"$S" check 2>&1 | grep -q 'Unreleased'; t "...and the message names the heading" "${PIPESTATUS[0]}:$?" "1:0"
+cp "$D/keep.md" "$CHANGELOG_FILE"
+printf '\n## [1.0.0] - 2026-01-01\n\n### Added\n- Again.\n' >> "$CHANGELOG_FILE"
+"$S" check >/dev/null 2>&1; t "check refuses a release heading that appears twice" "$?" 1
+cp "$D/keep.md" "$CHANGELOG_FILE"
+"$S" check >/dev/null 2>&1; t "check accepts a file whose headings are all different" "$?" 0
+CHANGELOG_FILE=$ROOT/CHANGELOG.md CHANGELOG_DIR=$D/changelog.d "$S" check >/dev/null 2>&1; t "the CHANGELOG.md of this repository has no heading twice" "$?" 0
+
 # check against a repository history
 G=$D/repo; mkdir -p "$G" && cd "$G" || exit 1
 git init -q . && git config user.email t@example.invalid && git config user.name t && git config commit.gpgsign false

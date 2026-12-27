@@ -200,7 +200,15 @@ has_label() { # name
   return 1
 }
 
+check_headings() { # a "## " heading twice means a pasted copy of the file
+  [ -f "$CL" ] || return 0
+  local dup
+  dup=$(grep '^## ' "$CL" | sort | uniq -d || true)
+  [ -z "$dup" ] || { printf 'changelog: %s has this heading more than once: %s\n' "$CL" "$(printf '%s' "$dup" | tr '\n' ';')" >&2; return 1; }
+}
+
 cmd_check() {
+  check_headings || exit 1
   if [ "${1:-}" = "--release" ]; then
     validate_fragments || exit 1
     local left; left=$(list_fragments | tr '\n' ' ')
