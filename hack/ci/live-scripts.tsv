@@ -209,3 +209,5 @@ hack/ci/msgid-scope-test.sh	offline	-	-		tests with fakes, fixtures or no cluste
 hack/ci/runtime-identity-live-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/identity-token-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
 hack/ci/controller-netpol-live-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
+hack/ci/trace-content-live.sh	guard	TRACE_CONTENT_LIVE=1	TRACE_CONTENT_CI_CONTEXT	off	
+hack/ci/trace-content-live-test.sh	offline	-	-		tests with fakes, fixtures or no cluster call
