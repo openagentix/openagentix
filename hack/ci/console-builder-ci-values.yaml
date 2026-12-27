@@ -1,0 +1,10 @@
+# CI ONLY. Values of the live check of the console's agent builder and Playground (hack/ci/console-builder-live.sh), on top of the quick start:
+# the console takes AgentAccess grants (ADR 0016), so an agent built in the console can be called from the Playground with one AgentAccess resource and no helm upgrade.
+# The stub model answers (no paid call, no key, no token). The quick start already has the console, its Playground and the control plane.
+#   kind create cluster --name openagentix --config hack/kind-config.yaml
+#   PROFILE=quickstart VALUES_FILE=hack/ci/console-builder-ci-values.yaml ./install.sh      then   CONSOLE_BUILDER_LIVE=1 hack/ci/console-builder-live.sh
+# The e2e workflow runs it on request (workflow_dispatch, input `console_builder`).
+controlPlane:
+  agentAccess:
+    enabled: true
+    consolePlayground: true
