@@ -94,6 +94,7 @@ check "the trace store answers (/api/v3/services)" "$up" yes
 # Not enough alone: in a failed run the installer's own wait on the AgentDefinition passed at once while `kubectl get agent` still said READY False. So the on phase also
 # sends probe turns (below) until one of them shows that capture is in effect.
 READY_WAIT=${TRACE_CONTENT_READY_WAIT:-300}
+echo "       (agents before the wait: $($K get agent -n "${KAGENT_NS:-kagent}" --no-headers 2>/dev/null | awk '{printf "%s ready=%s  ", $1, $2}'))"
 check "the agent is Ready (kubectl wait agent/$AGENT, up to ${READY_WAIT}s)" "$($K wait "agent/$AGENT" -n "${KAGENT_NS:-kagent}" --for=condition=Ready --timeout="${READY_WAIT}s" >/dev/null 2>&1 && echo yes || echo no)" yes
 
 # --- a turn, and the wait until its trace is complete -------------------------------------------------------------------------
@@ -121,10 +122,11 @@ turn_files() {
 }
 # span_names <files>: the operation names of the spans, one a line
 span_names() { [ $# -eq 0 ] || jq -r '.data[0].spans[]?.operationName' "$@" 2>/dev/null; }
-turn() { # turn <label>: sends one turn and waits for its complete trace. Sets ID UM AM T0US FROM TF NT SP SIZE COMPLETE WHY
+turn() { # turn <label>: sends one turn and waits for its complete trace. Sets ID UM AM T0US FROM TF NT SP SIZE COMPLETE WHY WAITED
+  local turnlabel=$1
   ID=$(LC_ALL=C tr -dc 'A-F0-9' </dev/urandom | head -c 14); UM="OA-MARKER-$ID"; AM="OA-ANSWER-$ID"
   local T0 ANS RC deadline prev=-1 stable=0 cur names have_model have_agent
-  T0=$(date +%s)
+  T0=$(date +%s); polls=0
   FROM=$(date -u -d "@$((T0 - 1))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$((T0 - 1))" +%Y-%m-%dT%H:%M:%SZ)
   T0US=$(( (T0 - 1) * 1000000 ))
   ANS=$("$ASK" "$AGENT" "oa-trace-content please reply. $UM" 2>/dev/null); RC=$?
@@ -132,20 +134,24 @@ turn() { # turn <label>: sends one turn and waits for its complete trace. Sets I
   COMPLETE=no; WHY="no trace of the turn in the store"; TF=""
   deadline=$(( $(date +%s) + WAIT ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    collect; TF=$(turn_files)
+    collect; TF=$(turn_files); polls=$((polls+1))
     if [ -n "$TF" ]; then
       # shellcheck disable=SC2086
       names=$(span_names $TF); cur=$(printf '%s\n' "$names" | grep -c . )
       have_model=$(printf '%s\n' "$names" | grep -c '^generate_content'); have_agent=$(printf '%s\n' "$names" | grep -c '^invoke_agent')
       if [ "$have_model" -eq 0 ]; then WHY="the model call span (generate_content) is not in the trace of the turn ($cur spans so far)"
       elif [ "$have_agent" -eq 0 ]; then WHY="the agent span (invoke_agent) is not in the trace of the turn ($cur spans so far)"
-      elif [ "$cur" != "$prev" ]; then WHY="the trace of the turn still grows ($prev -> $cur spans)"; stable=0
+      elif [ "$cur" != "$prev" ]; then WHY="the trace of the turn is not yet stable ($([ "$prev" = -1 ] && echo "first reading" || echo "$prev ->") $cur spans)"; stable=0
       else stable=$((stable+1)); fi
-      [ "$have_model" -gt 0 ] && [ "$have_agent" -gt 0 ] && [ "$stable" -ge 1 ] && { COMPLETE=yes; WHY=""; break; }
+      [ "$have_model" -gt 0 ] && [ "$have_agent" -gt 0 ] && [ "$stable" -ge 1 ] && { COMPLETE=yes; WHY=""; }
       prev=$cur
     fi
+    # what the wait is for, in the log: this is the evidence of a trace that arrives in parts
+    echo "       wait ($turnlabel, $(( $(date +%s) - T0 )) s, poll $polls): ${WHY:-complete}"
+    [ "$COMPLETE" = yes ] && break
     sleep "$POLL"
   done
+  WAITED=$(( $(date +%s) - T0 )); WPOLLS=$polls
   NT=$(ls "$W"/c/v1.*.json 2>/dev/null | wc -l | tr -d ' ')
   SP=$(cat "$W"/c/v1.*.json 2>/dev/null | jq -s '[.[].data[0].spans | length] | add // 0' 2>/dev/null || echo 0)
   SIZE=$(cat "$W"/c/* 2>/dev/null | wc -c | tr -d ' ')
@@ -175,7 +181,7 @@ check "the trace of the turn is found by time, service and agent name ($AGENT), 
 CENSUS=$(span_names $TF | sed -E 's/ .*//' | sort | uniq -c | awk '{printf "%s x%s  ", $2, $1}')
 [ -z "$TF" ] || echo "       (the trace of the turn: $CENSUS)"
 check "the trace of the turn is complete before it is searched: the model call span (generate_content) and the agent span (invoke_agent) are in it and its span count is unchanged over two polls" "$COMPLETE" yes
-[ "$COMPLETE" = yes ] || echo "       not complete: $WHY (waited up to ${WAIT}s)"
+[ "$COMPLETE" = yes ] && echo "       (the trace was complete after $WAITED s and $WPOLLS polls)" || echo "       not complete: $WHY (waited up to ${WAIT}s)"
 echo "       (searched $NT traces, $SP spans, $SIZE bytes of JSON in two views)"
 check "the corpus searched is not empty" "$([ "$SIZE" -gt 100 ] && echo yes || echo no)" yes
 
