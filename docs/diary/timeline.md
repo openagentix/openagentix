@@ -385,6 +385,13 @@ A second independent review of the same pull request led to three more changes (
 - The console now reads `KeySuspended` as not a failure, so the state is Pending with the reason and the page keeps polling. A unit test came first. Run 52154741290 passed all seven stages.
 - What was learned: the API-only run on GKE could not see this. A real browser against a real controller shows what a person sees, including a state word that is wrong for a short time.
 
+## 2026-12-28: the trace content check failed once in the positive control, and it now waits for a complete trace
+
+- Run 52155824611, attempt 1: the `on` phase found the trace of its turn but not the marker, and the same commit passed on attempt 2. At the end of that install the agent showed `READY False`, and the install had taken 35 s (a green run took 56 s).
+- What was checked: in 10 later runs the agent was `READY False` at the end of the install in 5 of them and the first turn still carried the text. In 20 turns with a log of the waits, the model call span was in the trace from the first reading, and the trace grew from 14 to 32 spans in the first seven seconds and was complete after 11 to 13 s. So neither cause (the setting not yet in effect, or the model call span not yet in the store) was seen again, and the one failure is not explained.
+- What changed: both phases wait until the trace holds the model call span and the agent span and its span count has not changed over two polls, and say what they wait for. An `off` phase that finds no marker is only asserted on such a trace. The `on` phase waits for the agent to be Ready and then sends probe turns until one shows capture in effect, so a turn sent before the setting applies is not counted against the search.
+- What was learned: an absence check needs proof that the thing that could hold the text was in what was searched; and a positive control must wait for the setting it tests. It is not known if a restart of the runtime can leave capture off for a while after the install ends; the probe turns now show it in the log if it happens (a line `probe N: capture not in effect yet`).
+
 ## 2026-12-28: the registry spike showed that a gateway needs its own network policy
 
 - Issue #431 asked whether the controller can render a team's tool gateway next to the chart's gateways (ADR 0033, slice 1). The opt-in CI script `hack/ci/registry-spike-live.sh` made the objects for one remote server as a stand-in account with the planned rights. Run 52161735687 passed 76 checks. The chart's gateways stayed as they were, and one delete retired all eleven objects.
