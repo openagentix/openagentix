@@ -362,3 +362,11 @@ A second independent review of the same pull request led to three more changes (
 - `TestNumberOfChatsWithAWorkerIsCappedWithAllowAll` (Telegram bridge) failed in the nightly sweep, 1 run in 20. It checks that no chat id (the test ids start with 777) is in the log, by searching the whole line for "777". The line also holds the time with microseconds and the 8 character chat hash. Either can contain "777" by chance. Under load it failed 16 times in 3000 runs.
 - The bridge is right: the log holds only the hash. The test now reads the line as JSON, checks there is no `chat_id` key, checks the hash has the form of a hash, and searches the other fields.
 - What was learned: a "must not contain" check on a short digit string needs to skip the fields that are random by design.
+
+## 2026-12-27: the first browser run of the builder on a cluster found a "Failed" that was not a failure
+
+- The live check `hack/ci/console-builder-live.sh` drives Chromium against the real console on the CI cluster (issue #1). Run 52152374101 passed six of seven stages. After Resume the badge said "Failed" for 10 minutes while the agent was Ready at the right generation.
+- Two causes. The controller cuts the key on purpose while a resume waits (`KeyReady=False`, reason `KeySuspended`, with `Ready=False`, reason `ResumeDelayed`), and the console mapped any `KeyReady=False` to Failed. And the page polls only while a status is pending, so it stopped on that wrong word.
+- The console now reads `KeySuspended` as not a failure, so the state is Pending with the reason and the page keeps polling. A unit test came first. Run 52154741290 passed all seven stages.
+- What was learned: the API-only run on GKE could not see this. A real browser against a real controller shows what a person sees, including a state word that is wrong for a short time.
+
