@@ -122,6 +122,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	hack/ci/live-sweep-test.sh
 	hack/ci/msgid-scope-test.sh
 	hack/ci/controller-netpol-live-test.sh
+	hack/ci/registry-spike-live-test.sh
 	hack/ci/runtime-identity-live-test.sh
 	hack/ci/console-builder-live-test.sh
 	hack/ci/trace-content-live-test.sh

@@ -216,7 +216,7 @@ The quick start, minimal and full demo renders also change: their budgets, the c
 
   Shorter tolerations are not part of this decision; #204 measures first.
 - The model path is still single: the model gateway proxy (agentgateway, not our chart) runs one replica. That is #211, not this ADR.
-- A long A2A stream through a gate pod that stops is cut after the 25 s drain; the caller must retry. Two replicas do not change that.
+- A long A2A stream through a gate pod that stops is cut after the 25 s drain; the caller must retry. Two replicas do not change that. A retry can run the turn twice, unless the caller sends the same `messageId` again: on the pinned runtime (kagent 1.1.1) the same `messageId` with the same text from the same user id returns the first task, and with another text it is refused with JSON-RPC error -32600 (`hack/ci/msgid-scope.sh`, proven against the runtime with the stub model, not through the gate). A caller sends a new `messageId` only when it means a new turn.
 - With two gate pods, a new container agent's route reaches each pod when that pod's kubelet syncs the routes ConfigMap (up to about two minutes, `hack/ci/smoke.sh:113`). For that time a call can be routed by one pod and answered 404 by the other. Two scripts assume one gate pod and are fixed in the #199 slice: `hack/ci/smoke.sh:113` stops waiting at the first answer, which may come from the pod that already has the route; `hack/demo.sh:37` reads `kubectl logs -l app=a2a-gate --tail=400 | ... | tail -1`, which mixes the lines of both pods.
 - Ruled out for now: a second control plane (needs leader election, a new ADR changing ADR 0007), a second bridge or notify (their state is in the process), per-workload budget values.
 - Security impact:

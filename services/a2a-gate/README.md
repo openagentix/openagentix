@@ -65,6 +65,8 @@ What it does for each request:
    shows which side a line is on. The key is read once at start. `A2A_GATE_AUDIT_USER_ID=raw` logs the id itself. The gate reads at
    most `A2A_GATE_SNIFF_BYTES` of a request body and never logs or keeps it.
 
+**Retries and `messageId`.** The gate does not retry a request and does not remember one. A caller that sends a message again after a cut connection (a timeout, or a gate pod that stopped) can make the agent run the turn twice, unless it sends the same `messageId` again. A plain caller's `messageId` goes to the runtime as it was sent. On the pinned runtime (kagent 1.1.1) the check is per user id, and `hack/ci/msgid-scope.sh` proves it against the runtime itself, with the stub model and not through the gate: the same `messageId` with the same text returns the first task and starts no new turn; the same `messageId` with another text is refused with JSON-RPC error -32600; the same `messageId` from another user id is a separate turn. So a caller that retries reuses its `messageId`, and sends a new one only when it means a new turn.
+
 ## Settings (environment)
 
 | Variable | Default | Meaning |

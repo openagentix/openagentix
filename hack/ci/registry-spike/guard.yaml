@@ -1,0 +1,83 @@
+# Spike of issue #431 (ADR 0033, section 6): the output guard the controller of registry slice 1 would run under, as far as the tool gateway objects go.
+# It is a key allowlist per kind (a field that is not listed is refused) and a name rule per kind, and it applies only to the spike's stand-in for the
+# controller (the ServiceAccount spike-registry-controller in mcp-tools). hack/ci/guardtest/registry_spike_test.go executes it with the Kubernetes CEL code;
+# hack/ci/registry-spike-live.sh applies it on a real API server and writes through it.
+# Not the final policy: the real one is part of registry slice 1 and is built from the catalog.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-spike-registry-gateway-guard
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [toolhive.stacklok.dev], apiVersions: ["*"], operations: [CREATE, UPDATE], resources: [virtualmcpservers, mcpgroups, mcpserverentries, mcpexternalauthconfigs]}
+      - {apiGroups: [""], apiVersions: ["*"], operations: [CREATE, UPDATE], resources: [serviceaccounts]}
+      - {apiGroups: [rbac.authorization.k8s.io], apiVersions: ["*"], operations: [CREATE, UPDATE], resources: [rolebindings]}
+      - {apiGroups: [networking.k8s.io], apiVersions: ["*"], operations: [CREATE, UPDATE], resources: [networkpolicies]}
+  matchConditions:
+    - name: only-the-registry-controller
+      expression: request.userInfo.username == "system:serviceaccount:mcp-tools:spike-registry-controller"
+  variables:
+    - name: res
+      expression: request.resource.resource
+    - name: gw
+      expression: "'^tp-[a-z0-9-]{1,20}-[0-9a-f]{8}$'"
+    - name: ent
+      expression: "'^ts-[a-z0-9-]{1,20}-[0-9a-f]{8}$'"
+  validations:
+    - message: "a namespace other than mcp-tools"
+      expression: request.namespace == "mcp-tools"
+    - message: "VirtualMCPServer: the name must be tp-<profile>-<8 hex>, run as the ServiceAccount of the same name, on the group of the same name, with only the listed spec keys and the shared identity settings"
+      expression: >-
+        variables.res != 'virtualmcpservers' || (
+          object.metadata.name.matches(variables.gw)
+          && object.spec.all(k, k in ['groupRef', 'serviceAccount', 'config', 'incomingAuth', 'outgoingAuth', 'telemetryConfigRef', 'serviceType', 'sessionAffinity'])
+          && has(object.spec.serviceAccount) && object.spec.serviceAccount == object.metadata.name
+          && object.spec.groupRef.name == object.metadata.name
+          && object.spec.incomingAuth.type == 'oidc' && object.spec.incomingAuth.oidcConfigRef.name == 'spike-registry-sa'
+          && (!has(object.spec.outgoingAuth) || object.spec.outgoingAuth.source == 'discovered'))
+    - message: "MCPGroup: the name must be tp-<profile>-<8 hex>"
+      expression: variables.res != 'mcpgroups' || object.metadata.name.matches(variables.gw)
+    - message: "MCPServerEntry: the name must be ts-<server>-<8 hex>, in a group tp-..., with the unauthenticated config of the same name, no plaintext header, and header Secrets only by the derived name"
+      expression: >-
+        variables.res != 'mcpserverentries' || (
+          object.metadata.name.matches(variables.ent)
+          && object.spec.all(k, k in ['remoteUrl', 'allowPrivateEndpoint', 'transport', 'groupRef', 'externalAuthConfigRef', 'headerForward'])
+          && object.spec.groupRef.name.matches(variables.gw)
+          && has(object.spec.externalAuthConfigRef) && object.spec.externalAuthConfigRef.name == object.metadata.name + '-noauth'
+          && (!has(object.spec.headerForward) || (
+                object.spec.headerForward.all(k, k == 'addHeadersFromSecret')
+                && object.spec.headerForward.addHeadersFromSecret.all(h, h.valueSecretRef.name.matches('^toolserver[.][a-z0-9-]+[.][a-z0-9-]+[.][0-9a-f]{8}$')))))
+    - message: "MCPExternalAuthConfig: the name must be ts-<server>-<8 hex>-noauth and the type unauthenticated"
+      expression: >-
+        variables.res != 'mcpexternalauthconfigs' || (
+          object.metadata.name.matches('^ts-[a-z0-9-]{1,20}-[0-9a-f]{8}-noauth$') && object.spec.type == 'unauthenticated')
+    - message: "ServiceAccount: the name must be tp-<profile>-<8 hex>, with no secrets, pull secrets or token settings"
+      expression: >-
+        variables.res != 'serviceaccounts' || (
+          object.metadata.name.matches(variables.gw)
+          && !has(object.secrets) && !has(object.imagePullSecrets) && !has(object.automountServiceAccountToken))
+    - message: "RoleBinding: the name must be tp-<profile>-<8 hex>, one subject (the ServiceAccount of the same name in mcp-tools), the one Role spike-registry-gateway"
+      expression: >-
+        variables.res != 'rolebindings' || (
+          object.metadata.name.matches(variables.gw)
+          && has(object.subjects) && object.subjects.size() == 1
+          && object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].name == object.metadata.name && object.subjects[0].namespace == 'mcp-tools'
+          && object.roleRef.kind == 'Role' && object.roleRef.name == 'spike-registry-gateway')
+    - message: "NetworkPolicy: the name must be tp-<profile>-<8 hex>, ingress only, on the pods of one gateway of the controller"
+      expression: >-
+        variables.res != 'networkpolicies' || (
+          object.metadata.name.matches(variables.gw)
+          && object.spec.policyTypes == ['Ingress']
+          && object.spec.podSelector.matchLabels.size() == 2
+          && object.spec.podSelector.matchLabels['app'] == 'virtualmcpserver'
+          && object.spec.podSelector.matchLabels['toolhive-name'] == object.metadata.name)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-spike-registry-gateway-guard
+spec:
+  policyName: openagentix-spike-registry-gateway-guard
+  validationActions: [Deny]
