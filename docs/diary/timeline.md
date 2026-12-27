@@ -350,3 +350,9 @@ A second independent review of the same pull request led to three more changes (
 - `TestAccessGrantedCallerGetsTheConversationBinding` (A2A gate, AgentAccess) failed now and then with a 200 where it wanted 403 `context`. The cause was in the test. The runtime id was random, and the gate's shape check refuses a foreign conversation id only 31 times in 32, as ADR 0006 Amendment 3 says: the other ids reach the runtime and get "not found". 4000 tries in one run sent 121 such ids to the runtime (3.0 percent, 1 in 32 is 3.1), and none of them was the owner's id.
 - The test now picks the runtime id for each case: one where the gate refuses the foreign id and one where the runtime does. Both cases check that the owner's conversation gets no turn from the other identity. 500 runs with `-race` passed. A change that gives two identities one key fails both cases.
 - What was learned: a test that asserts a check that holds "31 times in 32" fails about 3 percent of the time. Pin the input when a property is probabilistic.
+
+## 2026-12-27: a log test that searched for "777" in digits that change every run
+
+- `TestNumberOfChatsWithAWorkerIsCappedWithAllowAll` (Telegram bridge) failed in the nightly sweep, 1 run in 20. It checks that no chat id (the test ids start with 777) is in the log, by searching the whole line for "777". The line also holds the time with microseconds and the 8 character chat hash. Either can contain "777" by chance. Under load it failed 16 times in 3000 runs.
+- The bridge is right: the log holds only the hash. The test now reads the line as JSON, checks there is no `chat_id` key, checks the hash has the form of a hash, and searches the other fields.
+- What was learned: a "must not contain" check on a short digit string needs to skip the fields that are random by design.
