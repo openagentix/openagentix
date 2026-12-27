@@ -334,7 +334,16 @@ test.describe('agent builder on a cluster', () => {
         await page.getByRole('button', { name: 'Resume', exact: true }).click();
         await expect(page.locator('.ph .badge')).not.toHaveText('Paused', { timeout: 60_000 });
         // a resume inside two minutes of the last creation of the runtime agent waits for them, so the time here is long
-        await expect(page.locator('.ph .badge')).toHaveText('Ready', { timeout: 600_000 });
+        // while it waits the badge may say Pending, never Failed (the key is cut on purpose until the agent is made again)
+        const badge = page.locator('.ph .badge');
+        const end = Date.now() + 420_000;
+        for (;;) {
+            const word = (await badge.textContent())?.trim();
+            expect(word, 'the badge while the resume waits').not.toBe('Failed');
+            if (word === 'Ready') break;
+            if (Date.now() > end) throw new Error(`the badge is still ${word} after 420 s`);
+            await sleep(1000);
+        }
         await until('the definition is Ready at generation 4, not suspended', 120_000, () => {
             const d = def();
             if (d.spec.suspend === true) return 'spec.suspend is still true';

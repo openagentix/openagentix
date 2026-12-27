@@ -39,3 +39,16 @@ func TestPausedComesAfterRefused(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A resume inside the two minutes between two creations of the runtime agent waits (Ready=False, ResumeDelayed) and the key stays cut
+// (KeyReady=False, KeySuspended). Nothing is wrong: the console must say Pending, not Failed (found by the live check of the builder).
+func TestResumeDelayedIsPendingNotError(t *testing.T) {
+	conds := []Condition{c("Accepted", "True", "Accepted"), c("KeyReady", "False", "KeySuspended"), c("Applied", "True", "Applied"), c("Ready", "False", "ResumeDelayed")}
+	got, why := StateOf(conds, false, false)
+	if got != StatePending {
+		t.Fatalf("got %s (%s), want pending", got, why)
+	}
+	if want := "ResumeDelayed"; len(why) < len(want) || why[:len(want)] != want {
+		t.Fatalf("the reason should say why it waits: %q", why)
+	}
+}

@@ -45,7 +45,8 @@ func StateOf(conds []Condition, deleting, suspended bool) (State, string) {
 	if r, ok := get("Ready"); ok && r.Status == "True" {
 		return StateReady, ""
 	}
-	if k, ok := get("KeyReady"); ok && k.Status == "False" {
+	// KeySuspended is not a failure: the key stays cut while a resume waits (Ready=False, ResumeDelayed); it is made again when the agent is.
+	if k, ok := get("KeyReady"); ok && k.Status == "False" && k.Reason != "KeySuspended" {
 		return StateError, say(k)
 	}
 	if a, ok := get("Applied"); ok && a.Status == "False" && slices.Contains(errorReasons, a.Reason) {
