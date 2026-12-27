@@ -15,7 +15,7 @@ Status of the licences:
 |---|---|---|---|---|
 | kagent (controller, UI, `golang-adk` harness image) | 1.1.1 (`components/runtime/versions.sh`; harness image by digest in `values.yaml`) | Apache-2.0 | https://github.com/kagent-dev/kagent | `LICENSE` at tag `v1.1.1`, read 2026-12-24 |
 | Agent Substrate (control plane, `kubectl-ate`, gVisor worker image `ateworker-gvisor`) | 1.1.0 (`components/runtime/versions.sh`, `values/kagent.yaml`). Its router and egress gateway run a pre-release `agentgateway` build (see the next row) | Apache-2.0 | https://github.com/kagent-dev/substrate | `LICENSE` at tag `v1.1.0`, read 2026-12-24 |
-| agentgateway | v1.7.0 (`components/model-gateway/install.sh`) | Apache-2.0 | https://github.com/agentgateway/agentgateway | `LICENSE` at tag `v1.7.0` |
+| agentgateway | v1.8.1 (`components/model-gateway/install.sh`) | Apache-2.0 | https://github.com/agentgateway/agentgateway | `LICENSE` at tag `v1.8.1`, read 2026-12-27 |
 | Gateway API CRDs | 1.6.3 (`components/model-gateway/install.sh`) | Apache-2.0 | https://github.com/kubernetes-sigs/gateway-api | `LICENSE` at tag `v1.6.3` |
 | ToolHive (operator, vMCP) | 0.67.1 (`components/tools/install.sh`) | Apache-2.0 | https://github.com/stacklok/toolhive | `LICENSE` at tag `v0.67.1` |
 | ToolHive MCP server `gofetch` (image) | 2.0.1 (`values.yaml`, `mcp.servers`) | Apache-2.0 | https://github.com/StacklokLabs/gofetch | `LICENSE` at tag `v2.0.1`; the image is pinned by tag only, and I did not check that the image was built from that tag |
