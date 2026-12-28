@@ -89,6 +89,26 @@ func (s *Server) Seed(plural string, o Object) Object {
 	return deepCopy(o)
 }
 
+// SeedNamespace stores a Namespace object, which is cluster scoped and answers only a GET by name (see handle). phase is "Active" or "Terminating"; a
+// Terminating namespace also has a deletionTimestamp, as the API server writes it.
+func (s *Server) SeedNamespace(name, phase string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := Object{"apiVersion": "v1", "kind": "Namespace", "metadata": Object{"name": name}, "status": Object{"phase": phase}}
+	if phase == "Terminating" {
+		meta(o)["deletionTimestamp"] = "2026-12-28T10:00:00Z"
+	}
+	s.stampNew(o)
+	s.objs[key("namespaces", "", name)] = o
+}
+
+// DeleteNamespaceObject removes a Namespace object: a GET of it is then a 404.
+func (s *Server) DeleteNamespaceObject(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.objs, key("namespaces", "", name))
+}
+
 // Get returns a copy of a stored object.
 func (s *Server) Get(plural, ns, name string) (Object, bool) {
 	s.mu.Lock()
@@ -281,6 +301,15 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, code, b)
 			return
 		}
+	}
+	// a cluster-scoped GET of one Namespace by name, and nothing else of that path (a list or a watch of namespaces is a 404)
+	if parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/"); r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "namespaces" && r.URL.Query().Get("watch") == "" {
+		if o, ok := s.Get("namespaces", "", parts[3]); ok {
+			writeJSON(w, 200, o)
+			return
+		}
+		status(w, 404, "NotFound")
+		return
 	}
 	ns, plural, name, sub, ok := parse(r.URL.Path)
 	if !ok {

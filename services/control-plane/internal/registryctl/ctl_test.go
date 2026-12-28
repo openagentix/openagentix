@@ -376,6 +376,25 @@ func TestBlockedByTheDenyList(t *testing.T) {
 	e.waitStatus("toolservers", team, "vuln", has("Ready", "False", "Blocked"))
 }
 
+// An origin the allow-list does not name: the version has the state its approvals give, is not accepted, says which value to set, and the item is not Ready.
+func TestAnOriginThatIsNotListedIsNotAccepted(t *testing.T) {
+	pol := policy()
+	pol.AllowedRemoteOrigins = nil
+	e := newEnv(t, pol)
+	e.item("toolservers", team, "vuln")
+	name, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "a1", api.ToolServerVersionKind, name, h, api.StateApproved, "alice")
+	e.start()
+	st := e.waitStatus("toolserverversions", team, name, has("Accepted", "False", "OriginNotAllowed"))
+	if st["state"] != "Approved" {
+		t.Errorf("the state is the one the approvals give: %v", st["state"])
+	}
+	if m, _ := cond(st, "Accepted")["message"].(string); !strings.Contains(m, "https://mcp.vuln.example") || !strings.Contains(m, "allowedRemoteOrigins") {
+		t.Errorf("the message names the origin and the value to set: %q", m)
+	}
+	e.waitStatus("toolservers", team, "vuln", has("Ready", "False", "Blocked"))
+}
+
 // Both modes: in two-person the author's own approval is refused, another person's counts. The date of a mode entry grandfathers what was created before it.
 func TestModesAndTheModeDate(t *testing.T) {
 	pol := policy()

@@ -116,4 +116,26 @@ rules:
     resources: [toolservers, toolserverversions, toolprofiles, toolprofileversions, registryapprovals, toolservers/status, toolserverversions/status, toolprofiles/status, toolprofileversions/status, registryapprovals/status]
     verbs: [get, list, watch]
 {{- end }}
+---
+# The one cluster-scoped right of the registry controller (ADR 0033 Amendment 6, point 6): read one Namespace object by name, to learn whether a served
+# namespace is being deleted. get only, never list or watch, and only for the names of the served namespaces (the controller's own included). No Secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openagentix-registry-namespaces
+  labels: {{- include "oa.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: {{ include "oa.regNamespaces" . }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openagentix-registry-namespaces
+  labels: {{- include "oa.labels" $ | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: openagentix-registry-namespaces}
+subjects:
+  - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $cpns }}}
 {{- end }}

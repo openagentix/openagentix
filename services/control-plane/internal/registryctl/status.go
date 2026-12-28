@@ -101,7 +101,11 @@ func (c *Controller) versionStatus(kind string, v registry.VersionResult, o *obj
 	if !v.Accepted {
 		st = "False"
 	}
-	if v.Blocked && v.BlockedBy != "spec" {
+	switch {
+	case v.Blocked && v.BlockedBy == registry.BlockedByAllowList:
+		// the deny list did not name it: the origin allow-list does not (ADR 0033 Amendment 6, point 3). The message names the origin and the value to set.
+		st, reason, msg = "False", registry.CodeOriginNotAllowed, v.KeepRunning.Message
+	case v.Blocked && v.BlockedBy != "spec":
 		st, reason, msg = "False", registry.CodeBlocked, "the platform deny list stops it ("+v.BlockedBy+"), whatever its approvals"
 	}
 	conds := c.conditions(kind, o, stamp, api.Condition{Type: "Accepted", Status: st, Reason: reason, Message: msg})
