@@ -103,6 +103,13 @@ func validScheme(s string) bool {
 }
 
 func normalHostName(h string) (string, bool) {
+	// every byte must be ASCII before the name is lower-cased: some letters outside ASCII lower-case to an ASCII letter
+	// (U+0130 to i, the Kelvin sign U+212A to k), and the name they spell is not the name a resolver would look up
+	for i := 0; i < len(h); i++ {
+		if h[i] >= 0x80 {
+			return "", false
+		}
+	}
 	h = strings.ToLower(h)
 	h = strings.TrimSuffix(h, ".")
 	if h == "" || strings.HasPrefix(h, ".") || strings.HasSuffix(h, ".") || strings.Contains(h, "..") {
@@ -123,7 +130,8 @@ func normalHostName(h string) (string, bool) {
 		}
 		out := make([]string, 4)
 		for i, p := range parts {
-			if p == "" || strings.Trim(p, "0123456789") != "" || len(p) > 3 {
+			// a part that starts with 0 is refused, not rewritten: a resolver may read it as octal
+			if p == "" || strings.Trim(p, "0123456789") != "" || len(p) > 3 || len(p) > 1 && p[0] == '0' {
 				return "", false
 			}
 			n, _ := strconv.Atoi(p)

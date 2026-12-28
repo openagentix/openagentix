@@ -31,6 +31,7 @@ type engine struct {
 	seeds             map[string]bool
 	held              Held
 	servers           map[ServerKey]*VersionResult
+	loaded            map[string]bool // namespaces whose server versions are in servers, whether or not they hold the one asked for
 }
 
 func set(list []string) map[string]bool {
@@ -57,6 +58,7 @@ func newEngine(ns Namespace, platformNS string, p Policy, now time.Time, known m
 		seeds:             seeds,
 		held:              held,
 		servers:           map[ServerKey]*VersionResult{},
+		loaded:            map[string]bool{},
 	}
 	if ns.Mode == api.ModeSelf {
 		e.mode = api.ModeSelf
@@ -65,7 +67,9 @@ func newEngine(ns Namespace, platformNS string, p Policy, now time.Time, known m
 		e.denyDigests[normalizeDigest(d)] = true
 	}
 	for _, o := range p.DenyOrigins {
-		e.denyOrigins[denyOriginKey(o)] = true
+		if n, ok := normalOrigin(o); ok { // an entry without a normal form can never match; InvalidDenyEntries reports it
+			e.denyOrigins[n] = true
+		}
 	}
 	return e
 }
@@ -79,13 +83,17 @@ func normalizeDigest(s string) string {
 	return strings.ToLower(s)
 }
 
-// denyOriginKey is the key of a deny list entry: its normal form, or, when it has none, its lower-case text (it then matches
-// only a source written the same way, and such a source is blocked anyway).
-func denyOriginKey(s string) string {
-	if n, ok := normalOrigin(s); ok {
-		return n
+// InvalidDenyEntries returns the entries of the deny lists that have no normal form, each with a reason. Such an entry can never
+// match anything, so it must be refused when the policy is loaded (the chart and the controller do that), not ignored.
+func InvalidDenyEntries(p Policy) []PolicyProblem {
+	var out []PolicyProblem
+	for _, o := range p.DenyOrigins {
+		if _, ok := normalOrigin(o); !ok {
+			out = append(out, PolicyProblem{List: "denyOrigins", Entry: o,
+				Reason: "it is not an origin in normal form: write scheme://host[:port], with an ASCII host (an international name as punycode), an IPv4 address as four plain decimal parts, and no wildcard"})
+		}
 	}
-	return "raw:" + strings.ToLower(strings.TrimSpace(s))
+	return out
 }
 
 func isSharedIdentity(user string) bool { return strings.HasPrefix(user, sharedIdentityPrefix) }
@@ -139,9 +147,9 @@ func shapeOK(a Approval) bool {
 }
 
 // modeFor is the mode an approval is judged under: the namespace's mode, or self when the namespace's mode entry has a date and
-// both the approval and its version were created before it.
+// both the approval and its version have a creation time and were created before it. A date in the future means self until that date.
 func (e *engine) modeFor(a Approval, vi versionInfo) string {
-	if e.mode == api.ModeTwoPerson && !e.ns.StrictFrom.IsZero() && a.Created.Before(e.ns.StrictFrom) && vi.created.Before(e.ns.StrictFrom) {
+	if e.mode == api.ModeTwoPerson && !e.ns.StrictFrom.IsZero() && !a.Created.IsZero() && !vi.created.IsZero() && a.Created.Before(e.ns.StrictFrom) && vi.created.Before(e.ns.StrictFrom) {
 		return api.ModeSelf
 	}
 	return e.mode
@@ -545,6 +553,8 @@ func (e *engine) checkPins(res *VersionResult, p parsed) {
 		switch {
 		case ref.Namespace != e.ns.Name && (e.platformNS == "" || ref.Namespace != e.platformNS):
 			pr.Stop, pr.Code, pr.Message = true, CodePolicyViolation, "a server version in another team's namespace cannot be named: only the profile's own namespace and the platform namespace"
+		case sv == nil && !e.loaded[ref.Namespace]:
+			pr.Unknown, pr.Code, pr.Message = true, CodeUnknown, "the server versions of "+ref.Namespace+" are not loaded, so the server version "+ref.Name+" cannot be judged: nothing is changed, try again"
 		case sv == nil:
 			pr.Stop, pr.Code, pr.Message = true, CodeReferenceNotFound, "the server version "+ref.Name+" does not exist in "+ref.Namespace
 		case sv.Hash == "" || ref.Hash != sv.Hash:

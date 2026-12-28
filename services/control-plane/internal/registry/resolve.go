@@ -181,7 +181,11 @@ func Resolve(in ResolveInput) Resolution {
 			return refuse(CodeReferenceNotFound, "the version "+ref.Version+" of the tool profile "+ref.Name+" does not exist")
 		}
 	} else {
-		target = servedVersion(item, chartOnly)
+		var blind *VersionResult
+		target, blind = servedVersion(item, chartOnly)
+		if blind != nil {
+			return unknown("the version " + blind.Version + " of the tool profile " + item.Name + " cannot be judged yet (a namespace it pins is not loaded): nothing is changed, try again")
+		}
 		if target == nil {
 			return refuse(noServed(item, chartOnly))
 		}
@@ -241,18 +245,23 @@ func noServed(item *ItemResult, chartOnly bool) (string, string) {
 	return item.Code, item.Message
 }
 
-// servedVersion is the newest version the profile serves; with chartOnly, the newest that is chart-managed.
-func servedVersion(item *ItemResult, chartOnly bool) *VersionResult {
+// servedVersion is the newest version the profile serves; with chartOnly, the newest that is chart-managed. blind is the newest
+// version that has a counting approval and cannot be judged because a namespace it pins is not loaded and that is newer than the
+// served one (or than every version when nothing is served): the answer is then not known, and an older version is not a guess.
+func servedVersion(item *ItemResult, chartOnly bool) (served, blind *VersionResult) {
 	for i := range item.Versions {
 		v := &item.Versions[i]
 		if chartOnly && !strings.HasPrefix(v.Version, seedPrefix) {
 			continue
 		}
 		if servable(v) {
-			return v
+			return v, blind
+		}
+		if blind == nil && counts(v) && v.Accepted && v.KeepRunning.Allowed && !v.Blocked && hasUnknownPin(v) {
+			blind = v
 		}
 	}
-	return nil
+	return nil, blind
 }
 
 func pinsOf(v *VersionResult) []ServerPin {
@@ -291,6 +300,9 @@ func stateStop(v *VersionResult) (string, string) {
 
 // newUse applies the rule for a new agent or a changed reference to the version the reference picked.
 func newUse(in ResolveInput, ref Reference, target *VersionResult, changed bool, run *Running) Resolution {
+	if target.Accepted && target.KeepRunning.Allowed && hasUnknownPin(target) {
+		return unknown("the version " + target.Version + " of the tool profile " + ref.Name + " cannot be judged yet (a namespace it pins is not loaded): nothing is changed, try again")
+	}
 	if target.NewUse.Allowed {
 		return use(ref.Namespace, target, ref.Name)
 	}
@@ -301,6 +313,9 @@ func newUse(in ResolveInput, ref Reference, target *VersionResult, changed bool,
 		code, msg = stateStop(target)
 	case target.State == api.StateDraft, target.State == api.StateApproved && (target.NewUse.Code == CodeAwaitingApproval || target.NewUse.Code == CodeLapsed):
 		code, msg, awaiting = CodeAwaitingApproval, "the version "+target.Version+" of the tool profile "+ref.Name+" waits: "+target.NewUse.Message, true
+	case target.State == api.StateLapsed:
+		// the same outcome as for a draft: what the caller remembers changes the name and the sentence, never the outcome
+		code, msg, awaiting = CodeLapsed, "the version "+target.Version+" of the tool profile "+ref.Name+" waits: "+target.StateMessage, true
 	case target.State == api.StateDeprecated:
 		code, msg = CodeDeprecated, "the version "+target.Version+" of the tool profile "+ref.Name+" is deprecated: a new reference to it is refused, name a newer version"
 	case target.State == api.StateLapsed:
@@ -313,7 +328,7 @@ func newUse(in ResolveInput, ref Reference, target *VersionResult, changed bool,
 		return keepPrevious(in, run, code, msg)
 	}
 	if awaiting {
-		return Resolution{Outcome: OutcomeAwaiting, Code: CodeAwaitingApproval, Message: msg}
+		return Resolution{Outcome: OutcomeAwaiting, Code: code, Message: msg}
 	}
 	return Resolution{Outcome: OutcomeRefused, Code: code, Message: msg}
 }
@@ -322,10 +337,16 @@ func newUse(in ResolveInput, ref Reference, target *VersionResult, changed bool,
 // did not say which content runs; refused when the content is another one.
 func runningVersion(item *ItemResult, run *Running) (*VersionResult, *Resolution) {
 	v := item.Version(api.VersionObjectName(run.Profile, run.Version))
-	switch {
-	case v == nil:
+	if v == nil {
 		r := unknown("the version " + run.Version + " of the tool profile " + run.Profile + " that the agent runs is not in the cache: nothing is changed, try again")
 		return nil, &r
+	}
+	// a stop comes first: a version that must stop (retired or blocked) stops whatever hash the caller gave, so a missing or wrong
+	// hash never keeps a retired version running
+	if !v.KeepRunning.Allowed {
+		return v, nil // the caller applies the stop (or, for an unpinned agent, the fall back)
+	}
+	switch {
 	case run.Hash == "":
 		r := unknown("the hash of the content the agent runs was not given: nothing is changed")
 		return nil, &r
@@ -333,7 +354,21 @@ func runningVersion(item *ItemResult, run *Running) (*VersionResult, *Resolution
 		r := Resolution{Outcome: OutcomeRefused, Code: CodeHashMismatch, Message: "the content of the version " + run.Version + " is not the content the agent runs"}
 		return nil, &r
 	}
+	if hasUnknownPin(v) {
+		r := unknown("a server version the version " + run.Version + " pins cannot be judged yet (its namespace is not loaded): nothing is changed, try again")
+		return nil, &r
+	}
 	return v, nil
+}
+
+// hasUnknownPin says whether a version pins a server version that cannot be judged because its namespace is not loaded.
+func hasUnknownPin(v *VersionResult) bool {
+	for _, p := range v.Pins {
+		if p.Unknown {
+			return true
+		}
+	}
+	return false
 }
 
 // keepPrevious keeps what the previous generation runs, after a refused change: reason PreviousGenerationRunning.
@@ -403,11 +438,14 @@ func followRunning(in ResolveInput, ref Reference, run *Running, item *ItemResul
 		return *early
 	}
 	unpinned := ref.Version == ""
-	var srv *VersionResult
+	var srv, blind *VersionResult
 	if unpinned {
-		srv = servedVersion(item, chartOnly)
+		srv, blind = servedVersion(item, chartOnly)
 	}
 	if cur.KeepRunning.Allowed {
+		if blind != nil && (srv == nil || newer(blind, srv)) && newer(blind, cur) {
+			return unknown("a newer version of the tool profile " + item.Name + " cannot be judged yet (a namespace it pins is not loaded): nothing is changed, try again")
+		}
 		if srv != nil && srv.Name != cur.Name && newer(srv, cur) && srv.NewUse.Allowed {
 			return use(ref.Namespace, srv, item.Name)
 		}
@@ -423,7 +461,10 @@ func followRunning(in ResolveInput, ref Reference, run *Running, item *ItemResul
 		}
 		return r
 	}
-	// what runs must stop. An unpinned agent falls back to the newest version that has a counting approval now.
+	// what runs must stop. An unpinned agent falls back to the newest version that has a counting approval now, unless a newer one cannot be judged.
+	if blind != nil && (srv == nil || newer(blind, srv)) {
+		return unknown("a version of the tool profile " + item.Name + " cannot be judged yet (a namespace it pins is not loaded): nothing is changed, try again")
+	}
 	if srv != nil {
 		r := use(ref.Namespace, srv, item.Name)
 		if srv.State != api.StateApproved {

@@ -197,3 +197,27 @@ func TestProfilesAtTheSchemaMaximumGrowLinearly(t *testing.T) {
 		t.Fatalf("10x the profiles took %.1fx as long", ratio)
 	}
 }
+
+// allocsPerVersion is the number of allocations of one pass over a namespace of n approved server versions of one item, per version.
+func allocsPerVersion(n int) float64 {
+	in := NamespaceInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, ToolServers: []Item{{Name: "vulndb"}}}
+	for i := 0; i < n; i++ {
+		v := serverVersion("vulndb", fmt.Sprint(i), author, i)
+		in.Versions = append(in.Versions, v)
+		in.Approvals = append(in.Approvals, approval(fmt.Sprintf("a%d", i), i, v, api.StateApproved, author))
+	}
+	return testing.AllocsPerRun(2, func() { EvaluateNamespace(in) }) / float64(n)
+}
+
+// The count is not a timing: it does not depend on the load of the machine. One version is read once, and the cost per version
+// does not grow with the number of versions.
+func TestAllocationsPerVersionAreFlat(t *testing.T) {
+	a, b := allocsPerVersion(100), allocsPerVersion(1000)
+	t.Logf("allocations per version: %.0f at 100 versions, %.0f at 1000 versions", a, b)
+	if b > 400 { // 440 when each version was read twice
+		t.Fatalf("a version is read more than once: %.0f allocations per version", b)
+	}
+	if b > a*1.15 {
+		t.Fatalf("the cost per version grows: %.0f then %.0f", a, b)
+	}
+}

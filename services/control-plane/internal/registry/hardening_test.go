@@ -33,7 +33,7 @@ func serverResults(t *testing.T, n Namespace, known map[KnownKey]bool, sv []Vers
 
 func profileOf(n Namespace, known map[KnownKey]bool, servers map[ServerKey]VersionResult, vs []Version, aps []Approval) ItemResult {
 	return EvaluateItem(ItemInput{Namespace: n, PlatformNamespace: platformNS, Now: at(1000), Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
-		Versions: vs, Approvals: aps, Known: known, Servers: servers})
+		Versions: vs, Approvals: aps, Known: known, Servers: servers, LoadedNamespaces: []string{teamNS, platformNS}})
 }
 
 func lookupRef() Reference { return Reference{Namespace: teamNS, Name: "lookup"} }

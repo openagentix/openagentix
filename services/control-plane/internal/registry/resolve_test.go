@@ -119,7 +119,7 @@ func TestNewAgentIsRefusedForRetiredBlockedAndDeprecatedOrLapsedVersions(t *test
 		{"every version blocked", profileItem(t, api.ModeSelf, Policy{DenyOrigins: []string{"https://mcp.vulndb.example"}}, false, pv{"1", 10, "approved"}), nil, OutcomeRefused, CodeToolBlocked},
 		{"the served version is deprecated", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "deprecated"}), nil, OutcomeRefused, CodeDeprecated},
 		{"the only version has lapsed", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "lapsed"}), nil, OutcomeAwaiting, CodeAwaitingApproval},
-		{"a pinned lapsed version", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "lapsed"}), func(in *ResolveInput) { in.Ref.Version = "1" }, OutcomeRefused, CodeLapsed},
+		{"a pinned lapsed version", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "lapsed"}), func(in *ResolveInput) { in.Ref.Version = "1" }, OutcomeAwaiting, CodeLapsed},
 		{"a pinned retired version", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "retired"}, pv{"2", 20, "approved"}), func(in *ResolveInput) { in.Ref.Version = "1" }, OutcomeRefused, CodeToolRetired},
 		{"a pinned version that does not exist", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}), func(in *ResolveInput) { in.Ref.Version = "7" }, OutcomeRefused, CodeReferenceNotFound},
 		{"a pinned draft", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"}), func(in *ResolveInput) { in.Ref.Version = "2" }, OutcomeAwaiting, CodeAwaitingApproval},

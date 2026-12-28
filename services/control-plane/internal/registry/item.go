@@ -217,6 +217,9 @@ type ItemInput struct {
 	Held  Held
 	// Servers is where a profile's pins are looked up: the evaluated server versions of this namespace and of the platform namespace.
 	Servers map[ServerKey]VersionResult
+	// LoadedNamespaces are the namespaces whose server versions are in Servers (an empty one included). A pin to a server version in a
+	// namespace that is not listed is Unknown, not not found: the caller has not read it yet. In a listed namespace an absent object is not found.
+	LoadedNamespaces []string
 }
 
 // EvaluateItem evaluates one item with its versions and the approvals that name them.
@@ -226,12 +229,17 @@ func EvaluateItem(in ItemInput) ItemResult {
 		v := v
 		e.servers[k] = &v
 	}
+	for _, n := range in.LoadedNamespaces {
+		e.loaded[n] = true
+	}
 	by := map[VersionKey][]Approval{}
 	for _, a := range in.Approvals {
 		k := VersionKey{a.Spec.Subject.Kind, a.Spec.Subject.Name}
 		by[k] = append(by[k], a)
 	}
-	return e.evalItem(in.Kind, in.Name, in.Exists, in.Versions, by)
+	res := e.evalItem(in.Kind, in.Name, in.Exists, in.Versions, by)
+	res.PolicyProblems = InvalidDenyEntries(in.Policy)
+	return res
 }
 
 // NamespaceInput is the input of EvaluateNamespace: everything of the registry in one namespace.
@@ -253,6 +261,8 @@ type NamespaceInput struct {
 	Held  Held
 	// PlatformServers holds the evaluated server versions of the platform namespace, for the pins of a team's profiles.
 	PlatformServers map[ServerKey]VersionResult
+	// LoadedNamespaces are the namespaces other than this one whose server versions are in PlatformServers (see ItemInput). This namespace is always loaded.
+	LoadedNamespaces []string
 }
 
 // NamespaceResult is the evaluation of a namespace. Items are sorted by name. An item that is named by a version and does
@@ -262,6 +272,8 @@ type NamespaceResult struct {
 	ToolProfiles []ItemResult
 	// OrphanApprovals are approvals that name no version of the namespace (SubjectNotFound), sorted by name.
 	OrphanApprovals []ApprovalResult
+	// PolicyProblems are the entries of the policy that have no normal form (see InvalidDenyEntries).
+	PolicyProblems []PolicyProblem
 }
 
 // Servers returns the server versions of the namespace, by key, for the pins of profiles in other namespaces.
@@ -281,6 +293,10 @@ func EvaluateNamespace(in NamespaceInput) NamespaceResult {
 	for k, v := range in.PlatformServers {
 		v := v
 		e.servers[k] = &v
+	}
+	e.loaded[in.Namespace.Name] = true
+	for _, n := range in.LoadedNamespaces {
+		e.loaded[n] = true
 	}
 	by := map[VersionKey][]Approval{}
 	for _, a := range in.Approvals {
@@ -304,14 +320,14 @@ func EvaluateNamespace(in NamespaceInput) NamespaceResult {
 		} else if v.Kind != api.ToolServerVersionKind {
 			continue
 		}
-		item := parseVersion(v).item
-		if item == "" {
-			item, _ = splitObjectName(v.Name)
-		}
+		// the object name must equal <item>.<version> (a version whose name differs is refused when it is evaluated), so the name
+		// groups the versions and the spec is read once, there
+		item, _ := splitObjectName(v.Name)
 		groups[kind][item] = append(groups[kind][item], v)
 		seen[VersionKey{v.Kind, v.Name}] = true
 	}
 	var out NamespaceResult
+	out.PolicyProblems = InvalidDenyEntries(in.Policy)
 	build := func(kind string, items []Item) []ItemResult {
 		names := map[string]bool{}
 		for n := range groups[kind] {

@@ -168,3 +168,5 @@ func names(n int, f func(i int) string) []string {
 }
 
 var _ = fmt.Sprintf
+
+func zeroTime() (t time.Time) { return }

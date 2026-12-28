@@ -21,8 +21,8 @@
   {"in": "https://evil.example\\@good.example/", "out": null},
   {"in": "https://evil .example/", "out": null},
   {"in": "https://10.0.0.1/", "out": "https://10.0.0.1"},
-  {"in": "https://10.0.0.01/", "out": "https://10.0.0.1"},
-  {"in": "https://010.000.000.001:0443/", "out": "https://10.0.0.1"},
+  {"in": "https://10.0.0.01/", "out": null},
+  {"in": "https://010.000.000.001:0443/", "out": null},
   {"in": "https://10.0.0.256/", "out": null},
   {"in": "https://10.1/", "out": null},
   {"in": "https://2130706433/", "out": null},
@@ -36,6 +36,20 @@
   {"in": "https://", "out": null},
   {"in": "evil.example", "out": null},
   {"in": "https:///mcp", "out": null},
-  {"in": "", "out": null}
+  {"in": "", "out": null},
+  {"in": "https://EV\u0130L.example", "out": null},
+  {"in": "https://\u212aube.example", "out": null},
+  {"in": "https://evil.exam\u212ble", "out": null},
+  {"in": "https://010.0.0.1", "out": null},
+  {"in": "https://10.00.0.1", "out": null},
+  {"in": "https://10.0.0.01", "out": null},
+  {"in": "https://010.0.0.1:8443", "out": null},
+  {"in": "https://0.0.0.0", "out": "https://0.0.0.0"},
+  {"in": "https://1.2.3.0x4", "out": null},
+  {"in": "https://1.2.3.0X4", "out": null},
+  {"in": "https://a.0x4", "out": null},
+  {"in": "https://a@b@evil.example/", "out": "https://evil.example"},
+  {"in": "https://evil.example@good.example/", "out": "https://good.example"},
+  {"in": "https://good.example/x@evil.example", "out": "https://good.example"}
  ]
 }

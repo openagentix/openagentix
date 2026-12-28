@@ -119,6 +119,13 @@ type Decision struct {
 	Message string
 }
 
+// PolicyProblem is an entry of the policy that has no normal form (so it can never match). The chart and the controller refuse it at load.
+type PolicyProblem struct {
+	List   string // the policy list the entry is in, for example denyOrigins
+	Entry  string
+	Reason string
+}
+
 // PinResult is the verdict on one server version a profile version pins.
 type PinResult struct {
 	Namespace string
@@ -127,7 +134,9 @@ type PinResult struct {
 	OK        bool
 	// Stop is true when the pin makes a running use stop (retired, blocked, wrong hash, not allowed), as opposed to one
 	// that only is not usable yet (a draft).
-	Stop    bool
+	Stop bool
+	// Unknown is true when the namespace the server version is in is not loaded: nothing is known, so nothing is refused.
+	Unknown bool
 	Code    string
 	Message string
 }
@@ -189,6 +198,8 @@ type ItemResult struct {
 	// Code and Message are the item's Ready reason: CodeReady when something is served.
 	Code    string
 	Message string
+	// PolicyProblems are the entries of the policy that have no normal form.
+	PolicyProblems []PolicyProblem
 }
 
 // Version returns the result for a version object name.
