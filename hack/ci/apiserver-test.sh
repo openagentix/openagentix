@@ -906,6 +906,15 @@ allowed "the registry Roles are accepted (strict validation)" bash -c "kubectl a
 jq -c 'select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")' "$TMP/rg.jsonl" > "$TMP/rg-quota.jsonl"
 [ "$(wc -l < "$TMP/rg-quota.jsonl" | tr -d ' ')" = 2 ] && ok "the registry renders one ResourceQuota per served namespace" || bad "the registry renders one ResourceQuota per served namespace" "$(wc -l < "$TMP/rg-quota.jsonl")"
 allowed "the registry ResourceQuotas are accepted (strict validation: count/<kind>.openagentix.io)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-quota.jsonl'"
+# A new quota has no status for a moment, and the API server refuses a create of a counted kind with "status unknown for quota" until the quota controller has
+# counted (the first install of the chart sees the same). Wait for it in both namespaces before the first object is created.
+for qns in openagentix-system "$RGT"; do
+  for _ in $(seq 1 90); do
+    [ "$(kubectl -n "$qns" get resourcequota openagentix-registry -o json 2>/dev/null | jq '(.status.used // {})|length')" = 5 ] && break
+    sleep 1
+  done
+  [ "$(kubectl -n "$qns" get resourcequota openagentix-registry -o json 2>/dev/null | jq '(.status.used // {})|length')" = 5 ] && ok "the quota controller counted the registry kinds in $qns" || bad "the quota controller counted the registry kinds in $qns" "$(kubectl -n "$qns" get resourcequota openagentix-registry -o jsonpath='{.status}' 2>&1 | cut -c1-300)"
+done
 jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding")' "$TMP/rg.jsonl" > "$TMP/rg-policies.jsonl"
 allowed "the policies of the guard with the registry on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-policies.jsonl'"
 for p in openagentix-registry-guard openagentix-control-plane-guard-registry; do
