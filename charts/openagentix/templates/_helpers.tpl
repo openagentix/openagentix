@@ -692,7 +692,7 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- range $i := $l -}}
 {{- if not (and (kindIs "string" $i) (regexMatch "^[^\\s\"'\\\\]{1,256}$" $i)) }}{{ fail (printf "controlPlane.policy.registry.%s entry %v must be a user name of at most 256 characters with no space, quote or backslash" $f $i) }}{{ end -}}
 {{- /* a listed GitOps applier may publish and approve alone (ADR 0033 Amendment 5): a ServiceAccount of a served namespace is refused, because whoever can run a pod as it there could do both */ -}}
-{{- if and (eq $f "gitOpsIdentities") (regexMatch "^system:serviceaccount:[^:]+:[^:]+$" $i) (has (index (splitList ":" $i) 2) $served) }}{{ fail (printf "controlPlane.policy.registry.gitOpsIdentities entry %s is a ServiceAccount of the served namespace %s: list an applier that lives outside the served namespaces" $i (index (splitList ":" $i) 2)) }}{{ end -}}
+{{- if and (eq $f "gitOpsIdentities") (regexMatch "^system:serviceaccount:[^:]+:[^:]*$" $i) (has (index (splitList ":" $i) 2) $served) }}{{ fail (printf "controlPlane.policy.registry.gitOpsIdentities entry %s is a ServiceAccount of the served namespace %s: list an applier that lives outside the served namespaces" $i (index (splitList ":" $i) 2)) }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- /* The deny list (ADR 0033 Amendment 3, point 5). The render refuses what a simple shape rule can check and names the entry; the controller is the authority and refuses to start on an entry that has no normal form. An entry that has none blocks nothing, so it is never a warning. */ -}}
