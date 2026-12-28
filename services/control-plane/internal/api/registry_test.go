@@ -160,7 +160,7 @@ func TestRegistryStatusSetConditionKeepsTheTransitionTimeAndPatchHasEveryList(t 
 func TestRegistryReasonTables(t *testing.T) {
 	cases := map[string]map[string][]string{
 		ToolServerKind:         {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "Blocked", "NotReachable", "ReachabilityUnknown", "Unknown"}, CondSynced: {"Synced", "TransientError"}},
-		ToolServerVersionKind:  {CondAccepted: {"Accepted", "PolicyViolation", "ReferenceNotFound", "HashMismatch", "Blocked", "Unknown"}},
+		ToolServerVersionKind:  {CondAccepted: {"Accepted", "PolicyViolation", "OriginNotAllowed", "ReferenceNotFound", "HashMismatch", "Blocked", "Unknown"}},
 		ToolProfileVersionKind: {CondAccepted: {"Accepted", "PolicyViolation", "ReferenceNotFound", "HashMismatch", "Blocked", "Unknown"}},
 		ToolProfileKind:        {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "ServerRetired", "Blocked", "ReferenceNotFound", "HashMismatch", "PolicyViolation", "Lapsed", "Unknown", "NotRendered", "GatewayNotReady", "GatewayUnknown"}, CondSynced: {"Synced", "TransientError"}},
 		RegistryApprovalKind:   {CondAccepted: {"Accepted", "SubjectNotFound", "HashMismatch", "SelfApproval", "SharedIdentity", "PlatformApprovalNotAllowed", "PolicyViolation", "NotConsidered", "Unknown"}},

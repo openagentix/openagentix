@@ -173,7 +173,7 @@ type Controller struct {
 
 	serverRes     map[registry.ServerKey]registry.VersionResult
 	serverKeysOf  map[Key][]registry.ServerKey
-	known         map[string]map[registry.KnownKey]bool
+	known         map[okey]map[string]bool // version objects whose content was counted as approved in this run: the content hashes. Read by Profile on other goroutines, so a snapshot copies the item's part
 	lastState     map[okey]string
 	desired       map[okey][32]byte
 	retries       map[Key]func() // one pending retry per key (stop functions)
@@ -229,7 +229,7 @@ func New(cfg Config) (*Controller, error) {
 		versionsByItem: map[Key]map[string]struct{}{}, appsBySubject: map[subj]map[string]struct{}{}, subjectsByItem: map[Key]map[subj]struct{}{},
 		pinsByVersion: map[vkey][]registry.ServerKey{}, pinnedBy: map[registry.ServerKey]map[vkey]struct{}{},
 		serverRes: map[registry.ServerKey]registry.VersionResult{}, serverKeysOf: map[Key][]registry.ServerKey{},
-		known: map[string]map[registry.KnownKey]bool{}, lastState: map[okey]string{}, desired: map[okey][32]byte{},
+		known: map[okey]map[string]bool{}, lastState: map[okey]string{}, desired: map[okey][32]byte{},
 		q: newQueue(), retries: map[Key]func(){}, refused: map[okey]bool{},
 		memo: map[Key]memoEntry{}, retiredSeen: map[okey]map[string]bool{}, phases: map[string]*phaseEntry{}, phaseLock: map[string]*sync.Mutex{}, profHash: map[Key][32]byte{},
 	}

@@ -219,6 +219,12 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 			continue
 		}
 		s.vobj[name] = o
+		for h := range c.known[okey{k.NS, vk, name}] {
+			if s.known == nil {
+				s.known = map[registry.KnownKey]bool{}
+			}
+			s.known[registry.KnownKey{Kind: vk, Name: name, Hash: h}] = true
+		}
 		for h := range c.retiredSeen[okey{k.NS, vk, name}] {
 			if s.stopped == nil {
 				s.stopped = map[registry.KnownKey]bool{}
@@ -274,7 +280,6 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 		}
 		s.usedBy = int32(len(profiles))
 	}
-	s.known = c.known[k.NS]
 	return s
 }
 
@@ -319,19 +324,18 @@ func (c *Controller) storeServerResults(k Key, res registry.ItemResult) {
 func (c *Controller) remember(ns string, res registry.ItemResult, activeKnown bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.known[ns] == nil {
-		c.known[ns] = map[registry.KnownKey]bool{}
-	}
 	for _, v := range res.Versions {
 		if v.Hash == "" {
 			continue
 		}
-		kk := registry.KnownKey{Kind: v.Kind, Name: v.Name, Hash: v.Hash}
 		if v.State == api.StateApproved || v.State == api.StateDeprecated {
-			if !c.known[ns][kk] {
+			if !c.known[okey{ns, v.Kind, v.Name}][v.Hash] {
+				if c.known[okey{ns, v.Kind, v.Name}] == nil {
+					c.known[okey{ns, v.Kind, v.Name}] = map[string]bool{}
+				}
+				c.known[okey{ns, v.Kind, v.Name}][v.Hash] = true
 				c.gen++
 			}
-			c.known[ns][kk] = true
 		}
 		// The memory of stops (ADR 0033 Amendment 6, point 6): a version counted as Retired is remembered. It is forgotten only when the phase was read in
 		// this evaluation and says the namespace is not being deleted, and the version is not Retired any more: then the approvals that are left decide.

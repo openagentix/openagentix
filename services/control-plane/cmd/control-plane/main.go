@@ -156,7 +156,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	}
 	if regCtrl != nil {
 		d.Log.Info("the registry is on", "platformNamespace", pol.Registry.PlatformNamespace, "namespaces", pol.Registry.Namespaces, "defaultMode", pol.Registry.Approval.DefaultMode,
-			"deniedDigests", len(pol.Registry.Blocked.Digests), "deniedOrigins", len(pol.Registry.Blocked.Origins))
+			"deniedDigests", len(pol.Registry.Blocked.Digests), "deniedOrigins", len(pol.Registry.Blocked.Origins), "allowedRemoteOrigins", len(pol.Registry.AllowedRemoteOrigins))
 		go func() { _ = regCtrl.Run(actx) }()
 	}
 	err = ctrl.Run(ctx)

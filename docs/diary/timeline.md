@@ -440,3 +440,11 @@ A second independent review of the same pull request led to three more changes (
 
 - The test that pinned `gitOpsIdentities` showed that the opt-in did nothing for the common setup. Argo CD and Flux use one ServiceAccount to publish and to approve, and that was `SelfApproval`, so agents would wait for an approval that could never count. ADR 0033 Amendment 5 follows section 3: one listed `system:` identity on both sides counts, with `approvedVia: GitOps`. A person on both sides, or an unlisted applier, is still refused.
 
+## 2026-12-28: inputs for resolution of a registry profile
+
+- Issue #433 part 2b starts with inputs only: nothing resolves a profile for an agent yet. ADR 0033 Amendment 6 settles seven points before the code: the order of checks, a gone running version, an origin allow-list for remote servers, a mixed profile, three calls on the controller, a read of the Namespace object and the `allowedProfiles` forms.
+- A test for the answer about a namespace first showed that the answer depended on whether the item existed: an item that does not exist gave `ReferenceNotFound` before the namespace was looked at. The namespace is now checked first, and a test compares the answer for every combination of item present, absent and not cached.
+- Adding the allow-list turned the tests red in many places, because every remote origin the old tests used was now unlisted. That is the right default (an empty list means no remote server counts), and the tests now list the origins they use.
+- The deletion of a namespace takes its approvals with it, so a stopped version could look approved again for a moment. The controller now remembers the versions it saw stopped in this run and keeps them stopped while the namespace is terminating or its phase cannot be read. A failed read is unknown, never "not terminating".
+- Measured in the fake API server with a fake clock: 26 evaluations that needed the phase gave 1 request for the Namespace object. A request log test asserts that nothing lists or watches namespaces.
+- What was learned: an answer that a caller reads must not change with something the caller may not see, and a memory that can only say no is safe to keep in process, while one that can say yes is not.

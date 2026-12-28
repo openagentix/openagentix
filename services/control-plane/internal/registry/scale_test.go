@@ -15,7 +15,7 @@ import (
 func scaleInput(serverItems, versionsPer, profileItems, profVersionsPer int, approvalsPer float64) NamespaceInput {
 	r := rand.New(rand.NewSource(1))
 	in := NamespaceInput{Namespace: ns(api.ModeTwoPerson), PlatformNamespace: platformNS, Now: at(100000),
-		Policy: Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://mcp.s7.example"}, GitOps: []string{saPublisher, saApprover}}}
+		Policy: Policy{AllowOrigins: scaleAllow, DenyOrigins: []string{"https://mcp.s7.example"}, GitOps: []string{saPublisher, saApprover}}}
 	var servers []Version
 	addApprovals := func(v Version) {
 		n := int(approvalsPer)
@@ -71,7 +71,7 @@ func BenchmarkEvaluateNamespaceAtTheADRTargets(b *testing.B) {
 
 func BenchmarkEvaluateItemWithTenVersions(b *testing.B) {
 	in := scaleInput(1, 10, 0, 0, 3)
-	item := ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: in.Namespace, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "s0", Exists: true, Versions: in.Versions, Approvals: in.Approvals}
+	item := ItemInput{Policy: Policy{AllowOrigins: scaleAllow}, Namespace: in.Namespace, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "s0", Exists: true, Versions: in.Versions, Approvals: in.Approvals}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -128,7 +128,7 @@ func TestOneItemWithManyVersionsIsLinearToo(t *testing.T) {
 	}
 	mk := func(n int) ItemInput {
 		in := scaleInput(1, n, 0, 0, 2)
-		return ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: in.Namespace, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "s0", Exists: true, Versions: in.Versions, Approvals: in.Approvals}
+		return ItemInput{Policy: Policy{AllowOrigins: scaleAllow}, Namespace: in.Namespace, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "s0", Exists: true, Versions: in.Versions, Approvals: in.Approvals}
 	}
 	a, b := mk(500), mk(5000)
 	EvaluateItem(a)
@@ -143,7 +143,7 @@ func TestOneItemWithManyVersionsIsLinearToo(t *testing.T) {
 
 // maxProfiles builds n profile versions at the size the schema allows: 16 pins, 256 tools in total, over 16 server versions of 256 tools each.
 func maxProfiles(n int) NamespaceInput {
-	in := NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS}
+	in := NamespaceInput{Policy: Policy{AllowOrigins: scaleAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS}
 	tools := make([]api.ToolEntry, 256)
 	names := make([]string, 256)
 	for i := range tools {
@@ -200,7 +200,7 @@ func TestProfilesAtTheSchemaMaximumGrowLinearly(t *testing.T) {
 
 // allocsPerVersion is the number of allocations of one pass over a namespace of n approved server versions of one item, per version.
 func allocsPerVersion(n int) float64 {
-	in := NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, ToolServers: []Item{{Name: "vulndb"}}}
+	in := NamespaceInput{Policy: Policy{AllowOrigins: scaleAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, ToolServers: []Item{{Name: "vulndb"}}}
 	for i := 0; i < n; i++ {
 		v := serverVersion("vulndb", fmt.Sprint(i), author, i)
 		in.Versions = append(in.Versions, v)
@@ -221,3 +221,12 @@ func TestAllocationsPerVersionAreFlat(t *testing.T) {
 		t.Fatalf("the cost per version grows: %.0f then %.0f", a, b)
 	}
 }
+
+// scaleAllow lists the origins of the generated servers (https://mcp.sN.example), on top of the ones the other tests use.
+var scaleAllow = func() []string {
+	out := append([]string(nil), testAllow...)
+	for i := 0; i < 3000; i++ {
+		out = append(out, fmt.Sprintf("https://mcp.s%d.example", i))
+	}
+	return out
+}()

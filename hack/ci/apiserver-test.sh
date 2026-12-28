@@ -901,8 +901,17 @@ for c in toolservers toolserverversions toolprofiles toolprofileversions registr
 done
 # the AgentDefinition CRD of this render carries toolProfileRef: apply it again so the field is known to the API server
 jq -c 'select(.kind=="CustomResourceDefinition" and .metadata.name=="agentdefinitions.openagentix.io")' "$TMP/rg.jsonl" | kubectl apply --server-side --validate=strict --force-conflicts -f - >/dev/null
-jq -c 'select(.kind|IN("Role","RoleBinding")) | select(.metadata.name|test("^openagentix-(control-plane-registry|registry-(publisher|approver|viewer))$"))' "$TMP/rg.jsonl" > "$TMP/rg-rbac.jsonl"
-allowed "the registry Roles are accepted (strict validation)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-rbac.jsonl'"
+jq -c 'select(.kind|IN("Role","RoleBinding","ClusterRole","ClusterRoleBinding")) | select(.metadata.name|test("^openagentix-(control-plane-registry|registry-(publisher|approver|viewer|namespaces))$"))' "$TMP/rg.jsonl" > "$TMP/rg-rbac.jsonl"
+allowed "the registry Roles and the one ClusterRole are accepted (strict validation)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-rbac.jsonl'"
+# The one cluster-scoped right of the registry controller (ADR 0033 Amendment 6, point 6): read a served Namespace by name. The API server answers, so a
+# resourceNames rule that does not work, or a right that is wider than it should be, shows here. (A denied review prints no; an empty answer is not a pass.)
+RGCPSA=system:serviceaccount:openagentix-system:openagentix-control-plane
+for _ in $(seq 1 30); do [ "$(kubectl auth can-i get "namespaces/$RGT" --as="$RGCPSA" 2>/dev/null || true)" = yes ] && break; sleep 1; done
+[ "$(kubectl auth can-i get "namespaces/$RGT" --as="$RGCPSA" 2>/dev/null || true)" = yes ] && ok "RBAC: the controller may get the served namespace $RGT by name" || bad "RBAC: the controller may get the served namespace $RGT by name" "the API server does not say yes"
+[ "$(kubectl auth can-i get namespaces/openagentix-system --as="$RGCPSA" 2>/dev/null || true)" = yes ] && ok "RBAC: ...and the platform namespace" || bad "RBAC: ...and the platform namespace" "the API server does not say yes"
+[ "$(kubectl auth can-i get namespaces/kube-system --as="$RGCPSA" 2>/dev/null || true)" = no ] && ok "RBAC: the controller may not get a namespace that is not served" || bad "RBAC: the controller may not get a namespace that is not served" "the API server does not say no"
+[ "$(kubectl auth can-i list namespaces --as="$RGCPSA" 2>/dev/null || true)" = no ] && ok "RBAC: the controller may not list namespaces" || bad "RBAC: the controller may not list namespaces" "the API server does not say no"
+[ "$(kubectl auth can-i watch namespaces --as="$RGCPSA" 2>/dev/null || true)" = no ] && ok "RBAC: ...nor watch them" || bad "RBAC: ...nor watch them" "the API server does not say no"
 jq -c 'select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")' "$TMP/rg.jsonl" > "$TMP/rg-quota.jsonl"
 [ "$(wc -l < "$TMP/rg-quota.jsonl" | tr -d ' ')" = 2 ] && ok "the registry renders one ResourceQuota per served namespace" || bad "the registry renders one ResourceQuota per served namespace" "$(wc -l < "$TMP/rg-quota.jsonl")"
 allowed "the registry ResourceQuotas are accepted (strict validation: count/<kind>.openagentix.io)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-quota.jsonl'"

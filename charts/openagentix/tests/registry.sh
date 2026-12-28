@@ -127,18 +127,21 @@ eq "registry on: the default mode and no per namespace entry" "$(jq -c '.registr
 eq "registry on: the origin allow-list is empty by default, as a list not null" "$(jq -c '.registry.allowedRemoteOrigins' <<<"$RGPOLD")" '[]'
 eq "the allow-list default is the empty list"              "$(yq -c '.controlPlane.policy.registry.allowedRemoteOrigins' "$CHART/values.yaml")" '[]'
 RGA=controlPlane.policy.registry.allowedRemoteOrigins
-RGPOLA=$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set "$RGA={https://mcp.example,http://records.team-a.svc:8080}")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson')
+RGAV="$RGA={https://mcp.example,http://records.team-a.svc:8080}" # in a variable: bash 3.2 splits a brace list inside nested command substitutions
+RGPOLA=$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set "$RGAV")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson')
 eq "registry on: the allow-list reaches the policy file"   "$(jq -c '.registry.allowedRemoteOrigins' <<<"$RGPOLA")" '["https://mcp.example","http://records.team-a.svc:8080"]'
 eq "registry on: the policy checksum follows the allow-list" "$([ "$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set "$RGA={https://mcp.example}")" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-control-plane")|.spec.template.metadata.annotations["checksum/policy"]')" != "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-control-plane")|.spec.template.metadata.annotations["checksum/policy"]')" ] && echo differs || echo same)" differs
 eq "registry off: an allow-list changes nothing (byte-identical render)" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set "$RGA={https://mcp.example}" 2>&1 | shasum -a 256)" "$RG_H0"
 eq "registry off: an allow-list leaves the default render alone" "$(helm template openagentix "$CHART" -n openagentix-system --set "$RGA={https://mcp.example}" 2>&1 | shasum -a 256)" "$RG_PLAIN"
-eq "an allow-list with in-cluster http and https is accepted" "$(rgfail "${RGV[@]}" --set "$RGA={https://mcp.example,https://10.0.0.5:8443,http://records.team-a.svc,http://records.team-a.svc.cluster.local:8080}")" rendered
+RGAOK="$RGA={https://mcp.example,https://10.0.0.5:8443,http://records.team-a.svc,http://records.team-a.svc.cluster.local:8080}"
+eq "an allow-list with in-cluster http and https is accepted" "$(rgfail "${RGV[@]}" --set "$RGAOK")" rendered
 for e in 'https://*.evil.example' 'evil.example' 'https://evil.example/mcp' 'https://user@evil.example' 'https://exämple.test' 'ftp://x.example' 'https://010.0.0.5' 'http://mcp.example' 'http://10.0.0.5:8080' 'http://svc' 'http://x.svc.evil.example'; do
   eq "an allow-list entry that cannot count is refused at render ($e)" "$(rgfail "${RGV[@]}" --set-string "$RGA[0]=$e")" failed
 done
 eq "the allow-list refusal names the value and the entry"  "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string "$RGA[0]=https://*.evil.example" | /usr/bin/grep -cF 'controlPlane.policy.registry.allowedRemoteOrigins entry https://*.evil.example')" 1
 eq "the http refusal says why"                             "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string "$RGA[0]=http://mcp.example" | /usr/bin/grep -cF 'http for a host outside the cluster')" 1
-eq "an allow-list entry listed twice is refused"           "$(rgfail "${RGV[@]}" --set "$RGA={https://a.example,https://a.example}")" failed
+RGADUP="$RGA={https://a.example,https://a.example}"
+eq "an allow-list entry listed twice is refused"           "$(rgfail "${RGV[@]}" --set "$RGADUP")" failed
 eq "an allow-list that is not a list is refused"           "$(rgfail "${RGV[@]}" --set "$RGA=https://a.example")" failed
 eq "registry on: the deny list is empty by default, as lists not null" "$(jq -c '.registry.blocked' <<<"$RGPOLD")" '{"digests":[],"origins":[]}'
 RGPOL2=$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set 'controlPlane.registry.namespaces={team-a}' --set controlPlane.policy.registry.approval.defaultMode=two-person --set-string controlPlane.policy.registry.approval.namespaces.team-a.mode=self --set-string controlPlane.policy.registry.approval.namespaces.team-a.approverContact=payments --set-string controlPlane.policy.registry.approval.namespaces.team-a.strictFrom=2027-01-15 --set 'controlPlane.policy.registry.gitOpsIdentities={argo}' --set "$RGD.origins={https://evil.example}" --set "$RGD.digests={$RGAAA}")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson|.registry')
@@ -177,7 +180,8 @@ eq "the scheme refusal says that only http and https can match" "$(render_err "$
 
 echo "# registry (ADR 0033 Amendment 6): allowedProfiles takes namespace/name and namespace/*"
 RGAP=controlPlane.policy.allowedProfiles
-eq "registry on: allowedProfiles takes namespace/name and namespace/* of a served namespace" "$(rgfail "${RGV[@]}" --set 'controlPlane.registry.namespaces={team-a}' --set "$RGAP={team-a/lookup,team-a/*,security-tools/vulndb,*}")" rendered
+RGAPOK="$RGAP={team-a/lookup,team-a/*,security-tools/vulndb,*}"
+eq "registry on: allowedProfiles takes namespace/name and namespace/* of a served namespace" "$(rgfail "${RGV[@]}" --set 'controlPlane.registry.namespaces={team-a,security-tools}' --set "$RGAPOK")" rendered
 for e in 'team-b/lookup' 'team-a/' 'team-a/Lookup' 'team-a/a/b' '/lookup' 'team-a/-x' 'team-a/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' 'team-a/x_y'; do
   eq "registry on: an allowedProfiles entry that is not a served namespace/name is refused ($e)" "$(rgfail "${RGV[@]}" --set 'controlPlane.registry.namespaces={team-a}' --set-string "$RGAP[0]=$e")" failed
 done

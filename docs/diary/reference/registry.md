@@ -36,6 +36,7 @@ The platform team sets the approval mode, the identities and the deny list in `c
 | `controlPlane.policy.registry.gitOpsIdentities` | `[]` |
 | `controlPlane.policy.registry.blocked.digests` | `[]` |
 | `controlPlane.policy.registry.blocked.origins` | `[]` |
+| `controlPlane.policy.registry.allowedRemoteOrigins` | `[]` |
 <!-- generated:end rg-policy-defaults -->
 
 The modes are `self` and `two-person`. The mode `policy` follows in release 0.5 and is refused. The controller applies the mode (it is not enforced by the admission guard, which cannot read the author of another object).
@@ -46,6 +47,11 @@ Three more things in this policy (ADR 0033 Amendment 4):
 - **The deny list.** `blocked.origins` lists origins: `http://` or `https://`, a plain ASCII host, an optional port, no wildcard, no path and no user name. Only these origins can match the remote URL of a server version (the schema allows `http` and `https` only), so an entry with another scheme such as `ftp://` or `ws://` is refused. `http://host` does not block `https://host`: list both. `blocked.digests` lists image digests as `sha256:` and 64 lower case hex characters. An entry that could never match blocks nothing, so it is a **refusal**, never a warning, in two steps:
   - The **chart** refuses at render, naming the entry: a scheme that is not `http` or `https`, a host that is not plain ASCII letters, digits, dots and dashes (or an IPv6 address in brackets), a port that is not 1 to 65535, an IPv4 host that is not four plain parts from 0 to 255 (no leading zero, no short form), a path, a wildcard or a user name, and a digest that is not `sha256:` and 64 lower case hex characters.
   - The **controller** is the authority. At start it checks every entry with the rules of the decision logic and the same shapes, and exits with a message that names the list and the entry (for example `registry.blocked.origins entry "https://*.evil.example" is refused`). It also refuses what only it can see, such as a host name with a bad label and an impossible `strictFrom` date, so the operator learns of those from the controller's start and not from the render.
+- **The origin allow-list** (ADR 0033 Amendment 6). `allowedRemoteOrigins` lists the origins of the remote servers the platform team accepts. A remote server version counts as approved only when its origin is on this list, whatever its approvals. The default is an empty list, so no remote server counts until you list it.
+  - An entry has the same form as a deny-list origin, and `http://` is accepted only for a host inside the cluster: a host that ends in `.svc` or `.svc.cluster.local`. Use `https://` for every other host. The chart refuses a bad entry at render and the controller refuses it at start, both naming the list and the entry.
+  - A version whose origin is not listed has the reason `OriginNotAllowed`. The message names the origin and the value to set. It keeps the state its approvals give, as a deny-listed version does, and the item is not `Ready`.
+  - The deny list wins: a version on both lists is `Blocked`. A server that comes from an image is not touched by this list.
+  - This is a third way a running tool can stop, next to a retirement and the deny list: an origin that is removed from the list stops the versions that use it. A seeded remote server gets no exception here; whether a chart-seeded remote server needs its origin listed is for a later change to decide.
 - **Modes.** Only `self` and `two-person` are accepted, in the default and in every namespace entry. An empty value is refused (it is not read as `self`), and `policy` is refused with its own message (it follows in release 0.5).
 - **Quota.** With the registry on, every served namespace gets a `ResourceQuota` named `openagentix-registry` with an object count for each kind: `controlPlane.registry.quota.toolServers` (1,000), `toolServerVersions` (10,000), `toolProfiles` (2,000), `toolProfileVersions` (10,000) and `registryApprovals` (50,000). The defaults are the design targets of ADR 0033 section 7. A count is a whole number from 1 to 1,000,000. The controller reads no more than the count of a kind (and a tenth and 100 more) in one list, so a namespace within its quota can always be listed. **A full quota means no new object of that kind can be created, a `Retired` approval included.** The operator raises the number, or a break-glass identity deletes what is not needed. The platform deny list still works, because it is policy and not an object. Right after a quota is created, the API server may refuse a create of a counted kind for a few minutes ("status unknown for quota") until its quota controller has counted; wait and try again. With the registry off no quota is rendered.
 - **Served namespaces.** The controller's own namespace (the platform namespace) is always served, listed or not: it reads that namespace before it judges any other. It gets its Role there even if `controlPlane.registry.namespaces` does not list it.
@@ -436,6 +442,17 @@ The cost of one evaluation grows with the versions and approvals of that one ite
 
 Where to look: `GET /readyz` on the controller's health port answers `200` and adds one line for each namespace that is not in sync, for example `registry: namespace team-a is not in sync (RegistryApproval)`. The controller logs `registry cache not in sync` once when the state changes (not on every retry) and `registry cache in sync again` when it returns. The controller has no metrics endpoint in this release, so there is no gauge.
 
+**What the controller reads about a namespace.** The decision needs the phase of a namespace in two cases only: a version is `Lapsed`, or a version this run saw stopped has lost its `Retired` approval. Only then the controller reads the Namespace object, with one `GET` by name. It never lists or watches namespaces. A `404` means the namespace is gone and counts as terminating. Any other error, including a refusal, means the phase is unknown, and unknown is never read as "not terminating". The answer is kept for 10 seconds for each namespace, an error answer included, and callers that arrive during a read share it. With a terminating or an unknown answer, no stop is lifted.
+
+**Calls for the step that resolves a profile.** The controller offers these calls. Nothing in this release uses them from a controller of agents.
+
+| Call | What it does |
+|---|---|
+| `Served(namespace)` | Says whether the controller serves a namespace |
+| `Profile(namespace, name)` | Evaluates a profile and the server versions it pins from the caches, now. The answer is `NotLoaded` with no result unless the caches of the namespace and of the platform namespace are in sync. The same key gives the same result object while the caches do not change |
+| `OnChange(f)` | Calls `f` with the key of a profile when the evaluated result of the profile differs from the last one, and for its first evaluation |
+| `Terminating(namespace)` | The read described above |
+
 ### What each kind carries
 
 | Kind | Fields set in this release | Not set, and why |
@@ -458,7 +475,7 @@ These are the reasons the controller writes. It checks each reason against this 
 | `ToolServer` | `Ready` | `Ready` | True | at least one version is Approved, Deprecated or Lapsed and, where the tool gateway can report on it, the gateway reports it reachable |
 | `ToolServer` | `Ready` | `AwaitingApproval` | False | no version is approved yet; the message names the mode, the Role that can approve and the approver contact |
 | `ToolServer` | `Ready` | `AllRetired` | False | every version is retired |
-| `ToolServer` | `Ready` | `Blocked` | False | the platform deny list stops it (an image digest or an origin) |
+| `ToolServer` | `Ready` | `Blocked` | False | the platform deny list stops it (an image digest or an origin), or, for every version, the origin allow-list does not name the origin (the message names the value to set) |
 | `ToolServer` | `Ready` | `NotReachable` | False | the tool gateway reports a backend of it not ready |
 | `ToolServer` | `Ready` | `ReachabilityUnknown` | Unknown | no report from the tool gateway |
 | `ToolServer` | `Ready` | `Unknown` | Unknown | the controller could not write the full status of this object because the API server refused it: nothing is reported, not even the state. The controller logs it once and writes the full status again when the object changes |
@@ -466,6 +483,7 @@ These are the reasons the controller writes. It checks each reason against this 
 | `ToolServer` | `Synced` | `TransientError` | False | a read failed; the other conditions are the last known state |
 | `ToolServerVersion` | `Accepted` | `Accepted` | True | the version passes the schema, the policy and its reference checks |
 | `ToolServerVersion` | `Accepted` | `PolicyViolation` | False | the policy refuses it (for example an origin that is not allowed); each refusal is a sentence in the message |
+| `ToolServerVersion` | `Accepted` | `OriginNotAllowed` | False | a remote server version whose origin is not in controlPlane.policy.registry.allowedRemoteOrigins, or is http for a host outside the cluster: it cannot count as approved, whatever its approvals. The message names the origin and the value to set. The deny list wins over it (the reason is then Blocked) |
 | `ToolServerVersion` | `Accepted` | `ReferenceNotFound` | False | an object it names does not exist (its ToolServer) |
 | `ToolServerVersion` | `Accepted` | `HashMismatch` | False | a hash that something pins does not match the version's content |
 | `ToolServerVersion` | `Accepted` | `Blocked` | False | the platform deny list stops it |
@@ -474,7 +492,7 @@ These are the reasons the controller writes. It checks each reason against this 
 | `ToolProfile` | `Ready` | `AwaitingApproval` | False | no version is approved yet; the message names the mode, the Role that can approve and the approver contact |
 | `ToolProfile` | `Ready` | `AllRetired` | False | every version is retired or blocked |
 | `ToolProfile` | `Ready` | `ServerRetired` | False | a server version the profile names is retired |
-| `ToolProfile` | `Ready` | `Blocked` | False | the platform deny list stops a server version the profile names |
+| `ToolProfile` | `Ready` | `Blocked` | False | the platform policy stops a server version the profile names (the deny list, or an origin the allow-list does not name) |
 | `ToolProfile` | `Ready` | `ReferenceNotFound` | False | a server version a version of the profile names does not exist |
 | `ToolProfile` | `Ready` | `HashMismatch` | False | the hash a version of the profile pins is not the hash of that server version |
 | `ToolProfile` | `Ready` | `PolicyViolation` | False | a version of the profile names a server version the policy does not admit, or a tool that server version does not offer; the message says which |
@@ -489,7 +507,7 @@ These are the reasons the controller writes. It checks each reason against this 
 | `ToolProfileVersion` | `Accepted` | `PolicyViolation` | False | the policy refuses it (for example a server version in another team's namespace); each refusal is a sentence in the message |
 | `ToolProfileVersion` | `Accepted` | `ReferenceNotFound` | False | a server version it names does not exist |
 | `ToolProfileVersion` | `Accepted` | `HashMismatch` | False | the hash of a reference does not match that server version's hash |
-| `ToolProfileVersion` | `Accepted` | `Blocked` | False | the platform deny list stops a server version it names |
+| `ToolProfileVersion` | `Accepted` | `Blocked` | False | the platform policy stops a server version it names (the deny list, or an origin the allow-list does not name) |
 | `ToolProfileVersion` | `Accepted` | `Unknown` | Unknown | the controller could not write the full status of this object because the API server refused it: nothing is reported, not even the state. The controller logs it once and writes the full status again when the object changes |
 | `RegistryApproval` | `Accepted` | `Accepted` | True | the approval is valid and counts |
 | `RegistryApproval` | `Accepted` | `SubjectNotFound` | False | the version it names does not exist in this namespace |
@@ -515,7 +533,7 @@ The controller's catch-all policy `openagentix-control-plane-guard-other` leaves
 
 ## Roles
 
-With the registry on, each served namespace gets these Roles. Nothing binds them and they carry no aggregation labels: an operator binds them.
+With the registry on, each served namespace gets these Roles. Nothing binds them and they carry no aggregation labels: an operator binds them. The one exception is the ClusterRole in the last row, which the chart binds to the controller.
 
 | Role | Rights |
 |---|---|
@@ -523,6 +541,7 @@ With the registry on, each served namespace gets these Roles. Nothing binds them
 | `openagentix-registry-approver` | create approvals; read items, versions and every status |
 | `openagentix-registry-viewer` | read everything, including status |
 | `openagentix-control-plane-registry` | for the controller: read the five kinds and patch their status. No Secret |
+| `openagentix-registry-namespaces` (a ClusterRole, bound to the controller) | `get` on `namespaces`, only for the names of the served namespaces (the platform namespace included). No `list` and no `watch`. No Secret |
 
 No Role has a delete verb. A delete is possible only for a break-glass identity or when the namespace is deleted. The delete protection is the guard's alone: with the registry switch off, or after the chart is removed, the kept objects can be deleted by whoever has the rights, and deleting a registry CRD removes its objects. Labels and annotations on registry objects carry no trust: whoever may write the object may set them.
 
@@ -571,6 +590,10 @@ States: `Draft` (no approval counts; the reason says why), `Approved`, `Deprecat
 | The served version | The newest (creation time, then the version string read as numbers, then the name, then the hash) with a counting approval now (`Approved` or `Deprecated`), not blocked, not held back by a gateway cap and within the cap on versions |
 | Never stuck | An agent that runs exactly a version (name and hash) keeps it unless it is retired or blocked (or a pin is). A changed definition that names a version that cannot be used keeps the previous one with `PreviousGenerationRunning`. A new agent with only a draft is `AwaitingApproval` with a sentence that names the mode, the Role and the contact. Narrowing the allow-list keeps what runs and refuses new use. While the reference is unchanged, an unpinned agent moves only forward, to a newer version that can be newly used; it moves back only when its own version must stop. A changed reference that may be used gets what a new agent gets. A missing cache entry is `Unknown`, not a refusal. So is a pin to a server version in a namespace that is not loaded (the input lists the loaded namespaces; an absent object in a loaded one is `ReferenceNotFound`). A stop (retired or blocked) never waits for the running hash |
 | A stop comes first | Whether what runs must stop is decided from the running version alone, before anything else. Another version, the running hash, what the caller remembers and the namespaces of other versions cannot delay a stop that is known from the running version itself. When the running version's own pins cannot be read (their namespace is not loaded) and no stop is known, the answer is `Unknown` and nothing is changed. With an unchanged unpinned reference the agent that must stop moves to the version the profile serves now (the newest that counts and whose server pins are all fine; a deprecated one is allowed and is marked not current, code `Deprecated`), or stops (`ToolRetired`, `ToolBlocked`). A pinned agent never moves: it stops. A changed reference gets what a new agent with that reference gets, else the agent stops (ADR 0033 Amendment 3, points 2 and 10) |
+| The order of checks in `Resolve` | The namespace of a reference comes first: a namespace that is not served, or that the allow-list of profiles does not admit, is refused with `PolicyViolation` whether or not the item exists. Then, a cache that is not loaded gives `Unknown`. Only then does the answer depend on the item. A caller therefore cannot learn from the answer whether an item exists in a namespace it may not use |
+| A running version that is gone | The caller can say that the version an agent runs does not exist any more (`RunningGone`). That is a stop, with the code `ReferenceNotFound`, like a retirement: nothing can check a gone version for a retirement |
+| A held stop | The caller can pass the versions it saw stopped in this run (`Stopped`). While the namespace is being deleted, or its phase is not known, such a version whose `Retired` approval is gone stays `Retired`. It is never brought back to a yes. The memory lives in the controller's process only and is lost on a restart |
+| A profile that mixes seeded and team servers | A profile version in a team namespace that pins a chart-seeded server version is refused for new use with `PolicyViolation` and the sentence "not available yet". It is not a stop: what runs keeps running. A profile in the platform namespace may pin a seeded server |
 | The string `toolProfile` | Resolves in the platform namespace only, and only to versions whose string starts with `chart-`, never to a team item |
 
 ### Limits

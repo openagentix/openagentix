@@ -346,9 +346,12 @@ func TestWithAnUnknownOrTerminatingNamespaceNoStopBecomesAYes(t *testing.T) {
 			n, h := e.serverVersion(team, "vuln", "1", "alice")
 			e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
 			e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+			c.setup(e) // before the start: the first evaluation sees a Retired version, which asks nothing about the namespace
 			e.start()
 			e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
-			c.setup(e)
+			if g := len(nsGets(e)); g != 0 {
+				t.Fatalf("a version that is retired needs no phase, but the namespace was read %d times", g)
+			}
 			e.deleteObj(api.RegistryApprovalKind, team, "stop")
 			until(t, "evaluated again", func() bool {
 				st := e.status("toolserverversions", team, n)
