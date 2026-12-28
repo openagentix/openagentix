@@ -831,9 +831,10 @@ func TestStatusAsWrittenMatchesTheFilesTheGuardTestReads(t *testing.T) {
 		{"capped", nil, func(e *env, sv, sh string) (string, string) {
 			pv := e.profileVersion(team, "lookup", "1", "alice", [3]string{team, sv, sh})
 			for i := 0; i < 64; i++ {
-				e.approve(team, fmt.Sprintf("ok-%02d", i), api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice")
+				// one fixed creation time for all: the list that is cut must not depend on the second the test ran in
+				e.approveAt(team, fmt.Sprintf("ok-%02d", i), api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice", time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC))
 			}
-			e.approve(team, "stop", api.ToolServerVersionKind, sv, "", api.StateRetired, "alice")
+			e.approveAt(team, "stop", api.ToolServerVersionKind, sv, "", api.StateRetired, "alice", time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC))
 			return pv, "stop"
 		}, func(e *env, sv, pv string) {
 			e.waitStatus("toolserverversions", team, sv, func(m map[string]any) bool {
@@ -1313,6 +1314,7 @@ func TestAKeyQueuedBeforeTheNamespaceLostSyncIsNotEvaluated(t *testing.T) {
 		t.Fatal("evaluated a namespace that was never ready")
 	}
 	c.ready[team] = true
+	c.phases[team] = &phaseEntry{at: time.Now()} // the phase was read: not terminating
 	c.evaluate(context.Background(), k)
 	if n != 1 {
 		t.Fatalf("a ready namespace is evaluated: %d", n)

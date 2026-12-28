@@ -132,6 +132,10 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		// it is said here, so an operator sees it without reading logs: one line per namespace, naming the kinds.
 		if regCtrl != nil {
 			for _, s := range regCtrl.NotInSync() {
+				if s.PhaseNotRead {
+					_, _ = io.WriteString(w, "registry: namespace "+s.Namespace+" phase not read (the Namespace object cannot be read: check the cluster role that grants get on it)\n")
+					continue
+				}
 				_, _ = io.WriteString(w, "registry: namespace "+s.Namespace+" is not in sync ("+strings.Join(s.Kinds, ", ")+")\n")
 			}
 		}

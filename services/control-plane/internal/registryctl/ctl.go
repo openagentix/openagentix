@@ -123,6 +123,9 @@ type SyncState struct {
 	Namespace string
 	Kinds     []string
 	Failing   bool
+	// PhaseNotRead: the caches are in sync but the Namespace object has never been read with success in this process, so nothing is evaluated from the
+	// namespace (ADR 0033 Amendment 6, point 6). A missing right on Namespace objects shows here, not as a cache problem.
+	PhaseNotRead bool
 }
 
 // NotInSync lists the served namespaces whose caches are not all in sync, so that an operator can see it without reading logs.
@@ -141,6 +144,8 @@ func (c *Controller) NotInSync() []SyncState {
 		if len(s.Kinds) > 0 {
 			s.Namespace = ns
 			out = append(out, s)
+		} else if !c.phaseRead[ns] {
+			out = append(out, SyncState{Namespace: ns, PhaseNotRead: true})
 		}
 	}
 	return out
@@ -184,7 +189,11 @@ type Controller struct {
 	// the controller remembers and the answers about a namespace's phase. A memoised Profile answer is valid for one value of it.
 	gen         uint64
 	memo        map[Key]memoEntry
-	retiredSeen map[okey]map[string]bool // version objects this run saw Retired, by namespace, kind and name: the content hashes (memory that only says no)
+	memoGen     uint64
+	dels        map[string]uint64 // per served namespace: how many objects its caches lost (a deleted object, one dropped by a re-list, one that began to be deleted)
+	phaseRead   map[string]bool   // the Namespace object was read with success at least once in this process
+	phaseKick   map[string]chan struct{}
+	retiredSeen map[okey]map[string]string // version objects this run saw Retired or Deprecated, by namespace, kind and name: content hash to state (memory that only says no)
 	phases      map[string]*phaseEntry
 	phaseLock   map[string]*sync.Mutex // one reader of a namespace's phase at a time
 	onChange    []func(Key)
@@ -231,10 +240,12 @@ func New(cfg Config) (*Controller, error) {
 		serverRes: map[registry.ServerKey]registry.VersionResult{}, serverKeysOf: map[Key][]registry.ServerKey{},
 		known: map[okey]map[string]bool{}, lastState: map[okey]string{}, desired: map[okey][32]byte{},
 		q: newQueue(), retries: map[Key]func(){}, refused: map[okey]bool{},
-		memo: map[Key]memoEntry{}, retiredSeen: map[okey]map[string]bool{}, phases: map[string]*phaseEntry{}, phaseLock: map[string]*sync.Mutex{}, profHash: map[Key][32]byte{},
+		memo: map[Key]memoEntry{}, retiredSeen: map[okey]map[string]string{}, dels: map[string]uint64{}, phaseRead: map[string]bool{}, phaseKick: map[string]chan struct{}{},
+		phases: map[string]*phaseEntry{}, phaseLock: map[string]*sync.Mutex{}, profHash: map[Key][32]byte{},
 	}
 	for _, ns := range c.served {
 		c.phaseLock[ns] = &sync.Mutex{}
+		c.phaseKick[ns] = make(chan struct{}, 1)
 		for _, k := range kinds {
 			c.stores[skey{ns, k}] = &store{objs: map[string]*obj{}}
 		}
@@ -264,7 +275,7 @@ func (c *Controller) Lookup(ns, kind, name string) Presence {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := c.stores[skey{ns, kind}]
-	if st == nil || !c.nsSynced(ns) {
+	if st == nil || !c.nsLoaded(ns) {
 		return NotLoaded
 	}
 	if _, ok := st.objs[name]; ok {
@@ -282,6 +293,9 @@ func (c *Controller) Served(ns string) bool {
 	}
 	return false
 }
+
+// nsLoaded: the caches of a namespace are in sync and its phase was read with success once. Callers hold c.mu.
+func (c *Controller) nsLoaded(ns string) bool { return c.phaseRead[ns] && c.nsSynced(ns) }
 
 // nsSynced: all five caches of a namespace are in sync. Callers hold c.mu.
 func (c *Controller) nsSynced(ns string) bool {
@@ -322,6 +336,11 @@ func itemOf(name string) string {
 func (c *Controller) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for _, ns := range c.served {
+		wg.Add(1)
+		go func(ns string) {
+			defer wg.Done()
+			c.readFirstPhase(ctx, ns)
+		}(ns)
 		for _, k := range kinds {
 			wg.Add(1)
 			go func(ns, kind string) {
@@ -524,6 +543,12 @@ func (c *Controller) inSync(sk skey) {
 	st := c.stores[sk]
 	c.gen++
 	st.synced = true
+	if c.nsSynced(sk.NS) && !c.phaseRead[sk.NS] {
+		select {
+		case c.phaseKick[sk.NS] <- struct{}{}: // the first read of the phase starts only after the lists
+		default:
+		}
+	}
 	if st.failing {
 		st.failing = false
 		c.cfg.Log.Info("registry cache in sync again", "outcome", "list_recovered", "kind", sk.Kind, "namespace", sk.NS)
@@ -540,11 +565,11 @@ func (c *Controller) apply(sk skey, typ string, o kube.Object) {
 // checkReady queues the first full pass of every namespace whose caches are in sync, once the platform namespace's caches are in sync too: a
 // missing Retired approval in the platform namespace could not be seen by the logic before. Callers hold c.mu.
 func (c *Controller) checkReady() {
-	if !c.nsSynced(c.platform) {
+	if !c.nsLoaded(c.platform) {
 		return
 	}
 	for _, ns := range c.served {
-		if !c.ready[ns] && c.nsSynced(ns) {
+		if !c.ready[ns] && c.nsLoaded(ns) {
 			c.ready[ns] = true
 			c.enqueueAll(ns)
 			c.q.poke() // a namespace with nothing in it queues nothing: the worker still has to see that the first pass is done
@@ -597,6 +622,10 @@ func (c *Controller) applyLocked(sk skey, typ string, o kube.Object) {
 	} else {
 		cur = toObj(o)
 		st.objs[name] = cur
+	}
+	// A deletion counter for the namespace (see phase.go): the caches lost an object, or an object began to be deleted.
+	if (old != nil && cur == nil) || (cur != nil && cur.Deleting && (old == nil || !old.Deleting)) {
+		c.dels[sk.NS]++
 	}
 	changed := old == nil || cur == nil || !bytes.Equal(old.Spec, cur.Spec) || old.Deleting != cur.Deleting
 	if !changed {

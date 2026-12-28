@@ -218,10 +218,11 @@ type ItemInput struct {
 	Approvals []Approval
 	// Known holds the versions the caller has itself seen counted as approved (see NamespaceInput.Known).
 	Known map[KnownKey]bool
-	// Stopped holds the versions the caller has itself seen as Retired in this run, by kind, name and content hash. Like Known it is memory that can only
-	// say no: while the namespace is terminating, or its phase is unknown (Namespace.Terminating, Namespace.TerminatingUnknown), a version in it whose
-	// Retired approval is gone stays Retired and is never brought back to a yes (ADR 0033 Amendment 6, point 6). It is never filled from a status value.
-	Stopped map[KnownKey]bool
+	// Stopped holds the versions the caller has itself seen as Retired or Deprecated in this run (the value is the state), by kind, name and content
+	// hash. Like Known it is memory that can only say no: while the namespace is terminating, or its phase is unknown (Namespace.Terminating,
+	// Namespace.TerminatingUnknown), such a version never moves to a more permissive state when the approval that stopped it is gone (ADR 0033
+	// Amendment 6, point 6). It is never filled from a status value.
+	Stopped map[KnownKey]string
 	// Seeds is the current list of seeded hashes; nil means there is no seed list.
 	Seeds map[string]bool
 	Held  Held
@@ -269,7 +270,7 @@ type NamespaceInput struct {
 	// be filled from a status value found on an object.
 	Known map[KnownKey]bool
 	// Stopped is the memory of stops, see ItemInput.
-	Stopped map[KnownKey]bool
+	Stopped map[KnownKey]string
 	// Seeds is the list of seeded hashes in force; nil means there is none (nothing is retired for leaving it).
 	Seeds map[string]bool
 	Held  Held

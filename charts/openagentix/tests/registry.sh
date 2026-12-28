@@ -38,7 +38,7 @@ eq "an identity listed twice is refused"                   "$(rgfail "${RGV[@]}"
 RGD=controlPlane.policy.registry.blocked
 RGAAA=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 eq "a valid origin and digest are accepted"                "$(rgfail "${RGV[@]}" --set "$RGD.origins={https://evil.example,http://10.0.0.5:8080,https://[2001:db8::1]:8443}" --set "$RGD.digests={$RGAAA}")" rendered
-for e in 'https://*.evil.example' 'evil.example' 'https://evil.example/mcp' 'https://user@evil.example' 'https://exämple.test' 'ftp://' 'https://evil.example:99999x'; do
+for e in 'https://*.evil.example' 'evil.example' 'https://evil.example/mcp' 'https://user@evil.example' 'https://exämple.test' 'ftp://' 'https://evil.example:99999x' 'https://a..b.example' 'https://.evil.example' 'https://example.0x10' 'https://0x7f.1' 'https://example.123' 'https://example.0x10.'; do
   eq "an origin that has no normal form is refused at render ($e)" "$(rgfail "${RGV[@]}" --set-string "$RGD.origins[0]=$e")" failed
 done
 eq "the refusal names the list and the entry"              "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string "$RGD.origins[0]=https://*.evil.example" | /usr/bin/grep -cF 'controlPlane.policy.registry.blocked.origins entry https://*.evil.example')" 1
@@ -135,7 +135,7 @@ eq "registry off: an allow-list changes nothing (byte-identical render)" "$(helm
 eq "registry off: an allow-list leaves the default render alone" "$(helm template openagentix "$CHART" -n openagentix-system --set "$RGA={https://mcp.example}" 2>&1 | shasum -a 256)" "$RG_PLAIN"
 RGAOK="$RGA={https://mcp.example,https://10.0.0.5:8443,http://records.team-a.svc,http://records.team-a.svc.cluster.local:8080}"
 eq "an allow-list with in-cluster http and https is accepted" "$(rgfail "${RGV[@]}" --set "$RGAOK")" rendered
-for e in 'https://*.evil.example' 'evil.example' 'https://evil.example/mcp' 'https://user@evil.example' 'https://exämple.test' 'ftp://x.example' 'https://010.0.0.5' 'http://mcp.example' 'http://10.0.0.5:8080' 'http://svc' 'http://x.svc.evil.example'; do
+for e in 'https://*.evil.example' 'evil.example' 'https://evil.example/mcp' 'https://user@evil.example' 'https://exämple.test' 'ftp://x.example' 'https://010.0.0.5' 'http://mcp.example' 'http://10.0.0.5:8080' 'http://svc' 'http://x.svc.evil.example' 'https://a..b.example' 'https://example.0x10' 'http://a..b.svc'; do
   eq "an allow-list entry that cannot count is refused at render ($e)" "$(rgfail "${RGV[@]}" --set-string "$RGA[0]=$e")" failed
 done
 eq "the allow-list refusal names the value and the entry"  "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string "$RGA[0]=https://*.evil.example" | /usr/bin/grep -cF 'controlPlane.policy.registry.allowedRemoteOrigins entry https://*.evil.example')" 1

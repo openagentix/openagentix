@@ -334,3 +334,48 @@ func TestReadyzNamesTheNamespaceThatIsNotInSync(t *testing.T) {
 		t.Fatal("did not shut down")
 	}
 }
+
+// A namespace whose Namespace object cannot be read is named by readyz in its own words, not as a cache problem (ADR 0033 Amendment 6, point 6).
+func TestReadyzNamesTheNamespaceWhosePhaseWasNeverRead(t *testing.T) {
+	srv := kubetest.New()
+	defer srv.Close()
+	srv.Seed("configmaps", kubetest.Object{"apiVersion": "v1", "kind": "ConfigMap", "metadata": kubetest.Object{"name": "llm-api-keys-control-plane", "namespace": "agentgateway-system"}})
+	srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "GET" && r.Path == "/api/v1/namespaces/team-a" {
+			return 403, map[string]any{"kind": "Status", "code": 500, "reason": "Forbidden"}, true
+		}
+		return 0, nil, false
+	}
+	dir := t.TempDir()
+	pol := filepath.Join(dir, "pol.json")
+	_ = os.WriteFile(pol, []byte(`{"maxAgents": 1, "registry": {"platformNamespace": "openagentix-system", "namespaces": ["openagentix-system", "team-a"],
+		"approval": {"defaultMode": "self", "namespaces": {}}, "platformApproverIdentities": [], "breakGlassIdentities": [], "gitOpsIdentities": [],
+		"blocked": {"digests": [], "origins": []}}}`), 0o600)
+	env := baseEnv()
+	env["CONTROL_PLANE_POLICY_FILE"] = pol
+	addr := make(chan string, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	var logs bytes.Buffer
+	go func() {
+		done <- run(ctx, getenv(env), deps{Log: slog.New(slog.NewJSONHandler(&logs, nil)), Kube: kube.New(srv.URL, srv.Client(), func() (string, error) { return "t", nil }), OnListen: func(a string) { addr <- a }})
+	}()
+	base := "http://" + <-addr
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		code, body := getBody(t, base+"/readyz")
+		if code == 200 && strings.Contains(body, "registry: namespace team-a phase not read") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("readyz never named the namespace: %d %q", code, body)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not shut down")
+	}
+}

@@ -1,7 +1,6 @@
 package registryctl
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
-	"github.com/openagentix/openagentix/services/control-plane/internal/registry"
 )
 
 // Tests of the inputs for resolution (ADR 0033 Amendment 6, points 5 and 6): Served, Profile, OnChange and the Namespace read.
@@ -234,148 +232,6 @@ func TestOnChangeCallsOnTheFirstEvaluationAndOnlyWhenTheResultChanges(t *testing
 	e.quiet()
 	if len(get()) != n3 {
 		t.Fatalf("called again with no change: %v", get()[n3:])
-	}
-}
-
-// ---- the Namespace read ----
-
-// lapsedScene: a version that was approved, whose approval then went away. It is Lapsed, and the decision then needs the phase of the namespace.
-func lapsedScene(e *env) (name string) {
-	e.item("toolservers", team, "vuln")
-	n, h := e.serverVersion(team, "vuln", "1", "alice")
-	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
-	return n
-}
-
-func TestTheControllerAsksNoNamespaceWhenNoDecisionNeedsIt(t *testing.T) {
-	e := newEnv(t, policy())
-	n := lapsedScene(e)
-	e.start()
-	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
-	e.quiet()
-	if g := nsGets(e); len(g) != 0 {
-		t.Fatalf("a namespace was read with nothing to decide: %v", g)
-	}
-	theControllerNeverListsOrWatchesNamespaces(t, e)
-}
-
-// Many evaluations that need the phase read it once in 10 seconds, with the clock of the controller.
-func TestTheNamespaceIsReadAtMostOnceInTenSecondsForEachNamespace(t *testing.T) {
-	clk := newClock()
-	e := newEnv(t, policy(), func(c *Config) { c.Now = clk.Now })
-	n := lapsedScene(e)
-	e.start()
-	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
-	e.deleteObj(api.RegistryApprovalKind, team, "ok")
-	e.waitStatus("toolserverversions", team, n, stateIs("Lapsed"))
-	if g := nsGets(e); len(g) != 1 || g[0].Path != "/api/v1/namespaces/"+team {
-		t.Fatalf("one GET of the namespace by name: %v", g)
-	}
-	const evaluations = 25
-	for i := 0; i < evaluations; i++ {
-		e.serverVersion(team, "vuln", fmt.Sprintf("%d", i+2), "alice") // each one evaluates the item again, and the lapsed version still needs the phase
-		e.quiet()
-	}
-	if g := nsGets(e); len(g) != 1 {
-		t.Fatalf("%d GETs for %d evaluations inside 10 seconds, want 1", len(g), evaluations)
-	}
-	t.Logf("measured: %d evaluations that needed the phase, %d request(s) for the Namespace object", evaluations+1, len(nsGets(e)))
-	clk.Add(11 * time.Second)
-	e.serverVersion(team, "vuln", "99", "alice")
-	e.quiet()
-	if g := nsGets(e); len(g) != 2 {
-		t.Fatalf("after 10 seconds the phase is read again: %d GETs", len(g))
-	}
-	// the other namespace has its own bound
-	theControllerNeverListsOrWatchesNamespaces(t, e)
-	if g := nsGets(e); g[0].Path != g[1].Path {
-		t.Fatalf("only the namespace that needed it is read: %v", g)
-	}
-}
-
-// A namespace that is terminating: a Lapsed version is reported as NamespaceTerminating, not Lapsed.
-func TestATerminatingNamespaceIsNotLapsed(t *testing.T) {
-	e := newEnv(t, policy())
-	e.srv.SeedNamespace(team, "Terminating")
-	n := lapsedScene(e)
-	e.start()
-	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
-	e.deleteObj(api.RegistryApprovalKind, team, "ok")
-	st := e.waitStatus("toolserverversions", team, n, func(s map[string]any) bool {
-		p, _ := s["controller"].(map[string]any)
-		return p != nil && p["stateCode"] == registry.CodeNamespaceTerminating
-	})
-	if st["state"] == "Lapsed" {
-		t.Fatalf("a terminating namespace is not Lapsed: %v", st["state"])
-	}
-	theControllerNeverListsOrWatchesNamespaces(t, e)
-}
-
-// The must-never: with the answer of the Namespace read unknown or terminating, no state goes from a stop to a yes. With an answer that says the
-// namespace is there, a break-glass deletion of the Retired approval is an authority and the approvals decide.
-func TestWithAnUnknownOrTerminatingNamespaceNoStopBecomesAYes(t *testing.T) {
-	cases := []struct {
-		name  string
-		setup func(e *env)
-		want  string // the state after the Retired approval is gone
-	}{
-		{"active", func(e *env) {}, "Approved"},
-		{"terminating", func(e *env) { e.srv.SeedNamespace(team, "Terminating") }, "Retired"},
-		{"the read fails", func(e *env) {
-			e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
-				if r.Method == "GET" && r.Path == "/api/v1/namespaces/"+team {
-					return 500, map[string]any{"kind": "Status", "code": 500, "reason": "InternalError"}, true
-				}
-				return 0, nil, false
-			}
-		}, "Retired"},
-		{"forbidden", func(e *env) {
-			e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
-				if r.Method == "GET" && r.Path == "/api/v1/namespaces/"+team {
-					return 403, map[string]any{"kind": "Status", "code": 403, "reason": "Forbidden"}, true
-				}
-				return 0, nil, false
-			}
-		}, "Retired"},
-		{"not found", func(e *env) { e.srv.DeleteNamespaceObject(team) }, "Retired"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			e := newEnv(t, policy())
-			e.item("toolservers", team, "vuln")
-			n, h := e.serverVersion(team, "vuln", "1", "alice")
-			e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
-			e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
-			c.setup(e) // before the start: the first evaluation sees a Retired version, which asks nothing about the namespace
-			e.start()
-			e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
-			if g := len(nsGets(e)); g != 0 {
-				t.Fatalf("a version that is retired needs no phase, but the namespace was read %d times", g)
-			}
-			e.deleteObj(api.RegistryApprovalKind, team, "stop")
-			until(t, "evaluated again", func() bool {
-				st := e.status("toolserverversions", team, n)
-				return st != nil && (c.want == "Approved" && st["state"] == "Approved" || c.want == "Retired" && len(e.srv.Matching("PATCH", "")) > 0)
-			})
-			e.quiet()
-			if got := e.status("toolserverversions", team, n)["state"]; got != c.want {
-				t.Fatalf("state %v, want %v", got, c.want)
-			}
-			if c.want == "Retired" {
-				// the item does not serve it, and the hold says why
-				it := e.status("toolservers", team, "vuln")
-				if cond(it, "Ready")["status"] == "True" {
-					t.Fatalf("a held stop must not serve: %v", it)
-				}
-				if p := e.status("toolserverversions", team, n)["controller"].(map[string]any); p["stateCode"] != "Retired" {
-					t.Fatalf("%v", p)
-				}
-			}
-			theControllerNeverListsOrWatchesNamespaces(t, e)
-			if g := len(nsGets(e)); g > 2 {
-				t.Fatalf("%d reads of the Namespace in a few evaluations", g)
-			}
-		})
 	}
 }
 

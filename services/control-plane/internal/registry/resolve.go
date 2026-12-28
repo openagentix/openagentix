@@ -179,6 +179,8 @@ func stopOfRunning(item *ItemResult, run *Running) stopVerdict {
 	}
 	v := item.Version(api.VersionObjectName(run.Profile, run.Version))
 	switch {
+	case v == nil && !item.Exists:
+		return stopVerdict{kind: stopUnjudged, msg: "the tool profile " + run.Profile + " that the agent runs does not exist in the namespace that is loaded, so its version " + run.Version + " cannot be checked: nothing is changed, try again"}
 	case v == nil:
 		return stopVerdict{kind: stopUnjudged, msg: "the version " + run.Version + " of the tool profile " + run.Profile + " that the agent runs is not in the cache: nothing is changed, try again"}
 	case !v.KeepRunning.Allowed:

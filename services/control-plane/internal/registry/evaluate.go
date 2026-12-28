@@ -28,7 +28,7 @@ type engine struct {
 	denyDigests       map[string]bool
 	denyOrigins       map[string]bool
 	allowOrigins      map[string]bool // normal forms of the origins that may count (an http entry outside the cluster is left out: it could never count)
-	stopped           map[KnownKey]bool
+	stopped           map[KnownKey]string
 	known             map[KnownKey]bool
 	seeds             map[string]bool
 	held              Held
@@ -554,7 +554,12 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 
 	isSeed := e.platform && strings.HasPrefix(res.Version, seedPrefix)
 	seedRetired := isSeed && len(e.seeds) > 0 && res.Hash != "" && !e.seeds[res.Hash]
-	heldStop := retired == nil && (e.ns.Terminating || e.ns.TerminatingUnknown) && res.Hash != "" && e.stopped[KnownKey{res.Kind, res.Name, res.Hash}]
+	held := ""
+	if (e.ns.Terminating || e.ns.TerminatingUnknown) && res.Hash != "" {
+		held = e.stopped[KnownKey{res.Kind, res.Name, res.Hash}]
+	}
+	heldStop := retired == nil && held == api.StateRetired
+	heldDeprecated := held == api.StateDeprecated && !(deprecated != nil && approved != nil)
 	switch {
 	case seedRetired:
 		res.State, res.StateCode = api.StateRetired, CodeRetired
@@ -568,6 +573,11 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 		// deletion that goes with the namespace must never bring a stopped tool back (ADR 0033 Amendment 6, point 6)
 		res.State, res.StateCode = api.StateRetired, CodeRetired
 		res.StateMessage = "a Retired approval of this content was seen and is gone while the namespace is being deleted or its phase is not known: it stays stopped"
+	case heldDeprecated:
+		// the caller saw this content deprecated in this run, and no Deprecated decision with a counting Approved one applies now, while the namespace is
+		// being deleted or its phase is not known: the approvals going away must not give back a new use (ADR 0033 Amendment 6, point 6)
+		res.State, res.StateCode = api.StateDeprecated, CodeDeprecated
+		res.StateMessage = "a Deprecated approval of this content was seen and is gone while the namespace is being deleted or its phase is not known: it stays deprecated"
 	case deprecated != nil && approved != nil:
 		deprecated.Decisive = true
 		res.State, res.StateCode, res.DecidedBy = api.StateDeprecated, CodeDeprecated, deprecated.Name

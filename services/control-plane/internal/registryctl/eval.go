@@ -26,8 +26,9 @@ type snapshot struct {
 	servers   map[registry.ServerKey]registry.VersionResult
 	loaded    []string
 	known     map[registry.KnownKey]bool
-	stopped   map[registry.KnownKey]bool // the versions of this item this run saw Retired (memory that only says no)
-	usedBy    int32                      // servers: the profiles that pin a version of it
+	stopped   map[registry.KnownKey]string // the versions of this item this run saw Retired or Deprecated, with the state (memory that only says no)
+	dels      uint64                       // the deletion counter of the namespace when the caches were copied
+	usedBy    int32                        // servers: the profiles that pin a version of it
 }
 
 type orphan struct {
@@ -123,19 +124,12 @@ func (c *Controller) itemInput(k Key, snap snapshot, ns registry.Namespace) regi
 	}
 }
 
-// judge runs the decision logic for one item. The namespace is first taken as not terminating. Only when a version is Lapsed, or a version this run saw
-// stopped is not stopped any more, the phase of the namespace is read (Terminating: one GET by name, kept for ten seconds) and the item is judged again with
-// the answer: terminating, or unknown when the read failed. activeKnown is true when the answer says the namespace is not being deleted.
+// judge runs the decision logic for one item, once, with the phase of its namespace: a kept answer that is valid for the snapshot, else one read (see
+// phase.go). activeKnown is true when the answer says the namespace is not being deleted, which is the only answer that lets the memory of stops go.
 func (c *Controller) judge(ctx context.Context, k Key, snap snapshot, ns registry.Namespace) (res registry.ItemResult, activeKnown bool) {
-	in := c.itemInput(k, snap, ns)
-	res = registry.EvaluateItem(in)
-	if !needsPhase(res, snap.stopped) {
-		return res, false
-	}
-	term, err := c.Terminating(ctx, k.NS)
-	ns.Terminating, ns.TerminatingUnknown = err == nil && term, err != nil
-	in.Namespace = ns
-	return registry.EvaluateItem(in), err == nil && !term
+	term, unknown := c.phaseFor(ctx, k.NS, snap.dels)
+	ns.Terminating, ns.TerminatingUnknown = term, unknown
+	return registry.EvaluateItem(c.itemInput(k, snap, ns)), !term && !unknown
 }
 
 // evaluateStray writes the status of an approval that names no version kind: there is no version for it to count for.
@@ -201,7 +195,7 @@ func (c *Controller) snapshotOf(k Key) snapshot {
 
 // snapshotLocked is snapshotOf for a caller that holds c.mu.
 func (c *Controller) snapshotLocked(k Key) snapshot {
-	s := snapshot{vobj: map[string]*obj{}, aobj: map[string]*obj{}}
+	s := snapshot{dels: c.dels[k.NS], vobj: map[string]*obj{}, aobj: map[string]*obj{}}
 	vk := versionKindOf(k.Kind)
 	if it := c.stores[skey{k.NS, k.Kind}].objs[k.Name]; it != nil && k.Name != "" {
 		s.exists, s.itemGen = true, it.Gen
@@ -225,11 +219,11 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 			}
 			s.known[registry.KnownKey{Kind: vk, Name: name, Hash: h}] = true
 		}
-		for h := range c.retiredSeen[okey{k.NS, vk, name}] {
+		for h, state := range c.retiredSeen[okey{k.NS, vk, name}] {
 			if s.stopped == nil {
-				s.stopped = map[registry.KnownKey]bool{}
+				s.stopped = map[registry.KnownKey]string{}
 			}
-			s.stopped[registry.KnownKey{Kind: vk, Name: name, Hash: h}] = true
+			s.stopped[registry.KnownKey{Kind: vk, Name: name, Hash: h}] = state
 		}
 		s.versions = append(s.versions, registry.Version{Kind: vk, Name: name, Created: o.Created, Spec: o.Spec})
 		for an := range c.appsBySubject[subj{k.NS, vk, name}] {
@@ -337,22 +331,31 @@ func (c *Controller) remember(ns string, res registry.ItemResult, activeKnown bo
 				c.gen++
 			}
 		}
-		// The memory of stops (ADR 0033 Amendment 6, point 6): a version counted as Retired is remembered. It is forgotten only when the phase was read in
-		// this evaluation and says the namespace is not being deleted, and the version is not Retired any more: then the approvals that are left decide.
+		// The memory of stops (ADR 0033 Amendment 6, point 6): a version counted as Retired or Deprecated is remembered with that state. An entry goes
+		// down (or goes away) only in an evaluation that had a valid answer "not terminating" for its own snapshot: then the approvals that are left decide.
 		ok := okey{ns, v.Kind, v.Name}
+		cur, was := "", c.retiredSeen[ok][v.Hash]
+		if stateRank(v.State) > 0 {
+			cur = v.State
+		}
+		next := was
 		switch {
-		case v.State == api.StateRetired:
-			if !c.retiredSeen[ok][v.Hash] {
-				if c.retiredSeen[ok] == nil {
-					c.retiredSeen[ok] = map[string]bool{}
+		case activeKnown:
+			next = cur
+		case stateRank(cur) > stateRank(was):
+			next = cur
+		}
+		if next != was {
+			if next == "" {
+				delete(c.retiredSeen[ok], v.Hash)
+				if len(c.retiredSeen[ok]) == 0 {
+					delete(c.retiredSeen, ok)
 				}
-				c.retiredSeen[ok][v.Hash] = true
-				c.gen++
-			}
-		case activeKnown && c.retiredSeen[ok][v.Hash]:
-			delete(c.retiredSeen[ok], v.Hash)
-			if len(c.retiredSeen[ok]) == 0 {
-				delete(c.retiredSeen, ok)
+			} else {
+				if c.retiredSeen[ok] == nil {
+					c.retiredSeen[ok] = map[string]string{}
+				}
+				c.retiredSeen[ok][v.Hash] = next
 			}
 			c.gen++
 		}

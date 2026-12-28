@@ -281,3 +281,21 @@ func TestARunningVersionNotInTheCacheStaysUnknown(t *testing.T) {
 		}
 	}
 }
+
+// The profile of a running agent is loaded and does not exist: the answer is still Unknown (an ADR 0033 Amendment 6 exception), and the sentence says
+// what is true: the profile does not exist, not that it is missing from the cache.
+func TestARunningProfileThatIsLoadedAndDoesNotExistIsSaidSo(t *testing.T) {
+	plain := Reference{Namespace: teamNS, Name: "lookup"}
+	sc := buildScene(t, []vspec{{"2", 20, "approved", "team", ""}}, []string{teamNS, platformNS}, api.ModeSelf, false, 0)
+	gone := sc.item
+	gone.Exists, gone.Versions = false, nil
+	in := ResolveInput{Ref: plain, PlatformNamespace: platformNS, ServedNamespaces: []string{teamNS}, Allow: []string{"*"}, Profile: &gone, RunningProfile: &gone,
+		Running: &Running{Ref: plain, Profile: "lookup", Version: "2", Hash: sc.item.Versions[0].Hash}}
+	got := Resolve(in)
+	if got.Outcome != OutcomeUnknown {
+		t.Fatalf("%s %s", got.Outcome, got.Message)
+	}
+	if strings.Contains(got.Message, "not in the cache") || !strings.Contains(got.Message, "does not exist") {
+		t.Fatalf("the sentence must be true: %q", got.Message)
+	}
+}

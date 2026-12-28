@@ -27,9 +27,11 @@ func TestAStoppedVersionIsNeverBroughtBackWhileTheNamespaceIsTerminatingOrUnknow
 			aps = append(aps, approval("d", 3, v, api.StateDeprecated, other))
 			has["deprecated"] = true
 		}
-		stopped := map[KnownKey]bool{}
-		if rnd.Intn(10) != 0 {
-			stopped[KnownKey{v.Kind, v.Name, hashOf(v)}] = true
+		// what this run saw: nothing, Retired or Deprecated
+		mem := []string{"", api.StateRetired, api.StateDeprecated}[rnd.Intn(3)]
+		stopped := map[KnownKey]string{}
+		if mem != "" {
+			stopped[KnownKey{v.Kind, v.Name, hashOf(v)}] = mem
 		}
 		known := map[KnownKey]bool{}
 		if rnd.Intn(2) == 0 {
@@ -42,39 +44,43 @@ func TestAStoppedVersionIsNeverBroughtBackWhileTheNamespaceIsTerminatingOrUnknow
 			Versions: []Version{v}, Approvals: aps, Known: known, Stopped: stopped})
 		checkCodes(t, r)
 		got := r.Versions[0]
-		desc := fmt.Sprintf("case %d: phase=%s stopped=%v has=%v known=%v -> %s/%s served=%q", i, phase, len(stopped) > 0, has, len(known) > 0, got.State, got.StateCode, r.Served)
+		desc := fmt.Sprintf("case %d: phase=%s memory=%q has=%v known=%v -> %s/%s served=%q", i, phase, mem, has, len(known) > 0, got.State, got.StateCode, r.Served)
 		counts[phase]++
+		// the approvals decide: the oracle is the table of the scene
+		var want string
 		switch {
-		case len(stopped) > 0 && phase != "active":
-			counts["held"]++
-			if got.State != api.StateRetired || got.KeepRunning.Allowed || got.NewUse.Allowed || r.Served != "" {
-				t.Fatalf("%s\nno state goes from a stop back to a yes", desc)
+		case has["deprecated"] && has["approved"]:
+			want = api.StateDeprecated
+		case has["approved"]:
+			want = api.StateApproved
+		case known[KnownKey{v.Kind, v.Name, hashOf(v)}]:
+			want = api.StateLapsed
+			if phase == "terminating" {
+				want = api.StateDraft // reported as NamespaceTerminating
 			}
 		default:
-			// the approvals decide: the oracle is the table of the scene
-			var want string
-			switch {
-			case has["deprecated"] && has["approved"]:
-				want = api.StateDeprecated
-			case has["approved"]:
-				want = api.StateApproved
-			case known[KnownKey{v.Kind, v.Name, hashOf(v)}]:
-				want = api.StateLapsed
-				if phase == "terminating" {
-					want = api.StateDraft // reported as NamespaceTerminating
-				}
-			default:
-				want = api.StateDraft
+			want = api.StateDraft
+		}
+		rank := map[string]int{api.StateRetired: 2, api.StateDeprecated: 1}
+		if phase != "active" && rank[mem] > rank[want] {
+			// no state moves to a more permissive one while the namespace is terminating or its phase is unknown
+			counts["held-"+mem]++
+			want = mem
+			if got.NewUse.Allowed {
+				t.Fatalf("%s\na held stop gives no new use", desc)
 			}
-			if got.State != want {
-				t.Fatalf("%s\nwant %s", desc, want)
-			}
-			if phase == "terminating" && want == api.StateDraft && known[KnownKey{v.Kind, v.Name, hashOf(v)}] && got.StateCode != CodeNamespaceTerminating {
-				t.Fatalf("%s\nthe state of a terminating namespace is NamespaceTerminating, not Lapsed", desc)
+			if mem == api.StateRetired && (got.KeepRunning.Allowed || r.Served != "") {
+				t.Fatalf("%s\na held Retired stops what runs and serves nothing", desc)
 			}
 		}
+		if got.State != want {
+			t.Fatalf("%s\nwant %s", desc, want)
+		}
+		if phase == "terminating" && want == api.StateDraft && known[KnownKey{v.Kind, v.Name, hashOf(v)}] && got.StateCode != CodeNamespaceTerminating {
+			t.Fatalf("%s\nthe state of a terminating namespace is NamespaceTerminating, not Lapsed", desc)
+		}
 	}
-	for _, c := range []string{"terminating", "unknown", "active", "held"} {
+	for _, c := range []string{"terminating", "unknown", "active", "held-Retired", "held-Deprecated"} {
 		if counts[c] < 100 {
 			t.Errorf("class %s: %d", c, counts[c])
 		}
@@ -84,7 +90,7 @@ func TestAStoppedVersionIsNeverBroughtBackWhileTheNamespaceIsTerminatingOrUnknow
 // A real Retired approval still decides, and the memory never makes a stop weaker or a yes.
 func TestTheStopMemoryOnlyEverSaysNo(t *testing.T) {
 	v := serverVersion("vulndb", "1", author, 1)
-	stopped := map[KnownKey]bool{{v.Kind, v.Name, hashOf(v)}: true}
+	stopped := map[KnownKey]string{{v.Kind, v.Name, hashOf(v)}: api.StateRetired}
 	n := ns(api.ModeSelf)
 	n.TerminatingUnknown = true
 	// another content with the same name is not the stopped one

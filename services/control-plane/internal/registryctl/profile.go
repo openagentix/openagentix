@@ -3,6 +3,7 @@ package registryctl
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sort"
 	"time"
@@ -25,6 +26,9 @@ type memoEntry struct {
 // profileMemoTTL bounds how long an answer is reused when nothing changed: the logic reads the clock (a date of a mode entry passes).
 const profileMemoTTL = PhaseTTL
 
+// maxProfileMemo bounds the kept answers (a caller can ask for any name).
+const maxProfileMemo = 512
+
 // Profile evaluates a ToolProfile and the server versions it pins from the caches now, with the decision logic and the same hold of a stop as the status
 // path, and returns the result. The server versions are evaluated again here, not read from what the status path stored, so the answer never lags behind the
 // caches. Nothing is written and nothing is stored in the status path's results.
@@ -35,7 +39,7 @@ const profileMemoTTL = PhaseTTL
 func (c *Controller) Profile(ns, name string) (*registry.ItemResult, Presence) {
 	k := Key{ns, api.ToolProfileKind, name}
 	c.mu.Lock()
-	if st := c.stores[skey{ns, api.ToolProfileKind}]; st == nil || !c.nsSynced(ns) || !c.nsSynced(c.platform) {
+	if st := c.stores[skey{ns, api.ToolProfileKind}]; st == nil || !c.nsLoaded(ns) || !c.nsLoaded(c.platform) {
 		c.mu.Unlock()
 		return nil, NotLoaded
 	}
@@ -61,8 +65,8 @@ func (c *Controller) Profile(ns, name string) (*registry.ItemResult, Presence) {
 	items := map[Key]*pending{}
 	for name := range c.versionsByItem[k] {
 		for _, sk := range c.pinsByVersion[vkey{ns, name}] {
-			if !c.nsSynced(sk.Namespace) {
-				continue // not in sync: nothing is read from it, and the logic says so (the namespace is not loaded)
+			if !c.nsLoaded(sk.Namespace) {
+				continue // not loaded: nothing is read from it, and the logic says so (the namespace is not loaded)
 			}
 			if sk.Namespace != ns {
 				loaded[sk.Namespace] = true
@@ -101,23 +105,25 @@ func (c *Controller) Profile(ns, name string) (*registry.ItemResult, Presence) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen == gen { // nothing changed while this was computed: keep it for the next caller of this state
+		if c.memoGen != gen || len(c.memo) >= maxProfileMemo { // answers are kept for the present state of the caches only, and never more than a bound
+			c.memo = map[Key]memoEntry{}
+			c.memoGen = gen
+		}
 		c.memo[k] = memoEntry{gen: gen, at: now, res: out, pres: pres}
 	}
 	return out, pres
 }
 
-// judgeCached is judge for a caller with no context: the phase of the namespace is the controller's fresh answer, or unknown. It never reads the API
-// server, so an unknown phase can only hold a stop, never lift one.
+// judgeCached is judge for a caller that makes no request: the phase of the namespace is the controller's kept answer when it is valid for this snapshot
+// by the rule in phase.go, else unknown. An unknown phase can only hold a stop, never lift one.
 func (c *Controller) judgeCached(k Key, snap snapshot) registry.ItemResult {
 	ns := c.cfg.Policy.NamespaceFor(k.NS)
-	in := c.itemInput(k, snap, ns)
-	res := registry.EvaluateItem(in)
-	if !needsPhase(res, snap.stopped) {
-		return res
+	term, unknown, ok := c.phaseKept(k.NS, snap.dels)
+	if !ok {
+		term, unknown = false, true
 	}
-	ns.Terminating, ns.TerminatingUnknown = c.phaseKnown(k.NS)
-	in.Namespace = ns
-	return registry.EvaluateItem(in)
+	ns.Terminating, ns.TerminatingUnknown = term, unknown
+	return registry.EvaluateItem(c.itemInput(k, snap, ns))
 }
 
 // OnChange registers f to be called with the key of a ToolProfile whenever the result the controller evaluated for it differs from the last one it
@@ -145,6 +151,16 @@ func (c *Controller) profileEvaluated(k Key, res registry.ItemResult) {
 		return
 	}
 	for _, f := range cbs {
-		f(k)
+		c.callOnChange(f, k)
 	}
+}
+
+// callOnChange runs one callback. A panic in it is recovered and logged with the key: the controller goes on.
+func (c *Controller) callOnChange(f func(Key), k Key) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.cfg.Log.Error("an OnChange callback panicked: the controller goes on", "outcome", "callback_panic", "namespace", k.NS, "kind", k.Kind, "name", k.Name, "panic", fmt.Sprint(r))
+		}
+	}()
+	f(k)
 }
