@@ -906,10 +906,10 @@ allowed "the registry Roles are accepted (strict validation)" bash -c "kubectl a
 jq -c 'select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")' "$TMP/rg.jsonl" > "$TMP/rg-quota.jsonl"
 [ "$(wc -l < "$TMP/rg-quota.jsonl" | tr -d ' ')" = 2 ] && ok "the registry renders one ResourceQuota per served namespace" || bad "the registry renders one ResourceQuota per served namespace" "$(wc -l < "$TMP/rg-quota.jsonl")"
 allowed "the registry ResourceQuotas are accepted (strict validation: count/<kind>.openagentix.io)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-quota.jsonl'"
-# A new quota has no usage for a while: the quota controller has to learn the new kinds first (up to 4 minutes, as for AgentDefinition above), and until then
+# A new quota has no usage for a while: the quota controller has to learn the new kinds first (four minutes were not always enough in CI, so this waits up to 400 seconds), and until then
 # the API server refuses every create of a counted kind with "status unknown for quota". Wait for it in both namespaces before the first object is created.
 for qns in openagentix-system "$RGT"; do
-  for _ in $(seq 1 120); do
+  for _ in $(seq 1 200); do
     [ "$(kubectl -n "$qns" get resourcequota openagentix-registry -o json 2>/dev/null | jq '(.status.used // {})|length')" = 5 ] && break
     sleep 2
   done
@@ -946,6 +946,11 @@ rgtsv vulndb 1.0.0 alice > "$TMP/rg-tsv.json"
 allowed "a publisher creates an item (as the user alice, with the Role of the chart)" kubectl apply --as=alice --validate=false -f "$TMP/rg-item.json"
 allowed "a publisher creates a version in their own name" kubectl apply --as=alice --validate=false -f "$TMP/rg-tsv.json"
 rgtsv vulndb 1.0.1 mallory > "$TMP/rg-tsv-other.json"
+# the admission policies of the guard become active a moment after their status says so: wait until this refusal is answered by the guard
+for _ in $(seq 1 60); do
+  kubectl apply --as=alice --validate=false --dry-run=server -f "$TMP/rg-tsv-other.json" >/dev/null 2>&1 || break
+  sleep 1
+done
 refused "a version published in another user's name is refused" "publishedBy must be the name of the user who publishes the version" kubectl apply --as=alice --validate=false --dry-run=server -f "$TMP/rg-tsv-other.json"
 # names
 rgitem ToolServer a.b > "$TMP/rg-dot.json"
