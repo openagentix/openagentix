@@ -57,7 +57,7 @@ Three more things in this policy (ADR 0033 Amendment 4):
   | two different listed identities | the approval counts, `approvedVia: GitOps` (the cluster did not see two people) |
   | one listed identity and one that is not | `SharedIdentity`: the approval does not count |
 
-  One applier that both publishes and approves is the normal GitOps case, so it counts. By listing an applier, the operator accepts that anyone who can act as that ServiceAccount, or can merge into the Git source it applies, can publish and approve. The separation of duties then lives in the Git review. The same person on both sides stays `SelfApproval`, even when listed, and so does a `system:` identity that is not listed.
+  One applier that both publishes and approves is the normal GitOps case, so it counts. By listing an applier, the operator accepts that anyone who can act as that ServiceAccount, or can merge into the Git source it applies, can publish and approve. The separation of duties then lives in the Git review. The same person on both sides stays `SelfApproval`, even when listed, and so does a `system:` identity that is not listed. An entry `system:serviceaccount:<namespace>:<name>` whose namespace is a served registry namespace (the platform namespace included) is refused at render and at the controller's start: whoever can run a pod with that ServiceAccount there, make a token for it, read its token Secret or impersonate it could publish and approve alone. List an applier that lives outside the served namespaces.
 
 ## Names
 
