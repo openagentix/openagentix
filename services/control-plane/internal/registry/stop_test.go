@@ -31,7 +31,7 @@ func deniedURL() string { return "https://denied.example/mcp" }
 
 func buildScene(t *testing.T, specs []vspec, loaded []string, mode string, known bool, strictFrom int) *scene {
 	t.Helper()
-	pol := Policy{DenyOrigins: []string{"https://denied.example"}}
+	pol := Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://denied.example"}}
 	team := serverVersion("vulndb", "1", author, 0)
 	retiredSrv := serverVersion("oldsrv", "1", author, 0)
 	denied := serverVersionSpec(func() api.ToolServerVersionSpec {
@@ -419,19 +419,19 @@ func TestTheNamespaceUnderEvaluationAlwaysCountsAsLoaded(t *testing.T) {
 		return len(pins) == 1 && pins[0].Stop && pins[0].Code == CodeReferenceNotFound && !pins[0].Unknown
 	}
 	// EvaluateItem, LoadedNamespaces unset: the server is absent from this namespace, which is loaded
-	it := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p}})
+	it := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p}})
 	if !missing(it.Versions[0].Pins) {
 		t.Fatalf("EvaluateItem: %+v", it.Versions[0].Pins)
 	}
 	// EvaluateNamespace, both unset
-	r := EvaluateNamespace(NamespaceInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, ToolProfiles: []Item{{Name: "lookup"}}, Versions: []Version{p}})
+	r := EvaluateNamespace(NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, ToolProfiles: []Item{{Name: "lookup"}}, Versions: []Version{p}})
 	if !missing(r.ToolProfiles[0].Versions[0].Pins) {
 		t.Fatalf("EvaluateNamespace: %+v", r.ToolProfiles[0].Versions[0].Pins)
 	}
 	// the twin: another namespace that is not listed stays unknown
 	far := serverVersion("shared", "1", author, 0)
 	p2 := profileVersion("lookup", "2", author, 10, pin(platformNS, far))
-	it = EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p2}})
+	it = EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p2}})
 	if !it.Versions[0].Pins[0].Unknown {
 		t.Fatalf("%+v", it.Versions[0].Pins)
 	}

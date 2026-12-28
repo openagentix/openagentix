@@ -19,12 +19,12 @@ func TestApprovedBindsTheContentHash(t *testing.T) {
 	none := approval("no-hash", 4, v, api.StateApproved, other)
 	none.Spec.Subject.Hash = ""
 
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{good}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{good}))
 	wantState(t, got, api.StateApproved, "")
 	wantApproval(t, got, "ok", true, CodeAccepted)
 
 	for name, a := range map[string]Approval{"wrong-hash": bad, "no-hash": none} {
-		got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{a}))
+		got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{a}))
 		wantState(t, got, api.StateDraft, CodeHashMismatch)
 		wantApproval(t, got, name, false, CodeHashMismatch)
 		if got.NewUse.Allowed {
@@ -40,7 +40,7 @@ func TestApprovalOfOtherContentDoesNotCarryOver(t *testing.T) {
 	spec.Tools[0].Effect = api.EffectWrite
 	v2 := serverVersionSpec(spec, 1)
 	a := approval("a", 2, v1, api.StateApproved, other)
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v2}, []Approval{a}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v2}, []Approval{a}))
 	wantApproval(t, got, "a", false, CodeHashMismatch)
 }
 
@@ -51,7 +51,7 @@ func TestDeprecatedAndRetiredBindTheVersionNotTheHash(t *testing.T) {
 		for _, hash := range []string{"", "sha256:" + strings.Repeat("f", 64)} {
 			d := approval("d", 3, v, state, other)
 			d.Spec.Subject.Hash = hash // the guard refuses a hash here; the logic must not depend on it either way
-			got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{appr, d}))
+			got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{appr, d}))
 			wantState(t, got, state, "")
 			wantApproval(t, got, "d", true, CodeAccepted)
 		}
@@ -62,7 +62,7 @@ func TestDeprecatedAndRetiredBindTheVersionNotTheHash(t *testing.T) {
 
 func TestModeSelfCountsTheAuthorsApproval(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author)}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author)}))
 	wantState(t, got, api.StateApproved, "")
 	if got.DecidedBy != "own" || !got.NewUse.Allowed || !approvalByName(got, "own").Decisive {
 		t.Fatalf("%+v", got)
@@ -71,7 +71,7 @@ func TestModeSelfCountsTheAuthorsApproval(t *testing.T) {
 
 func TestModeTwoPersonIgnoresTheAuthorsApproval(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
-	got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author)}))
+	got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author)}))
 	wantState(t, got, api.StateDraft, CodeSelfApproval)
 	wantApproval(t, got, "own", false, CodeSelfApproval)
 	for _, want := range []string{"two-person", api.RoleApprover, teamNS, "payments platform team"} {
@@ -80,7 +80,7 @@ func TestModeTwoPersonIgnoresTheAuthorsApproval(t *testing.T) {
 		}
 	}
 	// the twin: a second person
-	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author), approval("second", 3, v, api.StateApproved, other)}))
+	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author), approval("second", 3, v, api.StateApproved, other)}))
 	wantState(t, got, api.StateApproved, "")
 	wantApproval(t, got, "second", true, CodeAccepted)
 	wantApproval(t, got, "own", false, CodeSelfApproval)
@@ -92,7 +92,7 @@ func TestModeTwoPersonIgnoresTheAuthorsApproval(t *testing.T) {
 func TestAnUnknownModeIsReadAsTwoPerson(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
 	for _, mode := range []string{"", "policy", "nonsense"} {
-		got := only(t, evalServer(ns(mode), Policy{}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author)}))
+		got := only(t, evalServer(ns(mode), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author)}))
 		wantApproval(t, got, "own", false, CodeSelfApproval)
 	}
 }
@@ -103,7 +103,7 @@ const (
 )
 
 func TestModeTwoPersonSharedIdentity(t *testing.T) {
-	gitops := func(ids ...string) Policy { return Policy{GitOps: ids} }
+	gitops := func(ids ...string) Policy { return Policy{AllowOrigins: testAllow, GitOps: ids} }
 	cases := []struct {
 		name      string
 		publisher string
@@ -113,20 +113,20 @@ func TestModeTwoPersonSharedIdentity(t *testing.T) {
 		code      string
 		via       string
 	}{
-		{"service account publisher, person approver", saPublisher, other, Policy{}, false, CodeSharedIdentity, ""},
-		{"person publisher, service account approver", author, saApprover, Policy{}, false, CodeSharedIdentity, ""},
-		{"both service accounts, none listed", saPublisher, saApprover, Policy{}, false, CodeSharedIdentity, ""},
+		{"service account publisher, person approver", saPublisher, other, Policy{AllowOrigins: testAllow}, false, CodeSharedIdentity, ""},
+		{"person publisher, service account approver", author, saApprover, Policy{AllowOrigins: testAllow}, false, CodeSharedIdentity, ""},
+		{"both service accounts, none listed", saPublisher, saApprover, Policy{AllowOrigins: testAllow}, false, CodeSharedIdentity, ""},
 		{"both service accounts, only the publisher listed", saPublisher, saApprover, gitops(saPublisher), false, CodeSharedIdentity, ""},
 		{"both service accounts, only the approver listed", saPublisher, saApprover, gitops(saApprover), false, CodeSharedIdentity, ""},
 		{"both service accounts, both listed", saPublisher, saApprover, gitops(saPublisher, saApprover), true, CodeAccepted, "GitOps"},
 		{"service account publisher listed, person approver listed", saPublisher, other, gitops(saPublisher, other), true, CodeAccepted, "GitOps"},
 		{"the same service account on both sides, listed (ADR 0033 Amendment 5)", saPublisher, saPublisher, gitops(saPublisher), true, CodeAccepted, "GitOps"},
 		{"the same service account on both sides, listed with another", saPublisher, saPublisher, gitops(saPublisher, saApprover), true, CodeAccepted, "GitOps"},
-		{"the same service account on both sides, not listed", saPublisher, saPublisher, Policy{}, false, CodeSelfApproval, ""},
+		{"the same service account on both sides, not listed", saPublisher, saPublisher, Policy{AllowOrigins: testAllow}, false, CodeSelfApproval, ""},
 		{"the same service account on both sides, only another is listed", saPublisher, saPublisher, gitops(saApprover), false, CodeSelfApproval, ""},
 		{"the same person on both sides, listed", author, author, gitops(author), false, CodeSelfApproval, ""},
-		{"the same person on both sides, not listed", author, author, Policy{}, false, CodeSelfApproval, ""},
-		{"two persons, nobody listed", author, other, Policy{}, true, CodeAccepted, ""},
+		{"the same person on both sides, not listed", author, author, Policy{AllowOrigins: testAllow}, false, CodeSelfApproval, ""},
+		{"two persons, nobody listed", author, other, Policy{AllowOrigins: testAllow}, true, CodeAccepted, ""},
 		{"two persons, both listed (listing changes nothing)", author, other, gitops(author, other), true, CodeAccepted, ""},
 	}
 	for _, c := range cases {
@@ -144,7 +144,7 @@ func TestModeTwoPersonSharedIdentity(t *testing.T) {
 func TestOneListedApplierMayPublishAndApproveAndTheMessageSaysSo(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", saPublisher, 1)
 	ap := approval("a", 2, v, api.StateApproved, saPublisher)
-	got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{GitOps: []string{saPublisher}}, []Version{v}, []Approval{ap}))
+	got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow, GitOps: []string{saPublisher}}, []Version{v}, []Approval{ap}))
 	wantState(t, got, api.StateApproved, "")
 	wantApproval(t, got, "a", true, CodeAccepted)
 	if got.DecidedBy != "a" || !got.NewUse.Allowed || !approvalByName(got, "a").Decisive {
@@ -156,22 +156,22 @@ func TestOneListedApplierMayPublishAndApproveAndTheMessageSaysSo(t *testing.T) {
 	}
 	// two listed appliers keep their own sentence
 	w := approval("b", 3, v, api.StateApproved, saApprover)
-	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{GitOps: []string{saPublisher, saApprover}}, []Version{v}, []Approval{w}))
+	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow, GitOps: []string{saPublisher, saApprover}}, []Version{v}, []Approval{w}))
 	if m := approvalByName(got, "b").Message; !strings.Contains(m, "two applier identities, not two people") {
 		t.Errorf("%q", m)
 	}
 	// not listed: the version stays a draft
-	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, []Approval{ap}))
+	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{ap}))
 	wantState(t, got, api.StateDraft, CodeSelfApproval)
 	// a person listed on both sides is still a self approval
 	pv := serverVersion("vulndb", "1.0.0", author, 1)
-	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{GitOps: []string{author}}, []Version{pv}, []Approval{approval("a", 2, pv, api.StateApproved, author)}))
+	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow, GitOps: []string{author}}, []Version{pv}, []Approval{approval("a", 2, pv, api.StateApproved, author)}))
 	wantState(t, got, api.StateDraft, CodeSelfApproval)
 }
 
 func TestARetiredDecisionByTheSameListedApplierStillStopsTheVersion(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", saPublisher, 1)
-	pol := Policy{GitOps: []string{saPublisher}}
+	pol := Policy{AllowOrigins: testAllow, GitOps: []string{saPublisher}}
 	got := only(t, evalServer(ns(api.ModeTwoPerson), pol, []Version{v}, []Approval{approval("ok", 2, v, api.StateApproved, saPublisher), approval("stop", 3, v, api.StateRetired, saPublisher)}))
 	wantState(t, got, api.StateRetired, "")
 	wantApproval(t, got, "stop", true, CodeAccepted)
@@ -182,13 +182,13 @@ func TestARetiredDecisionByTheSameListedApplierStillStopsTheVersion(t *testing.T
 
 func TestModeSelfIgnoresTheSharedIdentityRule(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", saPublisher, 1)
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, saApprover)}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, saApprover)}))
 	wantApproval(t, got, "a", true, CodeAccepted)
 }
 
 func TestModeSelfCountsTheSameListedApplierWithoutApprovedVia(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", saPublisher, 1)
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{GitOps: []string{saPublisher}}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, saPublisher)}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow, GitOps: []string{saPublisher}}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, saPublisher)}))
 	wantApproval(t, got, "a", true, CodeAccepted)
 	if via := approvalByName(got, "a").ApprovedVia; via != "" {
 		t.Fatalf("approvedVia %q in mode self", via)
@@ -206,7 +206,7 @@ func TestModeTwoPersonLetsAnyoneDeprecateOrRetire(t *testing.T) {
 				approved := approval("appr", 2, v, api.StateApproved, "user:third")
 				d := approval("stop", 3, v, state, approver)
 				// the version was approved earlier (the caller remembers it), so a Deprecated decision has a basis
-				got := only(t, evalWithKnown(ns(api.ModeTwoPerson), Policy{}, []Version{v}, []Approval{approved, d}, v))
+				got := only(t, evalWithKnown(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approved, d}, v))
 				wantApproval(t, got, "stop", true, CodeAccepted)
 				wantState(t, got, state, "")
 			}
@@ -220,7 +220,7 @@ func TestApproverMustBeExactlyOne(t *testing.T) {
 	both := approval("both", 3, v, api.StateApproved, other)
 	both.Spec.Approver.Platform = &api.PlatformApprover{}
 	bad := approval("bad-state", 4, v, "Maybe", other)
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{none, both, bad}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{none, both, bad}))
 	for _, n := range []string{"none", "both", "bad-state"} {
 		wantApproval(t, got, n, false, CodePolicyViolation)
 	}
@@ -236,7 +236,7 @@ func TestRetiredWinsOverEverythingAndIsFinal(t *testing.T) {
 		"retired, deprecated, approved, all later": {approval("r", 2, v, api.StateRetired, author), approval("d", 3, v, api.StateDeprecated, other), approval("a", 4, v, api.StateApproved, other)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, aps))
+			got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, aps))
 			wantState(t, got, api.StateRetired, CodeRetired)
 			if got.DecidedBy != "r" || got.NewUse.Allowed || got.KeepRunning.Allowed {
 				t.Fatalf("%+v", got)
@@ -247,13 +247,13 @@ func TestRetiredWinsOverEverythingAndIsFinal(t *testing.T) {
 		})
 	}
 	// the refusing twin: without the Retired approval it is approved
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, other)}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, other)}))
 	wantState(t, got, api.StateApproved, "")
 }
 
 func TestRetiredAlsoAppliesWhenTheApprovedApprovalIsIgnored(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
-	got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author), approval("r", 3, v, api.StateRetired, author)}))
+	got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author), approval("r", 3, v, api.StateRetired, author)}))
 	wantState(t, got, api.StateRetired, "")
 }
 
@@ -264,7 +264,7 @@ func TestDeprecatedBeatsApprovedWhateverTheOrder(t *testing.T) {
 		"deprecated then approved": {approval("d", 2, v, api.StateDeprecated, other), approval("a", 3, v, api.StateApproved, other)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, aps))
+			got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, aps))
 			wantState(t, got, api.StateDeprecated, CodeDeprecated)
 			if got.DecidedBy != "d" {
 				t.Fatal(got.DecidedBy)
@@ -281,23 +281,23 @@ func TestDeprecatedBeatsApprovedWhateverTheOrder(t *testing.T) {
 
 func TestDeprecatedWithoutAnApprovalStaysADraft(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("d", 2, v, api.StateDeprecated, other)}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("d", 2, v, api.StateDeprecated, other)}))
 	wantState(t, got, api.StateDraft, CodeAwaitingApproval)
 	if got.Served {
 		t.Fatal("a never-approved version that someone deprecated must not be served")
 	}
 	// the twin: the same decision on a version that is approved
-	got = only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, other), approval("d", 2, v, api.StateDeprecated, other)}))
+	got = only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, other), approval("d", 2, v, api.StateDeprecated, other)}))
 	wantState(t, got, api.StateDeprecated, "")
 }
 
 func TestTheOldestCountingApprovalIsTheDecisiveOne(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("b", 5, v, api.StateApproved, other), approval("a", 5, v, api.StateApproved, other), approval("z", 2, v, api.StateApproved, other)}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("b", 5, v, api.StateApproved, other), approval("a", 5, v, api.StateApproved, other), approval("z", 2, v, api.StateApproved, other)}))
 	if got.DecidedBy != "z" || !reflect.DeepEqual(got.ApprovalNames, []string{"a", "b", "z"}) {
 		t.Fatalf("%s %v", got.DecidedBy, got.ApprovalNames)
 	}
-	got = only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("b", 5, v, api.StateApproved, other), approval("a", 5, v, api.StateApproved, other)}))
+	got = only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("b", 5, v, api.StateApproved, other), approval("a", 5, v, api.StateApproved, other)}))
 	if got.DecidedBy != "a" {
 		t.Fatalf("a tie on the creation time is broken by the name: %s", got.DecidedBy)
 	}
@@ -308,16 +308,16 @@ func TestTheOldestCountingApprovalIsTheDecisiveOne(t *testing.T) {
 func TestLapsedNeedsTheCallersMemoryAndNeverComesFromFoundStatus(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
 	// the approval is gone. With no memory the version is a draft
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, nil))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, nil))
 	wantState(t, got, api.StateDraft, CodeAwaitingApproval)
 	// the caller remembers that it counted the version as approved: it has lapsed
-	got = only(t, evalWithKnown(ns(api.ModeSelf), Policy{}, []Version{v}, nil, v))
+	got = only(t, evalWithKnown(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, nil, v))
 	wantState(t, got, api.StateLapsed, CodeLapsed)
 	if got.NewUse.Allowed || !got.KeepRunning.Allowed {
 		t.Fatalf("lapsed: new use %v, keep %v", got.NewUse.Allowed, got.KeepRunning.Allowed)
 	}
 	// the twin: the approval is there again, and it is approved, never lapsed
-	got = only(t, evalWithKnown(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, other)}, v))
+	got = only(t, evalWithKnown(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, other)}, v))
 	wantState(t, got, api.StateApproved, "")
 }
 
@@ -342,7 +342,7 @@ func TestAModeChangeIsRecomputedFromSpecsNotRemembered(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
 	a := approval("own", 2, v, api.StateApproved, author)
 	under := func(mode string, known ...Version) *VersionResult {
-		return only(t, evalWithKnown(ns(mode), Policy{}, []Version{v}, []Approval{a}, known...))
+		return only(t, evalWithKnown(ns(mode), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{a}, known...))
 	}
 	wantState(t, under(api.ModeSelf), api.StateApproved, "")
 	wantState(t, under(api.ModeTwoPerson), api.StateDraft, CodeSelfApproval)
@@ -361,13 +361,13 @@ func TestANamespaceBeingDeletedIsNotReportedLapsed(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
 	n := ns(api.ModeSelf)
 	n.Terminating = true
-	got := only(t, evalWithKnown(n, Policy{}, []Version{v}, nil, v))
+	got := only(t, evalWithKnown(n, Policy{AllowOrigins: testAllow}, []Version{v}, nil, v))
 	wantState(t, got, api.StateDraft, CodeNamespaceTerminating)
 	// the twin: the same without the deletion is lapsed
-	got = only(t, evalWithKnown(ns(api.ModeSelf), Policy{}, []Version{v}, nil, v))
+	got = only(t, evalWithKnown(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, nil, v))
 	wantState(t, got, api.StateLapsed, "")
 	// a retirement still applies while the namespace is deleted
-	got = only(t, evalWithKnown(n, Policy{}, []Version{v}, []Approval{approval("r", 2, v, api.StateRetired, other)}, v))
+	got = only(t, evalWithKnown(n, Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("r", 2, v, api.StateRetired, other)}, v))
 	wantState(t, got, api.StateRetired, "")
 }
 
@@ -375,7 +375,7 @@ func TestANamespaceBeingDeletedIsNotReportedLapsed(t *testing.T) {
 
 func TestAVersionWithoutItsItemIsReferenceNotFound(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
-	in := NamespaceInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(100),
+	in := NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(100),
 		Versions: []Version{v}, Approvals: []Approval{approval("a", 2, v, api.StateApproved, other)}}
 	res := EvaluateNamespace(in)
 	if len(res.ToolServers) != 1 || res.ToolServers[0].Exists {
@@ -406,7 +406,7 @@ func TestApprovalsThatNameNoVersionAreSubjectNotFound(t *testing.T) {
 	ghost := serverVersion("vulndb", "9.9.9", author, 1)
 	wrongKind := approval("kind", 2, v, api.StateApproved, other)
 	wrongKind.Spec.Subject.Kind = api.ToolProfileVersionKind
-	in := NamespaceInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(100),
+	in := NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(100),
 		ToolServers: []Item{{Name: "vulndb"}}, Versions: []Version{v},
 		Approvals: []Approval{approval("ghost", 2, ghost, api.StateApproved, other), wrongKind, approval("fine", 3, v, api.StateApproved, other)}}
 	res := EvaluateNamespace(in)
@@ -426,7 +426,7 @@ func TestApprovalsThatNameNoVersionAreSubjectNotFound(t *testing.T) {
 func TestAnObjectNameThatIsNotItemDotVersionIsNotAccepted(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
 	v.Name = "vulndb.2.0.0"
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, nil))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, nil))
 	if got.Accepted || got.AcceptedCode != CodePolicyViolation {
 		t.Fatalf("%+v", got)
 	}
@@ -438,7 +438,7 @@ func TestAVersionThatCannotBeHashedIsNotAcceptedAndNotApprovable(t *testing.T) {
 	a := Approval{Name: "a", Created: at(2)}
 	a.Spec.Subject = api.ApprovalSubject{Kind: v.Kind, Name: v.Name, Hash: "sha256:" + strings.Repeat("a", 64)}
 	a.Spec.State, a.Spec.Approver, a.Spec.Reason = api.StateApproved, api.Approver{User: other}, "x"
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{a}))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{a}))
 	if got.Accepted || got.Hash != "" || got.State == api.StateApproved {
 		t.Fatalf("%+v", got)
 	}
@@ -448,7 +448,7 @@ func TestAVersionThatCannotBeHashedIsNotAcceptedAndNotApprovable(t *testing.T) {
 
 func TestPlatformApprovalNeedsAPlatformNamespaceOrABreakGlassCreator(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
-	pol := Policy{PlatformApprovers: []string{"system:serviceaccount:platform:helm"}, BreakGlass: []string{"user:root"}}
+	pol := Policy{AllowOrigins: testAllow, PlatformApprovers: []string{"system:serviceaccount:platform:helm"}, BreakGlass: []string{"user:root"}}
 	cases := []struct {
 		name     string
 		inNS     string
@@ -480,7 +480,7 @@ func TestPlatformApprovalNeedsAPlatformNamespaceOrABreakGlassCreator(t *testing.
 
 func TestAPlatformApprovalIsNotASelfApprovalOrASharedIdentity(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", saPublisher, 1)
-	got := only(t, EvaluateItem(ItemInput{Namespace: Namespace{Name: platformNS, Mode: api.ModeTwoPerson}, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
+	got := only(t, EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: Namespace{Name: platformNS, Mode: api.ModeTwoPerson}, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
 		Versions: []Version{v}, Approvals: []Approval{platformApproval("p", 2, v, "")}}))
 	wantApproval(t, got, "p", true, CodeAccepted)
 }
@@ -503,18 +503,18 @@ func TestTheDenyListWinsOverApprovals(t *testing.T) {
 		blocked bool
 		by      string
 	}{
-		{"image digest", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv@"+digestA, 1), Policy{DenyDigests: []string{digestA}}, true, "digest"},
-		{"digest in another repository and another version string", imageVersion("vulndb", "9.9.9", "ghcr.io/other/renamed@"+digestA, 1), Policy{DenyDigests: []string{digestA}}, true, "digest"},
-		{"digest, upper case entry", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv@"+digestA, 1), Policy{DenyDigests: []string{strings.ToUpper(digestA)}}, true, "digest"},
-		{"digest entry written as a full reference", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv@"+digestA, 1), Policy{DenyDigests: []string{"ghcr.io/x/y@" + digestA}}, true, "digest"},
-		{"another digest", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv@"+digestA, 1), Policy{DenyDigests: []string{"sha256:" + strings.Repeat("b", 64)}}, false, ""},
-		{"a tag is not a digest", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv:"+digestA, 1), Policy{DenyDigests: []string{digestA}}, false, ""},
-		{"remote origin", serverVersion("vulndb", "1.0.0", author, 1), Policy{DenyOrigins: []string{"https://mcp.vulndb.example"}}, true, "origin"},
-		{"remote origin, any path", serverVersion("vulndb", "1.0.0", author, 1), Policy{DenyOrigins: []string{"https://mcp.vulndb.example/mcp/other?x=1"}}, true, "origin"},
-		{"remote origin, case and default port", serverVersion("vulndb", "1.0.0", author, 1), Policy{DenyOrigins: []string{"HTTPS://MCP.VulnDB.example:443/"}}, true, "origin"},
-		{"remote origin, another port", serverVersion("vulndb", "1.0.0", author, 1), Policy{DenyOrigins: []string{"https://mcp.vulndb.example:8443"}}, false, ""},
-		{"remote origin, another scheme", serverVersion("vulndb", "1.0.0", author, 1), Policy{DenyOrigins: []string{"http://mcp.vulndb.example"}}, false, ""},
-		{"remote origin, a host that only starts the same", serverVersion("vulndb", "1.0.0", author, 1), Policy{DenyOrigins: []string{"https://mcp.vulndb.example.evil"}}, false, ""},
+		{"image digest", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv@"+digestA, 1), Policy{AllowOrigins: testAllow, DenyDigests: []string{digestA}}, true, "digest"},
+		{"digest in another repository and another version string", imageVersion("vulndb", "9.9.9", "ghcr.io/other/renamed@"+digestA, 1), Policy{AllowOrigins: testAllow, DenyDigests: []string{digestA}}, true, "digest"},
+		{"digest, upper case entry", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv@"+digestA, 1), Policy{AllowOrigins: testAllow, DenyDigests: []string{strings.ToUpper(digestA)}}, true, "digest"},
+		{"digest entry written as a full reference", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv@"+digestA, 1), Policy{AllowOrigins: testAllow, DenyDigests: []string{"ghcr.io/x/y@" + digestA}}, true, "digest"},
+		{"another digest", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv@"+digestA, 1), Policy{AllowOrigins: testAllow, DenyDigests: []string{"sha256:" + strings.Repeat("b", 64)}}, false, ""},
+		{"a tag is not a digest", imageVersion("vulndb", "1.0.0", "ghcr.io/example/osv:"+digestA, 1), Policy{AllowOrigins: testAllow, DenyDigests: []string{digestA}}, false, ""},
+		{"remote origin", serverVersion("vulndb", "1.0.0", author, 1), Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://mcp.vulndb.example"}}, true, "origin"},
+		{"remote origin, any path", serverVersion("vulndb", "1.0.0", author, 1), Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://mcp.vulndb.example/mcp/other?x=1"}}, true, "origin"},
+		{"remote origin, case and default port", serverVersion("vulndb", "1.0.0", author, 1), Policy{AllowOrigins: testAllow, DenyOrigins: []string{"HTTPS://MCP.VulnDB.example:443/"}}, true, "origin"},
+		{"remote origin, another port", serverVersion("vulndb", "1.0.0", author, 1), Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://mcp.vulndb.example:8443"}}, false, ""},
+		{"remote origin, another scheme", serverVersion("vulndb", "1.0.0", author, 1), Policy{AllowOrigins: testAllow, DenyOrigins: []string{"http://mcp.vulndb.example"}}, false, ""},
+		{"remote origin, a host that only starts the same", serverVersion("vulndb", "1.0.0", author, 1), Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://mcp.vulndb.example.evil"}}, false, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -543,11 +543,11 @@ func TestTheDenyListWinsOverApprovals(t *testing.T) {
 func TestChartVersionStringIsReservedToThePlatformNamespace(t *testing.T) {
 	v := serverVersion("vulndb", "chart-12345678", author, 1)
 	pn := Namespace{Name: platformNS, Mode: api.ModeSelf}
-	got := only(t, EvaluateItem(ItemInput{Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true, Versions: []Version{v}}))
+	got := only(t, EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true, Versions: []Version{v}}))
 	if !got.Accepted {
 		t.Fatalf("%+v", got)
 	}
-	got = only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, nil))
+	got = only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, nil))
 	if got.Accepted || got.AcceptedCode != CodePolicyViolation {
 		t.Fatalf("a chart- version in a team namespace: %+v", got)
 	}
@@ -558,7 +558,7 @@ func TestSeedListRetiresAChartVersionThatLeftIt(t *testing.T) {
 	a := platformApproval("seed", 2, v, "")
 	pn := Namespace{Name: platformNS, Mode: api.ModeTwoPerson}
 	run := func(seeds map[string]bool) *VersionResult {
-		return only(t, EvaluateItem(ItemInput{Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
+		return only(t, EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
 			Versions: []Version{v}, Approvals: []Approval{a}, Seeds: seeds}))
 	}
 	wantState(t, run(nil), api.StateApproved, "") // no seed list: nothing is retired for leaving it
@@ -570,7 +570,7 @@ func TestSeedListRetiresAChartVersionThatLeftIt(t *testing.T) {
 	}
 	// a version that is not a seed is not touched by the list
 	plain := serverVersion("vulndb", "1.0.0", author, 1)
-	r := EvaluateItem(ItemInput{Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
+	r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
 		Versions: []Version{plain}, Approvals: []Approval{approval("a", 2, plain, api.StateApproved, other)}, Seeds: map[string]bool{}})
 	wantState(t, only(t, r), api.StateApproved, "")
 }

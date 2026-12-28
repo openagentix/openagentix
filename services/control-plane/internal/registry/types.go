@@ -61,6 +61,9 @@ type Namespace struct {
 	StrictFrom time.Time
 	// Terminating is true when the namespace has a deletion timestamp.
 	Terminating bool
+	// TerminatingUnknown is true when the caller needed the phase of the namespace and could not read it. It is treated like Terminating for one
+	// purpose only: a version that the caller remembers as stopped (ItemInput.Stopped) is not brought back to a yes (ADR 0033 Amendment 6, point 6).
+	TerminatingUnknown bool
 	// ApproverContact is the team or group name the policy gives for the namespace. Shown in sentences, never a person.
 	ApproverContact string
 }
@@ -72,6 +75,10 @@ type Policy struct {
 	GitOps            []string
 	DenyDigests       []string
 	DenyOrigins       []string
+	// AllowOrigins is the origin allow-list for remote servers (controlPlane.policy.registry.allowedRemoteOrigins, ADR 0033 Amendment 6, point 3).
+	// A remote server version counts only when its normalised origin equals an entry, and is https unless its host is inside the cluster (ends in
+	// .svc or .svc.cluster.local). Empty means no remote server counts. Image-sourced versions are not affected. The deny list wins.
+	AllowOrigins []string
 }
 
 // Item is an item object (a ToolServer or a ToolProfile). Only its existence and name matter: its spec carries no trust.
@@ -165,7 +172,9 @@ type VersionResult struct {
 	AcceptedMessage string
 
 	Blocked   bool
-	BlockedBy string // "digest" or "origin"
+	BlockedBy string // "digest", "origin", "origin allow-list" or "spec"
+	// Origin is the normal form of the origin of a remote source, "" for any other source or when it has no normal form.
+	Origin string
 
 	NewUse      Decision // may a new reference name it
 	KeepRunning Decision // may what already uses it keep using it

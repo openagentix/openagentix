@@ -55,6 +55,8 @@ func policy() *catalog.PolicyRegistry {
 	return &catalog.PolicyRegistry{
 		PlatformNamespace: plat, Namespaces: []string{plat, team, team2},
 		Approval: catalog.PolicyRegistryApproval{DefaultMode: "self", Namespaces: map[string]catalog.PolicyRegistryNamespace{}},
+		// the origins of the servers the tests publish (ADR 0033 Amendment 6, point 3)
+		AllowedRemoteOrigins: []string{"https://mcp.vuln.example", "https://mcp.shared.example", "https://mcp.s1.example", "https://mcp.s2.example", "https://mcp.s3.example"},
 	}
 }
 

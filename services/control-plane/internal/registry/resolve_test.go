@@ -78,7 +78,7 @@ func want(t *testing.T, got Resolution, o Outcome, version, code string) {
 // ---- a new agent --------------------------------------------------------------------------------------------------
 
 func TestNewAgentUsesTheServedVersion(t *testing.T) {
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "approved"}, pv{"3", 30, "draft"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "approved"}, pv{"3", 30, "draft"})
 	got := resolve(input(item))
 	want(t, got, OutcomeUse, "2", CodeAccepted)
 	if !got.Current || got.Namespace != teamNS || got.Profile != "lookup" || len(got.Servers) != 1 || got.Servers[0].Name != "vulndb.1" || got.Hash == "" {
@@ -87,7 +87,7 @@ func TestNewAgentUsesTheServedVersion(t *testing.T) {
 }
 
 func TestNewAgentWithOnlyADraftWaitsAndNamesTheWayForward(t *testing.T) {
-	item := profileItem(t, api.ModeTwoPerson, Policy{}, false, pv{"1", 10, "draft"})
+	item := profileItem(t, api.ModeTwoPerson, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "draft"})
 	got := resolve(input(item))
 	want(t, got, OutcomeAwaiting, "", CodeAwaitingApproval)
 	for _, s := range []string{"two-person", api.RoleApprover, teamNS, "payments platform team", "version 1"} {
@@ -96,10 +96,10 @@ func TestNewAgentWithOnlyADraftWaitsAndNamesTheWayForward(t *testing.T) {
 		}
 	}
 	// the twin: the same draft, approved
-	item = profileItem(t, api.ModeTwoPerson, Policy{}, false, pv{"1", 10, "approved"})
+	item = profileItem(t, api.ModeTwoPerson, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"})
 	want(t, resolve(input(item)), OutcomeUse, "1", CodeAccepted)
 	// no version at all: also a wait
-	item = profileItem(t, api.ModeSelf, Policy{}, false)
+	item = profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false)
 	got = resolve(input(item))
 	want(t, got, OutcomeAwaiting, "", CodeAwaitingApproval)
 	if !strings.Contains(got.Message, "Publish") || !strings.Contains(got.Message, api.RoleApprover) {
@@ -115,15 +115,15 @@ func TestNewAgentIsRefusedForRetiredBlockedAndDeprecatedOrLapsedVersions(t *test
 		out  Outcome
 		code string
 	}{
-		{"every version retired", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "retired"}), nil, OutcomeRefused, CodeToolRetired},
-		{"every version blocked", profileItem(t, api.ModeSelf, Policy{DenyOrigins: []string{"https://mcp.vulndb.example"}}, false, pv{"1", 10, "approved"}), nil, OutcomeRefused, CodeToolBlocked},
-		{"the served version is deprecated", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "deprecated"}), nil, OutcomeRefused, CodeDeprecated},
-		{"the only version has lapsed", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "lapsed"}), nil, OutcomeAwaiting, CodeAwaitingApproval},
-		{"a pinned lapsed version", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "lapsed"}), func(in *ResolveInput) { in.Ref.Version = "1" }, OutcomeAwaiting, CodeLapsed},
-		{"a pinned retired version", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "retired"}, pv{"2", 20, "approved"}), func(in *ResolveInput) { in.Ref.Version = "1" }, OutcomeRefused, CodeToolRetired},
-		{"a pinned version that does not exist", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}), func(in *ResolveInput) { in.Ref.Version = "7" }, OutcomeRefused, CodeReferenceNotFound},
-		{"a pinned draft", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"}), func(in *ResolveInput) { in.Ref.Version = "2" }, OutcomeAwaiting, CodeAwaitingApproval},
-		{"a pinned deprecated version", profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "deprecated"}, pv{"2", 20, "approved"}), func(in *ResolveInput) { in.Ref.Version = "1" }, OutcomeRefused, CodeDeprecated},
+		{"every version retired", profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "retired"}), nil, OutcomeRefused, CodeToolRetired},
+		{"every version blocked", profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://mcp.vulndb.example"}}, false, pv{"1", 10, "approved"}), nil, OutcomeRefused, CodeToolBlocked},
+		{"the served version is deprecated", profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "deprecated"}), nil, OutcomeRefused, CodeDeprecated},
+		{"the only version has lapsed", profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "lapsed"}), nil, OutcomeAwaiting, CodeAwaitingApproval},
+		{"a pinned lapsed version", profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "lapsed"}), func(in *ResolveInput) { in.Ref.Version = "1" }, OutcomeAwaiting, CodeLapsed},
+		{"a pinned retired version", profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "retired"}, pv{"2", 20, "approved"}), func(in *ResolveInput) { in.Ref.Version = "1" }, OutcomeRefused, CodeToolRetired},
+		{"a pinned version that does not exist", profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}), func(in *ResolveInput) { in.Ref.Version = "7" }, OutcomeRefused, CodeReferenceNotFound},
+		{"a pinned draft", profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"}), func(in *ResolveInput) { in.Ref.Version = "2" }, OutcomeAwaiting, CodeAwaitingApproval},
+		{"a pinned deprecated version", profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "deprecated"}, pv{"2", 20, "approved"}), func(in *ResolveInput) { in.Ref.Version = "1" }, OutcomeRefused, CodeDeprecated},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -135,7 +135,7 @@ func TestNewAgentIsRefusedForRetiredBlockedAndDeprecatedOrLapsedVersions(t *test
 		})
 	}
 	// the accepting twins: a pinned approved version, and a pinned draft's neighbour
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "retired"}, pv{"2", 20, "approved"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "retired"}, pv{"2", 20, "approved"})
 	in := input(item)
 	in.Ref.Version = "2"
 	want(t, resolve(in), OutcomeUse, "2", CodeAccepted)
@@ -144,7 +144,7 @@ func TestNewAgentIsRefusedForRetiredBlockedAndDeprecatedOrLapsedVersions(t *test
 }
 
 func TestReferenceStepsAreCheckedInTheOrderOfTheADR(t *testing.T) {
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"})
 	cases := []struct {
 		name   string
 		change func(*ResolveInput)
@@ -182,7 +182,7 @@ func TestTheStringReferenceNeverReachesATeamItem(t *testing.T) {
 	chart := profileVersion("lookup", "chart-1a2b3c4d", "system:serviceaccount:platform:helm", 10, pin(platformNS, srv))
 	team := profileVersion("lookup", "2", author, 20, pin(platformNS, srv))
 	pn := Namespace{Name: platformNS, Mode: api.ModeSelf}
-	res := EvaluateNamespace(NamespaceInput{Namespace: pn, PlatformNamespace: platformNS, Now: at(100),
+	res := EvaluateNamespace(NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: pn, PlatformNamespace: platformNS, Now: at(100),
 		ToolServers: []Item{{Name: "vulndb"}}, ToolProfiles: []Item{{Name: "lookup"}}, Versions: []Version{srv, chart, team},
 		Seeds:     map[string]bool{hashOf(srv): true, hashOf(chart): true},
 		Approvals: []Approval{platformApproval("s", 2, srv, ""), platformApproval("c", 11, chart, ""), approval("t", 21, team, api.StateApproved, other)}})
@@ -203,7 +203,7 @@ func TestTheStringReferenceNeverReachesATeamItem(t *testing.T) {
 	in.Ref = Reference{Name: "lookup", Version: "2", FromString: true}
 	want(t, resolve(in), OutcomeRefused, "", CodeReferenceNotFound)
 	// a profile with no chart-managed version at all
-	res2 := EvaluateNamespace(NamespaceInput{Namespace: pn, PlatformNamespace: platformNS, Now: at(100),
+	res2 := EvaluateNamespace(NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: pn, PlatformNamespace: platformNS, Now: at(100),
 		ToolServers: []Item{{Name: "vulndb"}}, ToolProfiles: []Item{{Name: "lookup"}}, Versions: []Version{srv, team},
 		Approvals: []Approval{platformApproval("s", 2, srv, ""), approval("t", 21, team, api.StateApproved, other)}})
 	in.Ref = Reference{Name: "lookup", FromString: true}
@@ -218,7 +218,7 @@ func TestTheStringReferenceNeverReachesATeamItem(t *testing.T) {
 // ---- never stuck ---------------------------------------------------------------------------------------------
 
 func TestAChangedDefinitionThatNamesADraftKeepsThePreviousOneRunning(t *testing.T) {
-	item := profileItem(t, api.ModeTwoPerson, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
+	item := profileItem(t, api.ModeTwoPerson, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
 	in := input(item)
 	in.New = false
 	oldRef := Reference{Namespace: teamNS, Name: "lookup", Version: "1"}
@@ -235,13 +235,13 @@ func TestAChangedDefinitionThatNamesADraftKeepsThePreviousOneRunning(t *testing.
 		t.Fatal("what keeps running is approved: RegistryCurrent stays true")
 	}
 	// the twin: once the draft is approved, the change goes through
-	item = profileItem(t, api.ModeTwoPerson, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "approved"})
+	item = profileItem(t, api.ModeTwoPerson, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "approved"})
 	in.Profile, in.RunningProfile = item, item
 	want(t, resolve(in), OutcomeUse, "2", CodeAccepted)
 }
 
 func TestAChangedDefinitionThatNamesARetiredOrMissingVersionKeepsThePreviousOne(t *testing.T) {
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "retired"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "retired"})
 	in := input(item)
 	in.New = false
 	in.Running = running(Reference{Namespace: teamNS, Name: "lookup", Version: "1"}, "1")
@@ -250,7 +250,7 @@ func TestAChangedDefinitionThatNamesARetiredOrMissingVersionKeepsThePreviousOne(
 		want(t, resolve(in), OutcomeKeep, "1", CodePreviousGenerationRunning)
 	}
 	// but when the previous version is itself retired, nothing keeps running
-	item = profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "retired"}, pv{"2", 20, "draft"})
+	item = profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "retired"}, pv{"2", 20, "draft"})
 	in.Profile, in.RunningProfile = item, item
 	in.Ref = Reference{Namespace: teamNS, Name: "lookup", Version: "2"}
 	got := resolve(in)
@@ -262,13 +262,13 @@ func TestAChangedDefinitionThatNamesARetiredOrMissingVersionKeepsThePreviousOne(
 
 func TestANewDraftNeverInterruptsARunningUnpinnedAgent(t *testing.T) {
 	ref := Reference{Namespace: teamNS, Name: "lookup"}
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
 	in := input(item)
 	in.New, in.Running = false, running(ref, "1")
 	got := resolve(in)
 	want(t, got, OutcomeUse, "1", CodeAccepted)
 	// and once the newer version is approved and served, the unpinned agent follows it
-	item = profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "approved"})
+	item = profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "approved"})
 	in.Profile, in.RunningProfile = item, item
 	want(t, resolve(in), OutcomeUse, "2", CodeAccepted)
 	// a pinned agent never moves
@@ -279,7 +279,7 @@ func TestANewDraftNeverInterruptsARunningUnpinnedAgent(t *testing.T) {
 
 func TestDeprecatedAndLapsedKeepRunningWithRegistryCurrentFalse(t *testing.T) {
 	for _, state := range []string{"deprecated", "lapsed"} {
-		item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, state})
+		item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, state})
 		in := input(item)
 		ref := Reference{Namespace: teamNS, Name: "lookup", Version: "1"}
 		in.Ref, in.New, in.Running = ref, false, running(ref, "1")
@@ -294,7 +294,7 @@ func TestDeprecatedAndLapsedKeepRunningWithRegistryCurrentFalse(t *testing.T) {
 
 func TestEditingTheInstructionsOnADeprecatedProfileIsAllowed(t *testing.T) {
 	// an unchanged reference: the definition changed in another field. The reference is not looked at as a new use.
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "deprecated"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "deprecated"})
 	in := input(item)
 	in.New, in.Running = false, running(in.Ref, "1")
 	got := resolve(in)
@@ -302,30 +302,30 @@ func TestEditingTheInstructionsOnADeprecatedProfileIsAllowed(t *testing.T) {
 	// the refusing twin: changing the reference to name the deprecated version is a new reference and is refused
 	in.Ref = Reference{Namespace: teamNS, Name: "lookup", Version: "1"}
 	in.Running = running(Reference{Namespace: teamNS, Name: "lookup", Version: "2"}, "2")
-	other := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "deprecated"}, pv{"2", 20, "approved"})
+	other := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "deprecated"}, pv{"2", 20, "approved"})
 	in.Profile, in.RunningProfile = other, other
 	want(t, resolve(in), OutcomeKeep, "2", CodePreviousGenerationRunning)
 }
 
 func TestRetiredStopsAndAnUnpinnedAgentFallsBack(t *testing.T) {
 	ref := Reference{Namespace: teamNS, Name: "lookup"}
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "retired"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "retired"})
 	in := input(item)
 	in.New, in.Running = false, running(ref, "2")
 	got := resolve(in)
 	want(t, got, OutcomeUse, "1", CodeAccepted) // falls back to the newest version that is still approved
 	// nothing to fall back to
-	item = profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "retired"}, pv{"2", 20, "retired"})
+	item = profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "retired"}, pv{"2", 20, "retired"})
 	in.Profile, in.RunningProfile = item, item
 	want(t, resolve(in), OutcomeRefused, "", CodeToolRetired)
 	// a pinned agent has no fallback
 	in.Ref = Reference{Namespace: teamNS, Name: "lookup", Version: "2"}
 	in.Running = running(in.Ref, "2")
-	item = profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "retired"})
+	item = profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "retired"})
 	in.Profile, in.RunningProfile = item, item
 	want(t, resolve(in), OutcomeRefused, "", CodeToolRetired)
 	// the deny list is the same, with its own code
-	item = profileItem(t, api.ModeSelf, Policy{DenyOrigins: []string{"https://mcp.vulndb.example"}}, false, pv{"1", 10, "approved"})
+	item = profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://mcp.vulndb.example"}}, false, pv{"1", 10, "approved"})
 	in.Ref = Reference{Namespace: teamNS, Name: "lookup", Version: "1"}
 	in.Running = running(in.Ref, "1")
 	in.Profile, in.RunningProfile = item, item
@@ -335,7 +335,7 @@ func TestRetiredStopsAndAnUnpinnedAgentFallsBack(t *testing.T) {
 func TestARetiredServerVersionStopsTheProfileVersionsThatPinIt(t *testing.T) {
 	srv := serverVersion("vulndb", "1", author, 1)
 	prof := profileVersion("lookup", "1", author, 3, pin(teamNS, srv))
-	in := NamespaceInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(100),
+	in := NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(100),
 		ToolServers: []Item{{Name: "vulndb"}}, ToolProfiles: []Item{{Name: "lookup"}}, Versions: []Version{srv, prof},
 		Approvals: []Approval{approval("s", 2, srv, api.StateApproved, other), approval("p", 4, prof, api.StateApproved, other)}}
 	ref := Reference{Namespace: teamNS, Name: "lookup", Version: "1"}
@@ -355,7 +355,7 @@ func TestARetiredServerVersionStopsTheProfileVersionsThatPinIt(t *testing.T) {
 }
 
 func TestNarrowingTheAllowListNeverHardStops(t *testing.T) {
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"})
 	in := input(item)
 	in.New, in.Running = false, running(in.Ref, "1")
 	want(t, resolve(in), OutcomeUse, "1", CodeAccepted)
@@ -378,7 +378,7 @@ func TestNarrowingTheAllowListNeverHardStops(t *testing.T) {
 		})
 	}
 	// but a retired version stops even when the allow-list no longer admits it
-	item = profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "retired"})
+	item = profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "retired"})
 	in = input(item)
 	in.New, in.Running, in.Allow = false, running(in.Ref, "1"), nil
 	want(t, resolve(in), OutcomeRefused, "", CodeToolRetired)
@@ -387,7 +387,7 @@ func TestNarrowingTheAllowListNeverHardStops(t *testing.T) {
 func TestARunningVersionWhoseApprovalIsGoneKeepsRunningAndTerminatingIsNotLapsed(t *testing.T) {
 	ref := Reference{Namespace: teamNS, Name: "lookup", Version: "1"}
 	// the version is a draft now (no memory, the approval was deleted): it ran, so it keeps running, shown as lapsed
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "draft"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "draft"})
 	in := input(item)
 	in.Ref, in.New, in.Running = ref, false, running(ref, "1")
 	got := resolve(in)
@@ -396,7 +396,7 @@ func TestARunningVersionWhoseApprovalIsGoneKeepsRunningAndTerminatingIsNotLapsed
 		t.Fatal("RegistryCurrent must be false")
 	}
 	// the namespace is being deleted: not lapsed-and-running
-	item = profileItem(t, api.ModeSelf, Policy{}, true, pv{"1", 10, "lapsed"})
+	item = profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, true, pv{"1", 10, "lapsed"})
 	in.Profile, in.RunningProfile = item, item
 	got = resolve(in)
 	if got.Outcome != OutcomeKeep || got.Code != CodeNamespaceTerminating || !got.Current || got.CurrentCode == CodeLapsed {
@@ -405,7 +405,7 @@ func TestARunningVersionWhoseApprovalIsGoneKeepsRunningAndTerminatingIsNotLapsed
 }
 
 func TestNewTrueIgnoresRunning(t *testing.T) {
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
 	in := input(item)
 	in.Ref = Reference{Namespace: teamNS, Name: "lookup", Version: "2"}
 	in.Running = running(Reference{Namespace: teamNS, Name: "lookup", Version: "1"}, "1")

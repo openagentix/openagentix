@@ -17,7 +17,7 @@ import (
 // is in the cache. The oracle builds the same request with the item present, absent and not cached and compares the three answers; it also
 // states what the answer must be, from the way the request was built.
 func TestResolveUnservedOrNotAdmittedNeverDependsOnTheItem(t *testing.T) {
-	present := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
+	present := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
 	absent := &ItemResult{Kind: api.ToolProfileKind, Name: "lookup", Exists: false}
 	rnd := rand.New(rand.NewSource(20261228))
 	for i := 0; i < 600; i++ {
@@ -83,7 +83,7 @@ func hashOfVersion(item *ItemResult, name string) string {
 
 // A reference to a namespace that is served and admitted keeps the answers it had.
 func TestResolveServedAndAdmittedKeepsItsAnswers(t *testing.T) {
-	present := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"})
+	present := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"})
 	base := func(item *ItemResult) ResolveInput {
 		return ResolveInput{Ref: Reference{Namespace: teamNS, Name: "lookup"}, PlatformNamespace: platformNS, ServedNamespaces: []string{teamNS, platformNS}, Allow: []string{teamNS + "/*"}, Profile: item, New: true}
 	}
@@ -198,7 +198,7 @@ func seededServer(t *testing.T) (VersionResult, Version) {
 	sv := serverVersion("shared", "chart-12345678", "system:serviceaccount:"+platformNS+":helm", 0)
 	pa := platformApproval("pa", 1, sv, "system:serviceaccount:"+platformNS+":helm")
 	r := EvaluateItem(ItemInput{Namespace: Namespace{Name: platformNS, Mode: api.ModeSelf}, PlatformNamespace: platformNS,
-		Policy: Policy{PlatformApprovers: []string{"system:serviceaccount:" + platformNS + ":helm"}}, Now: at(1000), Kind: api.ToolServerKind, Name: "shared", Exists: true,
+		Policy: Policy{AllowOrigins: testAllow, PlatformApprovers: []string{"system:serviceaccount:" + platformNS + ":helm"}}, Now: at(1000), Kind: api.ToolServerKind, Name: "shared", Exists: true,
 		Versions: []Version{sv}, Approvals: []Approval{pa}, Seeds: map[string]bool{hashOf(sv): true}})
 	if got := r.Versions[0]; got.State != api.StateApproved || !got.NewUse.Allowed {
 		t.Fatalf("the seeded server is not usable in the scene: %+v", got)
@@ -215,7 +215,7 @@ func profileOverSeeded(t *testing.T, inNS string) ItemResult {
 	if inNS == platformNS {
 		n = Namespace{Name: platformNS, Mode: api.ModeSelf}
 	}
-	return EvaluateItem(ItemInput{Namespace: n, PlatformNamespace: platformNS, Now: at(1000), Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
+	return EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: n, PlatformNamespace: platformNS, Now: at(1000), Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
 		Versions: []Version{pv1}, Approvals: []Approval{app}, Servers: map[ServerKey]VersionResult{{platformNS, sv.Name}: srv}, LoadedNamespaces: []string{platformNS}})
 }
 
@@ -250,7 +250,7 @@ func TestTheMixedRefusalNeverHidesAStop(t *testing.T) {
 	srv.KeepRunning = Decision{false, CodeRetired, "retired"}
 	srv.NewUse = srv.KeepRunning
 	pv1 := profileVersion("lookup", "1", author, 10, pin(platformNS, sv))
-	item := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(1000), Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
+	item := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(1000), Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
 		Versions: []Version{pv1}, Approvals: []Approval{approval("a1", 11, pv1, api.StateApproved, other)},
 		Servers: map[ServerKey]VersionResult{{platformNS, sv.Name}: srv}, LoadedNamespaces: []string{platformNS}})
 	if v := item.Versions[0]; v.KeepRunning.Allowed || strings.Contains(v.KeepRunning.Message, "not available yet") {
