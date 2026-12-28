@@ -1,0 +1,234 @@
+{
+ "description": "Fixed test vectors for the registry content hash, spec v1 (ADR 0033, 'The hash'). Input is the text of a version object's spec. Expected: the canonical JSON that is hashed, and the hash 'sha256:' + sha256('openagentix.io/registry-hash/v1' + newline + canonical), or an error code when the input must be refused. Made with an independent Python implementation (see the test), so any other implementation (the oa-registry command, the chart template) can use this file as it is.",
+ "prefix": "openagentix.io/registry-hash/v1",
+ "vectors": [
+  {
+   "name": "empty-object",
+   "input": "{}",
+   "canonical": "{}",
+   "hash": "sha256:c05b3ab9d7ba35b90aff7258592d4cf3259561194aa43a3ab07e26f5e1b299f4",
+   "why": "the smallest spec"
+  },
+  {
+   "name": "key-order-a",
+   "input": "{\"b\":1,\"a\":2,\"c\":3}",
+   "canonical": "{\"a\":2,\"b\":1,\"c\":3}",
+   "hash": "sha256:6a1590189f8270c54ef9e7a3b9da0d287ad1b24fff841ebcdd7bdb94424aabe1",
+   "why": "keys are sorted by their bytes"
+  },
+  {
+   "name": "key-order-b",
+   "input": "{\"c\":3,\"a\":2,\"b\":1}",
+   "canonical": "{\"a\":2,\"b\":1,\"c\":3}",
+   "hash": "sha256:6a1590189f8270c54ef9e7a3b9da0d287ad1b24fff841ebcdd7bdb94424aabe1",
+   "why": "same as key-order-a with the keys written in another order: same hash"
+  },
+  {
+   "name": "whitespace-ignored",
+   "input": "{\n  \"c\": 3,\n  \"a\": 2,\n  \"b\": 1\n}\n",
+   "canonical": "{\"a\":2,\"b\":1,\"c\":3}",
+   "hash": "sha256:6a1590189f8270c54ef9e7a3b9da0d287ad1b24fff841ebcdd7bdb94424aabe1",
+   "why": "white space outside strings is not part of the hash: same hash as key-order-a"
+  },
+  {
+   "name": "nested-maps",
+   "input": "{\"z\":{\"y\":1,\"x\":{\"b\":[],\"a\":{}}},\"a\":true,\"m\":false}",
+   "canonical": "{\"a\":true,\"m\":false,\"z\":{\"x\":{\"a\":{},\"b\":[]},\"y\":1}}",
+   "hash": "sha256:e4d49f290b4618a9cf1f2efc376b4f0b3b746caff4b0ebe706bf53dd441918a9",
+   "why": "every level is sorted"
+  },
+  {
+   "name": "list-order-1",
+   "input": "{\"l\":[3,1,2]}",
+   "canonical": "{\"l\":[3,1,2]}",
+   "hash": "sha256:6f15071dea91e883f8f6001e26c09247daa798fc0d730596cb7dcda1636b98a6",
+   "why": "lists keep their stored order"
+  },
+  {
+   "name": "list-order-2",
+   "input": "{\"l\":[1,2,3]}",
+   "canonical": "{\"l\":[1,2,3]}",
+   "hash": "sha256:d863c80ca29975b386f6cab37d4f5fda7b1d42a03c6a23468bb9463fe6946cee",
+   "why": "same elements in another order: another hash"
+  },
+  {
+   "name": "html-escape",
+   "input": "{\"url\":\"https://x.example/a?b=1&c=<d>\"}",
+   "canonical": "{\"url\":\"https://x.example/a?b=1\\u0026c=\\u003cd\\u003e\"}",
+   "hash": "sha256:cb9f11c84f32cb47b37db0f2042696fdb32079f09ee66b1e5104dbc36fff15b8",
+   "why": "< > and & are written as \\u003c \\u003e \\u0026, as Go's encoding/json does"
+  },
+  {
+   "name": "line-separators",
+   "input": "{\"s\":\"a\u2028b\u2029c\"}",
+   "canonical": "{\"s\":\"a\\u2028b\\u2029c\"}",
+   "hash": "sha256:5714589038b1a3c5217ea8872eb99db1fcceacf3ac005eea419374f12e083342",
+   "why": "U+2028 and U+2029 are escaped"
+  },
+  {
+   "name": "control-characters",
+   "input": "{\"s\":\"q\\\"b\\\\ \\n\\r\\t\\b\\f\\u0001\\u001f\u007f\"}",
+   "canonical": "{\"s\":\"q\\\"b\\\\ \\n\\r\\t\\b\\f\\u0001\\u001f\u007f\"}",
+   "hash": "sha256:3ac8dc76f420bddf11d59dcb5777f40399668f992fc49256256abc647faf7b23",
+   "why": "short escapes for n r t b f, \\u00xx in lower case for the other controls, DEL (0x7f) as it is"
+  },
+  {
+   "name": "unicode-raw",
+   "input": "{\"s\":\"h\u00e9llo \u65e5\u672c \ud83d\ude00\"}",
+   "canonical": "{\"s\":\"h\u00e9llo \u65e5\u672c \ud83d\ude00\"}",
+   "hash": "sha256:4aa9eff35863597648e8c573d7f55777f5cb58c41ebdbd112927e3ecbbaa6c12",
+   "why": "non-ASCII text is written as UTF-8, not escaped"
+  },
+  {
+   "name": "unicode-escaped",
+   "input": "{\"s\":\"h\\u00e9llo \\u65e5\\u672c \\ud83d\\ude00\"}",
+   "canonical": "{\"s\":\"h\u00e9llo \u65e5\u672c \ud83d\ude00\"}",
+   "hash": "sha256:4aa9eff35863597648e8c573d7f55777f5cb58c41ebdbd112927e3ecbbaa6c12",
+   "why": "the same text written with \\u escapes and a surrogate pair: same hash as unicode-raw"
+  },
+  {
+   "name": "no-normalisation-nfc",
+   "input": "{\"s\":\"\u00e9\"}",
+   "canonical": "{\"s\":\"\u00e9\"}",
+   "hash": "sha256:e52ddfb2f0248c2c588176db2085ad82b34b5758163a56a3a600aa14dd621af8",
+   "why": "precomposed e with acute"
+  },
+  {
+   "name": "no-normalisation-nfd",
+   "input": "{\"s\":\"e\u0301\"}",
+   "canonical": "{\"s\":\"e\u0301\"}",
+   "hash": "sha256:7351655d4586c9efd4bf72a6e5ae2b3bd8342551c1f615e0727b83188fbe1e8f",
+   "why": "e and a combining acute: another hash, no Unicode normalisation"
+  },
+  {
+   "name": "key-order-bytes",
+   "input": "{\"\\ud83d\\ude00\":1,\"\\ue000\":2,\"z\":3}",
+   "canonical": "{\"z\":3,\"\ue000\":2,\"\ud83d\ude00\":1}",
+   "hash": "sha256:f5ab18a85e7cf5f5fcee1041316e22cf84bbd2798dd16c892060e00f18a6d694",
+   "why": "keys sort by UTF-8 bytes: z, U+E000, then U+1F600 (UTF-16 order would put the emoji before U+E000)"
+  },
+  {
+   "name": "missing-field",
+   "input": "{}",
+   "canonical": "{}",
+   "hash": "sha256:c05b3ab9d7ba35b90aff7258592d4cf3259561194aa43a3ab07e26f5e1b299f4",
+   "why": "no field"
+  },
+  {
+   "name": "empty-list",
+   "input": "{\"a\":[]}",
+   "canonical": "{\"a\":[]}",
+   "hash": "sha256:b293cee08c6d23227c163ce875ba6bec9ecbc688d9a5f86027208d713cc60294",
+   "why": "an empty list is not a missing field"
+  },
+  {
+   "name": "empty-map",
+   "input": "{\"a\":{}}",
+   "canonical": "{\"a\":{}}",
+   "hash": "sha256:bb2bac8a6a6bbb58af2cecfa8044779dac2b5e1ee0122f8d760c1eefce46ec96",
+   "why": "an empty map is not a missing field or an empty list"
+  },
+  {
+   "name": "empty-string",
+   "input": "{\"a\":\"\"}",
+   "canonical": "{\"a\":\"\"}",
+   "hash": "sha256:0df46d7801d61d882928037b2b05d823f580ce61d0f61840a018463cb5a0a4ac",
+   "why": "an empty string is not a missing field"
+  },
+  {
+   "name": "empty-key",
+   "input": "{\"\":1}",
+   "canonical": "{\"\":1}",
+   "hash": "sha256:c6637b8b54226efbafff6007c00bb62c0a1f369d7e2aebd51df18e9c0dd7e365",
+   "why": "the empty string is a key"
+  },
+  {
+   "name": "integers",
+   "input": "{\"zero\":0,\"neg\":-9007199254740991,\"max\":9007199254740991,\"port\":8080}",
+   "canonical": "{\"max\":9007199254740991,\"neg\":-9007199254740991,\"port\":8080,\"zero\":0}",
+   "hash": "sha256:be71eb36c4d559a038b47b0ce51414216a60647a5ab96e23d30bbd835ab5536d",
+   "why": "integers up to 2^53-1 in plain decimal"
+  },
+  {
+   "name": "booleans",
+   "input": "{\"codeMode\":false,\"on\":true}",
+   "canonical": "{\"codeMode\":false,\"on\":true}",
+   "hash": "sha256:7a1bd6104c57da9e686543c9e83d345ceba743adc9c2a08713c10d320dce6750",
+   "why": "false is not missing"
+  },
+  {
+   "name": "tool-server-version",
+   "input": "{\"toolServer\": \"vulndb\", \"version\": \"1.4.0\", \"publishedBy\": \"user:example-publisher\", \"source\": {\"remote\": {\"url\": \"https://mcp.vulndb.example/mcp?a=1&b=2\", \"transport\": \"streamable-http\", \"credential\": {\"header\": \"Authorization\", \"key\": \"value\"}}}, \"tools\": [{\"name\": \"query_vulnerability\", \"effect\": \"read\"}, {\"name\": \"list_advisories\", \"effect\": \"unknown\"}]}",
+   "canonical": "{\"publishedBy\":\"user:example-publisher\",\"source\":{\"remote\":{\"credential\":{\"header\":\"Authorization\",\"key\":\"value\"},\"transport\":\"streamable-http\",\"url\":\"https://mcp.vulndb.example/mcp?a=1\\u0026b=2\"}},\"toolServer\":\"vulndb\",\"tools\":[{\"effect\":\"read\",\"name\":\"query_vulnerability\"},{\"effect\":\"unknown\",\"name\":\"list_advisories\"}],\"version\":\"1.4.0\"}",
+   "hash": "sha256:afb677b858eb9b8dd51384a7d8db3ccadbccb176ecd1072f8abbe78f89cced0f",
+   "why": "a realistic ToolServerVersion spec"
+  },
+  {
+   "name": "tool-profile-version",
+   "input": "{\"toolProfile\": \"lookup\", \"version\": \"3\", \"publishedBy\": \"user:example-publisher\", \"codeMode\": false, \"servers\": [{\"toolServerVersion\": {\"namespace\": \"security-tools\", \"name\": \"vulndb.1.4.0\", \"hash\": \"sha256:abababababababababababababababababababababababababababababababab\"}, \"tools\": [\"query_vulnerability\"]}]}",
+   "canonical": "{\"codeMode\":false,\"publishedBy\":\"user:example-publisher\",\"servers\":[{\"toolServerVersion\":{\"hash\":\"sha256:abababababababababababababababababababababababababababababababab\",\"name\":\"vulndb.1.4.0\",\"namespace\":\"security-tools\"},\"tools\":[\"query_vulnerability\"]}],\"toolProfile\":\"lookup\",\"version\":\"3\"}",
+   "hash": "sha256:09c5cfaad1bd9e396002c69d642c7a680ecaa6eb00c2878062b2e3568d2ac00b",
+   "why": "a realistic ToolProfileVersion spec"
+  },
+  {
+   "name": "refused-float",
+   "input": "{\"n\":1.5}",
+   "error": "float",
+   "why": "a float is refused"
+  },
+  {
+   "name": "refused-float-integral",
+   "input": "{\"n\":1.0}",
+   "error": "float",
+   "why": "1.0 is a float in the text, refused"
+  },
+  {
+   "name": "refused-exponent",
+   "input": "{\"n\":1e3}",
+   "error": "float",
+   "why": "an exponent is a float, refused"
+  },
+  {
+   "name": "refused-too-large",
+   "input": "{\"n\":9007199254740992}",
+   "error": "range",
+   "why": "2^53 is out of range"
+  },
+  {
+   "name": "refused-too-small",
+   "input": "{\"n\":-9007199254740992}",
+   "error": "range",
+   "why": "-2^53 is out of range"
+  },
+  {
+   "name": "refused-null",
+   "input": "{\"a\":null}",
+   "error": "null",
+   "why": "null is refused: the API server drops it, so it is never in a stored spec; a tool that hashes a file must drop it first"
+  },
+  {
+   "name": "refused-nested-null",
+   "input": "{\"a\":[{\"b\":null}]}",
+   "error": "null",
+   "why": "null is refused at any depth"
+  },
+  {
+   "name": "refused-duplicate-key",
+   "input": "{\"a\":1,\"a\":2}",
+   "error": "duplicate-key",
+   "why": "a duplicate key is refused (Go's decoder would keep the last one)"
+  },
+  {
+   "name": "refused-not-object",
+   "input": "[1,2]",
+   "error": "not-object",
+   "why": "a spec is an object"
+  },
+  {
+   "name": "refused-replacement-char",
+   "input": "{\"s\":\"a\\ud800b\"}",
+   "error": "replacement-char",
+   "why": "a lone surrogate would become U+FFFD in Go; U+FFFD is refused"
+  }
+ ]
+}
