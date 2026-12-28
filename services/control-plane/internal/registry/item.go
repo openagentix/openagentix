@@ -55,16 +55,21 @@ func newer(a, b *VersionResult) bool {
 	if a.Version != b.Version {
 		return naturalLess(b.Version, a.Version)
 	}
-	return a.Name > b.Name
+	if a.Name != b.Name {
+		return a.Name > b.Name
+	}
+	return a.Hash > b.Hash
 }
 
+// counts says whether a version has a counting approval now: the only states that can be served or newly used.
+func counts(r *VersionResult) bool {
+	return r.State == api.StateApproved || r.State == api.StateDeprecated
+}
+
+// servable: the version has a counting approval now (Approved, or Deprecated on top of one), and nothing stops or holds it. A lapsed
+// or draft version is never served: all it can get is to be kept by an agent that already runs it.
 func servable(r *VersionResult) bool {
-	switch r.State {
-	case api.StateApproved, api.StateDeprecated, api.StateLapsed:
-	default:
-		return false
-	}
-	return r.Accepted && !r.Blocked && r.KeepRunning.Allowed && pinsOK(r) && r.Held == "" && !r.BeyondCap
+	return counts(r) && r.Accepted && !r.Blocked && !r.seedUnknown && r.KeepRunning.Allowed && pinsOK(r) && r.Held == "" && !r.BeyondCap
 }
 
 // evalItem evaluates one item and its versions. byVersion holds the approvals that name each version.
@@ -81,10 +86,14 @@ func (e *engine) evalItem(kind, name string, exists bool, versions []Version, by
 	}
 	sort.SliceStable(res.Versions, func(i, j int) bool { return newer(&res.Versions[i], &res.Versions[j]) })
 
+	considered := 0
 	for i := range res.Versions {
 		r := &res.Versions[i]
-		if i >= MaxVersionsPerItem {
-			r.BeyondCap = true
+		if counts(r) {
+			considered++
+			if considered > MaxVersionsPerItem {
+				r.BeyondCap = true
+			}
 		}
 		if msg := e.held[VersionKey{r.Kind, r.Name}]; msg != "" {
 			r.Held = msg
@@ -151,16 +160,16 @@ func (e *engine) itemReason(res *ItemResult) {
 		}
 		if stopped == len(res.Versions) {
 			if blocked == len(res.Versions) {
-				res.Code, res.Message = CodeBlocked, "every version is on the platform deny list"
+				res.Code, res.Message = CodeBlocked, "every version is blocked (the deny list, or a spec that cannot be read)"
 			} else {
 				res.Code, res.Message = CodeAllRetired, "every version is retired or blocked"
 			}
 			return
 		}
-		// something is approved, deprecated or lapsed and still is not served: say what holds the newest one back
+		// something has a counting approval and still is not served: say what holds the newest one back
 		for i := range res.Versions {
 			r := &res.Versions[i]
-			if r.Blocked || r.State == api.StateRetired || r.State == api.StateDraft || !r.Accepted {
+			if r.Blocked || !counts(r) || !r.Accepted {
 				continue
 			}
 			switch {
@@ -178,12 +187,12 @@ func (e *engine) itemReason(res *ItemResult) {
 					}
 				}
 				if res.Code == "" {
-					res.Code, res.Message = CodeAwaitingApproval, r.KeepRunning.Message
+					res.Code, res.Message = CodeAwaitingApproval, r.NewUse.Message
 				}
 			}
 			return
 		}
-		res.Code, res.Message = CodeAwaitingApproval, "no version is approved yet. "+e.guidance()
+		res.Code, res.Message = CodeAwaitingApproval, "no version has an approval that counts now. "+e.guidance()
 	}
 }
 
@@ -202,7 +211,7 @@ type ItemInput struct {
 	// Approvals may hold approvals that name other versions; they are ignored.
 	Approvals []Approval
 	// Known holds the versions the caller has itself seen counted as approved (see NamespaceInput.Known).
-	Known map[VersionKey]bool
+	Known map[KnownKey]bool
 	// Seeds is the current list of seeded hashes; nil means there is no seed list.
 	Seeds map[string]bool
 	Held  Held
@@ -238,7 +247,7 @@ type NamespaceInput struct {
 	// Known holds the versions the caller has itself seen counted as approved in an earlier pass of its own run. It is the
 	// only memory of the logic: a version in it that has no approval that counts now is Lapsed, not a Draft. It must never
 	// be filled from a status value found on an object.
-	Known map[VersionKey]bool
+	Known map[KnownKey]bool
 	// Seeds is the list of seeded hashes in force; nil means there is none (nothing is retired for leaving it).
 	Seeds map[string]bool
 	Held  Held

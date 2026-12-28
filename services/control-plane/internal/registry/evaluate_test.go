@@ -145,6 +145,9 @@ func TestModeSelfIgnoresTheSharedIdentityRule(t *testing.T) {
 func TestModeTwoPersonLetsAnyoneDeprecateOrRetire(t *testing.T) {
 	for _, publisher := range []string{author, saPublisher} {
 		for _, state := range []string{api.StateDeprecated, api.StateRetired} {
+			if state == api.StateDeprecated && publisher == saPublisher {
+				continue // a Deprecated decision needs a counting Approved one, and a ServiceAccount publisher cannot get one from a person alone
+			}
 			for _, approver := range []string{publisher, other, saApprover} {
 				v := serverVersion("vulndb", "1.0.0", publisher, 1)
 				approved := approval("appr", 2, v, api.StateApproved, "user:third")
@@ -326,7 +329,7 @@ func TestAVersionWithoutItsItemIsReferenceNotFound(t *testing.T) {
 		t.Fatalf("%+v", res.ToolServers)
 	}
 	got := res.ToolServers[0].Versions[0]
-	if got.Accepted || got.AcceptedCode != CodeReferenceNotFound || got.NewUse.Allowed || got.Served || got.KeepRunning.Allowed {
+	if got.Accepted || got.AcceptedCode != CodeReferenceNotFound || got.NewUse.Allowed || got.Served || !got.KeepRunning.Allowed {
 		t.Fatalf("%+v", got)
 	}
 	if res.ToolServers[0].Code != CodeReferenceNotFound {
@@ -405,7 +408,7 @@ func TestPlatformApprovalNeedsAPlatformNamespaceOrABreakGlassCreator(t *testing.
 		{"platform namespace, break-glass", platformNS, "user:root", true},
 		{"team namespace, creator unknown", teamNS, "", false},
 		{"team namespace, listed applier (only a platform namespace)", teamNS, "system:serviceaccount:platform:helm", false},
-		{"team namespace, break-glass", teamNS, "user:root", true},
+		{"team namespace, break-glass (it needs a trusted record of who created it; later)", teamNS, "user:root", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

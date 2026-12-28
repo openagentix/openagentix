@@ -48,11 +48,12 @@ func TestServedVersionIsTheNewestThatApprovedDeprecatedOrLapsedByCreationTime(t 
 	}
 }
 
-func TestServedVersionMayBeDeprecatedOrLapsed(t *testing.T) {
+func TestServedVersionMayBeDeprecatedButNeverLapsed(t *testing.T) {
 	v1 := serverVersion("vulndb", "1", author, 1)
 	v2 := serverVersion("vulndb", "2", author, 2)
+	// a deprecated version (it has a counting approval now) is served; a lapsed newer one never is
 	r := evalWithKnown(ns(api.ModeSelf), Policy{}, []Version{v1, v2}, []Approval{approved(v1, "a1"), approval("d1", 30, v1, api.StateDeprecated, other)}, v2)
-	if r.Served != "2" || r.Versions[0].State != api.StateLapsed || r.Versions[1].State != api.StateDeprecated {
+	if r.Served != "1" || r.Versions[0].State != api.StateLapsed || r.Versions[1].State != api.StateDeprecated {
 		t.Fatalf("served %q: %+v", r.Served, r.Counts)
 	}
 	// only a retired newest falls back to the older one
@@ -272,13 +273,14 @@ func TestVersionsBeyondTheCapAreEvaluatedButNotServedOrReferenced(t *testing.T) 
 		t.Fatalf("served %s", r.Served)
 	}
 	old := r.Version("vulndb.0")
-	if !old.BeyondCap || old.State != api.StateRetired || old.KeepRunning.Allowed {
+	if old.State != api.StateRetired || old.KeepRunning.Allowed || old.NewUse.Allowed {
 		t.Fatalf("a retirement beyond the cap: %+v", old)
 	}
 	mid := r.Version("vulndb.1")
 	if !mid.BeyondCap || mid.State != api.StateApproved || mid.NewUse.Allowed || mid.NewUse.Code != CodeNotConsidered || !mid.KeepRunning.Allowed {
 		t.Fatalf("beyond the cap: %+v", mid)
 	}
+	// version 0 is retired and so is not counted: the counting versions are 1..n-1 and the newest 500 of them are considered
 	edge := r.Version(fmt.Sprintf("vulndb.%d", n-MaxVersionsPerItem))
 	if edge.BeyondCap || !edge.NewUse.Allowed {
 		t.Fatalf("the %dth newest must still be considered: %+v", MaxVersionsPerItem, edge)

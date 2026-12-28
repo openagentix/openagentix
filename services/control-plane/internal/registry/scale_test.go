@@ -140,3 +140,60 @@ func TestOneItemWithManyVersionsIsLinearToo(t *testing.T) {
 		t.Fatalf("not linear: %.1fx", ratio)
 	}
 }
+
+// maxProfiles builds n profile versions at the size the schema allows: 16 pins, 256 tools in total, over 16 server versions of 256 tools each.
+func maxProfiles(n int) NamespaceInput {
+	in := NamespaceInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS}
+	tools := make([]api.ToolEntry, 256)
+	names := make([]string, 256)
+	for i := range tools {
+		tools[i] = api.ToolEntry{Name: fmt.Sprintf("t%03d", i), Effect: api.EffectRead}
+		names[i] = tools[i].Name
+	}
+	var pins []api.ProfileServer
+	for i := 0; i < 16; i++ {
+		spec := serverSpec(fmt.Sprintf("s%d", i), "1", author)
+		spec.Tools = tools
+		v := serverVersionSpec(spec, 0)
+		in.ToolServers = append(in.ToolServers, Item{Name: spec.ToolServer})
+		in.Versions = append(in.Versions, v)
+		in.Approvals = append(in.Approvals, approval(fmt.Sprintf("s%d", i), 1, v, api.StateApproved, author))
+		pins = append(pins, pin(teamNS, v, names[:16]...)) // 16 x 16 = 256 tools in total
+	}
+	for i := 0; i < n; i++ {
+		p := profileVersion(fmt.Sprintf("p%d", i), "1", author, 2, pins...)
+		in.ToolProfiles = append(in.ToolProfiles, Item{Name: fmt.Sprintf("p%d", i)})
+		in.Versions = append(in.Versions, p)
+		in.Approvals = append(in.Approvals, approval(fmt.Sprintf("p%d", i), 3, p, api.StateApproved, author))
+	}
+	return in
+}
+
+func BenchmarkEvaluateNamespaceWith10000ProfilesAtTheSchemaMaximum(b *testing.B) {
+	in := maxProfiles(10000)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r := EvaluateNamespace(in)
+		if r.ToolProfiles[0].Served != "1" {
+			b.Fatal("not served")
+		}
+	}
+}
+
+func TestProfilesAtTheSchemaMaximumGrowLinearly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("scale test")
+	}
+	small, large := maxProfiles(200), maxProfiles(2000)
+	if r := EvaluateNamespace(small); r.ToolProfiles[0].Served != "1" || len(r.ToolProfiles[0].Versions[0].Pins) != 16 {
+		t.Fatal("the profiles must be servable, or the test measures nothing")
+	}
+	ts := best(4, func() { EvaluateNamespace(small) })
+	tl := best(3, func() { EvaluateNamespace(large) })
+	ratio := float64(tl) / float64(ts)
+	t.Logf("200 profiles %v, 2000 profiles %v, ratio %.1f", ts, tl, ratio)
+	if ratio > 25 {
+		t.Fatalf("10x the profiles took %.1fx as long", ratio)
+	}
+}

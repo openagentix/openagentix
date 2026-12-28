@@ -96,9 +96,9 @@ func evalServer(n Namespace, pol Policy, versions []Version, aps []Approval) Ite
 }
 
 func evalWithKnown(n Namespace, pol Policy, versions []Version, aps []Approval, known ...Version) ItemResult {
-	k := map[VersionKey]bool{}
+	k := map[KnownKey]bool{}
 	for _, v := range known {
-		k[VersionKey{v.Kind, v.Name}] = true
+		k[KnownKey{v.Kind, v.Name, hashOf(v)}] = true
 	}
 	return EvaluateItem(ItemInput{Namespace: n, PlatformNamespace: platformNS, Policy: pol, Now: at(1000), Kind: api.ToolServerKind, Name: "vulndb", Exists: true, Versions: versions, Approvals: aps, Known: k})
 }

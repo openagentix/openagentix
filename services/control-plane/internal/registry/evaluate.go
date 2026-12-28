@@ -1,9 +1,9 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -12,7 +12,7 @@ import (
 	"github.com/openagentix/openagentix/services/control-plane/internal/registry/contenthash"
 )
 
-const serviceAccountPrefix = "system:serviceaccount:"
+const sharedIdentityPrefix = "system:"
 const seedPrefix = "chart-"
 
 // engine holds what one evaluation reads: the policy as sets, and the lookups. It is built once for a namespace.
@@ -27,7 +27,7 @@ type engine struct {
 	gitOps            map[string]bool
 	denyDigests       map[string]bool
 	denyOrigins       map[string]bool
-	known             map[VersionKey]bool
+	known             map[KnownKey]bool
 	seeds             map[string]bool
 	held              Held
 	servers           map[ServerKey]*VersionResult
@@ -41,11 +41,11 @@ func set(list []string) map[string]bool {
 	return m
 }
 
-func newEngine(ns Namespace, platformNS string, p Policy, now time.Time, known map[VersionKey]bool, seeds map[string]bool, held Held) *engine {
+func newEngine(ns Namespace, platformNS string, p Policy, now time.Time, known map[KnownKey]bool, seeds map[string]bool, held Held) *engine {
 	e := &engine{
 		ns:                ns,
 		platformNS:        platformNS,
-		platform:          ns.Name == platformNS,
+		platform:          platformNS != "" && ns.Name == platformNS, // an empty name matches no namespace
 		mode:              api.ModeTwoPerson,
 		now:               now,
 		platformApprovers: set(p.PlatformApprovers),
@@ -65,7 +65,7 @@ func newEngine(ns Namespace, platformNS string, p Policy, now time.Time, known m
 		e.denyDigests[normalizeDigest(d)] = true
 	}
 	for _, o := range p.DenyOrigins {
-		e.denyOrigins[normalizeOrigin(o)] = true
+		e.denyOrigins[denyOriginKey(o)] = true
 	}
 	return e
 }
@@ -79,27 +79,16 @@ func normalizeDigest(s string) string {
 	return strings.ToLower(s)
 }
 
-// normalizeOrigin reads the origin (scheme, host, port) of a URL or of an origin: lower case, default port dropped, no
-// path, no user information. What cannot be parsed is compared as lower-case text, so a bad deny entry still matches itself.
-func normalizeOrigin(s string) string {
-	s = strings.TrimSpace(s)
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme == "" || u.Hostname() == "" {
-		return strings.TrimRight(strings.ToLower(s), "/")
+// denyOriginKey is the key of a deny list entry: its normal form, or, when it has none, its lower-case text (it then matches
+// only a source written the same way, and such a source is blocked anyway).
+func denyOriginKey(s string) string {
+	if n, ok := normalOrigin(s); ok {
+		return n
 	}
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	port := u.Port()
-	if port == "" || (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
-		return scheme + "://" + host
-	}
-	return scheme + "://" + host + ":" + port
+	return "raw:" + strings.ToLower(strings.TrimSpace(s))
 }
 
-func isServiceAccount(user string) bool { return strings.HasPrefix(user, serviceAccountPrefix) }
+func isSharedIdentity(user string) bool { return strings.HasPrefix(user, sharedIdentityPrefix) }
 
 func decisionRank(state string) int {
 	switch state {
@@ -115,14 +104,18 @@ func decisionRank(state string) int {
 
 // versionInfo is what an approval's evaluation needs to know about its subject.
 type versionInfo struct {
-	kind        string
-	name        string
 	hash        string
 	publishedBy string
+	created     time.Time
 }
 
-func (e *engine) guidance() string {
-	who := "a person who holds the Role " + api.RoleApprover + " in the namespace " + e.ns.Name
+func (e *engine) guidance() string { return e.guidanceIn(e.ns.Name) }
+
+func (e *engine) guidanceIn(namespace string) string {
+	if namespace != e.ns.Name && namespace == e.platformNS {
+		return "A platform approver can approve it in the platform namespace " + namespace + "."
+	}
+	who := "a person who holds the Role " + api.RoleApprover + " in the namespace " + namespace
 	if e.mode == api.ModeTwoPerson {
 		who += " and is not the publisher of the version"
 	} else {
@@ -135,23 +128,42 @@ func (e *engine) guidance() string {
 	return s
 }
 
+// shapeOK says whether an approval has a known decision and exactly one approver.
+func shapeOK(a Approval) bool {
+	switch a.Spec.State {
+	case api.StateApproved, api.StateDeprecated, api.StateRetired:
+	default:
+		return false
+	}
+	return (a.Spec.Approver.User == "") == (a.Spec.Approver.Platform != nil)
+}
+
+// modeFor is the mode an approval is judged under: the namespace's mode, or self when the namespace's mode entry has a date and
+// both the approval and its version were created before it.
+func (e *engine) modeFor(a Approval, vi versionInfo) string {
+	if e.mode == api.ModeTwoPerson && !e.ns.StrictFrom.IsZero() && a.Created.Before(e.ns.StrictFrom) && vi.created.Before(e.ns.StrictFrom) {
+		return api.ModeSelf
+	}
+	return e.mode
+}
+
 // evalApproval decides whether one approval counts for its subject.
 func (e *engine) evalApproval(vi versionInfo, a Approval) ApprovalResult {
-	r := ApprovalResult{Name: a.Name, Decision: a.Spec.State, Mode: e.mode}
+	mode := e.modeFor(a, vi)
+	r := ApprovalResult{Name: a.Name, Decision: a.Spec.State, Mode: mode}
 	ignore := func(code, format string, args ...any) ApprovalResult {
 		r.Code = code
 		r.Message = fmt.Sprintf(format, args...)
 		return r
 	}
-	switch a.Spec.State {
-	case api.StateApproved, api.StateDeprecated, api.StateRetired:
-	default:
+	if !shapeOK(a) {
+		switch a.Spec.State {
+		case api.StateApproved, api.StateDeprecated, api.StateRetired:
+			return ignore(CodePolicyViolation, "the approver must be exactly one of a user and the platform")
+		}
 		return ignore(CodePolicyViolation, "the decision %q is not Approved, Deprecated or Retired", a.Spec.State)
 	}
 	user, platform := a.Spec.Approver.User, a.Spec.Approver.Platform != nil
-	if (user == "") == !platform { // neither, or both
-		return ignore(CodePolicyViolation, "the approver must be exactly one of a user and the platform")
-	}
 	if a.Spec.State != api.StateApproved {
 		// Deprecated and Retired bind the version, whatever its content. Any approver counts, in every mode, the publisher
 		// included: a stop never needs a second person, and ignoring one would be the unsafe way to be wrong.
@@ -168,34 +180,31 @@ func (e *engine) evalApproval(vi versionInfo, a Approval) ApprovalResult {
 		return ignore(CodeHashMismatch, "the approved hash is not the hash of the version's content")
 	}
 	if platform {
-		allowed := false
-		switch {
-		case a.Creator == "":
-			// The creator is unknown. The admission guard has already refused approver.platform from an identity that is not
-			// listed, so only the namespace is left to check here.
-			allowed = e.platform
-		default:
-			allowed = e.breakGlass[a.Creator] || (e.platform && e.platformApprovers[a.Creator])
+		// Only in the platform namespace. When the caller knows who created the object, that identity must be listed. A break-glass
+		// approval in a team namespace does not count in slice 1: it needs a trusted record of who created it.
+		allowed := e.platform
+		if allowed && a.Creator != "" {
+			allowed = e.platformApprovers[a.Creator] || e.breakGlass[a.Creator]
 		}
 		if !allowed {
-			return ignore(CodePlatformApprovalNotAllowed, "a platform approval counts only from a listed identity, and only in a platform namespace (a break-glass identity may write it anywhere)")
+			return ignore(CodePlatformApprovalNotAllowed, "a platform approval counts only from a listed identity, and only in the platform namespace")
 		}
 		r.Accepted, r.Code, r.Message = true, CodeAccepted, "a platform approval of the exact content"
 		return r
 	}
-	if e.mode == api.ModeTwoPerson {
+	if mode == api.ModeTwoPerson {
 		if user == vi.publishedBy {
 			return ignore(CodeSelfApproval, "in mode two-person the approver may not be the publisher of the version")
 		}
-		if isServiceAccount(user) || isServiceAccount(vi.publishedBy) {
+		if isSharedIdentity(user) || isSharedIdentity(vi.publishedBy) {
 			if !(e.gitOps[user] && e.gitOps[vi.publishedBy]) {
-				return ignore(CodeSharedIdentity, "in mode two-person a ServiceAccount cannot stand for a person on either side, unless both identities are listed GitOps identities")
+				return ignore(CodeSharedIdentity, "in mode two-person a name that starts with system: (a ServiceAccount or a system user) cannot stand for a person on either side, unless both identities are listed GitOps identities")
 			}
 			r.ApprovedVia = "GitOps"
 		}
 	}
 	r.Accepted, r.Code = true, CodeAccepted
-	r.Message = "an approval of the exact content, mode " + e.mode
+	r.Message = "an approval of the exact content, mode " + mode
 	if r.ApprovedVia != "" {
 		r.Message += ", via GitOps: the cluster saw two applier identities, not two people"
 	}
@@ -208,13 +217,97 @@ type parsed struct {
 	publishedBy string
 	digest      string
 	origin      string
+	originBad   bool
 	tools       []string
 	pins        []api.ProfileServer
 	err         string
 }
 
+// node describes the fields a spec may hold: an object has keys, a list has elem, a scalar has neither.
+type node struct {
+	keys map[string]*node
+	elem *node
+}
+
+var leaf = &node{}
+
+func obj(k map[string]*node) *node { return &node{keys: k} }
+
+var serverSpecShape = obj(map[string]*node{
+	"toolServer": leaf, "version": leaf, "publishedBy": leaf,
+	"source": obj(map[string]*node{
+		"remote": obj(map[string]*node{"url": leaf, "transport": leaf, "credential": obj(map[string]*node{"header": leaf, "key": leaf})}),
+		"image":  obj(map[string]*node{"reference": leaf, "port": leaf}),
+	}),
+	"tools": {elem: obj(map[string]*node{"name": leaf, "effect": leaf})},
+})
+
+var profileSpecShape = obj(map[string]*node{
+	"toolProfile": leaf, "version": leaf, "publishedBy": leaf, "codeMode": leaf,
+	"servers": {elem: obj(map[string]*node{
+		"toolServerVersion": obj(map[string]*node{"namespace": leaf, "name": leaf, "hash": leaf}),
+		"tools":             {elem: leaf},
+	})},
+})
+
+// checkShape refuses a key the schema does not know, and a key written in another case: the fields the logic reads are exactly
+// the fields the hash covers.
+func checkShape(v any, n *node, path string) error {
+	switch x := v.(type) {
+	case map[string]any:
+		if n.keys == nil {
+			return fmt.Errorf("%s: an object where the schema has none", path)
+		}
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			child, ok := n.keys[k]
+			if !ok {
+				return fmt.Errorf("%s.%s: a field the schema does not know (the names are case sensitive)", path, k)
+			}
+			if err := checkShape(x[k], child, path+"."+k); err != nil {
+				return err
+			}
+		}
+	case []any:
+		if n.elem == nil {
+			return fmt.Errorf("%s: a list where the schema has none", path)
+		}
+		for i, e := range x {
+			if err := checkShape(e, n.elem, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func parseVersion(v Version) parsed {
 	var p parsed
+	var shape *node
+	switch v.Kind {
+	case api.ToolServerVersionKind:
+		shape = serverSpecShape
+	case api.ToolProfileVersionKind:
+		shape = profileSpecShape
+	default:
+		p.err = "the kind " + v.Kind + " is not a version kind"
+		return p
+	}
+	var generic any
+	dec := json.NewDecoder(bytes.NewReader(v.Spec))
+	dec.UseNumber()
+	if err := dec.Decode(&generic); err != nil {
+		p.err = "the spec cannot be read: " + err.Error()
+		return p
+	}
+	if err := checkShape(generic, shape, "spec"); err != nil {
+		p.err = "the spec is not read: " + err.Error()
+		return p
+	}
 	switch v.Kind {
 	case api.ToolServerVersionKind:
 		var s api.ToolServerVersionSpec
@@ -223,14 +316,15 @@ func parseVersion(v Version) parsed {
 			return p
 		}
 		p.item, p.version, p.publishedBy = s.ToolServer, s.Version, s.PublishedBy
-		if s.Source.Image != nil {
+		if s.Source.Image != nil && strings.Contains(s.Source.Image.Reference, "@") {
 			p.digest = normalizeDigest(s.Source.Image.Reference)
-			if !strings.Contains(s.Source.Image.Reference, "@") {
-				p.digest = ""
-			}
 		}
 		if s.Source.Remote != nil {
-			p.origin = normalizeOrigin(s.Source.Remote.URL)
+			if o, ok := normalOrigin(s.Source.Remote.URL); ok {
+				p.origin = o
+			} else {
+				p.originBad = true
+			}
 		}
 		for _, t := range s.Tools {
 			p.tools = append(p.tools, t.Name)
@@ -242,17 +336,20 @@ func parseVersion(v Version) parsed {
 			return p
 		}
 		p.item, p.version, p.publishedBy, p.pins = s.ToolProfile, s.Version, s.PublishedBy, s.Servers
-	default:
-		p.err = "the kind " + v.Kind + " is not a version kind"
 	}
 	return p
 }
 
-// evalVersion evaluates one version with the approvals that name it. servers is how a profile version finds the server
-// versions it pins. itemExists says whether the item object is in the same namespace.
+// evalVersion evaluates one version with the approvals that name it. itemExists says whether the item object is in the same namespace.
 func (e *engine) evalVersion(v Version, itemExists bool, approvals []Approval) VersionResult {
 	p := parseVersion(v)
 	res := VersionResult{Kind: v.Kind, Name: v.Name, Created: v.Created, Item: p.item, Version: p.version, State: api.StateDraft, Tools: p.tools}
+	if len(p.tools) > 0 {
+		res.toolSet = make(map[string]struct{}, len(p.tools))
+		for _, t := range p.tools {
+			res.toolSet[t] = struct{}{}
+		}
+	}
 	if p.err != "" {
 		res.Item, res.Version = splitObjectName(v.Name)
 	}
@@ -279,15 +376,19 @@ func (e *engine) evalVersion(v Version, itemExists bool, approvals []Approval) V
 		res.Accepted, res.AcceptedCode, res.AcceptedMessage = true, CodeAccepted, "the version passes the schema, the policy and its reference checks"
 	}
 
-	// The deny list.
-	if p.digest != "" && e.denyDigests[p.digest] {
+	// The deny list. A spec that cannot be read strictly, and an origin that has no normal form, are blocked: fail closed.
+	switch {
+	case p.err != "" && v.Kind != "":
+		res.Blocked, res.BlockedBy = true, "spec"
+	case p.originBad:
+		res.Blocked, res.BlockedBy = true, "origin"
+	case p.digest != "" && e.denyDigests[p.digest]:
 		res.Blocked, res.BlockedBy = true, "digest"
-	}
-	if p.origin != "" && e.denyOrigins[p.origin] {
+	case p.origin != "" && e.denyOrigins[p.origin]:
 		res.Blocked, res.BlockedBy = true, "origin"
 	}
 
-	e.decideState(&res, approvals, p)
+	e.decideState(&res, approvals, versionInfo{hash: res.Hash, publishedBy: p.publishedBy, created: v.Created})
 	if res.Kind == api.ToolProfileVersionKind {
 		e.checkPins(&res, p)
 	}
@@ -303,15 +404,37 @@ func splitObjectName(name string) (item, version string) {
 	return name[:i], name[i+1:]
 }
 
+// lessApproval is a total order on approvals: creation time, name, then the content of the spec, so that two objects with the same
+// name (which the API server never allows) still sort the same way.
 func lessApproval(a, b Approval) bool {
 	if !a.Created.Equal(b.Created) {
 		return a.Created.Before(b.Created)
 	}
-	return a.Name < b.Name
+	if a.Name != b.Name {
+		return a.Name < b.Name
+	}
+	if a.Spec.Subject.Hash != b.Spec.Subject.Hash {
+		return a.Spec.Subject.Hash < b.Spec.Subject.Hash
+	}
+	if a.Spec.Approver.User != b.Spec.Approver.User {
+		return a.Spec.Approver.User < b.Spec.Approver.User
+	}
+	if a.Spec.State != b.Spec.State {
+		return a.Spec.State < b.Spec.State
+	}
+	if (a.Spec.Approver.Platform != nil) != (b.Spec.Approver.Platform != nil) {
+		return a.Spec.Approver.Platform == nil
+	}
+	return a.Creator < b.Creator
 }
 
-func (e *engine) decideState(res *VersionResult, approvals []Approval, p parsed) {
-	vi := versionInfo{kind: res.Kind, name: res.Name, hash: res.Hash, publishedBy: p.publishedBy}
+func (e *engine) isKnown(res *VersionResult) bool {
+	return res.Hash != "" && e.known[KnownKey{res.Kind, res.Name, res.Hash}]
+}
+
+// decideState sets the state of a version from its approvals and the deny list. Nothing remembered is a reason for a yes: Known only
+// gives the name Lapsed to a version that has no counting approval now.
+func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versionInfo) {
 	// The order in which approvals are looked at: Retired, Deprecated, Approved, any other; oldest first; then by name.
 	ordered := append([]Approval(nil), approvals...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -323,15 +446,19 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, p parsed)
 	})
 	var retired, deprecated, approved *ApprovalResult
 	res.Approvals = make([]ApprovalResult, 0, len(ordered))
-	for i, a := range ordered {
+	judgedApproved := 0
+	for _, a := range ordered {
 		var ar ApprovalResult
-		if i >= MaxApprovalsPerVersion {
-			ar = ApprovalResult{Name: a.Name, Decision: a.Spec.State, Mode: e.mode, Code: CodeNotConsidered,
-				Message: fmt.Sprintf("only %d approvals of one version are looked at, Retired first, then Deprecated, then Approved, oldest first", MaxApprovalsPerVersion)}
-		} else {
-			ar = e.evalApproval(vi, a)
+		if a.Spec.State == api.StateApproved && shapeOK(a) {
+			judgedApproved++
+			if judgedApproved > MaxApprovalsPerVersion {
+				ar = ApprovalResult{Name: a.Name, Decision: a.Spec.State, Mode: e.modeFor(a, vi), Code: CodeNotConsidered,
+					Message: fmt.Sprintf("only %d Approved decisions of one version are judged, oldest first", MaxApprovalsPerVersion)}
+				res.Approvals = append(res.Approvals, ar)
+				continue
+			}
 		}
-		res.Approvals = append(res.Approvals, ar)
+		res.Approvals = append(res.Approvals, e.evalApproval(vi, a))
 	}
 	for i := range res.Approvals {
 		ar := &res.Approvals[i]
@@ -356,8 +483,8 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, p parsed)
 	}
 	sort.Strings(res.ApprovalNames)
 
-	key := VersionKey{res.Kind, res.Name}
-	seedRetired := e.platform && strings.HasPrefix(res.Version, seedPrefix) && e.seeds != nil && res.Hash != "" && !e.seeds[res.Hash]
+	isSeed := e.platform && strings.HasPrefix(res.Version, seedPrefix)
+	seedRetired := isSeed && len(e.seeds) > 0 && res.Hash != "" && !e.seeds[res.Hash]
 	switch {
 	case seedRetired:
 		res.State, res.StateCode = api.StateRetired, CodeRetired
@@ -366,7 +493,7 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, p parsed)
 		retired.Decisive = true
 		res.State, res.StateCode, res.DecidedBy = api.StateRetired, CodeRetired, retired.Name
 		res.StateMessage = "a Retired approval applies; it is final"
-	case deprecated != nil && (approved != nil || e.known[key]):
+	case deprecated != nil && approved != nil:
 		deprecated.Decisive = true
 		res.State, res.StateCode, res.DecidedBy = api.StateDeprecated, CodeDeprecated, deprecated.Name
 		res.StateMessage = "a Deprecated approval applies: what runs keeps it, a new reference is refused"
@@ -374,12 +501,12 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, p parsed)
 		approved.Decisive = true
 		res.State, res.StateCode, res.DecidedBy = api.StateApproved, CodeAccepted, approved.Name
 		res.StateMessage = "an Approved approval of the exact content counts"
-	case e.known[key] && e.ns.Terminating:
+	case e.isKnown(res) && e.ns.Terminating:
 		res.State, res.StateCode = api.StateDraft, CodeNamespaceTerminating
 		res.StateMessage = "the namespace is being deleted, so a version without an approval is not reported as lapsed"
-	case e.known[key]:
+	case e.isKnown(res):
 		res.State, res.StateCode = api.StateLapsed, CodeLapsed
-		res.StateMessage = "it was approved and no approval counts now: what runs keeps it, a new reference is refused"
+		res.StateMessage = "it was approved and no approval of this content counts now: what runs keeps it, a new reference is refused. " + e.guidance()
 	default:
 		res.State, res.StateCode = api.StateDraft, CodeAwaitingApproval
 		res.StateMessage = "no approval counts yet. " + e.guidance()
@@ -391,9 +518,12 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, p parsed)
 			}
 		}
 	}
+	// a seed list that is not loaded is unknown, not an answer: a chart- version of the platform namespace is not served until it is
+	res.seedUnknown = isSeed && len(e.seeds) == 0
 }
 
-// checkPins judges every server version a profile version pins.
+// checkPins judges every server version a profile version pins. A pin is usable only when the server version has a counting
+// approval now (Approved or Deprecated).
 func (e *engine) checkPins(res *VersionResult, p parsed) {
 	if len(p.pins) > api.MaxProfileServers {
 		res.Pins = append(res.Pins, PinResult{Stop: true, Code: CodePolicyViolation,
@@ -413,7 +543,7 @@ func (e *engine) checkPins(res *VersionResult, p parsed) {
 		pr := PinResult{Namespace: ref.Namespace, Name: ref.Name, Hash: ref.Hash}
 		sv := e.servers[ServerKey{ref.Namespace, ref.Name}]
 		switch {
-		case ref.Namespace != e.ns.Name && ref.Namespace != e.platformNS:
+		case ref.Namespace != e.ns.Name && (e.platformNS == "" || ref.Namespace != e.platformNS):
 			pr.Stop, pr.Code, pr.Message = true, CodePolicyViolation, "a server version in another team's namespace cannot be named: only the profile's own namespace and the platform namespace"
 		case sv == nil:
 			pr.Stop, pr.Code, pr.Message = true, CodeReferenceNotFound, "the server version "+ref.Name+" does not exist in "+ref.Namespace
@@ -425,9 +555,11 @@ func (e *engine) checkPins(res *VersionResult, p parsed) {
 			pr.Stop, pr.Code, pr.Message = true, CodeBlocked, "the server version "+ref.Name+" is on the platform deny list"
 		case sv.State == api.StateRetired:
 			pr.Stop, pr.Code, pr.Message = true, CodeServerRetired, "the server version "+ref.Name+" is retired"
+		case sv.State == api.StateLapsed:
+			pr.Code, pr.Message = CodeLapsed, "the server version "+ref.Name+" has no approval that counts now, so a new use of the profile waits. "+e.guidanceIn(ref.Namespace)
 		case sv.State == api.StateDraft:
-			pr.Code, pr.Message = CodeAwaitingApproval, "the server version "+ref.Name+" is not approved yet"
-		case !subset(s.Tools, sv.Tools):
+			pr.Code, pr.Message = CodeAwaitingApproval, "the server version "+ref.Name+" is not approved yet, so the profile waits. "+e.guidanceIn(ref.Namespace)
+		case !subset(s.Tools, sv):
 			pr.Stop, pr.Code, pr.Message = true, CodePolicyViolation, "a tool the profile names is not offered by the server version "+ref.Name
 		default:
 			pr.OK, pr.Code, pr.Message = true, CodeAccepted, "the server version "+ref.Name+" is "+sv.State
@@ -436,16 +568,20 @@ func (e *engine) checkPins(res *VersionResult, p parsed) {
 	}
 }
 
-func subset(want, have []string) bool {
+// subset reports whether every wanted tool is offered by the server version. The tool set of a version is built once.
+func subset(want []string, sv *VersionResult) bool {
 	if len(want) == 0 {
 		return true
 	}
-	h := make(map[string]bool, len(have))
-	for _, s := range have {
-		h[s] = true
+	set := sv.toolSet
+	if set == nil && len(sv.Tools) > 0 { // a result made by hand
+		set = make(map[string]struct{}, len(sv.Tools))
+		for _, t := range sv.Tools {
+			set[t] = struct{}{}
+		}
 	}
 	for _, w := range want {
-		if !h[w] {
+		if _, ok := set[w]; !ok {
 			return false
 		}
 	}
@@ -470,14 +606,15 @@ func pinsStop(r *VersionResult) *PinResult {
 	return nil
 }
 
-// decideUse sets the two decisions: a new reference, and what already runs.
+// decideUse sets the two decisions: a new reference, and what already runs. What already runs is stopped only by a retirement,
+// the deny list, a spec that cannot be read, or a pin that must stop; a missing item object is not one of them.
 func (e *engine) decideUse(res *VersionResult) {
 	stop := pinsStop(res)
 	switch {
-	case !res.Accepted:
-		res.KeepRunning = Decision{false, res.AcceptedCode, res.AcceptedMessage}
 	case res.Blocked:
 		res.KeepRunning = Decision{false, CodeBlocked, "the platform deny list stops it (" + res.BlockedBy + ")"}
+	case !res.Accepted && res.AcceptedCode != CodeReferenceNotFound:
+		res.KeepRunning = Decision{false, res.AcceptedCode, res.AcceptedMessage}
 	case res.State == api.StateRetired:
 		res.KeepRunning = Decision{false, CodeRetired, res.StateMessage}
 	case stop != nil:
@@ -486,8 +623,16 @@ func (e *engine) decideUse(res *VersionResult) {
 		res.KeepRunning = Decision{true, CodeAccepted, "nothing stops what already uses it"}
 	}
 	switch {
+	case !res.Accepted:
+		code, msg := res.AcceptedCode, res.AcceptedMessage
+		if res.Blocked {
+			code, msg = CodeBlocked, "the platform deny list or an unreadable spec stops it ("+res.BlockedBy+")"
+		}
+		res.NewUse = Decision{false, code, msg}
 	case !res.KeepRunning.Allowed:
 		res.NewUse = res.KeepRunning
+	case res.seedUnknown:
+		res.NewUse = Decision{false, CodePolicyViolation, "the list of seeded hashes is not loaded, so a chart- version is not used"}
 	case res.State != api.StateApproved:
 		res.NewUse = Decision{false, res.StateCode, res.StateMessage}
 	case !pinsOK(res):

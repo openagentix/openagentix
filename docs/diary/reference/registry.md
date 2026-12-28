@@ -443,9 +443,9 @@ The package `internal/registry/contenthash` is the one Go function of ADR 0033 "
 | Input | Output |
 |---|---|
 | the item, its version objects (spec as stored), the approvals that name them, the mode of the namespace, the identity lists, the deny list, the time | for every version: its state, the approval that decided it, a verdict on every approval, whether a new reference may name it, whether what runs may keep it, whether it is the served version. For the item: the counts, the served version and its Ready reason |
-| a reference, the evaluation of the profile and of the versions it pins, what runs today, and whether the agent is new | use a version, keep the running version, wait (`AwaitingApproval`), or refuse |
+| a reference, the evaluation of the profile and of the versions it pins, what runs today (name and content hash, from objects the controller rendered), and whether the agent is new | use a version, keep the running version, wait (`AwaitingApproval`), refuse, or `Unknown` (a needed object is not in the cache: do nothing, try again) |
 
-States: `Draft` (no approval counts; the reason says why), `Approved`, `Deprecated`, `Lapsed`, `Retired`. A blocked version keeps the state its approvals give and is never served.
+States: `Draft` (no approval counts; the reason says why), `Approved`, `Deprecated`, `Lapsed` (named so only by the caller's memory; it counts for nothing), `Retired`. A blocked version keeps the state its approvals give and is never served.
 
 ### The rules
 
@@ -454,20 +454,20 @@ States: `Draft` (no approval counts; the reason says why), `Approved`, `Deprecat
 | An `Approved` decision binds the content | It counts only when its hash equals the hash the logic computes from the version's spec. A missing or different hash is ignored with `HashMismatch`. A hash found in a status is never read |
 | `Deprecated` and `Retired` bind the version | They count whatever the content and whatever the hash field says |
 | Mode `self` | The author's `Approved` counts |
-| Mode `two-person` | The author's `Approved` is ignored (`SelfApproval`). It is also ignored when the publisher or the approver is a ServiceAccount, unless both are listed GitOps identities (`SharedIdentity`; the same ServiceAccount on both sides is still `SelfApproval`). `Deprecated` and `Retired` from anyone, the author included, count |
+| Mode `two-person` | The author's `Approved` is ignored (`SelfApproval`). It is also ignored when the publisher or the approver has a name that starts with `system:` (a ServiceAccount or a system user), unless both are listed GitOps identities (`SharedIdentity`; the same ServiceAccount on both sides is still `SelfApproval`). `Deprecated` and `Retired` from anyone, the author included, count |
 | Any other mode value | Read as `two-person`, the stricter |
 | Most restrictive wins | `Retired`, then `Deprecated`, then `Approved`, whatever the order in time. A later `Approved` never brings back a retired or deprecated version. Which approval is the decisive one: the oldest of the winning kind, then by name |
-| `Deprecated` needs a basis | A `Deprecated` decision applies to a version that has a counting `Approved` decision, or that the caller already counted as approved. A never-approved version that someone deprecates stays a draft and is not served |
-| `Lapsed` | The logic cannot see a deleted approval, so the caller passes `Known`: the versions it has itself counted as approved. A version in `Known` with no counting approval is `Lapsed`; without it, it is a `Draft`. A running agent keeps a version that is a draft again, shown as lapsed |
-| A mode change | The logic recomputes under the mode it is given. An approval that no longer passes does not count, so the version is `Lapsed` (when `Known`) and what runs keeps running. The ADR sentence that an accepted approval is never revoked by a mode change needs a stored `evaluatedMode`, which must not be trusted, so it is not implemented |
-| The deny list | A version whose image digest or remote origin is on the list is blocked, whatever its approvals, under any item name and version string. Origins are compared as scheme, host and port, in lower case, without the default port and without a path |
-| A platform approval | Counts in a platform namespace; elsewhere only from a break-glass identity the caller names in `Creator`. With no `Creator` the guard's check is trusted for a platform namespace only |
-| A version without its item | `ReferenceNotFound`. A retirement and the deny list still apply to it |
+| `Deprecated` needs a basis | A `Deprecated` decision applies only to a version that has a counting `Approved` decision now. Without one the version stays `Draft` (or `Lapsed`) and is not served |
+| `Lapsed` | The logic cannot see a deleted approval, so the caller passes `Known`, keyed by kind, name and hash. It changes only the name of a state: a version in `Known` with no counting approval now is `Lapsed`, otherwise `Draft`. No decision reads it. A `Lapsed` version is never served, never a fallback and never a pin for a new use. An agent that runs exactly that name and hash keeps it |
+| A mode change | The logic judges by the mode it is given, every time. An approval that no longer passes does not count, so the version is `Lapsed` (when known) and what runs keeps running. A namespace's mode entry may carry a date (`StrictFrom`): an approval is judged under `self` only when both the approval and its version were created before it. `status.evaluatedMode` is information only (ADR 0033 Amendment 3) |
+| The deny list | A version whose image digest or remote origin is on the list is blocked, whatever its approvals, under any item name and version string. Origins are compared in normal form: lower case, no trailing dot, canonical IP addresses, the port as a number with the scheme default removed, no path. A source whose origin has no normal form (a `%` in the host, non-ASCII letters, a short or numeric IPv4 form) is blocked. A spec with an unknown or differently cased key is blocked too |
+| A platform approval | Counts only in the platform namespace, and from a listed identity when the caller names the creator. A break-glass approval in a team namespace does not count in slice 1. An empty platform namespace name matches no namespace |
+| A version without its item | `ReferenceNotFound` for new use. What runs on it keeps running. A retirement and the deny list still apply to it |
 | A namespace being deleted | A version whose approval is gone is a `Draft` with reason `NamespaceTerminating`, never `Lapsed` |
-| Seeded versions | A `chart-` version string is accepted only in the platform namespace. When the caller passes a seed list, a `chart-` version whose hash is not in it is `Retired` |
-| A profile version | It is served only when every server version it pins exists in its own or the platform namespace, has the pinned hash, is not blocked or retired, is not a draft, and offers the tools named. A deprecated or lapsed server version does not stop it |
-| The served version | The newest (creation time, then the version string read as numbers, then the name) that is `Approved`, `Deprecated` or `Lapsed`, not blocked, not held back by a gateway cap and within the cap on versions |
-| Never stuck | An agent that runs keeps its version unless it is retired or blocked (or a pin is). A changed definition that names a version that cannot be used keeps the previous one with `PreviousGenerationRunning`. A new agent with only a draft is `AwaitingApproval` with a sentence that names the mode, the Role and the contact. Narrowing the allow-list keeps what runs and refuses new use. An unpinned agent follows the served version when it is approved, and falls back to the newest servable one when its own is retired |
+| Seeded versions | A `chart-` version string is accepted only in the platform namespace. Trust comes from the seed list of full hashes: a `chart-` version not in a non-empty list is `Retired`; with an empty or missing list no `chart-` version is served. The suffix is a name only |
+| A profile version | It is served only when every server version it pins exists in its own or the platform namespace, has the pinned hash, is not blocked or retired, has a counting approval now (`Approved` or `Deprecated`), and offers the tools named. A pin to a draft or lapsed server version makes new use wait, and the sentence names the way forward; agents that already run it keep it |
+| The served version | The newest (creation time, then the version string read as numbers, then the name, then the hash) with a counting approval now (`Approved` or `Deprecated`), not blocked, not held back by a gateway cap and within the cap on versions |
+| Never stuck | An agent that runs exactly a version (name and hash) keeps it unless it is retired or blocked (or a pin is). A changed definition that names a version that cannot be used keeps the previous one with `PreviousGenerationRunning`. A new agent with only a draft is `AwaitingApproval` with a sentence that names the mode, the Role and the contact. Narrowing the allow-list keeps what runs and refuses new use. An unpinned agent moves only forward, to a newer version that can be newly used; it moves back only when its own version must stop. A missing cache entry is `Unknown`, not a refusal |
 | The string `toolProfile` | Resolves in the platform namespace only, and only to versions whose string starts with `chart-`, never to a team item |
 
 ### Limits
@@ -476,11 +476,11 @@ The ADR sets size limits and targets per cluster, not caps for this logic. These
 
 | Limit | Value | What happens beyond it |
 |---|---|---|
-| Versions of one item considered | 500 (the newest by creation time, then version string, then name) | An older version is still evaluated, so a retirement and the deny list keep applying, and what runs on it keeps running. A new reference to it is refused (`NotConsidered`) and it is never served |
-| Approvals of one version looked at | 64, in the order Retired, Deprecated, Approved, each oldest first, then by name | The rest are ignored (`NotConsidered`). A flood of approvals cannot hide a `Retired` or a `Deprecated` decision. It can push a later `Approved` decision out |
+| Versions of one item considered | 500 versions with a counting approval (the newest by creation time, then version string, then name) | An older one is still evaluated, so a retirement and the deny list keep applying, and what runs on it keeps running. A new reference to it is refused (`NotConsidered`) and it is never served. Drafts are not counted |
+| Approvals of one version looked at | A search for `Retired` and `Deprecated` over all of them; 64 judged `Approved` ones, oldest first, then by name | The rest of the `Approved` ones are ignored (`NotConsidered`). A malformed approval takes no place. A flood of approvals cannot hide a `Retired` or a `Deprecated` decision |
 | Servers in a profile version, tools in a profile version | 16 and 256 (the schema's limits) | `PolicyViolation` |
 
-At the ADR's targets for one namespace (1,000 servers with 10 versions, 2,000 profiles with 5 versions, 50,000 approvals), measured on an Apple M1 Pro: about 0.41 s and 250 MB of allocation for a whole namespace, and a test checks that ten times the objects take about ten times as long.
+At the ADR's targets for one namespace (1,000 servers with 10 versions, 2,000 profiles with 5 versions, 50,000 approvals), on an Apple M1 Pro while other work ran on the machine: about 1.5 s and 380 MB of allocation for a whole namespace (0.4 s on an idle machine; numbers vary with load). A second benchmark builds 10,000 profile versions at the schema maximum (16 pins, 256 tools); a test checks that ten times the objects take about ten times as long.
 
 ### Reason codes
 
@@ -492,7 +492,7 @@ These are the reasons the logic returns. When the controller writes them to stat
 | `SubjectNotFound` | approval | the version it names does not exist in this namespace (or is another kind) |
 | `HashMismatch` | approval, version, resolution | an Approved decision, or a reference, carries a hash that is not the version's hash, so it counts as no approval |
 | `SelfApproval` | approval | mode two-person: the approver is the version's publisher (Approved only) |
-| `SharedIdentity` | approval | mode two-person: the publisher or the approver is a ServiceAccount, and not both are listed GitOps identities (Approved only) |
+| `SharedIdentity` | approval | mode two-person: the publisher or the approver has a name that starts with system: (a ServiceAccount or a system user), and not both are listed GitOps identities (Approved only) |
 | `PlatformApprovalNotAllowed` | approval | approver.platform written by an identity that may not write it (Approved only) |
 | `PolicyViolation` | approval, version, resolution | the object breaks a rule of the policy or of the schema, or the policy does not admit it; the sentence says which |
 | `ReferenceNotFound` | version, resolution | an object it names does not exist in the namespace (its item, a server version, a profile) |
@@ -510,6 +510,7 @@ These are the reasons the logic returns. When the controller writes them to stat
 | `ToolRetired` | resolution | the version the agent uses is retired: its tools stop |
 | `ToolBlocked` | resolution | the version the agent uses is on the deny list: its tools stop |
 | `PreviousGenerationRunning` | resolution | the changed definition is refused and the previous one keeps running |
+| `Unknown` | resolution | an object that is needed is not in the cache: nothing is changed, try again (this is not a refusal) |
 
 ## What is not built
 

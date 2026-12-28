@@ -408,3 +408,38 @@ func apply(root *any, p []any, mode string) bool {
 	}
 	return false
 }
+
+func nested(depth int) string {
+	// the top-level object is depth 1
+	return strings.Repeat(`{"a":`, depth-1) + `{}` + strings.Repeat(`}`, depth-1)
+}
+
+func TestNestingOf64IsAcceptedAndOf65IsRefused(t *testing.T) {
+	if _, err := JSON([]byte(nested(64))); err != nil {
+		t.Fatalf("64: %v", err)
+	}
+	var e *Error
+	if _, err := JSON([]byte(nested(65))); !errors.As(err, &e) || e.Code != CodeDepth {
+		t.Fatalf("65: %v", err)
+	}
+	// the same for lists
+	list := func(d int) string { return `{"a":` + strings.Repeat("[", d-1) + strings.Repeat("]", d-1) + `}` }
+	if _, err := JSON([]byte(list(64))); err != nil {
+		t.Fatalf("lists 64: %v", err)
+	}
+	if _, err := JSON([]byte(list(65))); !errors.As(err, &e) || e.Code != CodeDepth {
+		t.Fatalf("lists 65: %v", err)
+	}
+}
+
+func TestReplacementCharacterInAKeyIsRefused(t *testing.T) {
+	for _, in := range []string{"{\"a\ufffdb\":1}", `{"a\ufffdb":1}`, `{"a\ud800b":1}`} {
+		var e *Error
+		if _, err := JSON([]byte(in)); !errors.As(err, &e) || e.Code != CodeReplacement {
+			t.Errorf("%s: %v", in, err)
+		}
+	}
+	if _, err := JSON([]byte(`{"ab":"\ufffd"}`)); err == nil {
+		t.Error("a value with U+FFFD must be refused too")
+	}
+}

@@ -16,13 +16,15 @@ type Reference struct {
 	FromString bool
 }
 
-// Running is what an applied definition runs today.
+// Running is what an applied definition runs today. It must come from objects the controller itself rendered, never from a status field.
 type Running struct {
 	// Ref is the reference the applied definition had.
 	Ref Reference
-	// Profile and Version are what it resolved to (the profile item name and its version string).
+	// Profile and Version are what it resolved to (the profile item name and its version string), and Hash is the hash of that
+	// version's content when it was rendered. An agent keeps a version only when name and hash both match.
 	Profile string
 	Version string
+	Hash    string
 }
 
 // ResolveInput is the input of Resolve.
@@ -33,10 +35,11 @@ type ResolveInput struct {
 	// Allow is the policy allow-list: "namespace/name", "namespace/*", "*", or a bare name (the platform namespace).
 	Allow []string
 	// Profile is the evaluation of the profile item the reference names, with its versions and their pins (so also of every
-	// server version they pin). nil when the profile is not in the cache.
+	// server version they pin). nil means the item is not in the cache: the answer is Unknown. An item whose object does not exist
+	// is a result with Exists false.
 	Profile *ItemResult
 	// RunningProfile is the evaluation of the item the applied definition resolved from. Needed only when Running is set and
-	// the reference changed; it may be the same as Profile.
+	// the reference changed; it may be the same as Profile. nil then gives Unknown.
 	RunningProfile *ItemResult
 	Running        *Running
 	// New is true for an agent that has no applied generation. Running is then ignored.
@@ -50,12 +53,14 @@ const (
 	// OutcomeUse: use the version named in the result.
 	OutcomeUse Outcome = "Use"
 	// OutcomeKeep: keep the version that runs (named in the result), with the reason in Code. Nothing that runs is stopped
-	// by a missing or late approval.
+	// by a missing or late approval. Keep never creates a gateway from nothing: it only refrains from removing one.
 	OutcomeKeep Outcome = "Keep"
 	// OutcomeAwaiting: a new agent that has only a draft is not Ready (reason AwaitingApproval) and the message names the way forward.
 	OutcomeAwaiting Outcome = "AwaitingApproval"
 	// OutcomeRefused: nothing is used; Code and Message say why (retired, blocked, not found, not allowed).
 	OutcomeRefused Outcome = "Refused"
+	// OutcomeUnknown: a fact is missing (an object is not in the cache). Do nothing and try again. It is not a refusal.
+	OutcomeUnknown Outcome = "Unknown"
 )
 
 // ServerPin is one server version a resolved profile version pins.
@@ -100,6 +105,7 @@ func allowed(allow []string, platformNS, ns, name string) bool {
 func sameRef(a, b Reference) bool {
 	if a.FromString || b.FromString {
 		return a.FromString == b.FromString && a.Name == b.Name && a.Version == b.Version
+
 	}
 	return a == b
 }
@@ -116,12 +122,16 @@ func Resolve(in ResolveInput) Resolution {
 	ref := in.Ref.normalized(in.PlatformNamespace)
 	var run *Running
 	if !in.New && in.Running != nil {
-		run = in.Running
-		run.Ref = run.Ref.normalized(in.PlatformNamespace)
+		r := *in.Running
+		r.Ref = r.Ref.normalized(in.PlatformNamespace)
+		run = &r
 	}
 	unchanged := run != nil && sameRef(run.Ref, ref)
 	changed := run != nil && !unchanged
 
+	if in.Profile == nil {
+		return unknown("the tool profile " + ref.Namespace + "/" + ref.Name + " is not in the cache: nothing is changed, try again")
+	}
 	// refuse: the reference cannot be used. A changed definition keeps the previous generation; a new one is refused.
 	refuse := func(code, msg string) Resolution {
 		if changed {
@@ -133,8 +143,12 @@ func Resolve(in ResolveInput) Resolution {
 		return Resolution{Outcome: OutcomeRefused, Code: code, Message: msg}
 	}
 	// the steps in the order of ADR 0033 section 5: the target exists; its namespace is served; the allow-list admits it
-	if in.Profile == nil || !in.Profile.Exists {
-		return refuse(CodeReferenceNotFound, "the tool profile "+ref.Namespace+"/"+ref.Name+" does not exist")
+	if !in.Profile.Exists {
+		msg := "the tool profile " + ref.Namespace + "/" + ref.Name + " does not exist"
+		if unchanged {
+			return narrow(in, run, CodeReferenceNotFound, msg)
+		}
+		return refuse(CodeReferenceNotFound, msg)
 	}
 	served := false
 	for _, ns := range in.ServedNamespaces {
@@ -142,11 +156,15 @@ func Resolve(in ResolveInput) Resolution {
 			served = true
 		}
 	}
-	if !served {
-		return narrow(in, run, unchanged, changed, CodePolicyViolation, "the namespace "+ref.Namespace+" is not a served registry namespace")
-	}
-	if !allowed(in.Allow, in.PlatformNamespace, ref.Namespace, ref.Name) {
-		return narrow(in, run, unchanged, changed, CodePolicyViolation, "the policy allow-list does not admit "+ref.Namespace+"/"+ref.Name)
+	if !served || !allowed(in.Allow, in.PlatformNamespace, ref.Namespace, ref.Name) {
+		msg := "the namespace " + ref.Namespace + " is not a served registry namespace"
+		if served {
+			msg = "the policy allow-list does not admit " + ref.Namespace + "/" + ref.Name
+		}
+		if unchanged {
+			return narrow(in, run, CodeLapsed, msg)
+		}
+		return refuse(CodePolicyViolation, msg)
 	}
 
 	item := in.Profile
@@ -169,6 +187,10 @@ func Resolve(in ResolveInput) Resolution {
 		}
 	}
 	return newUse(in, ref, target, changed, run)
+}
+
+func unknown(msg string) Resolution {
+	return Resolution{Outcome: OutcomeUnknown, Code: CodeUnknown, Message: msg}
 }
 
 // noServed says why a profile serves nothing: the code and the sentence.
@@ -206,8 +228,12 @@ func noServed(item *ItemResult, chartOnly bool) (string, string) {
 	case stopped == n:
 		return CodeToolRetired, "no version of the tool profile " + item.Name + " can be used: every one is retired, blocked or refused"
 	}
-	if pending.State == api.StateDraft {
+	switch pending.State {
+	case api.StateDraft, api.StateLapsed:
 		return CodeAwaitingApproval, "the version " + pending.Version + " of the tool profile " + item.Name + " waits: " + pending.StateMessage
+	}
+	if pending.NewUse.Code == CodeLapsed { // a pin without a counting approval: the profile waits
+		return CodeAwaitingApproval, "the version " + pending.Version + " of the tool profile " + item.Name + " waits: " + pending.NewUse.Message
 	}
 	if pending.NewUse.Message != "" {
 		return pending.NewUse.Code, pending.NewUse.Message
@@ -245,7 +271,7 @@ func use(ns string, v *VersionResult, item string) Resolution {
 func stateStop(v *VersionResult) (string, string) {
 	switch {
 	case v.Blocked:
-		return CodeToolBlocked, "the version " + v.Version + " of the tool profile or a server version it pins is on the platform deny list: its tools stop"
+		return CodeToolBlocked, "the version " + v.Version + " of the tool profile or a server version it pins is blocked (the deny list or a spec that cannot be read): its tools stop"
 	case v.State == api.StateRetired:
 		return CodeToolRetired, "the version " + v.Version + " is retired: its tools stop"
 	}
@@ -273,12 +299,12 @@ func newUse(in ResolveInput, ref Reference, target *VersionResult, changed bool,
 	switch {
 	case !target.KeepRunning.Allowed:
 		code, msg = stateStop(target)
-	case target.State == api.StateDraft, target.State == api.StateApproved && target.NewUse.Code == CodeAwaitingApproval:
+	case target.State == api.StateDraft, target.State == api.StateApproved && (target.NewUse.Code == CodeAwaitingApproval || target.NewUse.Code == CodeLapsed):
 		code, msg, awaiting = CodeAwaitingApproval, "the version "+target.Version+" of the tool profile "+ref.Name+" waits: "+target.NewUse.Message, true
 	case target.State == api.StateDeprecated:
 		code, msg = CodeDeprecated, "the version "+target.Version+" of the tool profile "+ref.Name+" is deprecated: a new reference to it is refused, name a newer version"
 	case target.State == api.StateLapsed:
-		code, msg = CodeLapsed, "the version "+target.Version+" of the tool profile "+ref.Name+" has lapsed: a new reference to it is refused"
+		code, msg = CodeLapsed, "the version "+target.Version+" of the tool profile "+ref.Name+" has no approval that counts now: a new reference to it is refused. "+target.StateMessage
 	default:
 		code, msg = target.NewUse.Code, target.NewUse.Message
 		awaiting = code == CodeAwaitingApproval
@@ -292,22 +318,39 @@ func newUse(in ResolveInput, ref Reference, target *VersionResult, changed bool,
 	return Resolution{Outcome: OutcomeRefused, Code: code, Message: msg}
 }
 
+// runningVersion finds the exact version an agent runs: by name, and by hash. Unknown when it is not in the cache or when the caller
+// did not say which content runs; refused when the content is another one.
+func runningVersion(item *ItemResult, run *Running) (*VersionResult, *Resolution) {
+	v := item.Version(api.VersionObjectName(run.Profile, run.Version))
+	switch {
+	case v == nil:
+		r := unknown("the version " + run.Version + " of the tool profile " + run.Profile + " that the agent runs is not in the cache: nothing is changed, try again")
+		return nil, &r
+	case run.Hash == "":
+		r := unknown("the hash of the content the agent runs was not given: nothing is changed")
+		return nil, &r
+	case v.Hash != run.Hash:
+		r := Resolution{Outcome: OutcomeRefused, Code: CodeHashMismatch, Message: "the content of the version " + run.Version + " is not the content the agent runs"}
+		return nil, &r
+	}
+	return v, nil
+}
+
 // keepPrevious keeps what the previous generation runs, after a refused change: reason PreviousGenerationRunning.
 func keepPrevious(in ResolveInput, run *Running, waitCode, waitMsg string) Resolution {
 	item := in.RunningProfile
 	if item == nil {
-		return Resolution{Outcome: OutcomeRefused, Code: CodeReferenceNotFound,
-			Message: "the profile the agent runs is not in the cache, so it cannot be checked; the change was refused because: " + waitMsg}
+		return unknown("the profile the agent runs is not in the cache, so it cannot be checked: nothing is changed, try again")
 	}
-	v := item.Version(api.VersionObjectName(run.Profile, run.Version))
-	if v == nil || !v.KeepRunning.Allowed {
-		code, msg := CodeReferenceNotFound, "the version the agent runs does not exist"
-		if v != nil {
-			code, msg = stateStop(v)
-		}
+	v, early := runningVersion(item, run)
+	if early != nil {
+		return *early
+	}
+	if !v.KeepRunning.Allowed {
+		code, msg := stateStop(v)
 		return Resolution{Outcome: OutcomeRefused, Code: code, Message: msg + " (the change was refused because: " + waitMsg + ")"}
 	}
-	r := keepResult(v, in.PlatformNamespace, run, item)
+	r := keepResult(v, run, item)
 	r.Outcome = OutcomeKeep
 	r.Code = CodePreviousGenerationRunning
 	r.Message = waitCode + ": " + waitMsg
@@ -315,63 +358,60 @@ func keepPrevious(in ResolveInput, run *Running, waitCode, waitMsg string) Resol
 }
 
 // keepResult fills the version fields and the RegistryCurrent condition for a version that keeps running.
-func keepResult(v *VersionResult, platformNS string, run *Running, item *ItemResult) Resolution {
-	ns := run.Ref.Namespace
-	r := Resolution{Namespace: ns, Profile: item.Name, Version: v.Version, Hash: v.Hash, Servers: pinsOf(v), Current: true, CurrentCode: CodeAccepted}
+func keepResult(v *VersionResult, run *Running, item *ItemResult) Resolution {
+	r := Resolution{Namespace: run.Ref.Namespace, Profile: item.Name, Version: v.Version, Hash: v.Hash, Servers: pinsOf(v), Current: true, CurrentCode: CodeAccepted}
 	switch v.State {
 	case api.StateDeprecated:
 		r.Current, r.CurrentCode, r.CurrentMessage = false, CodeDeprecated, "the version "+v.Version+" is deprecated; move to a newer one"
 	case api.StateLapsed:
-		r.Current, r.CurrentCode, r.CurrentMessage = false, CodeLapsed, "the version "+v.Version+" has lapsed: no approval counts any more; what runs keeps running"
+		r.Current, r.CurrentCode, r.CurrentMessage = false, CodeLapsed, "the version "+v.Version+" has no approval that counts now: what runs keeps running"
 	case api.StateDraft:
 		if v.StateCode == CodeNamespaceTerminating {
 			r.CurrentMessage = "the namespace of the registry is being deleted"
 		} else {
-			// it was approved when the agent started: its approval is gone, which is what lapsed means
+			// it ran, so it was approved when it started: its approval is gone, which is what lapsed means
 			r.Current, r.CurrentCode, r.CurrentMessage = false, CodeLapsed, "the version "+v.Version+" has no approval that counts now: what runs keeps running"
 		}
 	}
 	return r
 }
 
-// narrow handles a reference that the namespace list or the allow-list no longer admits: an unchanged definition keeps what runs.
-func narrow(in ResolveInput, run *Running, unchanged, changed bool, code, msg string) Resolution {
-	switch {
-	case unchanged:
-		v := in.Profile.Version(api.VersionObjectName(run.Profile, run.Version))
-		if v == nil || !v.KeepRunning.Allowed {
-			c, m := CodeReferenceNotFound, "the version the agent runs does not exist"
-			if v != nil {
-				c, m = stateStop(v)
-			}
-			return Resolution{Outcome: OutcomeRefused, Code: c, Message: m}
-		}
-		r := keepResult(v, in.PlatformNamespace, run, in.Profile)
-		r.Outcome = OutcomeKeep
-		// narrowing never hard-stops: what runs keeps running and new use is refused, shown as Lapsed (ADR 0033 3b rule 6)
-		r.Current, r.CurrentCode, r.CurrentMessage = false, CodeLapsed, msg+"; what runs keeps running and a new reference is refused"
-		r.Code, r.Message = CodeLapsed, r.CurrentMessage
-		return r
-	case changed:
-		return keepPrevious(in, run, code, msg)
+// narrow handles an unchanged reference that can no longer be used for new use (the item object is missing, the namespace list or the
+// allow-list no longer admits it): what runs keeps running and new use is refused. currentCode is the RegistryCurrent reason.
+func narrow(in ResolveInput, run *Running, currentCode, msg string) Resolution {
+	v, early := runningVersion(in.Profile, run)
+	if early != nil {
+		return *early
 	}
-	return Resolution{Outcome: OutcomeRefused, Code: code, Message: msg}
+	if !v.KeepRunning.Allowed {
+		code, m := stateStop(v)
+		return Resolution{Outcome: OutcomeRefused, Code: code, Message: m}
+	}
+	r := keepResult(v, run, in.Profile)
+	r.Outcome = OutcomeKeep
+	// narrowing never hard-stops: what runs keeps running and new use is refused (ADR 0033 3b rule 6)
+	r.Current, r.CurrentCode, r.CurrentMessage = false, currentCode, msg+"; what runs keeps running and a new reference is refused"
+	r.Code, r.Message = currentCode, r.CurrentMessage
+	return r
 }
 
-// followRunning is the case of an unchanged reference of an agent that already runs.
+// followRunning is the case of an unchanged reference of an agent that already runs. An unpinned agent only moves forward, to a newer
+// version that is approved now. It moves back only when the version it runs must stop.
 func followRunning(in ResolveInput, ref Reference, run *Running, item *ItemResult, chartOnly bool) Resolution {
-	cur := item.Version(api.VersionObjectName(run.Profile, run.Version))
+	cur, early := runningVersion(item, run)
+	if early != nil {
+		return *early
+	}
 	unpinned := ref.Version == ""
 	var srv *VersionResult
 	if unpinned {
 		srv = servedVersion(item, chartOnly)
-		// an unpinned agent follows the served version when the newer one is approved (a deprecated or lapsed one is not a new use)
-		if srv != nil && (cur == nil || srv.Name != cur.Name) && srv.NewUse.Allowed {
+	}
+	if cur.KeepRunning.Allowed {
+		if srv != nil && srv.Name != cur.Name && newer(srv, cur) && srv.NewUse.Allowed {
 			return use(ref.Namespace, srv, item.Name)
 		}
-	}
-	if cur != nil && cur.KeepRunning.Allowed {
-		r := keepResult(cur, in.PlatformNamespace, run, item)
+		r := keepResult(cur, run, item)
 		r.Namespace = ref.Namespace
 		if cur.State == api.StateApproved {
 			r.Outcome, r.Code, r.Message = OutcomeUse, CodeAccepted, "the version "+cur.Version+" is approved"
@@ -383,19 +423,16 @@ func followRunning(in ResolveInput, ref Reference, run *Running, item *ItemResul
 		}
 		return r
 	}
-	// what runs cannot go on. An unpinned agent falls back to the newest version that still serves.
-	if unpinned && srv != nil {
+	// what runs must stop. An unpinned agent falls back to the newest version that has a counting approval now.
+	if srv != nil {
 		r := use(ref.Namespace, srv, item.Name)
 		if srv.State != api.StateApproved {
 			r.Outcome = OutcomeKeep
-			rk := keepResult(srv, in.PlatformNamespace, run, item)
+			rk := keepResult(srv, run, item)
 			r.Current, r.CurrentCode, r.CurrentMessage = rk.Current, rk.CurrentCode, rk.CurrentMessage
 			r.Code, r.Message = r.CurrentCode, r.CurrentMessage
 		}
 		return r
-	}
-	if cur == nil {
-		return Resolution{Outcome: OutcomeRefused, Code: CodeReferenceNotFound, Message: "the version the agent runs does not exist"}
 	}
 	code, msg := stateStop(cur)
 	return Resolution{Outcome: OutcomeRefused, Code: code, Message: msg}

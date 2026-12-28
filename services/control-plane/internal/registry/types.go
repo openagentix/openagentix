@@ -18,15 +18,25 @@ import (
 // The limits of this package. They are not in the ADR (it names size limits for objects and targets per cluster, not caps
 // for an evaluation); these are chosen and recorded in the reference page.
 const (
-	// MaxVersionsPerItem is how many versions of one item are considered for new use and for serving: the newest ones by
-	// creation time, then by name. An older version is still evaluated (a retirement must keep applying), but a new
-	// reference to it is refused with NotConsidered and it is never served.
+	// MaxVersionsPerItem is how many versions of one item that have a counting approval (Approved or Deprecated) are considered
+	// for new use and for serving: the newest ones by creation time, then version order, then name. Drafts and lapsed versions
+	// are not counted, so they never push an approved version out. An older version is still evaluated (a retirement must keep
+	// applying), but a new reference to it is refused with NotConsidered and it is never served. The number of objects is bounded
+	// by the ResourceQuota of the namespace (ADR 0033, section 2).
 	MaxVersionsPerItem = 500
-	// MaxApprovalsPerVersion is how many approvals of one version are looked at, in this order: Retired first, then
-	// Deprecated, then Approved, each oldest first, then by name. The rest are ignored with NotConsidered. A flood of
-	// approvals can therefore push out a later Approved approval, never a Retired or a Deprecated one.
+	// MaxApprovalsPerVersion is how many Approved decisions of one version are judged, oldest first, then by name. A decision
+	// that is malformed does not use a place. Every Retired and Deprecated decision is judged, with no cap: each costs the same
+	// small amount, and a flood must never hide a stop.
 	MaxApprovalsPerVersion = 64
 )
+
+// KnownKey names content the caller remembers having counted as approved: the kind, the object name and the hash. A version whose
+// content hash differs from the remembered one is not known.
+type KnownKey struct {
+	Kind string
+	Name string
+	Hash string
+}
 
 // VersionKey names a version object in the namespace being evaluated.
 type VersionKey struct {
@@ -45,6 +55,10 @@ type Namespace struct {
 	Name string
 	// Mode is "self" or "two-person". Anything else is read as "two-person" (the stricter): the mode "policy" is not built.
 	Mode string
+	// StrictFrom is the date the namespace's mode entry may carry (ADR 0033 Amendment 3). When it is set and the mode is not
+	// self, an approval is judged under self only if both the approval and the version it names were created before it.
+	// Zero means there is no date: the mode applies to every approval.
+	StrictFrom time.Time
 	// Terminating is true when the namespace has a deletion timestamp.
 	Terminating bool
 	// ApproverContact is the team or group name the policy gives for the namespace. Shown in sentences, never a person.
@@ -150,8 +164,10 @@ type VersionResult struct {
 	BeyondCap   bool     // older than the newest MaxVersionsPerItem versions of its item
 	Held        string   // a sentence when a cap of the tool gateways holds it back (input), "" otherwise
 
-	Tools []string    // server versions: the tool names it offers
-	Pins  []PinResult // profile versions: one per server reference
+	Tools       []string            // server versions: the tool names it offers
+	toolSet     map[string]struct{} // Tools as a set, built once per version
+	seedUnknown bool                // a chart- version while the list of seeded hashes is not loaded
+	Pins        []PinResult         // profile versions: one per server reference
 }
 
 // Counts is status.versions of an item, plus the number of blocked versions.

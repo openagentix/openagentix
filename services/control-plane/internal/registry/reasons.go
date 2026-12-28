@@ -32,6 +32,7 @@ const (
 	CodeToolRetired               = "ToolRetired"
 	CodeToolBlocked               = "ToolBlocked"
 	CodePreviousGenerationRunning = "PreviousGenerationRunning"
+	CodeUnknown                   = "Unknown"
 )
 
 // CodeDoc documents one code: where it can appear, and what it means in one sentence.
@@ -50,7 +51,7 @@ var Codes = []CodeDoc{
 	{CodeSubjectNotFound, "approval", "the version it names does not exist in this namespace (or is another kind)", "RegistryApproval/Accepted"},
 	{CodeHashMismatch, "approval,version,resolution", "an Approved decision, or a reference, carries a hash that is not the version's hash, so it counts as no approval", "RegistryApproval/Accepted"},
 	{CodeSelfApproval, "approval", "mode two-person: the approver is the version's publisher (Approved only)", "RegistryApproval/Accepted"},
-	{CodeSharedIdentity, "approval", "mode two-person: the publisher or the approver is a ServiceAccount, and not both are listed GitOps identities (Approved only)", "RegistryApproval/Accepted"},
+	{CodeSharedIdentity, "approval", "mode two-person: the publisher or the approver has a name that starts with system: (a ServiceAccount or a system user), and not both are listed GitOps identities (Approved only)", "RegistryApproval/Accepted"},
 	{CodePlatformApprovalNotAllowed, "approval", "approver.platform written by an identity that may not write it (Approved only)", "RegistryApproval/Accepted"},
 	{CodePolicyViolation, "approval,version,resolution", "the object breaks a rule of the policy or of the schema, or the policy does not admit it; the sentence says which", "ToolServerVersion/Accepted"},
 	{CodeReferenceNotFound, "version,resolution", "an object it names does not exist in the namespace (its item, a server version, a profile)", "ToolServerVersion/Accepted"},
@@ -67,6 +68,7 @@ var Codes = []CodeDoc{
 	{CodeNotRendered, "item,version", "a cap of the tool gateways holds the version back", "ToolProfile/Ready"},
 	{CodeToolRetired, "resolution", "the version the agent uses is retired: its tools stop", ""},
 	{CodeToolBlocked, "resolution", "the version the agent uses is on the deny list: its tools stop", ""},
+	{CodeUnknown, "resolution", "an object that is needed is not in the cache: nothing is changed, try again (this is not a refusal)", ""},
 	{CodePreviousGenerationRunning, "resolution", "the changed definition is refused and the previous one keeps running", "Applied (internal/api/reasons.go)"},
 }
 
