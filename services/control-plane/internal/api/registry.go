@@ -430,6 +430,7 @@ var registryReasons = map[string][]Reason{
 		{"Blocked", "False", "the platform deny list stops it (an image digest or an origin)"},
 		{"NotReachable", "False", "the tool gateway reports a backend of it not ready"},
 		{"ReachabilityUnknown", "Unknown", "no report from the tool gateway"},
+		{"Unknown", "Unknown", "the controller could not write the full status of this object because the API server refused it: nothing is reported, not even the state. The controller logs it once and writes the full status again when the object changes"},
 	},
 	"ToolServer/Synced": {
 		{"Synced", "True", "the last pass could read everything it needed"},
@@ -441,6 +442,7 @@ var registryReasons = map[string][]Reason{
 		{"ReferenceNotFound", "False", "an object it names does not exist (its ToolServer)"},
 		{"HashMismatch", "False", "a hash that something pins does not match the version's content"},
 		{"Blocked", "False", "the platform deny list stops it"},
+		{"Unknown", "Unknown", "the controller could not write the full status of this object because the API server refused it: nothing is reported, not even the state. The controller logs it once and writes the full status again when the object changes"},
 	},
 	"ToolProfile/Ready": {
 		{"Ready", "True", "status.servedVersion is rendered on the tool gateway, no server version it names is retired or blocked, and the gateway reports it ready"},
@@ -452,7 +454,7 @@ var registryReasons = map[string][]Reason{
 		{"HashMismatch", "False", "the hash a version of the profile pins is not the hash of that server version"},
 		{"PolicyViolation", "False", "a version of the profile names a server version the policy does not admit, or a tool that server version does not offer; the message says which"},
 		{"Lapsed", "False", "a server version a version of the profile names has no approval that counts now, so a new use waits"},
-		{"Unknown", "Unknown", "a server version the profile names is in a namespace the controller has not loaded: nothing was decided, it tries again"},
+		{"Unknown", "Unknown", "a server version the profile names is in a namespace the controller has not loaded: nothing was decided, it tries again. Also used when the API server refused the full status (see the same reason of the other kinds)"},
 		{"NotRendered", "False", "the served version is not on the tool gateway yet, or a gateway cap held it back; the message names the cap"},
 		{"GatewayNotReady", "False", "the tool gateway reports it not ready"},
 		{"GatewayUnknown", "Unknown", "no report from the tool gateway. In this release the controller renders no tool gateway for a registry profile, so a profile that has a version to serve is always Unknown here"},
@@ -467,6 +469,7 @@ var registryReasons = map[string][]Reason{
 		{"ReferenceNotFound", "False", "a server version it names does not exist"},
 		{"HashMismatch", "False", "the hash of a reference does not match that server version's hash"},
 		{"Blocked", "False", "the platform deny list stops a server version it names"},
+		{"Unknown", "Unknown", "the controller could not write the full status of this object because the API server refused it: nothing is reported, not even the state. The controller logs it once and writes the full status again when the object changes"},
 	},
 	"RegistryApproval/Accepted": {
 		{"Accepted", "True", "the approval is valid and counts"},
@@ -477,6 +480,7 @@ var registryReasons = map[string][]Reason{
 		{"PlatformApprovalNotAllowed", "False", "approver.platform from an identity that is not listed (the admission guard refuses this first; this is the controller's second check)"},
 		{"PolicyViolation", "False", "the approval is malformed: the decision is not Approved, Deprecated or Retired, or the approver is not exactly one of a user and the platform"},
 		{"NotConsidered", "False", "more than 64 Approved decisions name the version: only the oldest 64 are judged"},
+		{"Unknown", "Unknown", "the controller could not write the full status of this object because the API server refused it: nothing is reported, not even the state. The controller logs it once and writes the full status again when the object changes"},
 	},
 }
 

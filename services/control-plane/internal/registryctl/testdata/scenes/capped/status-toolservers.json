@@ -1,0 +1,24 @@
+{
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "every version is retired or blocked",
+      "observedGeneration": 1,
+      "reason": "AllRetired",
+      "status": "False",
+      "type": "Ready"
+    }
+  ],
+  "observedGeneration": 1,
+  "usedBy": {
+    "agents": 0,
+    "profiles": 1
+  },
+  "versions": {
+    "approved": 0,
+    "deprecated": 0,
+    "draft": 0,
+    "lapsed": 0,
+    "retired": 1
+  }
+}

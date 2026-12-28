@@ -308,3 +308,23 @@ func TestFakeServerSideApplyRemovesFieldsNoLongerSent(t *testing.T) {
 		t.Fatalf("a nested field no longer sent must be removed: %v", spec)
 	}
 }
+
+// ListAll reads every page, up to a bound the caller names and with a page size the caller names: the registry lists need more than the 10,000 of List.
+func TestListAllTakesItsOwnPageSizeAndBound(t *testing.T) {
+	s := kubetest.New()
+	defer s.Close()
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		s.Seed("agentdefinitions", def(n))
+	}
+	c := newClient(t, s)
+	items, _, err := c.ListAll(context.Background(), defs, "kagent", "", 2, 5)
+	if err != nil || len(items) != 5 {
+		t.Fatalf("%d items, err %v", len(items), err)
+	}
+	if reqs := s.Matching("GET", "/agentdefinitions"); len(reqs) != 3 || !strings.Contains(reqs[0].Query, "limit=2") {
+		t.Fatalf("pages of 2: %v", reqs)
+	}
+	if _, _, err := c.ListAll(context.Background(), defs, "kagent", "", 2, 4); err == nil {
+		t.Fatal("a list over the bound must fail, never be cut short")
+	}
+}

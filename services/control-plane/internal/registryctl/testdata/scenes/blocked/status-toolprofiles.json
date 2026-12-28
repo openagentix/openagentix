@@ -1,0 +1,16 @@
+{
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "the server version vuln.1 is on the platform deny list",
+      "observedGeneration": 1,
+      "reason": "Blocked",
+      "status": "False",
+      "type": "Ready"
+    }
+  ],
+  "observedGeneration": 1,
+  "usedBy": {
+    "agents": 0
+  }
+}

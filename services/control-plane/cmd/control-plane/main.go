@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -127,6 +128,13 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 			return
 		}
 		_, _ = io.WriteString(w, "ok\n")
+		// A team namespace whose registry caches cannot be read does not make the controller unready (the platform namespace gate is the only one), but
+		// it is said here, so an operator sees it without reading logs: one line per namespace, naming the kinds.
+		if regCtrl != nil {
+			for _, s := range regCtrl.NotInSync() {
+				_, _ = io.WriteString(w, "registry: namespace "+s.Namespace+" is not in sync ("+strings.Join(s.Kinds, ", ")+")\n")
+			}
+		}
 	})
 	ln, err := net.Listen("tcp", cfg.HealthAddr)
 	if err != nil {

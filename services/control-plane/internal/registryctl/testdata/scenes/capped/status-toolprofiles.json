@@ -1,0 +1,16 @@
+{
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "no version has an approval that counts now. In mode self a person who holds the Role openagentix-registry-approver in the namespace team (the publisher may approve, mode self) can approve it.",
+      "observedGeneration": 1,
+      "reason": "AwaitingApproval",
+      "status": "False",
+      "type": "Ready"
+    }
+  ],
+  "observedGeneration": 1,
+  "usedBy": {
+    "agents": 0
+  }
+}

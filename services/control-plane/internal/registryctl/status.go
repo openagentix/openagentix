@@ -2,6 +2,8 @@ package registryctl
 
 import (
 	"encoding/json"
+	"sort"
+	"time"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registry"
@@ -25,6 +27,7 @@ func (c *Controller) conditions(kind string, o *obj, stamp string, want ...api.C
 			c.cfg.Log.Error("registry reason is not documented: this is a bug", "outcome", "bad_reason", "kind", kind, "condition", w.Type, "reason", w.Reason)
 			w = fallback(kind, w)
 		}
+		w.Message = limitText(w.Message, 1024)
 		w.ObservedGeneration = o.Gen
 		w.LastTransitionTime = stamp
 		// keep the time of the last change while the status value is the same as the one found (the only thing read from a found status)
@@ -93,7 +96,7 @@ func readyOf(kind string, res registry.ItemResult) (status, reason, msg string) 
 }
 
 // versionStatus is the status of a ToolServerVersion or a ToolProfileVersion.
-func (c *Controller) versionStatus(kind string, v registry.VersionResult, o *obj, stamp string) map[string]any {
+func (c *Controller) versionStatus(kind string, v registry.VersionResult, o *obj, aobj map[string]*obj, stamp string) map[string]any {
 	st, reason, msg := "True", v.AcceptedCode, v.AcceptedMessage
 	if !v.Accepted {
 		st = "False"
@@ -107,7 +110,10 @@ func (c *Controller) versionStatus(kind string, v registry.VersionResult, o *obj
 	if v.DecidedBy != "" {
 		private["decidedBy"] = v.DecidedBy
 	}
-	approvals := v.ApprovalNames
+	approvals, leftOut := capApprovals(v, aobj)
+	if leftOut > 0 {
+		private["approvalsLeftOut"] = leftOut
+	}
 	if kind == api.ToolServerVersionKind {
 		// reachable is unknown: nothing in this release asks a tool gateway. credentialSecret is not set: the tools adapter derives it (part 2b).
 		return api.ToolServerVersionStatus{RegistryStatusBase: base, Hash: v.Hash, State: v.State, Approvals: approvals, Reachable: "unknown", Controller: private}.Patch()["status"].(map[string]any)
@@ -136,4 +142,67 @@ func (c *Controller) objOf(ns, kind, name string) *obj {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.stores[skey{ns, kind}].objs[name]
+}
+
+// maxStatusApprovals is the limit of status.approvals in the CRDs (maxItems). A status over a limit of its schema is refused whole by the API server, so
+// the list is cut here and never sent longer.
+const maxStatusApprovals = 64
+
+// capApprovals returns the names for status.approvals and how many counting approvals were left out. The approval that decided the state stays first
+// in line, then every Retired, every Deprecated, and then the newest Approved ones: a stop never falls out of the list. The names are sorted.
+func capApprovals(v registry.VersionResult, aobj map[string]*obj) ([]string, int) {
+	if len(v.ApprovalNames) <= maxStatusApprovals {
+		return v.ApprovalNames, 0
+	}
+	rank := func(a registry.ApprovalResult) int {
+		switch {
+		case a.Decisive:
+			return 0
+		case a.Decision == api.StateRetired:
+			return 1
+		case a.Decision == api.StateDeprecated:
+			return 2
+		}
+		return 3
+	}
+	var counting []registry.ApprovalResult
+	for _, a := range v.Approvals {
+		if a.Accepted {
+			counting = append(counting, a)
+		}
+	}
+	created := func(name string) (t time.Time) {
+		if o := aobj[name]; o != nil {
+			t = o.Created
+		}
+		return
+	}
+	sort.SliceStable(counting, func(i, j int) bool {
+		a, b := counting[i], counting[j]
+		if ra, rb := rank(a), rank(b); ra != rb {
+			return ra < rb
+		}
+		if ca, cb := created(a.Name), created(b.Name); !ca.Equal(cb) {
+			return ca.After(cb)
+		}
+		return a.Name < b.Name
+	})
+	if len(counting) > maxStatusApprovals {
+		counting = counting[:maxStatusApprovals]
+	}
+	out := make([]string, 0, len(counting))
+	for _, a := range counting {
+		out = append(out, a.Name)
+	}
+	sort.Strings(out)
+	return out, len(v.ApprovalNames) - len(out)
+}
+
+// limitText cuts s to n characters (the schema counts characters), so a long sentence never makes the status invalid.
+func limitText(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-3]) + "..."
 }

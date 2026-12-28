@@ -1,0 +1,21 @@
+{
+  "approvals": [],
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "the version passes the schema, the policy and its reference checks",
+      "observedGeneration": 1,
+      "reason": "Accepted",
+      "status": "True",
+      "type": "Accepted"
+    }
+  ],
+  "controller": {
+    "stateCode": "AwaitingApproval",
+    "stateMessage": "no approval counts yet. In mode self a person who holds the Role openagentix-registry-approver in the namespace team (the publisher may approve, mode self) can approve it."
+  },
+  "hash": "sha256:5ec2e4cc8bde58ce3506c7a7864f7b7a4773069bd6cafa59fc46ec55c3734b26",
+  "observedGeneration": 1,
+  "state": "Draft",
+  "tools": []
+}

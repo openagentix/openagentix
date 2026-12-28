@@ -50,6 +50,14 @@ func (q *queue) add(k Key) {
 	}
 }
 
+// poke wakes the worker without adding a key, so that it looks at the idle state again.
+func (q *queue) poke() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (q *queue) len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()

@@ -124,7 +124,7 @@ These values are not part of the policy file. They sit next to it in `controlPla
 | `controlPlane.apiServerPorts` | `[443,6443]` |
 | `controlPlane.containerAgents` | `{"enabled":false,"namespace":"openagentix-workloads","runtimeClassName":"","publicUrl":"","gatewayPodPort":0,"imagePullPolicy":"Always","responseTimeoutSeconds":300,"maxInFlightPerAgent":32,"toolProfiles":[],"serviceAccountTokens":{"issuer":"https://kubernetes.default.svc.cluster.local","jwksUrl":"https://kubernetes.default.svc/openid/v1/jwks","anonymousKeys":true}}` |
 | `controlPlane.agentAccess` | `{"enabled":false,"consolePlayground":false,"maxObjects":100}` |
-| `controlPlane.registry` | `{"enabled":false,"namespaces":[]}` |
+| `controlPlane.registry` | `{"enabled":false,"namespaces":[],"quota":{"toolServers":1000,"toolServerVersions":10000,"toolProfiles":2000,"toolProfileVersions":10000,"registryApprovals":50000}}` |
 | `controlPlane.memoryDefaultTtlDays` | `15` |
 <!-- generated:end cp-defaults -->
 

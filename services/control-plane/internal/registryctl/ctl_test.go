@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"sort"
 	"strings"
@@ -56,10 +58,48 @@ func policy() *catalog.PolicyRegistry {
 	}
 }
 
+var (
+	schemaOnce sync.Once
+	schemas    map[string]map[string]any // plural -> status schema, read from the CRD files
+	schemaErr  error
+)
+
+// statusSchemas reads the status schema of the five kinds from the CRD files, so the fake API server refuses a status the real one would refuse.
+// Like the other CRD tests it reads the YAML through yq and skips when yq is missing (CI installs it).
+func statusSchemas(t *testing.T) map[string]map[string]any {
+	t.Helper()
+	if _, err := exec.LookPath("yq"); err != nil {
+		t.Skip("yq not installed")
+	}
+	schemaOnce.Do(func() {
+		schemas = map[string]map[string]any{}
+		for plural, file := range map[string]string{"toolservers": "toolserver", "toolserverversions": "toolserverversion", "toolprofiles": "toolprofile",
+			"toolprofileversions": "toolprofileversion", "registryapprovals": "registryapproval"} {
+			out, err := exec.Command("yq", "-c", ".spec.versions[0].schema.openAPIV3Schema.properties.status", "../../crd/"+file+".yaml").Output()
+			if err != nil {
+				schemaErr = err
+				return
+			}
+			var m map[string]any
+			if schemaErr = json.Unmarshal(out, &m); schemaErr != nil {
+				return
+			}
+			schemas[plural] = m
+		}
+	})
+	if schemaErr != nil {
+		t.Fatalf("the CRD status schemas: %v", schemaErr)
+	}
+	return schemas
+}
+
 func newEnv(t *testing.T, pol *catalog.PolicyRegistry, mutate ...func(*Config)) *env {
 	t.Helper()
 	srv := kubetest.New()
 	t.Cleanup(srv.Close)
+	for plural, sc := range statusSchemas(t) {
+		srv.StatusSchema(plural, sc)
+	}
 	cl := kube.New(srv.URL, http.DefaultClient, func() (string, error) { return "", nil })
 	e := &env{t: t, srv: srv, cl: cl, log: &safeBuf{}}
 	cfg := Config{Kube: cl, Policy: pol, Log: slog.New(slog.NewJSONHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
@@ -711,40 +751,102 @@ func TestStatusWritesArePaced(t *testing.T) {
 	}
 }
 
-// The status of each kind as the controller writes it, kept as a file. The admission guard test (hack/ci/guardtest) reads the same files, so the
-// guard is tried with what the controller really sends and not with a copy that could drift. Run with UPDATE_GOLDEN=1 to write them again.
+// The status of each kind as the controller writes it, kept as files. The admission guard test (hack/ci/guardtest) reads the same files, so the guard
+// is tried with what the controller really sends and not with a copy that could drift. Run with UPDATE_GOLDEN=1 to write them again. The scene
+// "approved" is in testdata/, the others in testdata/scenes/<name>/.
 func TestStatusAsWrittenMatchesTheFilesTheGuardTestReads(t *testing.T) {
-	fixed := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
-	e := newEnv(t, policy(), func(c *Config) { c.Now = func() time.Time { return fixed } })
-	e.item("toolservers", team, "vuln")
-	e.item("toolprofiles", team, "lookup")
-	sv, sh := e.serverVersion(team, "vuln", "1", "alice")
-	pv := e.profileVersion(team, "lookup", "1", "alice", [3]string{team, sv, sh})
-	e.approve(team, "a1", api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice")
-	e.approve(team, "a2", api.ToolProfileVersionKind, pv, profileHash(e, team, pv), api.StateApproved, "alice")
-	e.start()
-	e.waitStatus("toolprofileversions", team, pv, stateIs("Approved"))
-	e.waitStatus("toolprofiles", team, "lookup", has("Ready", "Unknown", "GatewayUnknown"))
-	e.waitStatus("toolservers", team, "vuln", has("Ready", "True", "Ready"))
-	e.waitStatus("registryapprovals", team, "a2", has("Accepted", "True", ""))
-	e.quiet()
-	for _, g := range []struct{ plural, name string }{{"toolservers", "vuln"}, {"toolserverversions", sv}, {"toolprofiles", "lookup"}, {"toolprofileversions", pv}, {"registryapprovals", "a1"}} {
-		got, _ := json.MarshalIndent(e.status(g.plural, team, g.name), "", "  ")
-		got = append(got, '\n')
-		file := "testdata/status-" + g.plural + ".json"
-		if os.Getenv("UPDATE_GOLDEN") != "" {
-			if err := os.WriteFile(file, got, 0o644); err != nil {
-				t.Fatal(err)
+	scenes := []struct {
+		name   string
+		mutate func(*catalog.PolicyRegistry)
+		// build seeds the objects of the scene and returns the names to keep: the server version, the profile version and one approval.
+		build func(e *env, sv, sh string) (pv, approval string)
+		want  func(e *env, sv, pv string)
+	}{
+		{"approved", nil, func(e *env, sv, sh string) (string, string) {
+			pv := e.profileVersion(team, "lookup", "1", "alice", [3]string{team, sv, sh})
+			e.approve(team, "a1", api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice")
+			e.approve(team, "a2", api.ToolProfileVersionKind, pv, profileHash(e, team, pv), api.StateApproved, "alice")
+			return pv, "a1"
+		}, func(e *env, sv, pv string) {
+			e.waitStatus("toolprofileversions", team, pv, stateIs("Approved"))
+			e.waitStatus("toolprofiles", team, "lookup", has("Ready", "Unknown", "GatewayUnknown"))
+			e.waitStatus("toolservers", team, "vuln", has("Ready", "True", "Ready"))
+		}},
+		{"retired", nil, func(e *env, sv, sh string) (string, string) {
+			pv := e.profileVersion(team, "lookup", "1", "alice", [3]string{team, sv, sh})
+			e.approve(team, "a1", api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice")
+			e.approve(team, "a2", api.ToolProfileVersionKind, pv, profileHash(e, team, pv), api.StateApproved, "alice")
+			e.approve(team, "stop", api.ToolServerVersionKind, sv, "", api.StateRetired, "alice")
+			return pv, "stop"
+		}, func(e *env, sv, pv string) {
+			e.waitStatus("toolserverversions", team, sv, stateIs("Retired"))
+			e.waitStatus("toolservers", team, "vuln", has("Ready", "False", "AllRetired"))
+			e.waitStatus("toolprofiles", team, "lookup", has("Ready", "False", ""))
+		}},
+		{"blocked", func(p *catalog.PolicyRegistry) { p.Blocked.Origins = []string{"https://mcp.vuln.example"} }, func(e *env, sv, sh string) (string, string) {
+			pv := e.profileVersion(team, "lookup", "1", "alice", [3]string{team, sv, sh})
+			e.approve(team, "a1", api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice")
+			e.approve(team, "a2", api.ToolProfileVersionKind, pv, profileHash(e, team, pv), api.StateApproved, "alice")
+			return pv, "a1"
+		}, func(e *env, sv, pv string) {
+			e.waitStatus("toolserverversions", team, sv, has("Accepted", "False", "Blocked"))
+			e.waitStatus("toolservers", team, "vuln", has("Ready", "False", "Blocked"))
+			e.waitStatus("toolprofiles", team, "lookup", has("Ready", "False", ""))
+		}},
+		{"capped", nil, func(e *env, sv, sh string) (string, string) {
+			pv := e.profileVersion(team, "lookup", "1", "alice", [3]string{team, sv, sh})
+			for i := 0; i < 64; i++ {
+				e.approve(team, fmt.Sprintf("ok-%02d", i), api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice")
 			}
-			continue
-		}
-		want, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(want) != string(got) {
-			t.Errorf("%s differs from what the controller writes (UPDATE_GOLDEN=1 writes it again):\nwant %s\ngot  %s", file, want, got)
-		}
+			e.approve(team, "stop", api.ToolServerVersionKind, sv, "", api.StateRetired, "alice")
+			return pv, "stop"
+		}, func(e *env, sv, pv string) {
+			e.waitStatus("toolserverversions", team, sv, func(m map[string]any) bool {
+				c, _ := m["controller"].(map[string]any)
+				return m["state"] == "Retired" && c["approvalsLeftOut"] == float64(1)
+			})
+		}},
+	}
+	fixed := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	for _, sc := range scenes {
+		t.Run(sc.name, func(t *testing.T) {
+			pol := policy()
+			if sc.mutate != nil {
+				sc.mutate(pol)
+			}
+			e := newEnv(t, pol, func(c *Config) { c.Now = func() time.Time { return fixed } })
+			e.item("toolservers", team, "vuln")
+			e.item("toolprofiles", team, "lookup")
+			sv, sh := e.serverVersion(team, "vuln", "1", "alice")
+			pv, approval := sc.build(e, sv, sh)
+			e.start()
+			sc.want(e, sv, pv)
+			e.waitStatus("registryapprovals", team, approval, has("Accepted", "True", ""))
+			e.quiet()
+			dir := "testdata"
+			if sc.name != "approved" {
+				dir = "testdata/scenes/" + sc.name
+			}
+			for _, g := range []struct{ plural, name string }{{"toolservers", "vuln"}, {"toolserverversions", sv}, {"toolprofiles", "lookup"}, {"toolprofileversions", pv}, {"registryapprovals", approval}} {
+				got, _ := json.MarshalIndent(e.status(g.plural, team, g.name), "", "  ")
+				got = append(got, '\n')
+				file := dir + "/status-" + g.plural + ".json"
+				if os.Getenv("UPDATE_GOLDEN") != "" {
+					_ = os.MkdirAll(dir, 0o755)
+					if err := os.WriteFile(file, got, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				want, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(want) != string(got) {
+					t.Errorf("%s differs from what the controller writes (UPDATE_GOLDEN=1 writes it again):\nwant %s\ngot  %s", file, want, got)
+				}
+			}
+		})
 	}
 }
 
@@ -764,5 +866,425 @@ func mergeInto(o map[string]any, key string, patch map[string]any) {
 		default:
 			cur[k] = v
 		}
+	}
+}
+
+// 64 Approved approvals and a Retired one are 65 counting approvals; the schema allows 64 in status.approvals. That must not stop the status from being written: the API server would refuse the
+// whole patch, and a later retirement would never show. Stop decisions come first in the list, and the status says how many were left out.
+func TestMoreCountingApprovalsThanTheSchemaAllowsStillShowARetirement(t *testing.T) {
+	e := newEnv(t, policy())
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	for i := 0; i < 70; i++ {
+		e.approve(team, fmt.Sprintf("ok-%02d", i), api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	}
+	e.start()
+	st := e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	if l := st["approvals"].([]any); len(l) != 64 {
+		t.Fatalf("the list holds %d names, want the 64 the schema allows", len(l))
+	}
+	if c := st["controller"].(map[string]any); c["approvalsLeftOut"] != nil {
+		t.Fatalf("nothing is left out yet: %v", c)
+	}
+	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+	st = e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	l := st["approvals"].([]any)
+	if len(l) != 64 || !slices.Contains(l, any("stop")) {
+		t.Fatalf("the retirement must be in the list of 64: %v", l)
+	}
+	if c := st["controller"].(map[string]any); c["approvalsLeftOut"] != float64(1) {
+		t.Fatalf("the status must say how many were left out: %v", c)
+	}
+	// a second Retired and a Deprecated decision: the list stays at 64, and no stop is dropped for an Approved one
+	e.approve(team, "stop2", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+	e.approve(team, "dep", api.ToolServerVersionKind, n, "", api.StateDeprecated, "alice")
+	st = e.waitStatus("toolserverversions", team, n, func(m map[string]any) bool {
+		c, _ := m["controller"].(map[string]any)
+		return c["approvalsLeftOut"] == float64(3)
+	})
+	l = st["approvals"].([]any)
+	for _, must := range []any{"stop", "stop2", "dep"} {
+		if len(l) != 64 || !slices.Contains(l, must) {
+			t.Fatalf("%v must stay in the list of 64, stop decisions first: %v", must, l)
+		}
+	}
+	e.waitStatus("toolservers", team, "vuln", has("Ready", "False", "AllRetired"))
+	if strings.Contains(e.log.String(), "status_failed") {
+		t.Errorf("a write was refused:\n%s", e.log.String())
+	}
+}
+
+// When the API server refuses a status as invalid anyway, the controller does not send the same body again and again. It writes the smallest valid
+// status that says the state cannot be reported (no accepted, approved or served value), logs once with the object name, and tries the full status again
+// when the object changes.
+func TestAStatusTheAPIServerRefusesIsNotResentAndTheObjectSaysItCannotBeReported(t *testing.T) {
+	e := newEnv(t, policy())
+	// the fake refuses reachable: unknown, as if a schema did not allow it; the smallest status has no such field
+	reachableEnum := func(v ...any) {
+		e.srv.EditStatusSchema("toolserverversions", func(sc kubetest.Object) {
+			sc["properties"].(map[string]any)["reachable"].(map[string]any)["enum"] = v
+		})
+	}
+	reachableEnum("true", "false")
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	e.start()
+	st := e.waitStatus("toolserverversions", team, n, has("Accepted", "Unknown", "Unknown"))
+	for _, k := range []string{"state", "hash", "approvals", "reachable"} {
+		if _, ok := st[k]; ok {
+			t.Errorf("the smallest status must not carry %s: %v", k, st)
+		}
+	}
+	e.quiet()
+	sent := len(e.srv.Matching("PATCH", "/toolserverversions/"+n+"/status"))
+	time.Sleep(300 * time.Millisecond)
+	if after := len(e.srv.Matching("PATCH", "/toolserverversions/"+n+"/status")); after != sent || sent > 3 {
+		t.Fatalf("the refused status was sent %d times, then %d: it must not be resent", sent, after)
+	}
+	if n := strings.Count(e.log.String(), "status_refused"); n != 1 {
+		t.Errorf("the refusal is logged once, got %d", n)
+	}
+	if strings.Contains(e.log.String(), "sha256:") {
+		t.Errorf("the log must not carry the content of the status")
+	}
+	// the cause goes away and the object changes: the full status is written
+	reachableEnum("true", "false", "unknown")
+	e.approve(team, "ok2", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+}
+
+// A failed write is tried again, once per object and with a backoff, not on every pass and not with a timer for every failure.
+func TestAFailedStatusWriteIsRetriedWithOnePendingRetryPerObject(t *testing.T) {
+	var mu sync.Mutex
+	pending, peak := map[int]bool{}, 0
+	next := 0
+	e := newEnv(t, policy(), func(c *Config) {
+		c.AfterFunc = func(d time.Duration, f func()) func() {
+			mu.Lock()
+			id := next
+			next++
+			pending[id] = true
+			if len(pending) > peak {
+				peak = len(pending)
+			}
+			mu.Unlock()
+			tm := time.AfterFunc(d, func() { mu.Lock(); delete(pending, id); mu.Unlock(); f() })
+			return func() { mu.Lock(); delete(pending, id); mu.Unlock(); tm.Stop() }
+		}
+	})
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	var fails atomic.Int32
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "PATCH" && strings.HasSuffix(r.Path, "/status") && fails.Add(1) <= 40 {
+			return 500, map[string]any{"kind": "Status", "code": 500, "reason": "InternalError"}, true
+		}
+		return 0, nil, false
+	}
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	e.waitStatus("toolservers", team, "vuln", has("Ready", "True", "Ready"))
+	e.quiet()
+	mu.Lock()
+	defer mu.Unlock()
+	// four objects write (item, version, approval), so at most that many retries wait at the same time
+	if peak > 3 {
+		t.Errorf("%d retry timers were pending at once: it is one per object, and an object that is retried has one", peak)
+	}
+	if len(pending) != 0 {
+		t.Errorf("%d timers are still pending after every write succeeded", len(pending))
+	}
+}
+
+func TestAConditionMessageIsNeverLongerThanTheSchemaAllows(t *testing.T) {
+	long := strings.Repeat("é", 2000)
+	if got := limitText(long, 1024); len([]rune(got)) != 1024 || !strings.HasSuffix(got, "...") {
+		t.Fatalf("%d characters: %q", len([]rune(got)), got[len(got)-5:])
+	}
+	if got := limitText("short", 1024); got != "short" {
+		t.Fatal(got)
+	}
+}
+
+// ---- a cache that cannot be refilled is not in sync ----
+
+// failApprovalLists makes every list (not watch) of the approvals of ns answer 500 while on is true.
+func failApprovalLists(e *env, ns string, on *atomic.Bool) {
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if on.Load() && r.Method == "GET" && strings.Contains(r.Path, "/namespaces/"+ns+"/registryapprovals") && !strings.Contains(r.Query, "watch=true") {
+			return 500, map[string]any{"kind": "Status", "code": 500, "reason": "InternalError"}, true
+		}
+		return 0, nil, false
+	}
+}
+
+func notInSync(e *env, ns string) (SyncState, bool) {
+	for _, s := range e.ctl.NotInSync() {
+		if s.Namespace == ns {
+			return s, true
+		}
+	}
+	return SyncState{}, false
+}
+
+func TestAFailedRelistMarksTheNamespaceNotInSyncAndASuccessfulOneResumes(t *testing.T) {
+	e := newEnv(t, policy())
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	var fail atomic.Bool
+	failApprovalLists(e, team, &fail)
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	e.quiet()
+	if len(e.ctl.NotInSync()) != 0 {
+		t.Fatalf("everything is in sync: %v", e.ctl.NotInSync())
+	}
+	// the watch ends, the list that follows fails, and a retirement arrives meanwhile
+	fail.Store(true)
+	e.srv.DropWatches("registryapprovals", team, "http")
+	until(t, "the namespace is reported not in sync", func() bool { s, ok := notInSync(e, team); return ok && s.Failing })
+	e.resetTrace()
+	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+	e.item("toolservers", team, "other") // an event of another kind of the same namespace must not start an evaluation either
+	time.Sleep(300 * time.Millisecond)
+	for _, k := range e.trace() {
+		if k.NS == team {
+			t.Fatalf("%v was evaluated while the namespace was not in sync", k)
+		}
+	}
+	if got := e.ctl.Lookup(team, api.ToolServerVersionKind, n); got != NotLoaded {
+		t.Errorf("a namespace not in sync is NotLoaded, got %v", got)
+	}
+	if n := strings.Count(e.log.String(), "registry cache not in sync"); n != 1 {
+		t.Errorf("the change of state is logged once, not for every retry: %d lines", n)
+	}
+	fail.Store(false)
+	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	until(t, "the namespace is in sync again", func() bool { _, ok := notInSync(e, team); return !ok })
+	if !strings.Contains(e.log.String(), "registry cache in sync again") {
+		t.Errorf("the return to sync is logged")
+	}
+}
+
+// A re-list drops the objects that were deleted while the watch was down: a deleted approval must not go on counting.
+func TestAReListDropsObjectsDeletedWhileTheWatchWasDown(t *testing.T) {
+	e := newEnv(t, policy())
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	var fail atomic.Bool
+	failApprovalLists(e, team, &fail)
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	fail.Store(true)
+	e.srv.DropWatches("registryapprovals", team, "http")
+	until(t, "not in sync", func() bool { s, ok := notInSync(e, team); return ok && s.Failing })
+	e.deleteObj(api.RegistryApprovalKind, team, "ok")
+	fail.Store(false)
+	e.waitStatus("toolserverversions", team, n, stateIs("Lapsed"))
+}
+
+// With the platform namespace not in sync no namespace is evaluated: a retirement there could be missing. The platform gate of the first pass holds again.
+func TestAPlatformNamespaceThatIsNotInSyncStopsEveryNamespace(t *testing.T) {
+	e := newEnv(t, policy())
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	var fail atomic.Bool
+	failApprovalLists(e, plat, &fail)
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	e.quiet()
+	fail.Store(true)
+	e.srv.DropWatches("registryapprovals", plat, "http")
+	until(t, "the platform namespace is reported", func() bool { s, ok := notInSync(e, plat); return ok && s.Failing })
+	e.resetTrace()
+	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+	time.Sleep(300 * time.Millisecond)
+	if len(e.trace()) != 0 {
+		t.Fatalf("evaluated with the platform namespace not in sync: %v", e.trace())
+	}
+	if !e.ctl.Ready() {
+		t.Error("the controller stays Ready: one namespace that cannot be listed does not take the whole controller out")
+	}
+	fail.Store(false)
+	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+}
+
+// A list is read in pages of 500 (ADR 0033 section 7) and bounded by the quota of the kind, not by the 10,000 of the shared helper. A namespace over the
+// bound is not in sync, which is visible, and the cache never claims to be in sync with part of a list.
+func TestListsUsePagesOf500AndTheBoundOfTheQuota(t *testing.T) {
+	pol := policy()
+	pol.Quota.ToolServers = 1 // the bound is the quota plus a margin of 10 percent and 100
+	e := newEnv(t, pol)
+	for i := 0; i < 110; i++ {
+		e.item("toolservers", team, fmt.Sprintf("s%03d", i))
+	}
+	e.start()
+	until(t, "the namespace is reported not in sync", func() bool {
+		s, ok := notInSync(e, team)
+		return ok && s.Failing && slices.Contains(s.Kinds, api.ToolServerKind)
+	})
+	for _, r := range e.srv.Matching("GET", "/namespaces/"+team+"/toolservers") {
+		if !strings.Contains(r.Query, "limit=500") {
+			t.Fatalf("a registry list is read in pages of 500: %q", r.Query)
+		}
+	}
+	for _, k := range e.trace() {
+		if k.NS == team {
+			t.Fatalf("%v was evaluated from a list that failed", k)
+		}
+	}
+}
+
+func TestTheListBoundIsTheQuotaPlusAMargin(t *testing.T) {
+	if got := listBound(1); got != 101 {
+		t.Errorf("1 -> %d", got)
+	}
+	if got := listBound(50000); got != 55100 {
+		t.Errorf("50000 -> %d", got)
+	}
+}
+
+// A platform namespace with no registry object at all (a fresh install) must still make the controller Ready: nothing is queued, so the controller has to
+// notice by itself that the first pass is done.
+func TestAnEmptyPlatformNamespaceIsReady(t *testing.T) {
+	e := newEnv(t, policy())
+	e.start()
+	e.waitReady()
+}
+
+// What gitOpsIdentities does today, in mode two-person (pinned, not judged against the ADR: see the ADR section 3 "GitOps"). The controller says what the
+// decision logic says, and this test records it for the three cases.
+func TestGitOpsIdentitiesInTwoPersonMode(t *testing.T) {
+	const a, b, person = "system:serviceaccount:argocd:applier-a", "system:serviceaccount:argocd:applier-b", "carol"
+	cases := []struct{ name, publisher, approver, wantState, wantCode, wantVia string }{
+		{"the same listed identity publishes and approves", a, a, "Draft", "SelfApproval", ""},
+		{"two different listed identities", a, b, "Approved", "Accepted", "GitOps"},
+		{"one listed identity and one that is not", a, person, "Draft", "SharedIdentity", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pol := policy()
+			pol.GitOpsIdentities = []string{a, b}
+			pol.Approval.Namespaces[team] = catalog.PolicyRegistryNamespace{Mode: "two-person"}
+			e := newEnv(t, pol)
+			e.item("toolservers", team, "vuln")
+			n, h := e.serverVersion(team, "vuln", "1", c.publisher)
+			e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, c.approver)
+			e.start()
+			e.waitStatus("toolserverversions", team, n, stateIs(c.wantState))
+			st := e.waitStatus("registryapprovals", team, "ok", func(m map[string]any) bool { return cond(m, "Accepted") != nil })
+			ac := cond(st, "Accepted")
+			gotCode, _ := ac["reason"].(string)
+			via, _ := st["approvedVia"].(string)
+			if gotCode != c.wantCode || via != c.wantVia {
+				t.Errorf("approval: reason %q approvedVia %q, want %q and %q", gotCode, via, c.wantCode, c.wantVia)
+			}
+			t.Logf("publisher %s, approver %s: version %s, approval %s, approvedVia %q", c.publisher, c.approver, c.wantState, gotCode, via)
+		})
+	}
+}
+
+// A profile version that is added queues the server items it pins, and one that is deleted queues the ones it no longer pins: usedBy.profiles follows.
+func TestAPinChangeQueuesTheServerItemsItPinsAndNoLongerPins(t *testing.T) {
+	e := newEnv(t, policy())
+	e.item("toolservers", team, "s1")
+	e.item("toolservers", team, "s2")
+	e.item("toolprofiles", team, "p")
+	s1, h1 := e.serverVersion(team, "s1", "1", "alice")
+	s2, h2 := e.serverVersion(team, "s2", "1", "alice")
+	e.start()
+	e.waitReady()
+	usedBy := func(item string) func(map[string]any) bool {
+		return func(m map[string]any) bool {
+			u, _ := m["usedBy"].(map[string]any)
+			return u != nil && u["profiles"] == float64(0)
+		}
+	}
+	e.waitStatus("toolservers", team, "s1", usedBy("s1"))
+	e.profileVersion(team, "p", "1", "alice", [3]string{team, s1, h1})
+	e.waitStatus("toolservers", team, "s1", func(m map[string]any) bool { u, _ := m["usedBy"].(map[string]any); return u["profiles"] == float64(1) })
+	e.profileVersion(team, "p", "2", "alice", [3]string{team, s2, h2})
+	e.waitStatus("toolservers", team, "s2", func(m map[string]any) bool { u, _ := m["usedBy"].(map[string]any); return u["profiles"] == float64(1) })
+	e.deleteObj(api.ToolProfileVersionKind, team, "p.1")
+	e.waitStatus("toolservers", team, "s1", usedBy("s1"))
+}
+
+// A reason that the reference page does not document is never written as it is: the kind's catch-all reason is written and the bug is logged.
+func TestAReasonThatIsNotDocumentedIsNeverWrittenAsIs(t *testing.T) {
+	buf := &safeBuf{}
+	c, err := New(Config{Policy: policy(), Log: slog.New(slog.NewJSONHandler(buf, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []struct{ kind, typ, wantStatus string }{
+		{api.ToolServerVersionKind, "Accepted", "False"}, {api.RegistryApprovalKind, "Accepted", "False"},
+		{api.ToolServerKind, "Ready", "Unknown"}, {api.ToolProfileKind, "Ready", "Unknown"},
+	} {
+		got := c.conditions(k.kind, &obj{Gen: 1}, "2026-12-28T00:00:00Z", api.Condition{Type: k.typ, Status: "True", Reason: "MadeUp"})
+		if len(got) != 1 || !api.ValidRegistryReason(k.kind, k.typ, got[0].Reason) || got[0].Reason == "MadeUp" || got[0].Status != k.wantStatus {
+			t.Errorf("%s %s: %+v", k.kind, k.typ, got)
+		}
+	}
+	if !strings.Contains(buf.String(), "bad_reason") {
+		t.Error("the bug is logged")
+	}
+}
+
+// There is at most one pending retry for each object, and it is gone when it has fired.
+func TestOneRetryIsPendingForEachObject(t *testing.T) {
+	var started, stopped int
+	var fire []func()
+	c, err := New(Config{Policy: policy(), Backoff: time.Hour, AfterFunc: func(d time.Duration, f func()) func() {
+		started++
+		fire = append(fire, f)
+		return func() { stopped++ }
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := Key{team, api.ToolServerKind, "vuln"}
+	for i := 0; i < 5; i++ {
+		c.retryLater(k)
+	}
+	if started != 1 {
+		t.Fatalf("%d timers for one object", started)
+	}
+	c.retryLater(Key{team, api.ToolServerKind, "other"})
+	if started != 2 {
+		t.Fatalf("a second object has its own retry: %d", started)
+	}
+	fire[0]() // the first has fired
+	c.retryLater(k)
+	if started != 3 {
+		t.Fatalf("after a retry has fired the object may have another: %d", started)
+	}
+}
+
+// A key that was queued before its namespace lost sync is not evaluated when it is popped: the guard in evaluate, besides the queue that drops new keys.
+func TestAKeyQueuedBeforeTheNamespaceLostSyncIsNotEvaluated(t *testing.T) {
+	var n int
+	c, err := New(Config{Policy: policy(), Trace: func(Key) { n++ }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := Key{team, api.ToolServerKind, "vuln"}
+	c.evaluate(context.Background(), k)
+	if n != 0 {
+		t.Fatal("evaluated a namespace that was never ready")
+	}
+	c.ready[team] = true
+	c.evaluate(context.Background(), k)
+	if n != 1 {
+		t.Fatalf("a ready namespace is evaluated: %d", n)
+	}
+	c.ready[team] = false
+	c.evaluate(context.Background(), k)
+	if n != 1 {
+		t.Fatal("evaluated after the namespace lost sync")
 	}
 }

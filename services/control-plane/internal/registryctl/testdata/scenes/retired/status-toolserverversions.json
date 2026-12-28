@@ -1,0 +1,25 @@
+{
+  "approvals": [
+    "a1",
+    "stop"
+  ],
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "the version passes the schema, the policy and its reference checks",
+      "observedGeneration": 1,
+      "reason": "Accepted",
+      "status": "True",
+      "type": "Accepted"
+    }
+  ],
+  "controller": {
+    "decidedBy": "stop",
+    "stateCode": "Retired",
+    "stateMessage": "a Retired approval applies; it is final"
+  },
+  "hash": "sha256:e9ccb57cd30331bb5be8cee6ddf74fa3d8cb75e86487f4be21b50e3ca117b1e5",
+  "observedGeneration": 1,
+  "reachable": "unknown",
+  "state": "Retired"
+}

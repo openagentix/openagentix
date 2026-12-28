@@ -1,0 +1,14 @@
+{
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "a Retired decision names the version and applies whatever its content",
+      "observedGeneration": 1,
+      "reason": "Accepted",
+      "status": "True",
+      "type": "Accepted"
+    }
+  ],
+  "evaluatedMode": "self",
+  "observedGeneration": 1
+}

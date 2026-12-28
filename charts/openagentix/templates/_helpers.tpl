@@ -628,7 +628,17 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- $r := ((.Values.controlPlane | default dict).policy | default dict).registry | default dict -}}
 {{- $a := $r.approval | default dict -}}
 {{- $b := $r.blocked | default dict -}}
-{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) | toJson -}}
+{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) "quota" (include "oa.regQuota" . | fromJson) | toJson -}}
+{{- end -}}
+
+{{/* The object counts of the ResourceQuota of a served namespace (controlPlane.registry.quota), as JSON {toolServers, toolServerVersions, toolProfiles, toolProfileVersions, registryApprovals}. The defaults are the design targets of ADR 0033 section 7. */}}
+{{- define "oa.regQuota" -}}
+{{- $q := (((.Values.controlPlane | default dict).registry) | default dict).quota | default dict -}}
+{{- $out := dict -}}
+{{- range $k, $d := dict "toolServers" 1000 "toolServerVersions" 10000 "toolProfiles" 2000 "toolProfileVersions" 10000 "registryApprovals" 50000 -}}
+{{- $_ := set $out $k (int64 (default $d (get $q $k))) -}}
+{{- end -}}
+{{- $out | toJson -}}
 {{- end -}}
 
 {{/* Fails the render when controlPlane.registry is not usable. Prints nothing. Called by control-plane-registry.yaml. */}}
@@ -641,6 +651,12 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- /* ADR 0033, section 4: without both switches of ADR 0031 every tool gateway pod can read every team's credential Secret, and a derived Secret name would isolate nothing */ -}}
 {{- if not (and .Values.mcp.enabled .Values.mcp.virtual.ownServiceAccounts) }}{{ fail "controlPlane.registry.enabled needs mcp.enabled=true and mcp.virtual.ownServiceAccounts=true (ADR 0033, section 4: otherwise every tool gateway pod could read every team's credential Secret)" }}{{ end -}}
 {{- if not .Values.mcp.serversNamespace }}{{ fail "controlPlane.registry.enabled needs mcp.serversNamespace to be set (ADR 0033, section 4; ADR 0031 Amendment 1): image servers and their runners must live apart from the tool gateways' Secrets" }}{{ end -}}
+{{- $qt := $r.quota | default dict -}}
+{{- if not (kindIs "map" $qt) }}{{ fail "controlPlane.registry.quota must be a map of the five counts: toolServers, toolServerVersions, toolProfiles, toolProfileVersions, registryApprovals" }}{{ end -}}
+{{- range $k, $v := $qt -}}
+{{- if not (has $k (list "toolServers" "toolServerVersions" "toolProfiles" "toolProfileVersions" "registryApprovals")) }}{{ fail (printf "controlPlane.registry.quota: unknown key %q (toolServers, toolServerVersions, toolProfiles, toolProfileVersions and registryApprovals only)" $k) }}{{ end -}}
+{{- if not (and (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) (eq (float64 (int64 $v)) (float64 $v)) (ge (int64 $v) 1) (le (int64 $v) 1000000)) }}{{ fail (printf "controlPlane.registry.quota.%s must be a whole number from 1 to 1000000, got %v" $k $v) }}{{ end -}}
+{{- end -}}
 {{- $ns := $r.namespaces | default list -}}
 {{- if not (kindIs "slice" $ns) }}{{ fail "controlPlane.registry.namespaces must be a list of namespace names (empty: the controller's namespace)" }}{{ end -}}
 {{- if gt (len $ns) 50 }}{{ fail "controlPlane.registry.namespaces lists more than 50 namespaces (slice 1 serves at most 50, one Role each)" }}{{ end -}}
@@ -651,7 +667,9 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- $p := ((($c.policy | default dict).registry) | default dict) -}}
 {{- $a := $p.approval | default dict -}}
 {{- $modes := list "self" "two-person" -}}
-{{- $dm := $a.defaultMode | default "self" -}}
+{{- /* an empty defaultMode is a mistake, not the default: only the two modes are accepted, and a missing key means self */ -}}
+{{- $dm := "self" -}}
+{{- if hasKey $a "defaultMode" }}{{ $dm = $a.defaultMode }}{{ end -}}
 {{- if eq (toString $dm) "policy" }}{{ fail "controlPlane.policy.registry.approval.defaultMode: the mode policy follows in release 0.5 (ADR 0033); use self or two-person" }}{{ end -}}
 {{- if not (has (toString $dm) $modes) }}{{ fail (printf "controlPlane.policy.registry.approval.defaultMode %q must be self or two-person" (toString $dm)) }}{{ end -}}
 {{- $nm := $a.namespaces | default dict -}}
@@ -687,7 +705,9 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- if eq $f "digests" -}}
 {{- if not (and (kindIs "string" $e) (regexMatch "^sha256:[0-9a-f]{64}$" $e)) }}{{ fail (printf "controlPlane.policy.registry.blocked.digests entry %v must be an image digest: sha256: and 64 lower case hex characters. An entry in another form could never match, so it is refused" $e) }}{{ end -}}
 {{- else -}}
-{{- if not (and (kindIs "string" $e) (regexMatch "^[a-z][a-z0-9+.-]*://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]{1,5})?$" $e)) }}{{ fail (printf "controlPlane.policy.registry.blocked.origins entry %v must be an origin: scheme://host[:port], ASCII only, no wildcard, no path, no user name (an international name as punycode). An entry in another form could never match, so it is refused" $e) }}{{ end -}}
+{{- if not (and (kindIs "string" $e) (regexMatch "^https?://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$" $e)) }}{{ fail (printf "controlPlane.policy.registry.blocked.origins entry %v must be an origin: http:// or https://, a host, and a port from 1 to 65535 if any; ASCII only, no wildcard, no path, no user name (an international name as punycode). Only http and https origins can match a source, and an entry in any other form could never match, so it is refused" $e) }}{{ end -}}
+{{- /* a host of digits and dots must be an IPv4 address in its plain form: no leading zero, no short form, no part above 255 */ -}}
+{{- if and (kindIs "string" $e) (regexMatch "^https?://[0-9.]+(:[0-9]+)?$" $e) (not (regexMatch "^https?://((0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])[.]){3}(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])(:[0-9]+)?$" $e)) }}{{ fail (printf "controlPlane.policy.registry.blocked.origins entry %v has an IPv4 host that is not in its plain form (four parts from 0 to 255, no leading zero), so it could never match and is refused" $e) }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

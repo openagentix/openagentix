@@ -1,9 +1,12 @@
 package catalog
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openagentix/openagentix/services/control-plane/internal/api"
 )
 
 const registryGood = `{"maxAgents": 1, "registry": {
@@ -65,6 +68,14 @@ func TestPolicyRegistryRefusals(t *testing.T) {
 		"origin without a scheme":       {`"https://evil.example"`, `"evil.example"`, `registry.blocked.origins entry "evil.example"`},
 		"origin with a path":            {`"https://evil.example"`, `"https://evil.example/mcp"`, `registry.blocked.origins entry "https://evil.example/mcp"`},
 		"origin with a non ASCII host":  {`"https://evil.example"`, `"https://exämple.test"`, `registry.blocked.origins entry`},
+		"origin with the scheme ftp":    {`"https://evil.example"`, `"ftp://evil.example"`, `registry.blocked.origins entry "ftp://evil.example"`},
+		"origin with the scheme ws":     {`"https://evil.example"`, `"ws://evil.example"`, `registry.blocked.origins entry "ws://evil.example"`},
+		"origin with an odd scheme":     {`"https://evil.example"`, `"custom+x.y://evil.example"`, `registry.blocked.origins entry "custom+x.y://evil.example"`},
+		"empty default mode":            {`"defaultMode": "self"`, `"defaultMode": ""`, `registry.approval.defaultMode ""`},
+		"empty namespace mode":          {`"mode": "two-person"`, `"mode": ""`, `registry.approval.namespaces.team-a.mode ""`},
+		"policy mode has its message":   {`"defaultMode": "self"`, `"defaultMode": "policy"`, "the mode policy follows in release 0.5 and is refused"},
+		"policy mode of a namespace":    {`"mode": "two-person"`, `"mode": "policy"`, "the mode policy follows in release 0.5 and is refused"},
+		"negative quota":                {`"blocked":`, `"quota": {"registryApprovals": -1}, "blocked":`, "registry.quota.registryApprovals"},
 		"origin with a leading zero":    {`"http://10.0.0.5:8080"`, `"http://010.0.0.5:8080"`, `registry.blocked.origins entry "http://010.0.0.5:8080"`},
 		"digest without the prefix":     {`"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`, `"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`, "registry.blocked.digests entry"},
 		"digest too short":              {`"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`, `"sha256:aa"`, `registry.blocked.digests entry "sha256:aa"`},
@@ -97,5 +108,17 @@ func TestPolicyRegistryUnknownKeyIsRefused(t *testing.T) {
 	_, err := LoadPolicy(write(t, strings.Replace(registryGood, `"blocked":`, `"blokced": {}, "blocked":`, 1)))
 	if err == nil {
 		t.Fatal("an unknown key of the registry policy must be refused (a typo in a deny list would block nothing)")
+	}
+}
+
+func TestPolicyRegistryQuotaDefaultsAreTheTargetsOfTheADR(t *testing.T) {
+	p, err := LoadPolicy(write(t, strings.Replace(registryGood, `"blocked":`, `"quota": {"registryApprovals": 70000}, "blocked":`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := p.Registry.Quota
+	got := []int{q.MaxObjects(api.ToolServerKind), q.MaxObjects(api.ToolServerVersionKind), q.MaxObjects(api.ToolProfileKind), q.MaxObjects(api.ToolProfileVersionKind), q.MaxObjects(api.RegistryApprovalKind)}
+	if want := []int{1000, 10000, 2000, 10000, 70000}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

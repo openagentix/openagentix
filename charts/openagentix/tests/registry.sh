@@ -107,9 +107,10 @@ eq "the controller policy is limited to the controller's ServiceAccount" "$(q "$
 eq "guard-other leaves the registry kinds to their own policy" "$(q "$D" '[.[]|select(.kind=="ValidatingAdmissionPolicy" and .metadata.name=="openagentix-control-plane-guard-other")|.spec.matchConstraints.excludeResourceRules[]|.resources[]|select(.=="registryapprovals" or .=="toolservers/status")]|length')" 2
 eq "the identity lists are rendered into the policy"        "$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set 'controlPlane.policy.registry.platformApproverIdentities={system:serviceaccount:openagentix-system:applier}' --set 'controlPlane.policy.registry.breakGlassIdentities={root-admin}')" '.[]|select(.kind=="ValidatingAdmissionPolicy" and .metadata.name=="openagentix-registry-guard")|[.spec.variables[]|select(.name=="platformUser" or .name=="breakGlass")|.expression]|join(" ")')" 'variables.user in ["system:serviceaccount:openagentix-system:applier"] variables.user in ["root-admin"]'
 eq "the identity lists default to none (nobody is a platform approver)" "$(q "$D" "$GP|[.spec.variables[]|select(.name==\"platformUser\" or .name==\"breakGlass\")|.expression]|join(\" \")")" 'variables.user in [] variables.user in []'
-eq "the registry on adds no ResourceQuota, no NetworkPolicy and no Deployment" "$(q "$D" '[.[]|select((.kind=="ResourceQuota" or .kind=="NetworkPolicy" or .kind=="Deployment") and (.metadata.name|test("registry|toolserver|toolprofile")))]|length')" 0
+eq "the registry on adds no NetworkPolicy and no Deployment" "$(q "$D" '[.[]|select((.kind=="NetworkPolicy" or .kind=="Deployment") and (.metadata.name|test("registry|toolserver|toolprofile")))]|length')" 0
+eq "the registry on adds one ResourceQuota per served namespace and no other" "$(q "$D" '[.[]|select(.kind=="ResourceQuota" and (.metadata.name|test("registry")))|.metadata.namespace]|sort|join(",")')" "openagentix-system,security-tools"
 RGPOLD=$(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson')
-eq "registry on: the policy file has the registry block"   "$(jq -c '.registry|keys' <<<"$RGPOLD")" '["approval","blocked","breakGlassIdentities","gitOpsIdentities","namespaces","platformApproverIdentities","platformNamespace"]'
+eq "registry on: the policy file has the registry block"   "$(jq -c '.registry|keys' <<<"$RGPOLD")" '["approval","blocked","breakGlassIdentities","gitOpsIdentities","namespaces","platformApproverIdentities","platformNamespace","quota"]'
 eq "registry on: the platform namespace is the controller's and is served" "$(jq -c '.registry|[.platformNamespace,.namespaces]' <<<"$RGPOLD")" '["openagentix-system",["openagentix-system","security-tools"]]'
 eq "registry on: the default mode and no per namespace entry" "$(jq -c '.registry.approval' <<<"$RGPOLD")" '{"defaultMode":"self","namespaces":{}}'
 eq "registry on: the deny list is empty by default, as lists not null" "$(jq -c '.registry.blocked' <<<"$RGPOLD")" '{"digests":[],"origins":[]}'
@@ -120,3 +121,29 @@ eq "registry on: the policy checksum of the Deployment follows the registry valu
 eq "registry off: the policy file has no registry block"    "$(q "$(docs "${CP9[@]}")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson|has("registry")')" false
 eq "registry on: the controller has no right on a Secret in any served namespace" "$(q "$D" '[.[]|select(.kind=="Role" and .metadata.name=="openagentix-control-plane-registry")|.rules[]|select(.resources|index("secrets"))]|length')" 0
 eq "registry on: the controller's registry Roles are namespaced only (no ClusterRole names it)" "$(count "$D" '.kind=="ClusterRoleBinding" and ((.subjects//[])|map(.name)|index("openagentix-control-plane")) and (.roleRef.name|test("registry"))')" 0
+
+echo "# registry (ADR 0033 Amendment 4): the quota, the modes and the shape of an origin"
+RGQ=$(q "$D" '[.[]|select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry" and .metadata.namespace=="security-tools")|.spec.hard][0]')
+eq "the quota defaults are the targets of ADR 0033 section 7" "$(jq -c '[.["count/toolservers.openagentix.io"],.["count/toolserverversions.openagentix.io"],.["count/toolprofiles.openagentix.io"],.["count/toolprofileversions.openagentix.io"],.["count/registryapprovals.openagentix.io"]]' <<<"$RGQ")" '["1000","10000","2000","10000","50000"]'
+eq "the quota is only object counts of the five kinds"     "$(jq -c 'keys|length' <<<"$RGQ")" 5
+eq "the controller's policy file carries the same counts"  "$(jq -c '.registry.quota' <<<"$RGPOLD")" '{"registryApprovals":50000,"toolProfileVersions":10000,"toolProfiles":2000,"toolServerVersions":10000,"toolServers":1000}'
+RGQ2=$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set 'controlPlane.registry.namespaces={team-a}' --set controlPlane.registry.quota.registryApprovals=70000 --set controlPlane.registry.quota.toolServers=5)" '[.[]|select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")]')
+eq "every quota value reaches every served namespace"      "$(jq -c '[.[]|[.metadata.namespace,.spec.hard["count/registryapprovals.openagentix.io"],.spec.hard["count/toolservers.openagentix.io"]]]|sort' <<<"$RGQ2")" '[["openagentix-system","70000","5"],["team-a","70000","5"]]'
+eq "every quota value reaches the policy file"             "$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set controlPlane.registry.quota.registryApprovals=70000 --set controlPlane.registry.quota.toolServers=5)" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson|.registry.quota|[.registryApprovals,.toolServers]|@json')" '[70000,5]'
+eq "registry off: no ResourceQuota of the registry, with the quota values set" "$(count "$(docs "${CP9[@]}" --set controlPlane.registry.enabled=false --set controlPlane.registry.quota.toolServers=5)" '.kind=="ResourceQuota" and (.metadata.name|test("registry"))')" 0
+eq "an unknown quota key is refused"                       "$(rgfail "${RGV[@]}" --set controlPlane.registry.quota.pods=5)" failed
+eq "a quota of 0 is refused"                               "$(rgfail "${RGV[@]}" --set controlPlane.registry.quota.toolServers=0)" failed
+eq "a quota that is not a number is refused"               "$(rgfail "${RGV[@]}" --set-string controlPlane.registry.quota.toolServers=many)" failed
+eq "a quota over 1000000 is refused"                       "$(rgfail "${RGV[@]}" --set controlPlane.registry.quota.toolServers=1000001)" failed
+eq "a quota that is not a whole number is refused"         "$(rgfail "${RGV[@]}" --set controlPlane.registry.quota.toolServers=1.5)" failed
+eq "the quota refusal names the key"                       "$(render_err "${CP9[@]}" "${RGV[@]}" --set controlPlane.registry.quota.toolServers=0 | /usr/bin/grep -cF 'controlPlane.registry.quota.toolServers')" 1
+eq "an empty default mode is refused, not read as self"    "$(rgfail "${RGV[@]}" --set-string controlPlane.policy.registry.approval.defaultMode=)" failed
+eq "an empty mode of a namespace is refused"               "$(rgfail "${RGV[@]}" --set-string controlPlane.policy.registry.approval.namespaces.team-a.mode=)" failed
+eq "the empty mode refusal names the key"                  "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string controlPlane.policy.registry.approval.defaultMode= | /usr/bin/grep -cF 'controlPlane.policy.registry.approval.defaultMode')" 1
+for e in 'ftp://evil.example' 'ws://evil.example' 'wss://evil.example' 'custom+x.y://evil.example' 'https://evil.example:99999' 'https://evil.example:65536' 'https://evil.example:0' 'https://evil.example:08080' 'http://010.0.0.1' 'http://1.2.3' 'http://10.0.0.256' 'http://1.2.3.4.5' 'http://2130706433'; do
+  eq "an origin that can never match is refused at render ($e)" "$(rgfail "${RGV[@]}" --set-string "$RGD.origins[0]=$e")" failed
+done
+for e in 'http://evil.example' 'https://evil.example:65535' 'https://evil.example:1' 'http://10.0.0.5:8080' 'http://0.0.0.0' 'http://255.255.255.255' 'https://[2001:db8::1]:8443'; do
+  eq "an origin of the allowed shape is accepted ($e)" "$(rgfail "${RGV[@]}" --set-string "$RGD.origins[0]=$e")" rendered
+done
+eq "the scheme refusal says that only http and https can match" "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string "$RGD.origins[0]=ftp://evil.example" | /usr/bin/grep -cF 'Only http and https origins can match')" 1

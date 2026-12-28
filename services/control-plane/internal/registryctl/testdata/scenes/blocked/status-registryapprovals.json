@@ -1,0 +1,14 @@
+{
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "an approval of the exact content, mode self",
+      "observedGeneration": 1,
+      "reason": "Accepted",
+      "status": "True",
+      "type": "Accepted"
+    }
+  ],
+  "evaluatedMode": "self",
+  "observedGeneration": 1
+}

@@ -29,6 +29,48 @@ type PolicyRegistry struct {
 	GitOpsIdentities           []string `json:"gitOpsIdentities"`
 	// Blocked is the platform deny list: an image digest or a remote origin stops a version under any version string and item name.
 	Blocked PolicyRegistryBlocked `json:"blocked"`
+	// Quota is the number of objects of each kind the chart lets one served namespace hold (a ResourceQuota). The controller reads no more than this
+	// (plus a margin) in one list, so a namespace that has no more than the quota can always be listed. 0 means the default of the ADR (section 7).
+	Quota PolicyRegistryQuota `json:"quota"`
+}
+
+// PolicyRegistryQuota holds the object counts, per kind, of one served namespace.
+type PolicyRegistryQuota struct {
+	ToolServers         int `json:"toolServers"`
+	ToolServerVersions  int `json:"toolServerVersions"`
+	ToolProfiles        int `json:"toolProfiles"`
+	ToolProfileVersions int `json:"toolProfileVersions"`
+	RegistryApprovals   int `json:"registryApprovals"`
+}
+
+// The defaults are the design targets of ADR 0033 section 7 (per cluster; the quota applies per served namespace, so one namespace may hold all of them).
+const (
+	DefaultQuotaToolServers         = 1000
+	DefaultQuotaToolServerVersions  = 10000
+	DefaultQuotaToolProfiles        = 2000
+	DefaultQuotaToolProfileVersions = 10000
+	DefaultQuotaRegistryApprovals   = 50000
+)
+
+// MaxObjects is the most objects of a kind one namespace may hold: the quota, or the default when it is 0. kind is the Kubernetes kind name.
+func (q PolicyRegistryQuota) MaxObjects(kind string) int {
+	pick := func(v, d int) int {
+		if v > 0 {
+			return v
+		}
+		return d
+	}
+	switch kind {
+	case api.ToolServerKind:
+		return pick(q.ToolServers, DefaultQuotaToolServers)
+	case api.ToolServerVersionKind:
+		return pick(q.ToolServerVersions, DefaultQuotaToolServerVersions)
+	case api.ToolProfileKind:
+		return pick(q.ToolProfiles, DefaultQuotaToolProfiles)
+	case api.ToolProfileVersionKind:
+		return pick(q.ToolProfileVersions, DefaultQuotaToolProfileVersions)
+	}
+	return pick(q.RegistryApprovals, DefaultQuotaRegistryApprovals)
 }
 
 // PolicyRegistryApproval is the approval mode: a default and one entry per namespace.
@@ -116,16 +158,25 @@ func (r *PolicyRegistry) validate() []error {
 	if len(r.Namespaces) > 50 {
 		errs = append(errs, fmt.Errorf("registry.namespaces lists %d namespaces; slice 1 serves at most 50", len(r.Namespaces)))
 	}
-	modeOK := func(m string) bool { return m == api.ModeSelf || m == api.ModeTwoPerson }
-	if !modeOK(r.Approval.DefaultMode) {
-		errs = append(errs, fmt.Errorf("registry.approval.defaultMode %q must be self or two-person (the mode policy follows in release 0.5)", r.Approval.DefaultMode))
+	// Only the two modes of release 0.4 are accepted, and an empty value is not one of them: it is never read as the default.
+	modeErr := func(where, m string) error {
+		switch m {
+		case api.ModeSelf, api.ModeTwoPerson:
+			return nil
+		case "policy":
+			return fmt.Errorf("%s %q is refused: the mode policy follows in release 0.5 and is refused until then; use self or two-person", where, m)
+		}
+		return fmt.Errorf("%s %q must be self or two-person", where, m)
+	}
+	if err := modeErr("registry.approval.defaultMode", r.Approval.DefaultMode); err != nil {
+		errs = append(errs, err)
 	}
 	for n, e := range r.Approval.Namespaces {
 		if !nsLabelRE.MatchString(n) {
 			errs = append(errs, fmt.Errorf("registry.approval.namespaces key %q is not a namespace name", n))
 		}
-		if !modeOK(e.Mode) {
-			errs = append(errs, fmt.Errorf("registry.approval.namespaces.%s.mode %q must be self or two-person", n, e.Mode))
+		if err := modeErr("registry.approval.namespaces."+n+".mode", e.Mode); err != nil {
+			errs = append(errs, err)
 		}
 		if e.StrictFrom != "" {
 			if _, ok := e.StrictFromTime(); !ok {
@@ -150,11 +201,24 @@ func (r *PolicyRegistry) validate() []error {
 	}
 	// The deny list. An entry that has no normal form can never match anything, so it blocks nothing: refuse the whole policy, naming
 	// the list and the entry. The origin rules are the decision logic's own (registry.InvalidDenyEntries), so the two cannot differ.
+	for _, q := range []struct {
+		name string
+		v    int
+	}{{"toolServers", r.Quota.ToolServers}, {"toolServerVersions", r.Quota.ToolServerVersions}, {"toolProfiles", r.Quota.ToolProfiles}, {"toolProfileVersions", r.Quota.ToolProfileVersions}, {"registryApprovals", r.Quota.RegistryApprovals}} {
+		if q.v < 0 || q.v > 1000000 {
+			errs = append(errs, fmt.Errorf("registry.quota.%s %d must be between 0 (the default) and 1000000", q.name, q.v))
+		}
+	}
 	for _, p := range registry.InvalidDenyEntries(r.RegistryPolicy()) {
 		errs = append(errs, fmt.Errorf("registry.blocked.origins entry %q is refused: %s", p.Entry, p.Reason))
 	}
 	// The logic reads a URL down to its origin, so an entry with a path would block the whole origin without saying so. An entry is an origin, not a URL.
 	for _, o := range r.Blocked.Origins {
+		// A source URL is http or https by the schema of a server version, and an image source has no origin, so an entry with another scheme can never match.
+		if scheme, _, ok := strings.Cut(strings.TrimSpace(o), "://"); ok && scheme != "http" && scheme != "https" {
+			errs = append(errs, fmt.Errorf("registry.blocked.origins entry %q is refused: only http and https origins can match a source, so an entry with the scheme %q would block nothing", o, scheme))
+			continue
+		}
 		if _, rest, ok := strings.Cut(strings.TrimSpace(o), "://"); ok && strings.ContainsAny(rest, "/?#@") {
 			errs = append(errs, fmt.Errorf("registry.blocked.origins entry %q is refused: write the origin only (scheme://host[:port]), with no path, query, fragment or user name", o))
 		}

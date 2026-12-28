@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -767,31 +768,42 @@ func TestRegistryOnGuardOtherStillRefusesAnythingElse(t *testing.T) {
 func TestRegistryGuardAcceptsTheStatusTheControllerWrites(t *testing.T) {
 	e := regEngine(t)
 	var cases []regCase
-	for _, res := range registryResources {
-		b, err := os.ReadFile("../../../services/control-plane/internal/registryctl/testdata/status-" + res + ".json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var st m
-		if err := json.Unmarshal(b, &st); err != nil {
-			t.Fatal(err)
-		}
-		base := baseOf(res)
-		mk := func(name, user string, o map[string]any) regCase {
-			r := rq(name, user, "UPDATE", res, rgTeam, o, base)
-			r.Sub = "status"
-			return regCase{allow: allow, req: r}
-		}
-		cases = append(cases, mk("allow: the controller writes the status it really writes for "+res, controller, withStatus(base, st)))
-		for _, u := range []string{"alice", rgBreak} {
-			c := mk("deny: "+u+" writes the same status of "+res, u, withStatus(base, st))
-			c.allow, c.msg = deny, "only the control plane may write the status of a registry object"
+	// the scene where everything is approved, and one directory per other scene (retired, blocked, a list of approvals at its cap)
+	const root = "../../../services/control-plane/internal/registryctl/testdata"
+	scenes := []string{root}
+	more, _ := filepath.Glob(root + "/scenes/*")
+	if len(more) < 3 {
+		t.Fatalf("the controller's test writes at least three more scenes under %s/scenes, found %v", root, more)
+	}
+	scenes = append(scenes, more...)
+	for _, sc := range scenes {
+		for _, res := range registryResources {
+			b, err := os.ReadFile(sc + "/status-" + res + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var st m
+			if err := json.Unmarshal(b, &st); err != nil {
+				t.Fatal(err)
+			}
+			base := baseOf(res)
+			mk := func(name, user string, o map[string]any) regCase {
+				r := rq(name, user, "UPDATE", res, rgTeam, o, base)
+				r.Sub = "status"
+				return regCase{allow: allow, req: r}
+			}
+			scene := filepath.Base(sc)
+			cases = append(cases, mk("allow: the controller writes the status it really writes for "+res+" ("+scene+")", controller, withStatus(base, st)))
+			for _, u := range []string{"alice", rgBreak} {
+				c := mk("deny: "+u+" writes the same status of "+res+" ("+scene+")", u, withStatus(base, st))
+				c.allow, c.msg = deny, "only the control plane may write the status of a registry object"
+				cases = append(cases, c)
+			}
+			changed := withStatus(edit(base, func(s m) { s["description"], s["publishedBy"], s["reason"] = "x", "x", "x" }), st)
+			c := mk("deny: the controller writes that status and changes the spec of "+res+" ("+scene+")", controller, changed)
+			c.allow, c.msg = deny, "the control plane may only change the status of a registry object"
 			cases = append(cases, c)
 		}
-		changed := withStatus(edit(base, func(s m) { s["description"], s["publishedBy"], s["reason"] = "x", "x", "x" }), st)
-		c := mk("deny: the controller writes that status and changes the spec of "+res, controller, changed)
-		c.allow, c.msg = deny, "the control plane may only change the status of a registry object"
-		cases = append(cases, c)
 	}
 	a, d := runReg(t, e, cases)
 	t.Logf("the controller's real status: %d cases (%d allowed, %d refused)", len(cases), a, d)

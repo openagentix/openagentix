@@ -766,6 +766,15 @@ controlPlane:
     # The namespaces whose registry objects the controller serves, each with its own Roles (publisher, approver, viewer: nothing binds them). They must exist before
     # the install. The controller's own namespace (the platform namespace) is always served, listed or not (ADR 0033 Amendment 4).
     namespaces: []
+    # The most objects of each kind one served namespace may hold: a ResourceQuota (count/<kind>.openagentix.io) in every served namespace, and the bound of the
+    # controller's lists. The defaults are the design targets of ADR 0033 section 7. When a count is reached no new object of that kind can be created, a Retired
+    # approval included: raise the number here, or have a break-glass identity clean up. The platform deny list works whatever the counts are.
+    quota:
+      toolServers: 1000
+      toolServerVersions: 10000
+      toolProfiles: 2000
+      toolProfileVersions: 10000
+      registryApprovals: 50000
   # What kagent uses as the lifetime of a saved memory when a definition sets none (kagent default 15). The controller needs it to check
   # `ttlDays` against policy.memory.maxTtlDays.
   memoryDefaultTtlDays: 15
@@ -839,15 +848,19 @@ controlPlane:
       platformApproverIdentities: []
       # Usernames that may delete registry objects anywhere and write approver.platform in any namespace. Empty by default; each use is a logged API request.
       breakGlassIdentities: []
-      # Usernames of Argo CD or Flux appliers that a two-person namespace accepts as BOTH sides of a version (publisher and approver): the cluster then did not see
-      # two people, and status says approvedVia: GitOps. Empty by default (ADR 0033 section 3, "GitOps").
+      # Usernames of Argo CD or Flux appliers (ADR 0033 section 3, "GitOps"). In a two-person namespace, when the publisher and the approver of a version are two
+      # DIFFERENT listed identities, the approval counts and status says approvedVia: GitOps: the cluster did not see two people. The same listed identity on both
+      # sides is still SelfApproval, and a listed identity with one that is not listed is still SharedIdentity (tested in the controller, release 0.4 part 2a).
+      # Empty by default.
       gitOpsIdentities: []
       # The platform deny list (ADR 0033 section 3 and Amendment 3, point 5). A version whose image digest or remote origin is listed is Blocked, whatever its
-      # approvals, under any version string and item name. An entry that could never match is a refusal, never a warning: the render refuses what a simple shape
-      # rule checks (and names the entry), and the controller refuses to start on an entry that has no normal form.
+      # approvals, under any version string and item name. An entry the lists cannot match is refused, never a warning. The render refuses an origin that is not
+      # http:// or https:// with a plain ASCII host (no wildcard, path or user name), a port above 65535, an IPv4 host with a leading zero or a short form, and a
+      # digest that is not sha256: and 64 lower case hex characters. The controller refuses to start on those and on the rest that has no normal form (an
+      # international name that is not punycode, a name with a bad label). http://host does not block https://host: list both.
       blocked:
         digests: []                     # sha256:<64 lower case hex>
-        origins: []                     # scheme://host[:port], ASCII, no wildcard, no path
+        origins: []                     # http:// or https://, host, optional :port; ASCII, no wildcard, no path
     reservedNames: []                 # more names a definition may not use: "name" in every namespace, "namespace/name" in one (the chart agents and kb, kb-extract, memory are always reserved in the agents namespace)
     suspendAll: false                 # the operator's stop switch: every definition is STOPPED: its agent object is removed (conversations end) and its gateway key is cut (resume: the same key, a fresh start), see the README
 

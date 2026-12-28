@@ -33,7 +33,7 @@ import (
 // Kube is the part of the REST client the controller uses. It lists, watches and patches a status: it never creates, updates or deletes an
 // object and never touches a Secret.
 type Kube interface {
-	List(ctx context.Context, r kube.Resource, ns, selector string) ([]kube.Object, string, error)
+	ListAll(ctx context.Context, r kube.Resource, ns, selector string, pageSize, maxItems int) ([]kube.Object, string, error)
 	Watch(ctx context.Context, r kube.Resource, ns, rv string) (*kube.Stream, error)
 	PatchMerge(ctx context.Context, r kube.Resource, ns, name, sub string, patch kube.Object) error
 }
@@ -96,6 +96,45 @@ type skey struct{ NS, Kind string }
 type store struct {
 	objs   map[string]*obj
 	synced bool
+	// failing: the last list of this kind in this namespace failed, so the cache is not in sync until one succeeds (the content is kept for the next
+	// list to compare with, and is not used for any decision).
+	failing bool
+}
+
+// RegistryPageSize is the page size of every registry list (ADR 0033 section 7: paged lists of 500).
+const RegistryPageSize = 500
+
+// listBound is the most objects of one kind that a list of one namespace may return: the quota of the kind (the chart's ResourceQuota keeps a namespace
+// within it), a tenth more and 100, so that objects that arrive while the pages are read do not fail the list. Beyond it the list is an error and the
+// cache is not in sync, which is said, and never a short list taken for a whole one.
+func listBound(quota int) int { return quota + quota/10 + 100 }
+
+// SyncState says that the caches of a namespace are not (all) in sync. Failing is true when a list failed, false while the first lists are still running.
+type SyncState struct {
+	Namespace string
+	Kinds     []string
+	Failing   bool
+}
+
+// NotInSync lists the served namespaces whose caches are not all in sync, so that an operator can see it without reading logs.
+func (c *Controller) NotInSync() []SyncState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []SyncState
+	for _, ns := range c.served {
+		var s SyncState
+		for _, k := range kinds {
+			if st := c.stores[skey{ns, k}]; !st.synced {
+				s.Kinds = append(s.Kinds, k)
+				s.Failing = s.Failing || st.failing
+			}
+		}
+		if len(s.Kinds) > 0 {
+			s.Namespace = ns
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // subj names a version object an approval is about, in the approval's namespace.
@@ -128,7 +167,8 @@ type Controller struct {
 	known         map[string]map[registry.KnownKey]bool
 	lastState     map[okey]string
 	desired       map[okey][32]byte
-	timers        []func()
+	retries       map[Key]func() // one pending retry per key (stop functions)
+	refused       map[okey]bool  // objects whose full status the API server refused, until a full status is accepted
 	lastPatchTime time.Time
 
 	q         *queue
@@ -168,7 +208,7 @@ func New(cfg Config) (*Controller, error) {
 		pinsByVersion: map[vkey][]registry.ServerKey{}, pinnedBy: map[registry.ServerKey]map[vkey]struct{}{},
 		serverRes: map[registry.ServerKey]registry.VersionResult{}, serverKeysOf: map[Key][]registry.ServerKey{},
 		known: map[string]map[registry.KnownKey]bool{}, lastState: map[okey]string{}, desired: map[okey][32]byte{},
-		q: newQueue(),
+		q: newQueue(), retries: map[Key]func(){}, refused: map[okey]bool{},
 	}
 	for _, ns := range c.served {
 		for _, k := range kinds {
@@ -258,7 +298,7 @@ func (c *Controller) Run(ctx context.Context) error {
 	}
 	defer func() {
 		c.mu.Lock()
-		for _, stop := range c.timers {
+		for _, stop := range c.retries {
 			stop()
 		}
 		c.mu.Unlock()
@@ -295,10 +335,10 @@ func (c *Controller) reflect(ctx context.Context, ns, kind string) {
 		}
 	}
 	for ctx.Err() == nil {
-		items, rv, err := c.cfg.Kube.List(ctx, r, ns, "")
+		items, rv, err := c.cfg.Kube.ListAll(ctx, r, ns, "", RegistryPageSize, listBound(c.cfg.Policy.Quota.MaxObjects(kind)))
 		if err != nil {
 			if ctx.Err() == nil {
-				c.cfg.Log.Warn("registry list failed", "outcome", "list_failed", "kind", kind, "namespace", ns, "err", err)
+				c.listFailed(skey{ns, kind}, err)
 				sleep(c.cfg.Backoff)
 			}
 			continue
@@ -351,6 +391,28 @@ func (c *Controller) reflect(ctx context.Context, ns, kind string) {
 	}
 }
 
+// listFailed marks the cache of one kind in one namespace not in sync, and nothing is evaluated from the namespace until a list succeeds (the platform
+// namespace is read by every other namespace's decisions, so its failure stops them all). It is logged when the state changes, not on every retry.
+func (c *Controller) listFailed(sk skey, err error) {
+	c.mu.Lock()
+	st := c.stores[sk]
+	was := st.failing
+	st.failing, st.synced = true, false
+	if sk.NS == c.platform {
+		for ns := range c.ready {
+			c.ready[ns] = false
+		}
+	} else {
+		c.ready[sk.NS] = false
+	}
+	c.mu.Unlock()
+	if !was {
+		c.cfg.Log.Warn("registry cache not in sync: the list failed, nothing is evaluated from this namespace until a list succeeds", "outcome", "list_failed", "kind", sk.Kind, "namespace", sk.NS, "err", err)
+	} else {
+		c.cfg.Log.Debug("registry list failed again", "outcome", "list_failed", "kind", sk.Kind, "namespace", sk.NS, "err", err)
+	}
+}
+
 // replace sets the cache to a full list: what changed against the old content is handled like an event, and the cache is then in sync.
 func (c *Controller) replace(sk skey, items []kube.Object) {
 	c.mu.Lock()
@@ -367,6 +429,10 @@ func (c *Controller) replace(sk skey, items []kube.Object) {
 		}
 	}
 	st.synced = true
+	if st.failing {
+		st.failing = false
+		c.cfg.Log.Info("registry cache in sync again", "outcome", "list_recovered", "kind", sk.Kind, "namespace", sk.NS)
+	}
 	c.checkReady()
 }
 
@@ -386,6 +452,7 @@ func (c *Controller) checkReady() {
 		if !c.ready[ns] && c.nsSynced(ns) {
 			c.ready[ns] = true
 			c.enqueueAll(ns)
+			c.q.poke() // a namespace with nothing in it queues nothing: the worker still has to see that the first pass is done
 		}
 	}
 }

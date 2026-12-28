@@ -43,6 +43,12 @@ func (c *Controller) trace(k Key) {
 
 // evaluate runs the decision logic for one item and writes the status of the item, of its versions and of the approvals that name them.
 func (c *Controller) evaluate(ctx context.Context, k Key) {
+	c.mu.Lock()
+	ready := c.ready[k.NS]
+	c.mu.Unlock()
+	if !ready {
+		return // a cache of this namespace (or the platform namespace) is not in sync: nothing is decided from it. The pass that follows a good list queues the key again
+	}
 	c.trace(k)
 	if k.Kind == api.RegistryApprovalKind {
 		c.evaluateStray(ctx, k)
@@ -93,7 +99,7 @@ func (c *Controller) evaluate(ctx context.Context, k Key) {
 			continue
 		}
 		c.noteState(k.NS, vk, v, ns.Mode)
-		write(vk, v.Name, c.versionStatus(vk, v, o, stamp))
+		write(vk, v.Name, c.versionStatus(vk, v, o, snap.aobj, stamp))
 		for _, a := range v.Approvals {
 			if ao := snap.aobj[a.Name]; ao != nil {
 				write(api.RegistryApprovalKind, a.Name, c.approvalStatus(a, ao, stamp))
@@ -122,15 +128,20 @@ func (c *Controller) evaluateStray(ctx context.Context, k Key) {
 	}
 }
 
+// retryLater queues the key again after the backoff. There is at most one pending retry per key: a second failure of the same object while a retry
+// waits adds nothing. The entry goes away when the timer fires.
 func (c *Controller) retryLater(k Key) {
-	stop := c.cfg.AfterFunc(c.cfg.Backoff, func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.retries[k]; ok {
+		return
+	}
+	c.retries[k] = c.cfg.AfterFunc(c.cfg.Backoff, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		delete(c.retries, k)
 		c.enqueue(k)
 	})
-	c.mu.Lock()
-	c.timers = append(c.timers, stop)
-	c.mu.Unlock()
 }
 
 func (c *Controller) pinsOf(k Key) []registry.ServerKey {
@@ -303,7 +314,52 @@ func (c *Controller) noteState(ns, kind string, v registry.VersionResult, mode s
 
 // writeStatus patches the status of one object when, and only when, it differs from the status the controller computed. A found status is
 // never an input to a decision: keys it has that the computed one has not are removed, values that differ are overwritten.
+//
+// A status the API server refuses as invalid (422) is never sent again as it is: sending it again cannot change the answer. The object gets the smallest
+// valid status instead, which says that its state cannot be reported and carries no accepted, approved or served value. It is logged once, with the
+// name and nothing of the content. The full status is tried again the next time the object is evaluated, which a change of the object causes.
 func (c *Controller) writeStatus(ctx context.Context, ns, kind, name string, desired map[string]any) error {
+	key := okey{ns, kind, name}
+	err := c.send(ctx, key, desired)
+	if err == nil {
+		c.mu.Lock()
+		delete(c.refused, key)
+		c.mu.Unlock()
+		return nil
+	}
+	if !kube.IsInvalid(err) {
+		return err
+	}
+	c.mu.Lock()
+	first := !c.refused[key]
+	c.refused[key] = true
+	o := c.stores[skey{ns, kind}].objs[name]
+	c.mu.Unlock()
+	if first {
+		c.cfg.Log.Error("the API server refused the status of a registry object: it is reported as not reportable until the object changes", "outcome", "status_refused", "kind", kind, "namespace", ns, "name", name)
+	}
+	if o == nil {
+		return nil
+	}
+	return c.send(ctx, key, cannotReport(kind, o, c.cfg.Now().UTC().Format(time.RFC3339)))
+}
+
+// cannotReport is the smallest valid status: one condition that says the state is not known to the reader of the status. It names no state, hash,
+// approval, version or served value.
+func cannotReport(kind string, o *obj, stamp string) map[string]any {
+	typ := "Accepted"
+	if kind == api.ToolServerKind || kind == api.ToolProfileKind {
+		typ = "Ready"
+	}
+	return map[string]any{"observedGeneration": o.Gen, "conditions": []any{map[string]any{
+		"type": typ, "status": "Unknown", "reason": "Unknown", "observedGeneration": o.Gen, "lastTransitionTime": stamp,
+		"message": "the API server refused the status of this object, so the controller cannot report its state. The state is not known from this status",
+	}}}
+}
+
+// send patches the difference between the status found in the cache and want, and does nothing when there is none.
+func (c *Controller) send(ctx context.Context, key okey, desired map[string]any) error {
+	ns, kind, name := key.NS, key.Kind, key.Name
 	c.mu.Lock()
 	o := c.stores[skey{ns, kind}].objs[name]
 	c.mu.Unlock()
@@ -317,7 +373,6 @@ func (c *Controller) writeStatus(ctx context.Context, ns, kind, name string, des
 	}
 	patch, changed := diffPatch(want, found)
 	sum := hashOf(want)
-	key := okey{ns, kind, name}
 	if !changed {
 		c.mu.Lock()
 		c.desired[key] = sum
@@ -339,7 +394,9 @@ func (c *Controller) writeStatus(ctx context.Context, ns, kind, name string, des
 		if kube.IsNotFound(err) {
 			return nil
 		}
-		c.cfg.Log.Warn("registry status write failed", "outcome", "status_failed", "kind", kind, "namespace", ns, "name", name, "err", err)
+		if !kube.IsInvalid(err) {
+			c.cfg.Log.Warn("registry status write failed", "outcome", "status_failed", "kind", kind, "namespace", ns, "name", name, "err", err)
+		}
 		return err
 	}
 	return nil

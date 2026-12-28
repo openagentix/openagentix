@@ -903,6 +903,9 @@ done
 jq -c 'select(.kind=="CustomResourceDefinition" and .metadata.name=="agentdefinitions.openagentix.io")' "$TMP/rg.jsonl" | kubectl apply --server-side --validate=strict --force-conflicts -f - >/dev/null
 jq -c 'select(.kind|IN("Role","RoleBinding")) | select(.metadata.name|test("^openagentix-(control-plane-registry|registry-(publisher|approver|viewer))$"))' "$TMP/rg.jsonl" > "$TMP/rg-rbac.jsonl"
 allowed "the registry Roles are accepted (strict validation)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-rbac.jsonl'"
+jq -c 'select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")' "$TMP/rg.jsonl" > "$TMP/rg-quota.jsonl"
+[ "$(wc -l < "$TMP/rg-quota.jsonl" | tr -d ' ')" = 2 ] && ok "the registry renders one ResourceQuota per served namespace" || bad "the registry renders one ResourceQuota per served namespace" "$(wc -l < "$TMP/rg-quota.jsonl")"
+allowed "the registry ResourceQuotas are accepted (strict validation: count/<kind>.openagentix.io)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-quota.jsonl'"
 jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding")' "$TMP/rg.jsonl" > "$TMP/rg-policies.jsonl"
 allowed "the policies of the guard with the registry on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-policies.jsonl'"
 for p in openagentix-registry-guard openagentix-control-plane-guard-registry; do
@@ -962,9 +965,29 @@ refused "an approval cannot be changed, even by the administrator of the cluster
 # status: the controller only
 STATUS_RG='{"status":{"observedGeneration":1,"state":"Draft"}}'
 refused "a user cannot write a status (even the administrator of the cluster)" "only the control plane may write the status of a registry object" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --subresource=status --type=merge -p "$STATUS_RG"
-# the status the controller writes (part 2a of ADR 0033): the files are the ones the controller's own test checks against what it really writes. The controller is
-# impersonated. kubectl patch reads the object first and the controller's Role has no get on a status (it sends the patch without a read), so every case here
-# adds --as-group=system:masters: RBAC lets the call through and the guard is what answers. The exact rights of the Role are checked by the chart tests.
+# The RBAC of the controller is checked first, with kubectl auth can-i as the controller's ServiceAccount and no extra group: that is the only place where the
+# Role the chart renders is asked what it allows. The cases after it, where a status or a spec is written, impersonate with the extra group system:masters
+# for a reason: kubectl patch reads the object before it patches, and the controller's Role has no get on a status subresource (the controller sends the patch
+# without a read), so without the group RBAC would stop the call and the guard would never answer. The guard compares the user name only, so the group
+# changes none of its answers; the refused cases show that the policy still applies.
+for res in toolservers toolserverversions toolprofiles toolprofileversions registryapprovals; do
+  for ns in "$RGT" openagentix-system; do
+    [ "$(kubectl auth can-i patch "$res" --subresource=status --as="$SA" -n "$ns" 2>&1)" = yes ] && ok "RBAC: the controller may patch $res/status in $ns" || bad "RBAC: the controller may patch $res/status in $ns" "$(kubectl auth can-i patch "$res" --subresource=status --as="$SA" -n "$ns" 2>&1)"
+    for v in get list watch; do
+      [ "$(kubectl auth can-i "$v" "$res" --as="$SA" -n "$ns" 2>&1)" = yes ] && ok "RBAC: the controller may $v $res in $ns" || bad "RBAC: the controller may $v $res in $ns" "$(kubectl auth can-i "$v" "$res" --as="$SA" -n "$ns" 2>&1)"
+    done
+    for v in create update patch delete; do
+      [ "$(kubectl auth can-i "$v" "$res" --as="$SA" -n "$ns" 2>&1)" = no ] && ok "RBAC: the controller may not $v $res itself in $ns" || bad "RBAC: the controller may not $v $res itself in $ns" "$(kubectl auth can-i "$v" "$res" --as="$SA" -n "$ns" 2>&1)"
+    done
+    [ "$(kubectl auth can-i update "$res" --subresource=status --as="$SA" -n "$ns" 2>&1)" = no ] && ok "RBAC: the controller may not update $res/status (it patches)" || bad "RBAC: the controller may not update $res/status (it patches)" "$(kubectl auth can-i update "$res" --subresource=status --as="$SA" -n "$ns" 2>&1)"
+  done
+  [ "$(kubectl auth can-i patch "$res" --subresource=status --as="$SA" -n default 2>&1)" = no ] && ok "RBAC: the controller may not patch $res/status in a namespace that is not served" || bad "RBAC: the controller may not patch $res/status in a namespace that is not served" "$(kubectl auth can-i patch "$res" --subresource=status --as="$SA" -n default 2>&1)"
+  [ "$(kubectl auth can-i list "$res" --as="$SA" -n default 2>&1)" = no ] && ok "RBAC: the controller may not list $res in a namespace that is not served" || bad "RBAC: the controller may not list $res in a namespace that is not served" "$(kubectl auth can-i list "$res" --as="$SA" -n default 2>&1)"
+done
+for v in get list watch create update patch delete; do
+  [ "$(kubectl auth can-i "$v" secrets --as="$SA" -n "$RGT" 2>&1)" = no ] && ok "RBAC: the controller may not $v secrets in $RGT" || bad "RBAC: the controller may not $v secrets in $RGT" "$(kubectl auth can-i "$v" secrets --as="$SA" -n "$RGT" 2>&1)"
+done
+# the status the controller writes (part 2a of ADR 0033): the files are the ones the controller's own test checks against what it really writes.
 RGSTATUS="$ROOT/services/control-plane/internal/registryctl/testdata"
 jq -c '{status: .}' "$RGSTATUS/status-toolserverversions.json" > "$TMP/rg-status-tsv.json"
 jq -c '{status: .}' "$RGSTATUS/status-toolservers.json" > "$TMP/rg-status-ts.json"

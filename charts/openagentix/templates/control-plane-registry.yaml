@@ -1,9 +1,10 @@
 {{- /*
 The governed registry of tool servers and tool profiles (ADR 0033, slice 1): the five CRDs and the Roles. The admission guard is control-plane-guard-registry.yaml.
 Renders nothing unless controlPlane.enabled and controlPlane.registry.enabled are true (with the registry off, the chart renders byte-identically to a chart
-without this file). In this release the kinds, the guard and the Roles exist; the controller does not act on the kinds yet.
+without this file). The controller (ADR 0033 Amendment 4, part 2a) watches the five kinds and writes their status; it renders nothing from them yet and does not resolve a profile for an agent.
 What it renders: the CRDs (byte copies of services/control-plane/crd/*.yaml, kept on uninstall); and, in each namespace the controller serves
-(controlPlane.registry.namespaces, default the controller's namespace): the controller's own Role and RoleBinding (read the five kinds, patch their status, no
+(controlPlane.registry.namespaces, and always the controller's own namespace): a ResourceQuota with the object count of each of the five kinds
+(controlPlane.registry.quota, defaults are the targets of ADR 0033 section 7), the controller's own Role and RoleBinding (read the five kinds, patch their status, no
 Secret, no write of a spec) and three Roles for people, rendered WITHOUT bindings and WITHOUT aggregation labels (publisher, approver, viewer).
 */ -}}
 {{- $_ := include "oa.regCheck" . }}
@@ -19,6 +20,25 @@ Secret, no write of a spec) and three Roles for people, rendered WITHOUT binding
 {{ $crd | toYaml }}
 {{- end }}
 {{- range $ns := include "oa.regNamespaces" . | fromJsonArray }}
+---
+# The object count of each kind in this namespace (ADR 0033 section 7). It bounds what the controller reads in one list. When a count is reached no new object of
+# that kind can be created, a Retired approval included: raise the number (controlPlane.registry.quota) or use a break-glass identity to clean up.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: openagentix-registry
+  namespace: {{ $ns }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" $ | nindent 4 }}
+spec:
+  hard:
+    {{- $q := include "oa.regQuota" $ | fromJson }}
+    count/toolservers.openagentix.io: {{ $q.toolServers | quote }}
+    count/toolserverversions.openagentix.io: {{ $q.toolServerVersions | quote }}
+    count/toolprofiles.openagentix.io: {{ $q.toolProfiles | quote }}
+    count/toolprofileversions.openagentix.io: {{ $q.toolProfileVersions | quote }}
+    count/registryapprovals.openagentix.io: {{ $q.registryApprovals | quote }}
 ---
 # The controller's Role in a served namespace: read the five kinds and patch their status. No create, update or delete of an object, no Secret. The controller
 # creates no RegistryApproval in slice 1 (the admission guard refuses it too).
