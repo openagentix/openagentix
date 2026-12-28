@@ -217,7 +217,7 @@ type ItemInput struct {
 	Held  Held
 	// Servers is where a profile's pins are looked up: the evaluated server versions of this namespace and of the platform namespace.
 	Servers map[ServerKey]VersionResult
-	// LoadedNamespaces are the namespaces whose server versions are in Servers (an empty one included). A pin to a server version in a
+	// LoadedNamespaces are the namespaces other than the one under evaluation (which always counts as loaded) whose server versions are in Servers (an empty one included). A pin to a server version in a
 	// namespace that is not listed is Unknown, not not found: the caller has not read it yet. In a listed namespace an absent object is not found.
 	LoadedNamespaces []string
 }
@@ -229,6 +229,7 @@ func EvaluateItem(in ItemInput) ItemResult {
 		v := v
 		e.servers[k] = &v
 	}
+	e.loaded[in.Namespace.Name] = true // the namespace under evaluation is always loaded
 	for _, n := range in.LoadedNamespaces {
 		e.loaded[n] = true
 	}

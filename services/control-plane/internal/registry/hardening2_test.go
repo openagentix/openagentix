@@ -2,6 +2,7 @@ package registry
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"reflect"
 	"sort"
@@ -282,6 +283,9 @@ func TestR7KnownNeverChangesAnOutcome(t *testing.T) {
 func crdSpecKeys(t *testing.T, file string) *node {
 	t.Helper()
 	if _, err := exec.LookPath("yq"); err != nil {
+		if os.Getenv("CI") == "true" { // the CI job installs yq: a missing tool there is a failure, not a skip
+			t.Fatal("yq is not installed, and the CI job must install it (hack/ci/install-tools.sh yq)")
+		}
 		t.Skip("yq not installed")
 	}
 	out, err := exec.Command("yq", "-c", ".spec.versions[0].schema.openAPIV3Schema.properties.spec", "../../crd/"+file).Output()

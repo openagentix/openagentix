@@ -119,7 +119,7 @@ type Decision struct {
 	Message string
 }
 
-// PolicyProblem is an entry of the policy that has no normal form (so it can never match). The chart and the controller refuse it at load.
+// PolicyProblem is an entry of the policy that has no normal form (so it can never match). It must be refused when the policy is loaded (a duty of the controller work and the chart); until then the evaluation reports it and keeps working with the valid entries.
 type PolicyProblem struct {
 	List   string // the policy list the entry is in, for example denyOrigins
 	Entry  string

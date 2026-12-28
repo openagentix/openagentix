@@ -84,7 +84,7 @@ func normalizeDigest(s string) string {
 }
 
 // InvalidDenyEntries returns the entries of the deny lists that have no normal form, each with a reason. Such an entry can never
-// match anything, so it must be refused when the policy is loaded (the chart and the controller do that), not ignored.
+// match anything, so it must be refused when the policy is loaded, not ignored. That is a duty of the controller work and the chart; until then the evaluation reports the entries and keeps working with the valid ones.
 func InvalidDenyEntries(p Policy) []PolicyProblem {
 	var out []PolicyProblem
 	for _, o := range p.DenyOrigins {
