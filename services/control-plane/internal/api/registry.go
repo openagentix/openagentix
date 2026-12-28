@@ -475,7 +475,7 @@ var registryReasons = map[string][]Reason{
 		{"Accepted", "True", "the approval is valid and counts"},
 		{"SubjectNotFound", "False", "the version it names does not exist in this namespace"},
 		{"HashMismatch", "False", "an Approved decision whose hash does not equal the version's hash counts as no approval"},
-		{"SelfApproval", "False", "mode two-person: the approver is the version's publisher (Approved only)"},
+		{"SelfApproval", "False", "mode two-person: the approver is the version's publisher, unless that one identity is a listed GitOps identity whose name starts with system: (Approved only)"},
 		{"SharedIdentity", "False", "mode two-person: the publisher or the approver is a ServiceAccount, and not both are listed GitOps identities (Approved only)"},
 		{"PlatformApprovalNotAllowed", "False", "approver.platform from an identity that is not listed (the admission guard refuses this first; this is the controller's second check)"},
 		{"PolicyViolation", "False", "the approval is malformed: the decision is not Approved, Deprecated or Retired, or the approver is not exactly one of a user and the platform"},

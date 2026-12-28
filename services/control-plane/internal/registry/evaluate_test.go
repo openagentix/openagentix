@@ -120,7 +120,12 @@ func TestModeTwoPersonSharedIdentity(t *testing.T) {
 		{"both service accounts, only the approver listed", saPublisher, saApprover, gitops(saApprover), false, CodeSharedIdentity, ""},
 		{"both service accounts, both listed", saPublisher, saApprover, gitops(saPublisher, saApprover), true, CodeAccepted, "GitOps"},
 		{"service account publisher listed, person approver listed", saPublisher, other, gitops(saPublisher, other), true, CodeAccepted, "GitOps"},
-		{"the same service account on both sides, listed", saPublisher, saPublisher, gitops(saPublisher), false, CodeSelfApproval, ""},
+		{"the same service account on both sides, listed (ADR 0033 Amendment 5)", saPublisher, saPublisher, gitops(saPublisher), true, CodeAccepted, "GitOps"},
+		{"the same service account on both sides, listed with another", saPublisher, saPublisher, gitops(saPublisher, saApprover), true, CodeAccepted, "GitOps"},
+		{"the same service account on both sides, not listed", saPublisher, saPublisher, Policy{}, false, CodeSelfApproval, ""},
+		{"the same service account on both sides, only another is listed", saPublisher, saPublisher, gitops(saApprover), false, CodeSelfApproval, ""},
+		{"the same person on both sides, listed", author, author, gitops(author), false, CodeSelfApproval, ""},
+		{"the same person on both sides, not listed", author, author, Policy{}, false, CodeSelfApproval, ""},
 		{"two persons, nobody listed", author, other, Policy{}, true, CodeAccepted, ""},
 		{"two persons, both listed (listing changes nothing)", author, other, gitops(author, other), true, CodeAccepted, ""},
 	}
@@ -136,10 +141,58 @@ func TestModeTwoPersonSharedIdentity(t *testing.T) {
 	}
 }
 
+func TestOneListedApplierMayPublishAndApproveAndTheMessageSaysSo(t *testing.T) {
+	v := serverVersion("vulndb", "1.0.0", saPublisher, 1)
+	ap := approval("a", 2, v, api.StateApproved, saPublisher)
+	got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{GitOps: []string{saPublisher}}, []Version{v}, []Approval{ap}))
+	wantState(t, got, api.StateApproved, "")
+	wantApproval(t, got, "a", true, CodeAccepted)
+	if got.DecidedBy != "a" || !got.NewUse.Allowed || !approvalByName(got, "a").Decisive {
+		t.Fatalf("%+v", got)
+	}
+	msg := approvalByName(got, "a").Message
+	if !strings.Contains(msg, "one applier identity, not two people") {
+		t.Errorf("the message does not say that the cluster saw one applier: %q", msg)
+	}
+	// two listed appliers keep their own sentence
+	w := approval("b", 3, v, api.StateApproved, saApprover)
+	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{GitOps: []string{saPublisher, saApprover}}, []Version{v}, []Approval{w}))
+	if m := approvalByName(got, "b").Message; !strings.Contains(m, "two applier identities, not two people") {
+		t.Errorf("%q", m)
+	}
+	// not listed: the version stays a draft
+	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, []Approval{ap}))
+	wantState(t, got, api.StateDraft, CodeSelfApproval)
+	// a person listed on both sides is still a self approval
+	pv := serverVersion("vulndb", "1.0.0", author, 1)
+	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{GitOps: []string{author}}, []Version{pv}, []Approval{approval("a", 2, pv, api.StateApproved, author)}))
+	wantState(t, got, api.StateDraft, CodeSelfApproval)
+}
+
+func TestARetiredDecisionByTheSameListedApplierStillStopsTheVersion(t *testing.T) {
+	v := serverVersion("vulndb", "1.0.0", saPublisher, 1)
+	pol := Policy{GitOps: []string{saPublisher}}
+	got := only(t, evalServer(ns(api.ModeTwoPerson), pol, []Version{v}, []Approval{approval("ok", 2, v, api.StateApproved, saPublisher), approval("stop", 3, v, api.StateRetired, saPublisher)}))
+	wantState(t, got, api.StateRetired, "")
+	wantApproval(t, got, "stop", true, CodeAccepted)
+	if approvalByName(got, "stop").ApprovedVia != "" {
+		t.Error("a Retired decision carries no approvedVia")
+	}
+}
+
 func TestModeSelfIgnoresTheSharedIdentityRule(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", saPublisher, 1)
 	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, saApprover)}))
 	wantApproval(t, got, "a", true, CodeAccepted)
+}
+
+func TestModeSelfCountsTheSameListedApplierWithoutApprovedVia(t *testing.T) {
+	v := serverVersion("vulndb", "1.0.0", saPublisher, 1)
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{GitOps: []string{saPublisher}}, []Version{v}, []Approval{approval("a", 2, v, api.StateApproved, saPublisher)}))
+	wantApproval(t, got, "a", true, CodeAccepted)
+	if via := approvalByName(got, "a").ApprovedVia; via != "" {
+		t.Fatalf("approvedVia %q in mode self", via)
+	}
 }
 
 func TestModeTwoPersonLetsAnyoneDeprecateOrRetire(t *testing.T) {

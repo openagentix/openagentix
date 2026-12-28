@@ -199,6 +199,17 @@ func (r *PolicyRegistry) validate() []error {
 			dup[id] = true
 		}
 	}
+	// A listed GitOps applier may publish and approve alone in mode two-person (ADR 0033 Amendment 5). A ServiceAccount of a served namespace is
+	// refused: whoever can run a pod as it there, or make a token for it, could then do both, and in a team namespace that is often the whole team.
+	served := map[string]bool{}
+	for _, n := range r.Namespaces {
+		served[n] = true
+	}
+	for _, id := range r.GitOpsIdentities {
+		if p := strings.Split(id, ":"); len(p) == 4 && p[0] == "system" && p[1] == "serviceaccount" && served[p[2]] {
+			errs = append(errs, fmt.Errorf("registry.gitOpsIdentities entry %q is a ServiceAccount of the served namespace %s: list an applier that lives outside the served namespaces", id, p[2]))
+		}
+	}
 	// The deny list. An entry that has no normal form can never match anything, so it blocks nothing: refuse the whole policy, naming
 	// the list and the entry. The origin rules are the decision logic's own (registry.InvalidDenyEntries), so the two cannot differ.
 	for _, q := range []struct {

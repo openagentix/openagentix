@@ -49,15 +49,15 @@ Three more things in this policy (ADR 0033 Amendment 4):
 - **Modes.** Only `self` and `two-person` are accepted, in the default and in every namespace entry. An empty value is refused (it is not read as `self`), and `policy` is refused with its own message (it follows in release 0.5).
 - **Quota.** With the registry on, every served namespace gets a `ResourceQuota` named `openagentix-registry` with an object count for each kind: `controlPlane.registry.quota.toolServers` (1,000), `toolServerVersions` (10,000), `toolProfiles` (2,000), `toolProfileVersions` (10,000) and `registryApprovals` (50,000). The defaults are the design targets of ADR 0033 section 7. A count is a whole number from 1 to 1,000,000. The controller reads no more than the count of a kind (and a tenth and 100 more) in one list, so a namespace within its quota can always be listed. **A full quota means no new object of that kind can be created, a `Retired` approval included.** The operator raises the number, or a break-glass identity deletes what is not needed. The platform deny list still works, because it is policy and not an object. Right after a quota is created, the API server may refuse a create of a counted kind for a few minutes ("status unknown for quota") until its quota controller has counted; wait and try again. With the registry off no quota is rendered.
 - **Served namespaces.** The controller's own namespace (the platform namespace) is always served, listed or not: it reads that namespace before it judges any other. It gets its Role there even if `controlPlane.registry.namespaces` does not list it.
-- **GitOps identities, as the controller does today.** `gitOpsIdentities` lists the user names of Argo CD or Flux appliers, and it matters only in a namespace in mode `two-person`. A test in the controller (`TestGitOpsIdentitiesInTwoPersonMode`) pins these three outcomes for an `Approved` decision:
+- **GitOps identities.** `gitOpsIdentities` lists the user names of Argo CD or Flux appliers, and it matters only in a namespace in mode `two-person` (ADR 0033 section 3 and Amendment 5). A test in the controller (`TestGitOpsIdentitiesInTwoPersonMode`) pins these three outcomes for an `Approved` decision:
 
   | Publisher and approver | Result |
   |---|---|
-  | the same listed identity | `SelfApproval`: the approval does not count, the version stays `Draft` |
+  | the same listed identity, a name that starts with `system:` | the approval counts, `approvedVia: GitOps` (the cluster saw one applier identity, not two people) |
   | two different listed identities | the approval counts, `approvedVia: GitOps` (the cluster did not see two people) |
   | one listed identity and one that is not | `SharedIdentity`: the approval does not count |
 
-  So a single applier identity that both publishes and approves is not accepted by this release. Whether the ADR means to accept it is open, and the decision logic is unchanged here.
+  One applier that both publishes and approves is the normal GitOps case, so it counts. By listing an applier, the operator accepts that anyone who can act as that ServiceAccount, or can merge into the Git source it applies, can publish and approve. The separation of duties then lives in the Git review. The same person on both sides stays `SelfApproval`, even when listed, and so does a `system:` identity that is not listed. An entry `system:serviceaccount:<namespace>:<name>` whose namespace is a served registry namespace (the platform namespace included) is refused at render and at the controller's start: whoever can act as that ServiceAccount there (for example run a pod with it, make a token for it, read its token Secret or impersonate it) could publish and approve alone. The check knows only the served namespaces: a ServiceAccount in another namespace that a team controls passes it and is as unsafe. List only an applier in a namespace the platform team alone controls.
 
 ## Names
 
@@ -368,7 +368,7 @@ The controller writes the status. Nobody else can.
 | `status.conditions[].observedGeneration` | integer | no | format int64 |  |
 | `status.conditions[].lastTransitionTime` | string | no | format date-time |  |
 | `status.evaluatedMode` | string | no | one of `self`, `two-person` | The approval mode under which the controller first accepted the approval. A later mode change never revokes it. |
-| `status.approvedVia` | string | no | max length 32 | GitOps when the controller accepted the approval because both the publisher and the approver are listed GitOps identities: the cluster did not see two people. |
+| `status.approvedVia` | string | no | max length 32 | GitOps when the controller accepted the approval because the publisher and the approver are listed GitOps identities, or are one listed system: identity: the cluster did not see two people. |
 <!-- generated:end rg-registryapproval-status-fields -->
 
 ### Rules of the schema
@@ -494,7 +494,7 @@ These are the reasons the controller writes. It checks each reason against this 
 | `RegistryApproval` | `Accepted` | `Accepted` | True | the approval is valid and counts |
 | `RegistryApproval` | `Accepted` | `SubjectNotFound` | False | the version it names does not exist in this namespace |
 | `RegistryApproval` | `Accepted` | `HashMismatch` | False | an Approved decision whose hash does not equal the version's hash counts as no approval |
-| `RegistryApproval` | `Accepted` | `SelfApproval` | False | mode two-person: the approver is the version's publisher (Approved only) |
+| `RegistryApproval` | `Accepted` | `SelfApproval` | False | mode two-person: the approver is the version's publisher, unless that one identity is a listed GitOps identity whose name starts with system: (Approved only) |
 | `RegistryApproval` | `Accepted` | `SharedIdentity` | False | mode two-person: the publisher or the approver is a ServiceAccount, and not both are listed GitOps identities (Approved only) |
 | `RegistryApproval` | `Accepted` | `PlatformApprovalNotAllowed` | False | approver.platform from an identity that is not listed (the admission guard refuses this first; this is the controller's second check) |
 | `RegistryApproval` | `Accepted` | `PolicyViolation` | False | the approval is malformed: the decision is not Approved, Deprecated or Retired, or the approver is not exactly one of a user and the platform |
@@ -556,7 +556,7 @@ States: `Draft` (no approval counts; the reason says why), `Approved`, `Deprecat
 | An `Approved` decision binds the content | It counts only when its hash equals the hash the logic computes from the version's spec. A missing or different hash is ignored with `HashMismatch`. A hash found in a status is never read |
 | `Deprecated` and `Retired` bind the version | They count whatever the content and whatever the hash field says |
 | Mode `self` | The author's `Approved` counts |
-| Mode `two-person` | The author's `Approved` is ignored (`SelfApproval`). It is also ignored when the publisher or the approver has a name that starts with `system:` (a ServiceAccount or a system user), unless both are listed GitOps identities (`SharedIdentity`; the same ServiceAccount on both sides is still `SelfApproval`). `Deprecated` and `Retired` from anyone, the author included, count |
+| Mode `two-person` | The author's `Approved` is ignored (`SelfApproval`). It is also ignored when the publisher or the approver has a name that starts with `system:` (a ServiceAccount or a system user), unless both are listed GitOps identities (`SharedIdentity`; the same listed `system:` identity on both sides counts, `approvedVia: GitOps`, and an unlisted one is `SelfApproval`). `Deprecated` and `Retired` from anyone, the author included, count |
 | Any other mode value | Read as `two-person`, the stricter |
 | Most restrictive wins | `Retired`, then `Deprecated`, then `Approved`, whatever the order in time. A later `Approved` never brings back a retired or deprecated version. Which approval is the decisive one: the oldest of the winning kind, then by name |
 | `Deprecated` needs a basis | A `Deprecated` decision applies only to a version that has a counting `Approved` decision now. Without one the version stays `Draft` (or `Lapsed`) and is not served |
@@ -594,7 +594,7 @@ These are the reasons the logic returns. When the controller writes them to stat
 | `Accepted` | approval, version | it is valid and it counts |
 | `SubjectNotFound` | approval | the version it names does not exist in this namespace (or is another kind) |
 | `HashMismatch` | approval, version, resolution | an Approved decision, or a reference, carries a hash that is not the version's hash, so it counts as no approval |
-| `SelfApproval` | approval | mode two-person: the approver is the version's publisher (Approved only) |
+| `SelfApproval` | approval | mode two-person: the approver is the version's publisher, unless that one identity is a listed GitOps identity whose name starts with system: (Approved only) |
 | `SharedIdentity` | approval | mode two-person: the publisher or the approver has a name that starts with system: (a ServiceAccount or a system user), and not both are listed GitOps identities (Approved only) |
 | `PlatformApprovalNotAllowed` | approval | approver.platform written by an identity that may not write it (Approved only) |
 | `PolicyViolation` | approval, version, resolution | the object breaks a rule of the policy or of the schema, or the policy does not admit it; the sentence says which |

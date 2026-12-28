@@ -108,7 +108,7 @@ type ApprovalResult struct {
 	Message  string
 	// Mode is the approval mode the verdict was made under (for status.evaluatedMode).
 	Mode string
-	// ApprovedVia is "GitOps" when the cluster saw two listed applier identities and not two people.
+	// ApprovedVia is "GitOps" when the cluster saw listed applier identities and not two people: two listed identities, or one listed system: identity that both published and approved (ADR 0033 Amendment 5).
 	ApprovedVia string
 }
 

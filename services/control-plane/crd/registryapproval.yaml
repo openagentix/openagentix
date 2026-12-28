@@ -104,7 +104,7 @@ spec:
                 approvedVia:
                   type: string
                   maxLength: 32
-                  description: "GitOps when the controller accepted the approval because both the publisher and the approver are listed GitOps identities: the cluster did not see two people."
+                  description: "GitOps when the controller accepted the approval because the publisher and the approver are listed GitOps identities, or are one listed system: identity: the cluster did not see two people."
                 controller:
                   type: object
                   maxProperties: 32

@@ -683,6 +683,7 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- if not (has (toString $v.mode) $modes) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s.mode %q must be self or two-person" $n (toString $v.mode)) }}{{ end -}}
 {{- if and $v.approverContact (not (and (kindIs "string" $v.approverContact) (regexMatch "^[^\\x00-\\x1f]{1,128}$" $v.approverContact))) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s.approverContact must be a team or group name of at most 128 characters" $n) }}{{ end -}}
 {{- end -}}
+{{- $served := include "oa.regNamespaces" $ | fromJsonArray -}}
 {{- range $f := list "platformApproverIdentities" "breakGlassIdentities" "gitOpsIdentities" -}}
 {{- $l := (get $p $f) | default list -}}
 {{- if not (kindIs "slice" $l) }}{{ fail (printf "controlPlane.policy.registry.%s must be a list of user names" $f) }}{{ end -}}
@@ -690,6 +691,8 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- if gt (len $l) 32 }}{{ fail (printf "controlPlane.policy.registry.%s lists more than 32 identities" $f) }}{{ end -}}
 {{- range $i := $l -}}
 {{- if not (and (kindIs "string" $i) (regexMatch "^[^\\s\"'\\\\]{1,256}$" $i)) }}{{ fail (printf "controlPlane.policy.registry.%s entry %v must be a user name of at most 256 characters with no space, quote or backslash" $f $i) }}{{ end -}}
+{{- /* a listed GitOps applier may publish and approve alone (ADR 0033 Amendment 5): a ServiceAccount of a served namespace is refused, because whoever can run a pod as it there could do both */ -}}
+{{- if and (eq $f "gitOpsIdentities") (regexMatch "^system:serviceaccount:[^:]+:[^:]*$" $i) (has (index (splitList ":" $i) 2) $served) }}{{ fail (printf "controlPlane.policy.registry.gitOpsIdentities entry %s is a ServiceAccount of the served namespace %s: list an applier that lives outside the served namespaces" $i (index (splitList ":" $i) 2)) }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- /* The deny list (ADR 0033 Amendment 3, point 5). The render refuses what a simple shape rule can check and names the entry; the controller is the authority and refuses to start on an entry that has no normal form. An entry that has none blocks nothing, so it is never a warning. */ -}}
