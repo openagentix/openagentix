@@ -79,7 +79,8 @@ type Resolution struct {
 	Version   string
 	Hash      string
 	Servers   []ServerPin
-	// Code and Message are the reason of the outcome. For OutcomeUse the code is Accepted.
+	// Code and Message are the reason of the outcome. For OutcomeUse the code is Accepted, or Deprecated when the agent was moved to a
+	// deprecated version because its own had to stop.
 	Code    string
 	Message string
 	// Current is the RegistryCurrent condition for the agent: false when it uses a deprecated or lapsed version.
