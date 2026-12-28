@@ -219,6 +219,11 @@ func (c *Client) Get(ctx context.Context, r Resource, ns, name string) (Object, 
 // List reads a collection page by page (limit ListPageSize, following the continue token, at most MaxListItems items)
 // and returns the list's resourceVersion for a watch to resume from. Each page is read with a bounded body.
 func (c *Client) List(ctx context.Context, r Resource, ns, selector string) ([]Object, string, error) {
+	return c.ListAll(ctx, r, ns, selector, ListPageSize, MaxListItems)
+}
+
+// ListAll reads every page of a list with the page size and the bound the caller names. A list over the bound is an error, never a short list.
+func (c *Client) ListAll(ctx context.Context, r Resource, ns, selector string, pageSize, maxItems int) ([]Object, string, error) {
 	var items []Object
 	cont, rv := "", ""
 	for {
@@ -226,8 +231,8 @@ func (c *Client) List(ctx context.Context, r Resource, ns, selector string) ([]O
 		if selector != "" {
 			q.Set("labelSelector", selector)
 		}
-		if ListPageSize > 0 {
-			q.Set("limit", strconv.Itoa(ListPageSize))
+		if pageSize > 0 {
+			q.Set("limit", strconv.Itoa(pageSize))
 		}
 		if cont != "" {
 			q.Set("continue", cont)
@@ -243,8 +248,8 @@ func (c *Client) List(ctx context.Context, r Resource, ns, selector string) ([]O
 				}
 			}
 		}
-		if len(items) > MaxListItems {
-			return nil, "", fmt.Errorf("kubernetes API: list %s: more than %d items", r.Plural, MaxListItems)
+		if len(items) > maxItems {
+			return nil, "", fmt.Errorf("kubernetes API: list %s: more than %d items", r.Plural, maxItems)
 		}
 		md := Meta(out)
 		rv = md.String("resourceVersion")

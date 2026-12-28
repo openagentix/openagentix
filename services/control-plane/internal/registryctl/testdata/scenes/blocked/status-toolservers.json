@@ -1,0 +1,24 @@
+{
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "every version is blocked (the deny list, or a spec that cannot be read)",
+      "observedGeneration": 1,
+      "reason": "Blocked",
+      "status": "False",
+      "type": "Ready"
+    }
+  ],
+  "observedGeneration": 1,
+  "usedBy": {
+    "agents": 0,
+    "profiles": 1
+  },
+  "versions": {
+    "approved": 1,
+    "deprecated": 0,
+    "draft": 0,
+    "lapsed": 0,
+    "retired": 0
+  }
+}

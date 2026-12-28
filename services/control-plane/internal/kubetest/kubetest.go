@@ -40,13 +40,15 @@ type event struct {
 
 type Server struct {
 	*httptest.Server
-	mu     sync.Mutex
-	objs   map[string]Object // "plural/ns/name"
-	events map[string][]event
-	rv     int
-	log    []Request
-	gone   map[string]string
-	owned  map[string]map[string]bool // "plural/ns/name" -> leaf paths of the last server-side apply
+	mu      sync.Mutex
+	objs    map[string]Object // "plural/ns/name"
+	events  map[string][]event
+	rv      int
+	log     []Request
+	gone    map[string]string
+	owned   map[string]map[string]bool // "plural/ns/name" -> leaf paths of the last server-side apply
+	kick    map[string]chan struct{}   // "plural/ns" -> closed to end the open watches of the collection
+	schemas map[string]Object          // plural -> status schema (StatusSchema)
 	// Intercept, when set, may answer a request itself (return handled=true) before the fake does. It runs without the lock.
 	Intercept func(r Request) (code int, body any, handled bool)
 }
@@ -115,11 +117,35 @@ func (s *Server) Modify(plural, ns, name string, f func(Object)) {
 	s.emit(plural, ns, "MODIFIED", o)
 }
 
-// GoneNextWatch makes the next watch of a collection answer 410 Gone: mode "http" with the HTTP status, "event" with an ERROR event.
+// GoneNextWatch makes the next watch of a collection fail: mode "http" answers 410 Gone with the HTTP status and "event" with an ERROR event; "error"
+// opens the watch and sends an ERROR event with code 500; "cut" opens the watch and ends the stream in the middle of an event.
 func (s *Server) GoneNextWatch(plural, ns, mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gone[plural+"/"+ns] = mode
+}
+
+// DropWatches ends the open watches of a collection now, and makes the next watch of it answer like GoneNextWatch(mode): the client has to list again.
+func (s *Server) DropWatches(plural, ns, mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := plural + "/" + ns
+	s.gone[k] = mode
+	if s.kick != nil && s.kick[k] != nil {
+		close(s.kick[k])
+		delete(s.kick, k)
+	}
+}
+
+// EndWatches ends the open watches of a collection cleanly (the stream just closes, as at a server timeout). The next watch is answered as usual.
+func (s *Server) EndWatches(plural, ns string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := plural + "/" + ns
+	if s.kick != nil && s.kick[k] != nil {
+		close(s.kick[k])
+		delete(s.kick, k)
+	}
 }
 
 // Requests returns a copy of the request log.
@@ -354,6 +380,16 @@ func (s *Server) patch(w http.ResponseWriter, plural, ns, name, sub, ct string, 
 	}
 	before, _ := json.Marshal(cur["spec"])
 	if sub == "status" {
+		if sc := s.schemas[plural]; sc != nil {
+			next := deepCopy(cur)
+			merge(next, Object{"status": p["status"]})
+			var errs []string
+			checkSchema(sc, next["status"], "status", &errs)
+			if len(errs) > 0 {
+				invalid(w, errs)
+				return
+			}
+		}
 		merge(cur, Object{"status": p["status"]})
 	} else {
 		if apply {
@@ -484,6 +520,13 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since
 	s.mu.Lock()
 	mode := s.gone[k]
 	delete(s.gone, k)
+	if s.kick == nil {
+		s.kick = map[string]chan struct{}{}
+	}
+	if s.kick[k] == nil {
+		s.kick[k] = make(chan struct{})
+	}
+	kick := s.kick[k]
 	s.mu.Unlock()
 	if mode == "http" {
 		status(w, 410, "Expired")
@@ -493,8 +536,15 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
 	enc := json.NewEncoder(w)
-	if mode == "event" {
+	switch mode {
+	case "event":
 		_ = enc.Encode(Object{"type": "ERROR", "object": Object{"kind": "Status", "code": 410, "reason": "Expired"}})
+		return
+	case "error":
+		_ = enc.Encode(Object{"type": "ERROR", "object": Object{"kind": "Status", "code": 500, "reason": "InternalError"}})
+		return
+	case "cut":
+		_, _ = w.Write([]byte(`{"type":"ADDED","object":{"metadata":{"na`))
 		return
 	}
 	from, _ := strconv.Atoi(since)
@@ -521,6 +571,8 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since
 		}
 		select {
 		case <-r.Context().Done():
+			return
+		case <-kick:
 			return
 		case <-time.After(5 * time.Millisecond):
 		}

@@ -903,6 +903,18 @@ done
 jq -c 'select(.kind=="CustomResourceDefinition" and .metadata.name=="agentdefinitions.openagentix.io")' "$TMP/rg.jsonl" | kubectl apply --server-side --validate=strict --force-conflicts -f - >/dev/null
 jq -c 'select(.kind|IN("Role","RoleBinding")) | select(.metadata.name|test("^openagentix-(control-plane-registry|registry-(publisher|approver|viewer))$"))' "$TMP/rg.jsonl" > "$TMP/rg-rbac.jsonl"
 allowed "the registry Roles are accepted (strict validation)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-rbac.jsonl'"
+jq -c 'select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")' "$TMP/rg.jsonl" > "$TMP/rg-quota.jsonl"
+[ "$(wc -l < "$TMP/rg-quota.jsonl" | tr -d ' ')" = 2 ] && ok "the registry renders one ResourceQuota per served namespace" || bad "the registry renders one ResourceQuota per served namespace" "$(wc -l < "$TMP/rg-quota.jsonl")"
+allowed "the registry ResourceQuotas are accepted (strict validation: count/<kind>.openagentix.io)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-quota.jsonl'"
+# A new quota has no usage for a while: the quota controller has to learn the new kinds first (four minutes were not always enough in CI, so this waits up to 400 seconds), and until then
+# the API server refuses every create of a counted kind with "status unknown for quota". Wait for it in both namespaces before the first object is created.
+for qns in openagentix-system "$RGT"; do
+  for _ in $(seq 1 200); do
+    [ "$(kubectl -n "$qns" get resourcequota openagentix-registry -o json 2>/dev/null | jq '(.status.used // {})|length')" = 5 ] && break
+    sleep 2
+  done
+  [ "$(kubectl -n "$qns" get resourcequota openagentix-registry -o json 2>/dev/null | jq '(.status.used // {})|length')" = 5 ] && ok "the quota controller counted the registry kinds in $qns" || bad "the quota controller counted the registry kinds in $qns" "$(kubectl -n "$qns" get resourcequota openagentix-registry -o jsonpath='{.status}' 2>&1 | cut -c1-300)"
+done
 jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding")' "$TMP/rg.jsonl" > "$TMP/rg-policies.jsonl"
 allowed "the policies of the guard with the registry on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-policies.jsonl'"
 for p in openagentix-registry-guard openagentix-control-plane-guard-registry; do
@@ -934,6 +946,11 @@ rgtsv vulndb 1.0.0 alice > "$TMP/rg-tsv.json"
 allowed "a publisher creates an item (as the user alice, with the Role of the chart)" kubectl apply --as=alice --validate=false -f "$TMP/rg-item.json"
 allowed "a publisher creates a version in their own name" kubectl apply --as=alice --validate=false -f "$TMP/rg-tsv.json"
 rgtsv vulndb 1.0.1 mallory > "$TMP/rg-tsv-other.json"
+# the admission policies of the guard become active a moment after their status says so: wait until this refusal is answered by the guard
+for _ in $(seq 1 60); do
+  kubectl apply --as=alice --validate=false --dry-run=server -f "$TMP/rg-tsv-other.json" >/dev/null 2>&1 || break
+  sleep 1
+done
 refused "a version published in another user's name is refused" "publishedBy must be the name of the user who publishes the version" kubectl apply --as=alice --validate=false --dry-run=server -f "$TMP/rg-tsv-other.json"
 # names
 rgitem ToolServer a.b > "$TMP/rg-dot.json"
@@ -962,6 +979,41 @@ refused "an approval cannot be changed, even by the administrator of the cluster
 # status: the controller only
 STATUS_RG='{"status":{"observedGeneration":1,"state":"Draft"}}'
 refused "a user cannot write a status (even the administrator of the cluster)" "only the control plane may write the status of a registry object" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --subresource=status --type=merge -p "$STATUS_RG"
+# The RBAC of the controller is checked first, with kubectl auth can-i as the controller's ServiceAccount and no extra group: that is the only place where the
+# Role the chart renders is asked what it allows. The cases after it, where a status or a spec is written, impersonate with the extra group system:masters
+# for a reason: kubectl patch reads the object before it patches, and the controller's Role has no get on a status subresource (the controller sends the patch
+# without a read), so without the group RBAC would stop the call and the guard would never answer. The guard compares the user name only, so the group
+# changes none of its answers; the refused cases show that the policy still applies.
+for res in toolservers toolserverversions toolprofiles toolprofileversions registryapprovals; do
+  for ns in "$RGT" openagentix-system; do
+    [ "$(kubectl auth can-i patch "$res" --subresource=status --as="$SA" -n "$ns" 2>&1)" = yes ] && ok "RBAC: the controller may patch $res/status in $ns" || bad "RBAC: the controller may patch $res/status in $ns" "$(kubectl auth can-i patch "$res" --subresource=status --as="$SA" -n "$ns" 2>&1)"
+    for v in get list watch; do
+      [ "$(kubectl auth can-i "$v" "$res" --as="$SA" -n "$ns" 2>&1)" = yes ] && ok "RBAC: the controller may $v $res in $ns" || bad "RBAC: the controller may $v $res in $ns" "$(kubectl auth can-i "$v" "$res" --as="$SA" -n "$ns" 2>&1)"
+    done
+    for v in create update patch delete; do
+      [ "$(kubectl auth can-i "$v" "$res" --as="$SA" -n "$ns" 2>&1)" = no ] && ok "RBAC: the controller may not $v $res itself in $ns" || bad "RBAC: the controller may not $v $res itself in $ns" "$(kubectl auth can-i "$v" "$res" --as="$SA" -n "$ns" 2>&1)"
+    done
+    [ "$(kubectl auth can-i update "$res" --subresource=status --as="$SA" -n "$ns" 2>&1)" = no ] && ok "RBAC: the controller may not update $res/status (it patches)" || bad "RBAC: the controller may not update $res/status (it patches)" "$(kubectl auth can-i update "$res" --subresource=status --as="$SA" -n "$ns" 2>&1)"
+  done
+  [ "$(kubectl auth can-i patch "$res" --subresource=status --as="$SA" -n default 2>&1)" = no ] && ok "RBAC: the controller may not patch $res/status in a namespace that is not served" || bad "RBAC: the controller may not patch $res/status in a namespace that is not served" "$(kubectl auth can-i patch "$res" --subresource=status --as="$SA" -n default 2>&1)"
+  [ "$(kubectl auth can-i list "$res" --as="$SA" -n default 2>&1)" = no ] && ok "RBAC: the controller may not list $res in a namespace that is not served" || bad "RBAC: the controller may not list $res in a namespace that is not served" "$(kubectl auth can-i list "$res" --as="$SA" -n default 2>&1)"
+done
+for v in get list watch create update patch delete; do
+  [ "$(kubectl auth can-i "$v" secrets --as="$SA" -n "$RGT" 2>&1)" = no ] && ok "RBAC: the controller may not $v secrets in $RGT" || bad "RBAC: the controller may not $v secrets in $RGT" "$(kubectl auth can-i "$v" secrets --as="$SA" -n "$RGT" 2>&1)"
+done
+# the status the controller writes (part 2a of ADR 0033): the files are the ones the controller's own test checks against what it really writes.
+RGSTATUS="$ROOT/services/control-plane/internal/registryctl/testdata"
+jq -c '{status: .}' "$RGSTATUS/status-toolserverversions.json" > "$TMP/rg-status-tsv.json"
+jq -c '{status: .}' "$RGSTATUS/status-toolservers.json" > "$TMP/rg-status-ts.json"
+allowed "the controller patches the status of a version with the status it really writes" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --as="$SA" --as-group=system:masters --subresource=status --type=merge --patch-file="$TMP/rg-status-tsv.json"
+[ "$(kubectl -n "$RGT" get toolserverversion vulndb.1.0.0 -o jsonpath='{.status.state}' 2>/dev/null)" = Approved ] && ok "the status the controller wrote is stored (state, hash, conditions, reachable: unknown)" || bad "the status the controller wrote is stored" "$(kubectl -n "$RGT" get toolserverversion vulndb.1.0.0 -o jsonpath='{.status}' 2>&1 | cut -c1-300)"
+allowed "the controller patches the status of an item" kubectl -n "$RGT" patch toolserver vulndb --as="$SA" --as-group=system:masters --subresource=status --type=merge --patch-file="$TMP/rg-status-ts.json"
+for who in "break-glass-admin" "system:serviceaccount:openagentix-system:platform-applier" "alice"; do
+  refused "$who cannot write the same status (only the controller's ServiceAccount may)" "only the control plane may write the status of a registry object" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --as="$who" --as-group=system:masters --subresource=status --type=merge --patch-file="$TMP/rg-status-tsv.json"
+done
+refused "the controller cannot change the spec of an item (it writes the status subresource only)" "the control plane may only write the status of a registry object" kubectl -n "$RGT" patch toolserver vulndb --as="$SA" --as-group=system:masters --type=merge -p '{"spec":{"description":"changed by the controller"}}'
+jq --arg u "$SA" 'del(.metadata.generateName)|.metadata.name="by-controller"|.spec.approver.user=$u' "$TMP/rg-ra-gen.json" > "$TMP/rg-ra-ctl.json"
+refused "the controller cannot create an approval in slice 1 (even in its own name)" "the control plane may only write the status of a registry object" kubectl create --as="$SA" --as-group=system:masters --validate=false --dry-run=server -f "$TMP/rg-ra-ctl.json"
 # deletes
 refused "a delete of a version is refused, even for the administrator of the cluster (no Role is enough: the guard refuses it)" "registry objects cannot be deleted" kubectl -n "$RGT" delete toolserverversion vulndb.1.0.0
 refused "a delete of an item is refused" "registry objects cannot be deleted" kubectl -n "$RGT" delete toolserver vulndb

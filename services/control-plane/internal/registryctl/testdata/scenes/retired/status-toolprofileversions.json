@@ -1,0 +1,24 @@
+{
+  "approvals": [
+    "a2"
+  ],
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "the version passes the schema, the policy and its reference checks",
+      "observedGeneration": 1,
+      "reason": "Accepted",
+      "status": "True",
+      "type": "Accepted"
+    }
+  ],
+  "controller": {
+    "decidedBy": "a2",
+    "stateCode": "Accepted",
+    "stateMessage": "an Approved approval of the exact content counts"
+  },
+  "hash": "sha256:5ec2e4cc8bde58ce3506c7a7864f7b7a4773069bd6cafa59fc46ec55c3734b26",
+  "observedGeneration": 1,
+  "state": "Approved",
+  "tools": []
+}

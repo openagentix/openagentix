@@ -7,8 +7,10 @@ package guardtest
 // Every rule has an accepting case and a refusing case, and a refusal is checked by its message (the sentence a person sees from kubectl).
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -759,4 +761,50 @@ func TestRegistryOnGuardOtherStillRefusesAnythingElse(t *testing.T) {
 		{allow: deny, msg: "the control plane may only write", req: request{Name: "deny: the controller creates a ToolHive object", User: controller, Op: "CREATE", Group: "toolhive.stacklok.dev", Resource: "virtualmcpservers", Namespace: "mcp-tools", ObjName: "x", Object: m{"metadata": m{"name": "x"}}}},
 		{allow: deny, msg: "the control plane may only write", req: request{Name: "deny: the controller creates a toolservers object of ANOTHER group", User: controller, Op: "CREATE", Group: "example.com", Resource: "toolservers", Namespace: "kagent", ObjName: "x", Object: m{"metadata": m{"name": "x"}}}},
 	})
+}
+
+// The status of each kind as the controller really writes it (the files are written by the controller's own test, internal/registryctl): the controller's
+// ServiceAccount may patch it, nobody else may, and the same patch with another spec is refused. The guard is tried with what the controller sends.
+func TestRegistryGuardAcceptsTheStatusTheControllerWrites(t *testing.T) {
+	e := regEngine(t)
+	var cases []regCase
+	// the scene where everything is approved, and one directory per other scene (retired, blocked, a list of approvals at its cap)
+	const root = "../../../services/control-plane/internal/registryctl/testdata"
+	scenes := []string{root}
+	more, _ := filepath.Glob(root + "/scenes/*")
+	if len(more) < 3 {
+		t.Fatalf("the controller's test writes at least three more scenes under %s/scenes, found %v", root, more)
+	}
+	scenes = append(scenes, more...)
+	for _, sc := range scenes {
+		for _, res := range registryResources {
+			b, err := os.ReadFile(sc + "/status-" + res + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var st m
+			if err := json.Unmarshal(b, &st); err != nil {
+				t.Fatal(err)
+			}
+			base := baseOf(res)
+			mk := func(name, user string, o map[string]any) regCase {
+				r := rq(name, user, "UPDATE", res, rgTeam, o, base)
+				r.Sub = "status"
+				return regCase{allow: allow, req: r}
+			}
+			scene := filepath.Base(sc)
+			cases = append(cases, mk("allow: the controller writes the status it really writes for "+res+" ("+scene+")", controller, withStatus(base, st)))
+			for _, u := range []string{"alice", rgBreak} {
+				c := mk("deny: "+u+" writes the same status of "+res+" ("+scene+")", u, withStatus(base, st))
+				c.allow, c.msg = deny, "only the control plane may write the status of a registry object"
+				cases = append(cases, c)
+			}
+			changed := withStatus(edit(base, func(s m) { s["description"], s["publishedBy"], s["reason"] = "x", "x", "x" }), st)
+			c := mk("deny: the controller writes that status and changes the spec of "+res+" ("+scene+")", controller, changed)
+			c.allow, c.msg = deny, "the control plane may only change the status of a registry object"
+			cases = append(cases, c)
+		}
+	}
+	a, d := runReg(t, e, cases)
+	t.Logf("the controller's real status: %d cases (%d allowed, %d refused)", len(cases), a, d)
 }

@@ -1,0 +1,24 @@
+{
+  "conditions": [
+    {
+      "lastTransitionTime": "2026-12-28T10:00:00Z",
+      "message": "the version 1 is served",
+      "observedGeneration": 1,
+      "reason": "Ready",
+      "status": "True",
+      "type": "Ready"
+    }
+  ],
+  "observedGeneration": 1,
+  "usedBy": {
+    "agents": 0,
+    "profiles": 1
+  },
+  "versions": {
+    "approved": 1,
+    "deprecated": 0,
+    "draft": 0,
+    "lapsed": 0,
+    "retired": 0
+  }
+}
