@@ -1,14 +1,14 @@
 ---
 title: Registry
 sidebar_position: 4
-description: Reference for the registry kinds ToolServer, ToolServerVersion, ToolProfile, ToolProfileVersion and RegistryApproval (openagentix.io/v1alpha1) - every field, the admission guard and the roles. Kinds and guard only in this release.
+description: Reference for the registry kinds ToolServer, ToolServerVersion, ToolProfile, ToolProfileVersion and RegistryApproval (openagentix.io/v1alpha1) - every field, the admission guard, the roles and the status the controller writes. No effect on agents in this release.
 ---
 
 # Registry reference
 
 The registry is a governed list of tool servers and tool profiles. A team publishes a version, a person approves it, and agents may use only what is approved. The design is [ADR 0033](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0033-governed-tool-registry.md), with Amendment 1.
 
-Status of this API: **available but off by default, kinds and guard only**. The five kinds, their admission guard and their Roles exist behind the chart value `controlPlane.registry.enabled`. **The controller does not act on them yet.** It does not render a tool gateway object from a version, it does not set a status, and an agent cannot refer to a registry profile: `spec.toolProfileRef` is refused with "not available yet". Nothing is proven on a cluster beyond the API server tests of the CRDs and the guard. The version is `v1alpha1`, so fields may change. Read the [API conventions](./api-conventions.md).
+Status of this API: **available but off by default. The controller writes status; it does not act on agents.** The five kinds, their admission guard and their Roles exist behind the chart value `controlPlane.registry.enabled`. With the registry on, the controller watches the five kinds and writes their status: the state of every version, which approvals count, the Accepted and Ready conditions. **That is all it does.** It does not render a tool gateway object from a version, it does not resolve a reference, and an agent cannot refer to a registry profile: `spec.toolProfileRef` is refused with "not available yet". So an approval or a retirement changes what status says and nothing that runs. Nothing is proven on a cluster beyond the API server tests of the CRDs and the guard and the offline tests listed in [what works](../what-works.md). The version is `v1alpha1`, so fields may change. Read the [API conventions](./api-conventions.md).
 
 Parts of this page are generated from the code, between `generated:begin` and `generated:end` comments. Do not edit them by hand: run `hack/docs/gen-reference.sh`. A test fails when a page and the code differ.
 
@@ -32,9 +32,18 @@ The platform team sets the approval mode and the identities in `controlPlane.pol
 | `controlPlane.policy.registry.approval.namespaces` | `{}` |
 | `controlPlane.policy.registry.platformApproverIdentities` | `[]` |
 | `controlPlane.policy.registry.breakGlassIdentities` | `[]` |
+| `controlPlane.policy.registry.gitOpsIdentities` | `[]` |
+| `controlPlane.policy.registry.blocked.digests` | `[]` |
+| `controlPlane.policy.registry.blocked.origins` | `[]` |
 <!-- generated:end rg-policy-defaults -->
 
 The modes are `self` and `two-person`. The mode `policy` follows in release 0.5 and is refused. The controller applies the mode (it is not enforced by the admission guard, which cannot read the author of another object).
+
+Three more things in this policy (ADR 0033 Amendment 4):
+
+- **A date per namespace.** An entry of `approval.namespaces` may carry `strictFrom`, a date such as `"2027-01-15"` (UTC) or an RFC 3339 time, in quotes. In a namespace that is stricter than `self`, an approval is judged under `self` only if both the approval and the version it names were created before that date. Everything created later is judged under the stricter mode. A date in the future means `self` until then. Without a date the stricter mode applies to every approval at once: versions approved under `self` become `Lapsed` (what runs keeps running, a new use waits). The date compares the creation time of each object, so nothing changes when the date passes.
+- **The deny list.** `blocked.origins` lists origins as `scheme://host[:port]`, ASCII only, no wildcard, no path and no user name. `blocked.digests` lists image digests as `sha256:` and 64 lower case hex characters. An entry in any other form could never match, so it blocks nothing, and that is a **refusal**, never a warning. The chart refuses it at render and names the entry. The controller is the authority: at start it checks every entry with the same rules as the decision logic and exits with a message that names the list and the entry (for example `registry.blocked.origins entry "https://*.evil.example" is refused`).
+- **Served namespaces.** The controller's own namespace (the platform namespace) is always served, listed or not: it reads that namespace before it judges any other. It gets its Role there even if `controlPlane.registry.namespaces` does not list it.
 
 ## Names
 
@@ -358,9 +367,65 @@ The controller writes the status. Nobody else can.
 | `self.state == 'Approved' || !has(self.subject.hash)` | `spec` | subject.hash is only for an Approved decision: Deprecated and Retired name the version object, whatever its content |
 <!-- generated:end rg-registryapproval-object-rules -->
 
+## What the controller does
+
+Only with `controlPlane.registry.enabled`. The policy file then has a `registry` block; with it off the file has none, and the controller starts no registry watch and asks the API server for no registry kind.
+
+**Watches.** One list-and-watch cache per kind per served namespace (paged lists, a new list when the watch version is gone). The controller does not evaluate anything for a namespace until all five of its caches are in sync **and** all five caches of the platform namespace are in sync. `/readyz` waits for the platform namespace and its first evaluation.
+
+**The block of the policy file** the chart renders (the loader checks this example):
+
+<!-- check:policy -->
+```json
+{
+  "maxAgents": 5,
+  "registry": {
+    "platformNamespace": "openagentix-system",
+    "namespaces": ["openagentix-system", "security-tools"],
+    "approval": {
+      "defaultMode": "self",
+      "namespaces": {"security-tools": {"mode": "two-person", "approverContact": "security platform team", "strictFrom": "2027-01-15"}}
+    },
+    "platformApproverIdentities": ["system:serviceaccount:openagentix-system:applier"],
+    "breakGlassIdentities": [],
+    "gitOpsIdentities": [],
+    "blocked": {"digests": [], "origins": ["https://evil.example"]}
+  }
+}
+```
+
+**Which item is evaluated when.** The unit of work is one item with its versions and the approvals that name them. A change finds its item and nothing else:
+
+| Event | Evaluated |
+|---|---|
+| a version is added or deleted | its item |
+| an approval is added, changed or deleted | the item of the version it names (a stray approval that names no version kind is evaluated on its own) |
+| an item is added, changed or deleted | that item |
+| the result of a server version changes | the profiles whose versions pin it (an index from server version to profile versions) |
+| a profile version is added or deleted | the server items it pins, so that `usedBy.profiles` follows |
+| somebody else changes a status | the item, so that the status is computed again |
+| the controller's own status write comes back as an event | nothing |
+| the controller starts | every item once (the policy is loaded at start, so a policy change is a restart) |
+
+The cost of one evaluation grows with the versions and approvals of that one item. A profile also reads the evaluated server versions it pins, not the whole namespace.
+
+**Status is computed, never trusted.** Every status is built from the specs by the decision logic. A status value found on an object is never an input, except the time a condition last changed (kept while its status value is the same). A wrong value, or a key the controller does not set, is overwritten or removed. A status is patched only when it differs from the one computed. Writes are paced (50 patches a second).
+
+### What each kind carries
+
+| Kind | Fields set in this release | Not set, and why |
+|---|---|---|
+| `ToolServerVersion` | `observedGeneration`; `Accepted`; `hash`; `state`; `approvals` (the names of the approvals that apply); `reachable: unknown`; `controller.stateCode`, `controller.stateMessage`, `controller.decidedBy` | `credentialSecret`: the tools adapter derives it (part 2b) |
+| `ToolProfileVersion` | `observedGeneration`; `Accepted`; `hash`; `state`; `approvals`; `controller.*` as above; `tools` is `[]` | `gateway` and the agent-side tool names: nothing renders a gateway yet (part 2b) |
+| `ToolServer` | `observedGeneration`; `Ready`; `versions` (counts per state); `usedBy.profiles` (the profiles with a version that pins one of its versions) | `Synced`; `usedBy.agents` is 0 because no agent can name a registry item yet, not because it was counted |
+| `ToolProfile` | `observedGeneration`; `Ready`; `servedVersion`; `usedBy.agents` (0, as above) | `Synced` |
+| `RegistryApproval` | `observedGeneration`; `Accepted`; `evaluatedMode` and `approvedVia` when it counts | |
+
+`ToolServer` is `Ready=True` when a version can be served. `ToolProfile` is never `Ready=True` in this release: its promise needs a rendered tool gateway that reports ready, so a profile that has a version to serve is `Ready=Unknown`, reason `GatewayUnknown`. `servedVersion` is what the decision logic would serve; no gateway is involved. `evaluatedMode` is the mode of the last evaluation that counted the approval (information only). A `Blocked` version stays in the state its approvals give; its `Accepted` condition is `False` with reason `Blocked`. `state` tells nothing about a namespace that is being deleted: the controller does not read Namespace objects (no cluster-wide right), so `NamespaceTerminating` is not reported.
+
 ## Conditions and reasons
 
-These are the reasons the controller will use. The controller does not set them yet.
+These are the reasons the controller writes. It checks each reason against this table before it writes it, and logs a bug for one that is not in it.
 
 <!-- generated:begin rg-reasons -->
 | Kind | Condition | Reason | Status | Meaning |
@@ -380,11 +445,17 @@ These are the reasons the controller will use. The controller does not set them 
 | `ToolServerVersion` | `Accepted` | `Blocked` | False | the platform deny list stops it |
 | `ToolProfile` | `Ready` | `Ready` | True | status.servedVersion is rendered on the tool gateway, no server version it names is retired or blocked, and the gateway reports it ready |
 | `ToolProfile` | `Ready` | `AwaitingApproval` | False | no version is approved yet; the message names the mode, the Role that can approve and the approver contact |
+| `ToolProfile` | `Ready` | `AllRetired` | False | every version is retired or blocked |
 | `ToolProfile` | `Ready` | `ServerRetired` | False | a server version the profile names is retired |
 | `ToolProfile` | `Ready` | `Blocked` | False | the platform deny list stops a server version the profile names |
+| `ToolProfile` | `Ready` | `ReferenceNotFound` | False | a server version a version of the profile names does not exist |
+| `ToolProfile` | `Ready` | `HashMismatch` | False | the hash a version of the profile pins is not the hash of that server version |
+| `ToolProfile` | `Ready` | `PolicyViolation` | False | a version of the profile names a server version the policy does not admit, or a tool that server version does not offer; the message says which |
+| `ToolProfile` | `Ready` | `Lapsed` | False | a server version a version of the profile names has no approval that counts now, so a new use waits |
+| `ToolProfile` | `Ready` | `Unknown` | Unknown | a server version the profile names is in a namespace the controller has not loaded: nothing was decided, it tries again |
 | `ToolProfile` | `Ready` | `NotRendered` | False | the served version is not on the tool gateway yet, or a gateway cap held it back; the message names the cap |
 | `ToolProfile` | `Ready` | `GatewayNotReady` | False | the tool gateway reports it not ready |
-| `ToolProfile` | `Ready` | `GatewayUnknown` | Unknown | no report from the tool gateway |
+| `ToolProfile` | `Ready` | `GatewayUnknown` | Unknown | no report from the tool gateway. In this release the controller renders no tool gateway for a registry profile, so a profile that has a version to serve is always Unknown here |
 | `ToolProfile` | `Synced` | `Synced` | True | the last pass could read everything it needed |
 | `ToolProfile` | `Synced` | `TransientError` | False | a read failed; the other conditions are the last known state |
 | `ToolProfileVersion` | `Accepted` | `Accepted` | True | the version passes the schema, the policy and its reference checks |
@@ -398,6 +469,8 @@ These are the reasons the controller will use. The controller does not set them 
 | `RegistryApproval` | `Accepted` | `SelfApproval` | False | mode two-person: the approver is the version's publisher (Approved only) |
 | `RegistryApproval` | `Accepted` | `SharedIdentity` | False | mode two-person: the publisher or the approver is a ServiceAccount, and not both are listed GitOps identities (Approved only) |
 | `RegistryApproval` | `Accepted` | `PlatformApprovalNotAllowed` | False | approver.platform from an identity that is not listed (the admission guard refuses this first; this is the controller's second check) |
+| `RegistryApproval` | `Accepted` | `PolicyViolation` | False | the approval is malformed: the decision is not Approved, Deprecated or Retired, or the approver is not exactly one of a user and the platform |
+| `RegistryApproval` | `Accepted` | `NotConsidered` | False | more than 64 Approved decisions name the version: only the oldest 64 are judged |
 <!-- generated:end rg-reasons -->
 
 ## The admission guard
@@ -515,4 +588,4 @@ These are the reasons the logic returns. When the controller writes them to stat
 
 ## What is not built
 
-The controller does not act on these kinds, and nothing calls the decision logic yet. The chart does not seed any item. The console does not show them. The remote source is the only source a team may publish. `spec.sharing` is reserved and refused. See [what works](../what-works.md) for the record.
+The controller writes status and does nothing else with these kinds: it does not render a tool gateway object, it does not resolve `toolProfileRef` (the decision logic's `Resolve` is not called), and it creates no approval. The chart does not seed any item. The console does not show them. The remote source is the only source a team may publish. `spec.sharing` is reserved and refused. The conditions `Synced`, the status fields `credentialSecret`, `gateway` and the agent-side `tools`, and a count of agents are not set. See [what works](../what-works.md) for the record.

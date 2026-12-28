@@ -1,0 +1,139 @@
+package registryctl
+
+import (
+	"encoding/json"
+
+	"github.com/openagentix/openagentix/services/control-plane/internal/api"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registry"
+)
+
+// The status of each kind is built from the result of the decision logic and from nothing found on the object, except the time a condition
+// last changed (kept while its status value stays the same).
+
+// conditions builds the conditions of one object. A reason that the reference page does not document is a bug: it is logged and replaced by
+// the kind's catch-all reason, so the public vocabulary stays the documented one.
+func (c *Controller) conditions(kind string, o *obj, stamp string, want ...api.Condition) []api.Condition {
+	var found struct {
+		Conditions []api.Condition `json:"conditions"`
+	}
+	if len(o.Status) > 0 {
+		_ = json.Unmarshal(o.Status, &found)
+	}
+	out := make([]api.Condition, 0, len(want))
+	for _, w := range want {
+		if !api.ValidRegistryReason(kind, w.Type, w.Reason) {
+			c.cfg.Log.Error("registry reason is not documented: this is a bug", "outcome", "bad_reason", "kind", kind, "condition", w.Type, "reason", w.Reason)
+			w = fallback(kind, w)
+		}
+		w.ObservedGeneration = o.Gen
+		w.LastTransitionTime = stamp
+		// keep the time of the last change while the status value is the same as the one found (the only thing read from a found status)
+		for _, f := range found.Conditions {
+			if f.Type == w.Type && f.Status == w.Status && f.LastTransitionTime != "" {
+				w.LastTransitionTime = f.LastTransitionTime
+			}
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+func fallback(kind string, w api.Condition) api.Condition {
+	switch w.Type {
+	case "Accepted":
+		w.Status, w.Reason = "False", "PolicyViolation"
+		if kind == api.RegistryApprovalKind {
+			w.Reason = "PolicyViolation"
+		}
+	default:
+		w.Status, w.Reason = "Unknown", "GatewayUnknown"
+		if kind == api.ToolServerKind {
+			w.Reason = "ReachabilityUnknown"
+		}
+	}
+	return w
+}
+
+func accepted(ok bool) string {
+	if ok {
+		return "True"
+	}
+	return "False"
+}
+
+// itemStatus is the status of a ToolServer or a ToolProfile.
+func (c *Controller) itemStatus(k Key, res registry.ItemResult, snap snapshot, stamp string) map[string]any {
+	o := c.objOf(k.NS, k.Kind, k.Name)
+	if o == nil {
+		o = &obj{}
+	}
+	status, reason, msg := readyOf(k.Kind, res)
+	conds := c.conditions(k.Kind, o, stamp, api.Condition{Type: "Ready", Status: status, Reason: reason, Message: msg})
+	base := api.RegistryStatusBase{ObservedGeneration: o.Gen, Conditions: conds}
+	if k.Kind == api.ToolServerKind {
+		// usedBy.agents is 0 because no agent can name a registry item in this release (toolProfileRef is refused), not because it was counted.
+		return api.ToolServerStatus{RegistryStatusBase: base, Versions: res.Counts.VersionCounts, UsedBy: api.ServerUsers{Profiles: snap.usedBy}}.Patch()["status"].(map[string]any)
+	}
+	return api.ToolProfileStatus{RegistryStatusBase: base, ServedVersion: res.Served}.Patch()["status"].(map[string]any)
+}
+
+// readyOf is the Ready condition of an item. A ToolServer is Ready when a version is served: its promise asks for a gateway report only "where the
+// tool gateway can report on it", and in this release it cannot (the versions say reachable: unknown). A ToolProfile's promise needs a rendered and
+// ready gateway, which this release does not make, so a profile that has a version to serve is Unknown, never True.
+func readyOf(kind string, res registry.ItemResult) (status, reason, msg string) {
+	switch {
+	case res.Code == registry.CodeReady && kind == api.ToolServerKind:
+		return "True", "Ready", res.Message
+	case res.Code == registry.CodeReady:
+		return "Unknown", "GatewayUnknown", "the version " + res.Served + " is the one the profile would serve. This release renders no tool gateway for a registry profile, so nothing reports it ready"
+	case res.Code == registry.CodeUnknown:
+		return "Unknown", "Unknown", res.Message
+	}
+	return "False", res.Code, res.Message
+}
+
+// versionStatus is the status of a ToolServerVersion or a ToolProfileVersion.
+func (c *Controller) versionStatus(kind string, v registry.VersionResult, o *obj, stamp string) map[string]any {
+	st, reason, msg := "True", v.AcceptedCode, v.AcceptedMessage
+	if !v.Accepted {
+		st = "False"
+	}
+	if v.Blocked && v.BlockedBy != "spec" {
+		st, reason, msg = "False", registry.CodeBlocked, "the platform deny list stops it ("+v.BlockedBy+"), whatever its approvals"
+	}
+	conds := c.conditions(kind, o, stamp, api.Condition{Type: "Accepted", Status: st, Reason: reason, Message: msg})
+	base := api.RegistryStatusBase{ObservedGeneration: o.Gen, Conditions: conds}
+	private := map[string]any{"stateCode": v.StateCode, "stateMessage": v.StateMessage}
+	if v.DecidedBy != "" {
+		private["decidedBy"] = v.DecidedBy
+	}
+	approvals := v.ApprovalNames
+	if kind == api.ToolServerVersionKind {
+		// reachable is unknown: nothing in this release asks a tool gateway. credentialSecret is not set: the tools adapter derives it (part 2b).
+		return api.ToolServerVersionStatus{RegistryStatusBase: base, Hash: v.Hash, State: v.State, Approvals: approvals, Reachable: "unknown", Controller: private}.Patch()["status"].(map[string]any)
+	}
+	return api.ToolProfileVersionStatus{RegistryStatusBase: base, Hash: v.Hash, State: v.State, Approvals: approvals, Controller: private}.Patch()["status"].(map[string]any)
+}
+
+// approvalStatus is the status of a RegistryApproval that names a version of the namespace.
+func (c *Controller) approvalStatus(a registry.ApprovalResult, o *obj, stamp string) map[string]any {
+	conds := c.conditions(api.RegistryApprovalKind, o, stamp, api.Condition{Type: "Accepted", Status: accepted(a.Accepted), Reason: a.Code, Message: a.Message})
+	st := api.RegistryApprovalStatus{RegistryStatusBase: api.RegistryStatusBase{ObservedGeneration: o.Gen, Conditions: conds}}
+	if a.Accepted {
+		st.EvaluatedMode, st.ApprovedVia = a.Mode, a.ApprovedVia
+	}
+	return st.Patch()["status"].(map[string]any)
+}
+
+// orphanStatus is the status of an approval whose subject version is not in the namespace: it counts for nothing.
+func (c *Controller) orphanStatus(a orphan, stamp string) map[string]any {
+	msg := "the version " + a.spec.Subject.Name + " of kind " + a.spec.Subject.Kind + " does not exist in this namespace (or is another kind). If it is published later, this approval is judged again"
+	conds := c.conditions(api.RegistryApprovalKind, a.obj, stamp, api.Condition{Type: "Accepted", Status: "False", Reason: registry.CodeSubjectNotFound, Message: msg})
+	return api.RegistryApprovalStatus{RegistryStatusBase: api.RegistryStatusBase{ObservedGeneration: a.obj.Gen, Conditions: conds}}.Patch()["status"].(map[string]any)
+}
+
+func (c *Controller) objOf(ns, kind, name string) *obj {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stores[skey{ns, kind}].objs[name]
+}

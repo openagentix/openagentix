@@ -422,6 +422,8 @@ type Policy struct {
 	BudgetClass string `json:"budgetClass,omitempty"`
 	// Access is the policy of AgentAccess resources (ADR 0016). nil: the feature is off.
 	Access *PolicyAccess `json:"access,omitempty"`
+	// Registry is the policy of the governed registry (ADR 0033). nil: the registry is off and the controller starts no registry watch.
+	Registry *PolicyRegistry `json:"registry,omitempty"`
 }
 
 // BudgetClassRE is a DNS label of at most 40 characters; "default" is reserved (ADR 0029).
@@ -593,6 +595,9 @@ func LoadPolicy(path string) (*Policy, error) {
 	errs = append(errs, p.validateRuntimes()...)
 	if p.Access != nil {
 		errs = append(errs, p.Access.validate()...)
+	}
+	if p.Registry != nil {
+		errs = append(errs, p.Registry.validate()...)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("policy %s: %w", path, err)

@@ -764,7 +764,7 @@ controlPlane:
   registry:
     enabled: false
     # The namespaces whose registry objects the controller serves, each with its own Roles (publisher, approver, viewer: nothing binds them). They must exist before
-    # the install. Empty: the controller's namespace only, which is also the platform namespace.
+    # the install. The controller's own namespace (the platform namespace) is always served, listed or not (ADR 0033 Amendment 4).
     namespaces: []
   # What kagent uses as the lifetime of a saved memory when a definition sets none (kagent default 15). The controller needs it to check
   # `ttlDays` against policy.memory.maxTtlDays.
@@ -829,13 +829,25 @@ controlPlane:
         # The third mode, policy, follows in release 0.5 and is refused. The controller applies the mode (it is not enforced by the admission guard, which cannot
         # see the author of another object).
         defaultMode: self
-        # Per namespace: <namespace>: {mode: self|two-person, approverContact: "a team or group name shown in status, never a person"}
+        # Per namespace: <namespace>: {mode: self|two-person, approverContact: "a team or group name shown in status, never a person", strictFrom: "2027-01-15"}
+        # strictFrom is optional (ADR 0033 Amendment 3 point 6 and Amendment 4): a date (UTC) or an RFC 3339 time, in quotes. With a mode stricter than self, an
+        # approval counts under self only when both the approval and its version were created before it; a date in the future means self until then. Without
+        # it the stricter mode applies to every approval at once: versions approved under self become Lapsed, what runs keeps running, new use waits.
         namespaces: {}
       # Usernames (as the API server knows them, for example system:serviceaccount:<namespace>:<name>) that may write approver.platform in the platform namespace and
       # may publish a server by image (chart seeding). The Helm or GitOps applier of the platform namespace.
       platformApproverIdentities: []
       # Usernames that may delete registry objects anywhere and write approver.platform in any namespace. Empty by default; each use is a logged API request.
       breakGlassIdentities: []
+      # Usernames of Argo CD or Flux appliers that a two-person namespace accepts as BOTH sides of a version (publisher and approver): the cluster then did not see
+      # two people, and status says approvedVia: GitOps. Empty by default (ADR 0033 section 3, "GitOps").
+      gitOpsIdentities: []
+      # The platform deny list (ADR 0033 section 3 and Amendment 3, point 5). A version whose image digest or remote origin is listed is Blocked, whatever its
+      # approvals, under any version string and item name. An entry that could never match is a refusal, never a warning: the render refuses what a simple shape
+      # rule checks (and names the entry), and the controller refuses to start on an entry that has no normal form.
+      blocked:
+        digests: []                     # sha256:<64 lower case hex>
+        origins: []                     # scheme://host[:port], ASCII, no wildcard, no path
     reservedNames: []                 # more names a definition may not use: "name" in every namespace, "namespace/name" in one (the chart agents and kb, kb-extract, memory are always reserved in the agents namespace)
     suspendAll: false                 # the operator's stop switch: every definition is STOPPED: its agent object is removed (conversations end) and its gateway key is cut (resume: the same key, a fresh start), see the README
 

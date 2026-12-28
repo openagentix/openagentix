@@ -962,6 +962,20 @@ refused "an approval cannot be changed, even by the administrator of the cluster
 # status: the controller only
 STATUS_RG='{"status":{"observedGeneration":1,"state":"Draft"}}'
 refused "a user cannot write a status (even the administrator of the cluster)" "only the control plane may write the status of a registry object" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --subresource=status --type=merge -p "$STATUS_RG"
+# the status the controller writes (part 2a of ADR 0033): the files are the ones the controller's own test checks against what it really writes. The controller is
+# impersonated (its Role in the namespace is rendered above); the cases with --as-group=system:masters let RBAC through so that the guard is what answers.
+RGSTATUS="$ROOT/services/control-plane/internal/registryctl/testdata"
+jq -c '{status: .}' "$RGSTATUS/status-toolserverversions.json" > "$TMP/rg-status-tsv.json"
+jq -c '{status: .}' "$RGSTATUS/status-toolservers.json" > "$TMP/rg-status-ts.json"
+allowed "the controller patches the status of a version with the status it really writes" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --as="$SA" --subresource=status --type=merge --patch-file="$TMP/rg-status-tsv.json"
+[ "$(kubectl -n "$RGT" get toolserverversion vulndb.1.0.0 -o jsonpath='{.status.state}' 2>/dev/null)" = Approved ] && ok "the status the controller wrote is stored (state, hash, conditions, reachable: unknown)" || bad "the status the controller wrote is stored" "$(kubectl -n "$RGT" get toolserverversion vulndb.1.0.0 -o jsonpath='{.status}' 2>&1 | cut -c1-300)"
+allowed "the controller patches the status of an item" kubectl -n "$RGT" patch toolserver vulndb --as="$SA" --subresource=status --type=merge --patch-file="$TMP/rg-status-ts.json"
+for who in "break-glass-admin" "system:serviceaccount:openagentix-system:platform-applier" "alice"; do
+  refused "$who cannot write the same status (only the controller's ServiceAccount may)" "only the control plane may write the status of a registry object" kubectl -n "$RGT" patch toolserverversion vulndb.1.0.0 --as="$who" --as-group=system:masters --subresource=status --type=merge --patch-file="$TMP/rg-status-tsv.json"
+done
+refused "the controller cannot change the spec of an item (it writes the status subresource only)" "the control plane may only write the status of a registry object" kubectl -n "$RGT" patch toolserver vulndb --as="$SA" --as-group=system:masters --type=merge -p '{"spec":{"description":"changed by the controller"}}'
+jq --arg u "$SA" 'del(.metadata.generateName)|.metadata.name="by-controller"|.spec.approver.user=$u' "$TMP/rg-ra-gen.json" > "$TMP/rg-ra-ctl.json"
+refused "the controller cannot create an approval in slice 1 (even in its own name)" "the control plane may only write the status of a registry object" kubectl create --as="$SA" --as-group=system:masters --validate=false --dry-run=server -f "$TMP/rg-ra-ctl.json"
 # deletes
 refused "a delete of a version is refused, even for the administrator of the cluster (no Role is enough: the guard refuses it)" "registry objects cannot be deleted" kubectl -n "$RGT" delete toolserverversion vulndb.1.0.0
 refused "a delete of an item is refused" "registry objects cannot be deleted" kubectl -n "$RGT" delete toolserver vulndb

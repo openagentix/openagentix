@@ -162,8 +162,8 @@ func TestRegistryReasonTables(t *testing.T) {
 		ToolServerKind:         {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "Blocked", "NotReachable", "ReachabilityUnknown"}, CondSynced: {"Synced", "TransientError"}},
 		ToolServerVersionKind:  {CondAccepted: {"Accepted", "PolicyViolation", "ReferenceNotFound", "HashMismatch", "Blocked"}},
 		ToolProfileVersionKind: {CondAccepted: {"Accepted", "PolicyViolation", "ReferenceNotFound", "HashMismatch", "Blocked"}},
-		ToolProfileKind:        {CondReady: {"Ready", "AwaitingApproval", "ServerRetired", "Blocked", "NotRendered", "GatewayNotReady", "GatewayUnknown"}, CondSynced: {"Synced", "TransientError"}},
-		RegistryApprovalKind:   {CondAccepted: {"Accepted", "SubjectNotFound", "HashMismatch", "SelfApproval", "SharedIdentity", "PlatformApprovalNotAllowed"}},
+		ToolProfileKind:        {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "ServerRetired", "Blocked", "ReferenceNotFound", "HashMismatch", "PolicyViolation", "Lapsed", "Unknown", "NotRendered", "GatewayNotReady", "GatewayUnknown"}, CondSynced: {"Synced", "TransientError"}},
+		RegistryApprovalKind:   {CondAccepted: {"Accepted", "SubjectNotFound", "HashMismatch", "SelfApproval", "SharedIdentity", "PlatformApprovalNotAllowed", "PolicyViolation", "NotConsidered"}},
 	}
 	for kind, byCond := range cases {
 		for cond, want := range byCond {

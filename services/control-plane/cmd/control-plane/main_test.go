@@ -82,6 +82,14 @@ func TestRunServesHealthReconcilesAndStopsOnCancel(t *testing.T) {
 	if e, _ := cm["data"].(map[string]any)["kagent.researcher"].(string); !strings.HasPrefix(e, `{"keyHash":"sha256:`) {
 		t.Fatalf("gateway entry %v", cm["data"])
 	}
+	// the registry is off (the policy has no registry block): no request names a registry kind, so no watch was started
+	for _, r := range srv.Requests() {
+		for _, p := range []string{"toolservers", "toolserverversions", "toolprofiles", "toolprofileversions", "registryapprovals"} {
+			if strings.Contains(r.Path, p) {
+				t.Fatalf("the registry is off but the controller asked for %s: %s %s", p, r.Method, r.Path)
+			}
+		}
+	}
 	cancel()
 	select {
 	case err := <-done:
@@ -99,6 +107,57 @@ func TestRunServesHealthReconcilesAndStopsOnCancel(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "vk-") {
 		t.Fatal("a key-shaped value is in the log")
+	}
+}
+
+// With a registry block in the policy the controller watches the registry kinds, is not ready before the platform namespace is in sync, and writes a status.
+func TestRunWithTheRegistryOnWatchesAndWritesStatus(t *testing.T) {
+	srv := kubetest.New()
+	defer srv.Close()
+	srv.Seed("configmaps", kubetest.Object{"apiVersion": "v1", "kind": "ConfigMap", "metadata": kubetest.Object{"name": "llm-api-keys-control-plane", "namespace": "agentgateway-system"}})
+	srv.Seed("toolservers", kubetest.Object{"metadata": kubetest.Object{"name": "vuln", "namespace": "openagentix-system"}, "spec": kubetest.Object{"description": "d", "owner": kubetest.Object{"team": "t"}}})
+	srv.Seed("toolserverversions", kubetest.Object{"metadata": kubetest.Object{"name": "vuln.1", "namespace": "openagentix-system"}, "spec": kubetest.Object{
+		"toolServer": "vuln", "version": "1", "publishedBy": "alice", "source": kubetest.Object{"remote": kubetest.Object{"url": "https://mcp.example/mcp", "transport": "streamable-http"}},
+		"tools": []any{kubetest.Object{"name": "q", "effect": "read"}}}})
+	dir := t.TempDir()
+	pol := filepath.Join(dir, "pol.json")
+	_ = os.WriteFile(pol, []byte(`{"maxAgents": 1, "registry": {"platformNamespace": "openagentix-system", "namespaces": ["openagentix-system"],
+		"approval": {"defaultMode": "self", "namespaces": {}}, "platformApproverIdentities": [], "breakGlassIdentities": [], "gitOpsIdentities": [],
+		"blocked": {"digests": [], "origins": []}}}`), 0o600)
+	env := baseEnv()
+	env["CONTROL_PLANE_POLICY_FILE"] = pol
+	addr := make(chan string, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, getenv(env), deps{Log: slog.New(slog.NewJSONHandler(io.Discard, nil)), Kube: kube.New(srv.URL, srv.Client(), func() (string, error) { return "t", nil }), OnListen: func(a string) { addr <- a }})
+	}()
+	base := "http://" + <-addr
+	deadline := time.Now().Add(10 * time.Second)
+	for get(t, base+"/readyz") != 200 {
+		if time.Now().After(deadline) {
+			t.Fatal("never ready")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for {
+		o, _ := srv.Get("toolserverversions", "openagentix-system", "vuln.1")
+		if st, _ := o["status"].(map[string]any); st["state"] == "Draft" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no status was written: %v", o)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(srv.Matching("GET", "/namespaces/openagentix-system/registryapprovals")) == 0 {
+		t.Fatal("the approvals were not read")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not shut down")
 	}
 }
 
@@ -124,10 +183,15 @@ func TestRunRefusesBadSetup(t *testing.T) {
 	rt = strings.Replace(rt, `"runtime": {`, `"runtime": {"container": {"namespace": "ws", "gatewayNamespace": "g", "gatewayPodSelector": {"a": "b"}, "gateNamespace": "gt", "gatePodSelector": {"a": "b"}}, `, 1)
 	_ = os.WriteFile(badRT, []byte(rt), 0o600)
 	_ = os.WriteFile(badPol, []byte(`{"maxAgents": 1, "egress": {"inClusterDestinations": ["vmcp.mcp-tools.svc:4483"]}}`), 0o600)
+	badDeny := filepath.Join(dir, "deny.json")
+	_ = os.WriteFile(badDeny, []byte(`{"maxAgents": 1, "registry": {"platformNamespace": "openagentix-system", "namespaces": ["openagentix-system"],
+		"approval": {"defaultMode": "self", "namespaces": {}}, "platformApproverIdentities": [], "breakGlassIdentities": [], "gitOpsIdentities": [],
+		"blocked": {"digests": [], "origins": ["https://*.evil.example"]}}}`), 0o600)
 	for name, tc := range map[string]struct {
 		env  map[string]string
 		want string
 	}{
+		"an invalid deny list entry refuses the start, naming the list and the entry": {map[string]string{"CONTROL_PLANE_CATALOG_FILE": "../../testdata/catalog.json", "CONTROL_PLANE_POLICY_FILE": badDeny}, `registry.blocked.origins entry "https://*.evil.example"`},
 		"no files":                      {map[string]string{}, "CONTROL_PLANE_CATALOG_FILE"},
 		"missing catalog":               {map[string]string{"CONTROL_PLANE_CATALOG_FILE": filepath.Join(dir, "none.json"), "CONTROL_PLANE_POLICY_FILE": "../../testdata/policy.json"}, "catalog"},
 		"unsupported runtime":           {map[string]string{"CONTROL_PLANE_CATALOG_FILE": badCat, "CONTROL_PLANE_POLICY_FILE": "../../testdata/policy.json"}, `adapter "ax"`},

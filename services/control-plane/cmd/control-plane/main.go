@@ -27,6 +27,7 @@ import (
 	"github.com/openagentix/openagentix/services/control-plane/internal/core"
 	"github.com/openagentix/openagentix/services/control-plane/internal/keys"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registryctl"
 	"github.com/openagentix/openagentix/services/control-plane/internal/routes"
 )
 
@@ -109,10 +110,19 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		accessCtrl = access.New(access.Config{Kube: cl, Policy: pol.Access, AgentsNamespace: cat.Namespaces.Agents, Log: d.Log})
 	}
 
+	// The governed registry (ADR 0033): only when the policy has a registry block, which the chart renders only for controlPlane.registry.enabled. With
+	// it absent no registry watch is started. The policy was checked when it was loaded; New checks it again, so a bad deny list entry never gets here.
+	var regCtrl *registryctl.Controller
+	if pol.Registry != nil {
+		if regCtrl, err = registryctl.New(registryctl.Config{Kube: cl, Policy: pol.Registry, Log: d.Log, StatusRate: 50, Backoff: cfg.Backoff}); err != nil {
+			return fmt.Errorf("policy: %w", err)
+		}
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !ctrl.Ready() || (accessCtrl != nil && !accessCtrl.Ready()) {
+		if !ctrl.Ready() || (accessCtrl != nil && !accessCtrl.Ready()) || (regCtrl != nil && !regCtrl.Ready()) {
 			http.Error(w, "first pass not finished", http.StatusServiceUnavailable)
 			return
 		}
@@ -135,6 +145,11 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	if accessCtrl != nil {
 		d.Log.Info("agent access is on", "gateNamespace", pol.Access.GateNamespace, "callerNamespaces", pol.Access.CallerNamespaces, "maxGrants", pol.Access.MaxGrants)
 		go func() { _ = accessCtrl.Run(actx) }()
+	}
+	if regCtrl != nil {
+		d.Log.Info("the registry is on", "platformNamespace", pol.Registry.PlatformNamespace, "namespaces", pol.Registry.Namespaces, "defaultMode", pol.Registry.Approval.DefaultMode,
+			"deniedDigests", len(pol.Registry.Blocked.Digests), "deniedOrigins", len(pol.Registry.Blocked.Origins))
+		go func() { _ = regCtrl.Run(actx) }()
 	}
 	err = ctrl.Run(ctx)
 	stopAccess()

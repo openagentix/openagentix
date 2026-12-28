@@ -73,9 +73,14 @@ The values below are the defaults from `charts/openagentix/values.yaml`. They ar
 | `controlPlane.policy.registry.approval.defaultMode` | `"self"` |
 | `controlPlane.policy.registry.platformApproverIdentities` | `[]` |
 | `controlPlane.policy.registry.breakGlassIdentities` | `[]` |
+| `controlPlane.policy.registry.gitOpsIdentities` | `[]` |
+| `controlPlane.policy.registry.blocked.digests` | `[]` |
+| `controlPlane.policy.registry.blocked.origins` | `[]` |
 | `controlPlane.policy.reservedNames` | `[]` |
 | `controlPlane.policy.suspendAll` | `false` |
 <!-- generated:end policy-defaults -->
+
+With `controlPlane.registry.enabled`, the policy file also has a `registry` block (the served namespaces, the modes, the identity lists and the deny list). It is not part of what a definition may use. It is described in the [registry reference](./registry.md#what-the-controller-does). With the registry off the block is absent and the file is what it was.
 
 | Key | Type | Effect |
 |---|---|---|

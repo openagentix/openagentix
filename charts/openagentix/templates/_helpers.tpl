@@ -611,7 +611,8 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- define "oa.regNamespaces" -}}
 {{- $r := (.Values.controlPlane | default dict).registry | default dict -}}
 {{- $l := $r.namespaces | default list -}}
-{{- if not $l }}{{ $l = list (include "oa.cpNamespace" .) }}{{ end -}}
+{{- /* the platform namespace (the controller's own) is always served: the controller reads it before it judges any other namespace (ADR 0033 Amendment 4) */ -}}
+{{- if not (has (include "oa.cpNamespace" .) $l) }}{{ $l = concat (list (include "oa.cpNamespace" .)) $l }}{{ end -}}
 {{- $l | toJson -}}
 {{- end -}}
 
@@ -620,6 +621,14 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- $r := ((.Values.controlPlane | default dict).policy | default dict).registry | default dict -}}
 {{- $a := $r.approval | default dict -}}
 {{- dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict) "platform" ($r.platformApproverIdentities | default list) "breakGlass" ($r.breakGlassIdentities | default list) | toJson -}}
+{{- end -}}
+
+{{/* The registry block of the policy file the controller reads (only with the registry on; catalog.PolicyRegistry): the served namespaces, the modes, the identity lists and the deny list. */}}
+{{- define "oa.regPolicyFile" -}}
+{{- $r := ((.Values.controlPlane | default dict).policy | default dict).registry | default dict -}}
+{{- $a := $r.approval | default dict -}}
+{{- $b := $r.blocked | default dict -}}
+{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) | toJson -}}
 {{- end -}}
 
 {{/* Fails the render when controlPlane.registry is not usable. Prints nothing. Called by control-plane-registry.yaml. */}}
@@ -650,18 +659,36 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- range $n, $v := $nm -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $n) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces key %q is not a namespace name" $n) }}{{ end -}}
 {{- if not (kindIs "map" $v) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s must be {mode, approverContact}" $n) }}{{ end -}}
-{{- range $k, $_ := $v }}{{ if not (has $k (list "mode" "approverContact")) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s: unknown key %q (mode and approverContact only)" $n $k) }}{{ end }}{{ end -}}
+{{- range $k, $_ := $v }}{{ if not (has $k (list "mode" "approverContact" "strictFrom")) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s: unknown key %q (mode, approverContact and strictFrom only)" $n $k) }}{{ end }}{{ end -}}
+{{- if and $v.strictFrom (not (and (kindIs "string" $v.strictFrom) (regexMatch "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2}))?$" $v.strictFrom))) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s.strictFrom %v must be a date such as 2027-01-15 (UTC) or an RFC 3339 time, in quotes" $n $v.strictFrom) }}{{ end -}}
 {{- if eq (toString $v.mode) "policy" }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s.mode: the mode policy follows in release 0.5 (ADR 0033); use self or two-person" $n) }}{{ end -}}
 {{- if not (has (toString $v.mode) $modes) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s.mode %q must be self or two-person" $n (toString $v.mode)) }}{{ end -}}
 {{- if and $v.approverContact (not (and (kindIs "string" $v.approverContact) (regexMatch "^[^\\x00-\\x1f]{1,128}$" $v.approverContact))) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s.approverContact must be a team or group name of at most 128 characters" $n) }}{{ end -}}
 {{- end -}}
-{{- range $f := list "platformApproverIdentities" "breakGlassIdentities" -}}
+{{- range $f := list "platformApproverIdentities" "breakGlassIdentities" "gitOpsIdentities" -}}
 {{- $l := (get $p $f) | default list -}}
 {{- if not (kindIs "slice" $l) }}{{ fail (printf "controlPlane.policy.registry.%s must be a list of user names" $f) }}{{ end -}}
 {{- if ne (len $l) (len (uniq $l)) }}{{ fail (printf "controlPlane.policy.registry.%s lists an identity twice" $f) }}{{ end -}}
 {{- if gt (len $l) 32 }}{{ fail (printf "controlPlane.policy.registry.%s lists more than 32 identities" $f) }}{{ end -}}
 {{- range $i := $l -}}
 {{- if not (and (kindIs "string" $i) (regexMatch "^[^\\s\"'\\\\]{1,256}$" $i)) }}{{ fail (printf "controlPlane.policy.registry.%s entry %v must be a user name of at most 256 characters with no space, quote or backslash" $f $i) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- /* The deny list (ADR 0033 Amendment 3, point 5). The render refuses what a simple shape rule can check and names the entry; the controller is the authority and refuses to start on an entry that has no normal form. An entry that has none blocks nothing, so it is never a warning. */ -}}
+{{- $bl := $p.blocked | default dict -}}
+{{- if not (kindIs "map" $bl) }}{{ fail "controlPlane.policy.registry.blocked must be {digests: [], origins: []}" }}{{ end -}}
+{{- range $k, $_ := $bl }}{{ if not (has $k (list "digests" "origins")) }}{{ fail (printf "controlPlane.policy.registry.blocked: unknown key %q (digests and origins only)" $k) }}{{ end }}{{ end -}}
+{{- range $f := list "digests" "origins" -}}
+{{- $l := (get $bl $f) | default list -}}
+{{- if not (kindIs "slice" $l) }}{{ fail (printf "controlPlane.policy.registry.blocked.%s must be a list" $f) }}{{ end -}}
+{{- if gt (len $l) 1000 }}{{ fail (printf "controlPlane.policy.registry.blocked.%s lists more than 1000 entries" $f) }}{{ end -}}
+{{- if ne (len $l) (len (uniq $l)) }}{{ fail (printf "controlPlane.policy.registry.blocked.%s lists an entry twice" $f) }}{{ end -}}
+{{- range $e := $l -}}
+{{- if eq $f "digests" -}}
+{{- if not (and (kindIs "string" $e) (regexMatch "^sha256:[0-9a-f]{64}$" $e)) }}{{ fail (printf "controlPlane.policy.registry.blocked.digests entry %v must be an image digest: sha256: and 64 lower case hex characters. An entry in another form could never match, so it is refused" $e) }}{{ end -}}
+{{- else -}}
+{{- if not (and (kindIs "string" $e) (regexMatch "^[a-z][a-z0-9+.-]*://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]{1,5})?$" $e)) }}{{ fail (printf "controlPlane.policy.registry.blocked.origins entry %v must be an origin: scheme://host[:port], ASCII only, no wildcard, no path, no user name (an international name as punycode). An entry in another form could never match, so it is refused" $e) }}{{ end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -897,6 +924,8 @@ the users from the render and fails if one is missing. */ -}}
 {{- if $def }}{{ $_ := set $pol "budgetClass" $def }}{{ end -}}
 {{- /* ADR 0016: the access block exists only with the switch on, so with it off the file is exactly what it was */ -}}
 {{- if include "oa.aaOn" . }}{{ $_ := set $pol "access" (include "oa.aaPolicy" . | fromJson) }}{{ end -}}
+{{- /* ADR 0033 Amendment 4: the registry block exists only with the registry on, so with it off the file is exactly what it was */ -}}
+{{- if include "oa.regOn" . }}{{ $_ := set $pol "registry" (include "oa.regPolicyFile" . | fromJson) }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $c := $p.runtimes.container -}}
 {{- $_ := set $pol "allowedRuntimes" ($p.allowedRuntimes | default (list "builtin")) -}}
