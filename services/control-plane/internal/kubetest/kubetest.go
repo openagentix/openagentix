@@ -117,7 +117,8 @@ func (s *Server) Modify(plural, ns, name string, f func(Object)) {
 	s.emit(plural, ns, "MODIFIED", o)
 }
 
-// GoneNextWatch makes the next watch of a collection answer 410 Gone: mode "http" with the HTTP status, "event" with an ERROR event.
+// GoneNextWatch makes the next watch of a collection fail: mode "http" answers 410 Gone with the HTTP status and "event" with an ERROR event; "error"
+// opens the watch and sends an ERROR event with code 500; "cut" opens the watch and ends the stream in the middle of an event.
 func (s *Server) GoneNextWatch(plural, ns, mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -535,8 +536,15 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
 	enc := json.NewEncoder(w)
-	if mode == "event" {
+	switch mode {
+	case "event":
 		_ = enc.Encode(Object{"type": "ERROR", "object": Object{"kind": "Status", "code": 410, "reason": "Expired"}})
+		return
+	case "error":
+		_ = enc.Encode(Object{"type": "ERROR", "object": Object{"kind": "Status", "code": 500, "reason": "InternalError"}})
+		return
+	case "cut":
+		_, _ = w.Write([]byte(`{"type":"ADDED","object":{"metadata":{"na`))
 		return
 	}
 	from, _ := strconv.Atoi(since)

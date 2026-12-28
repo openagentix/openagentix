@@ -1365,8 +1365,15 @@ func TestAWatchThatKeepsFailingMakesTheNamespaceNotInSync(t *testing.T) {
 	until(t, "in sync again", func() bool { _, ok := notInSync(e, team); return !ok })
 }
 
-// After a 410 the cache is known to be incomplete: it is not in sync while the list that follows is still running.
+// After a 410 the cache is known to be incomplete: it is not in sync while the list that follows is still running. The same holds for a watch that opens
+// and then fails: a 410 sent as an event, another error event, or a stream that is cut in the middle of an event.
 func TestAGoneWatchMakesTheNamespaceNotInSyncWhileTheListRuns(t *testing.T) {
+	for _, mode := range []string{"http", "event", "error", "cut"} {
+		t.Run(mode, func(t *testing.T) { aWatchThatFailsIsNotInSyncWhileTheListRuns(t, mode) })
+	}
+}
+
+func aWatchThatFailsIsNotInSyncWhileTheListRuns(t *testing.T, mode string) {
 	e := newEnv(t, policy())
 	e.item("toolservers", team, "vuln")
 	n, h := e.serverVersion(team, "vuln", "1", "alice")
@@ -1385,7 +1392,7 @@ func TestAGoneWatchMakesTheNamespaceNotInSyncWhileTheListRuns(t *testing.T) {
 	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
 	e.quiet()
 	hold.Store(true)
-	e.srv.DropWatches("registryapprovals", team, "http")
+	e.srv.DropWatches("registryapprovals", team, mode)
 	until(t, "the namespace is reported not in sync while the list is held", func() bool { _, ok := notInSync(e, team); return ok })
 	e.resetTrace()
 	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
@@ -1552,4 +1559,108 @@ func TestConditionsCutALongMessageFromAnyPath(t *testing.T) {
 			t.Errorf("%s: %d characters in the message", k.kind, len([]rune(got[0].Message)))
 		}
 	}
+}
+
+// The wait before the next list after a failed watch grows with each failure in a row and has a bound.
+func TestTheWaitAfterAFailedWatchGrowsAndIsBounded(t *testing.T) {
+	b := 10 * time.Second
+	for fails, want := range []time.Duration{b, 2 * b, 3 * b, 3 * b, 3 * b} {
+		if got := watchBackoff(b, fails); got != want {
+			t.Errorf("after %d failures in a row: %v, want %v", fails, got, want)
+		}
+	}
+	if got := watchBackoff(b, 1<<20); got != 3*b {
+		t.Errorf("a large count: %v, want %v", got, 3*b)
+	}
+}
+
+// A server that answers 410 to every watch right after every list (or opens the watch and sends the 410 as an event) must not make the controller list
+// without a wait, write a log line for each attempt, or evaluate the namespace over and over. When the watch works again, a stop made meanwhile shows.
+func TestAGoneAnswerAfterEveryListDoesNotSpin(t *testing.T) {
+	for _, mode := range []string{"http", "event"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newEnv(t, policy())
+			e.item("toolservers", team, "vuln")
+			n, h := e.serverVersion(team, "vuln", "1", "alice")
+			e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+			var armed atomic.Bool
+			var lists atomic.Int64
+			e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+				if armed.Load() && r.Method == "GET" && strings.Contains(r.Path, "/namespaces/"+team+"/registryapprovals") && !strings.Contains(r.Query, "watch=true") {
+					lists.Add(1)
+					e.srv.GoneNextWatch("registryapprovals", team, mode)
+				}
+				return 0, nil, false
+			}
+			e.start()
+			e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+			e.quiet()
+			armed.Store(true)
+			e.srv.DropWatches("registryapprovals", team, mode)
+			until(t, "the first list after the 410", func() bool { return lists.Load() > 0 })
+			e.resetTrace()
+			lines := strings.Count(e.log.String(), "\n")
+			lists.Store(0)
+			time.Sleep(600 * time.Millisecond) // the backoff of the test is 20 ms, so at most 60 ms between two lists
+			gotLists, gotLines, gotEvals := lists.Load(), strings.Count(e.log.String(), "\n")-lines, len(e.trace())
+			if gotLists > 40 {
+				t.Errorf("%d lists in 600 ms: the 410 path lists without a wait", gotLists)
+			}
+			if gotLists < 3 {
+				t.Errorf("%d lists in 600 ms: the controller stopped trying", gotLists)
+			}
+			if gotLines > 200 {
+				t.Errorf("%d log lines in 600 ms", gotLines)
+			}
+			if gotEvals > 200 {
+				t.Errorf("%d evaluations in 600 ms", gotEvals)
+			}
+			e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+			armed.Store(false)
+			e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+			until(t, "in sync again", func() bool { _, ok := notInSync(e, team); return !ok })
+		})
+	}
+}
+
+// A watch is not left open for ever: after WatchMax the controller closes it and opens it again from the last version. A stream that stays open but sends
+// nothing (a proxy that holds a dead connection) is then bounded by that time. It is not a failure: no list, the namespace stays in sync.
+func TestAnOpenWatchIsOpenedAgainAfterTheLongestTime(t *testing.T) {
+	e := newEnv(t, policy(), func(c *Config) { c.WatchMax = 60 * time.Millisecond })
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	var lists, watches atomic.Int64
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "GET" && strings.Contains(r.Path, "/namespaces/"+team+"/registryapprovals") {
+			if strings.Contains(r.Query, "watch=true") {
+				watches.Add(1)
+			} else {
+				lists.Add(1)
+			}
+		}
+		return 0, nil, false
+	}
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	e.quiet()
+	l0, w0 := lists.Load(), watches.Load()
+	deadline := time.Now().Add(700 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(e.ctl.NotInSync()) != 0 {
+			t.Fatalf("opening a watch again is not a failure: %v", e.ctl.NotInSync())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := watches.Load() - w0; got < 3 {
+		t.Errorf("%d watches opened in 700 ms with a longest time of 60 ms, want at least 3", got)
+	}
+	if got := lists.Load() - l0; got != 0 {
+		t.Errorf("%d lists, want none", got)
+	}
+	if strings.Contains(e.log.String(), "registry cache not in sync") {
+		t.Error("a planned end of a watch was logged as a failure")
+	}
+	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
 }

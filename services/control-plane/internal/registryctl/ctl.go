@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,8 +46,13 @@ type Config struct {
 	Policy *catalog.PolicyRegistry
 	Log    *slog.Logger
 	Now    func() time.Time
-	// Backoff is the wait after a failed list, a failed watch or a failed status write (10 seconds).
+	// Backoff is the wait after a failed list, a failed watch or a failed status write (10 seconds). After watches that fail in a row the wait before the
+	// next list grows to twice and then three times this value.
 	Backoff time.Duration
+	// WatchMax is the longest time one watch stays open (five minutes, plus up to a fifth more so that the stores do not all open again at the same
+	// moment). The controller then closes it and opens it again from the last resourceVersion, with no list. It bounds how long a stream that stays
+	// open but delivers nothing can keep a cache stale.
+	WatchMax time.Duration
 	// StatusRate is the most status patches per second (the controller's main sets 50). It bounds the load on the API server after a restart or a large change. 0 means no limit.
 	StatusRate float64
 	// Trace, when set, is called with the key of every item evaluation, before it runs. It is for tests.
@@ -189,6 +195,9 @@ func New(cfg Config) (*Controller, error) {
 	}
 	if cfg.Backoff <= 0 {
 		cfg.Backoff = 10 * time.Second
+	}
+	if cfg.WatchMax <= 0 {
+		cfg.WatchMax = 5 * time.Minute
 	}
 	if cfg.StatusRate < 0 {
 		cfg.StatusRate = 0
@@ -335,6 +344,21 @@ func (c *Controller) reflect(ctx context.Context, ns, kind string) {
 		case <-t.C:
 		}
 	}
+	// again waits before the next list after a failed watch. A watch that fails soon after a list (less than one backoff) is a failure in a row: the
+	// wait grows (watchBackoff), so a server that refuses every watch gets a list at most every backoff, the log one pair of lines for each list, and
+	// the namespace is queued as often and no more. A 410 on a watch that worked for longer needs only a new list, so there is no wait then.
+	var listed time.Time
+	fails := 0
+	again := func(err error) {
+		if time.Since(listed) >= c.cfg.Backoff {
+			fails = 0
+			if errors.Is(err, kube.ErrGone) {
+				return
+			}
+		}
+		sleep(watchBackoff(c.cfg.Backoff, fails))
+		fails++
+	}
 	for ctx.Err() == nil {
 		items, rv, err := c.cfg.Kube.ListAll(ctx, r, ns, "", RegistryPageSize, listBound(c.cfg.Policy.Quota.MaxObjects(kind)))
 		if err != nil {
@@ -345,11 +369,14 @@ func (c *Controller) reflect(ctx context.Context, ns, kind string) {
 			continue
 		}
 		c.replace(skey{ns, kind}, items)
+		listed = time.Now()
 		// One state machine for each store: list (in sync), then watch from the last resourceVersion. How a watch ends tells what to do:
 		//   - io.EOF is a clean end (the server's timeout, a normal close). The store stays in sync and the watch starts again from the last
 		//     resourceVersion. If that start fails, it is a failure like any other, so a server that cannot be reached is seen at the next start.
+		//   - A watch that has been open for WatchMax is closed by the controller and opened again in the same way, so a stream that stays open but
+		//     delivers nothing cannot keep the cache stale for longer than that.
 		//   - A failed start, an error event, a 410 or a broken stream (anything else) is a failure: the store is marked not in sync at once, nothing is
-		//     evaluated from its namespace, and the loop goes back to a list (after the backoff, except for a 410, which only needs a new list).
+		//     evaluated from its namespace, and the loop goes back to a list after the wait that "again" decides.
 		for ctx.Err() == nil {
 			st, err := c.cfg.Kube.Watch(ctx, r, ns, rv)
 			if err != nil {
@@ -357,17 +384,21 @@ func (c *Controller) reflect(ctx context.Context, ns, kind string) {
 					return
 				}
 				c.notInSync(skey{ns, kind}, "watch_failed", "the watch failed", err)
-				if !errors.Is(err, kube.ErrGone) {
-					sleep(c.cfg.Backoff)
-				}
+				again(err)
 				break
 			}
 			c.inSync(skey{ns, kind})
 			var end error
+			var planned atomic.Bool
 			done := make(chan struct{})
 			go func() {
+				t := time.NewTimer(c.cfg.WatchMax + rand.N(c.cfg.WatchMax/5+1))
+				defer t.Stop()
 				select {
 				case <-ctx.Done():
+					st.Close()
+				case <-t.C:
+					planned.Store(true)
 					st.Close()
 				case <-done:
 				}
@@ -391,16 +422,28 @@ func (c *Controller) reflect(ctx context.Context, ns, kind string) {
 			if ctx.Err() != nil {
 				return
 			}
+			if planned.Load() {
+				continue
+			}
 			if !errors.Is(end, io.EOF) {
 				c.notInSync(skey{ns, kind}, "watch_failed", "the watch failed", end)
-				if !errors.Is(end, kube.ErrGone) {
-					sleep(c.cfg.Backoff)
-				}
+				again(end)
 				break
 			}
 			sleep(time.Second)
 		}
 	}
+}
+
+// watchBackoff is the wait before the next list after a failed watch: the backoff, twice and then three times the backoff for failures in a row.
+func watchBackoff(base time.Duration, fails int) time.Duration {
+	switch {
+	case fails <= 0:
+		return base
+	case fails == 1:
+		return 2 * base
+	}
+	return 3 * base
 }
 
 // listFailed marks the cache of one kind in one namespace not in sync after a failed list.
