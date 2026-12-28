@@ -42,6 +42,10 @@ type ResolveInput struct {
 	// the reference changed; it may be the same as Profile. nil then gives Unknown.
 	RunningProfile *ItemResult
 	Running        *Running
+	// RunningGone is true when the version object the agent runs is gone from a cache that is loaded (the caller's Lookup says Absent).
+	// It is not true for an object that is merely not in the cache: that stays Unknown. The running version then must stop, because it
+	// can no longer be checked for a retirement (ADR 0033 Amendment 6, point 2). Ignored when Running is not used.
+	RunningGone bool
 	// New is true for an agent that has no applied generation. Running is then ignored.
 	New bool
 }
@@ -140,7 +144,14 @@ func Resolve(in ResolveInput) Resolution {
 	if unchanged {
 		runItem = in.Profile
 	}
-	return combine(in, ref, run, stopOfRunning(runItem, run), target(in, ref), unchanged)
+	stop := stopOfRunning(runItem, run)
+	if in.RunningGone {
+		// the version object the agent runs is gone from a loaded cache: it cannot be checked for a retirement any more, so it must stop. This is
+		// decided from the flag alone, before anything else (ADR 0033 Amendment 6, point 2).
+		stop = stopVerdict{kind: stopYes, code: CodeReferenceNotFound, msg: "the version " + run.Version + " of the tool profile " + run.Profile +
+			" that the agent runs does not exist any more, so it cannot be checked for a retirement: its tools stop"}
+	}
+	return combine(in, ref, run, stop, target(in, ref), unchanged)
 }
 
 // ---- step 1: must what runs stop? ----------------------------------------------------------------------------------
@@ -205,16 +216,9 @@ type targetAnswer struct {
 	narrow string
 }
 
-// target never looks at what runs.
+// target never looks at what runs. It checks the reference in this order, and the first failure is the answer: the namespace is served, the
+// allow-list admits it (both need only the reference, never the item: ADR 0033 Amendment 6, point 1), the profile is in the cache, the item exists.
 func target(in ResolveInput, ref Reference) targetAnswer {
-	if in.Profile == nil {
-		return targetAnswer{kind: tUnknown, msg: "the tool profile " + ref.Namespace + "/" + ref.Name + " is not in the cache: nothing is changed, try again"}
-	}
-	item := in.Profile
-	if !item.Exists {
-		msg := "the tool profile " + ref.Namespace + "/" + ref.Name + " does not exist"
-		return targetAnswer{kind: tRefused, code: CodeReferenceNotFound, msg: msg, gate: true, narrow: CodeReferenceNotFound}
-	}
 	served := false
 	for _, n := range in.ServedNamespaces {
 		if n == ref.Namespace {
@@ -227,6 +231,14 @@ func target(in ResolveInput, ref Reference) targetAnswer {
 			msg = "the policy allow-list does not admit " + ref.Namespace + "/" + ref.Name
 		}
 		return targetAnswer{kind: tRefused, code: CodePolicyViolation, msg: msg, gate: true, narrow: CodeLapsed}
+	}
+	if in.Profile == nil {
+		return targetAnswer{kind: tUnknown, msg: "the tool profile " + ref.Namespace + "/" + ref.Name + " is not in the cache: nothing is changed, try again"}
+	}
+	item := in.Profile
+	if !item.Exists {
+		msg := "the tool profile " + ref.Namespace + "/" + ref.Name + " does not exist"
+		return targetAnswer{kind: tRefused, code: CodeReferenceNotFound, msg: msg, gate: true, narrow: CodeReferenceNotFound}
 	}
 	chartOnly := ref.FromString
 	if ref.Version != "" {

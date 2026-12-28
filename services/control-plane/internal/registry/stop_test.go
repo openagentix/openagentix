@@ -112,12 +112,18 @@ func TestAStopIsNeverHidden(t *testing.T) {
 	others := []string{"approved", "draft", "lapsed", "deprecated", "retired"}
 	seen := map[string]int{}
 	for i := 0; i < cases; i++ {
-		// the running version R is stopped by construction, in one of five ways
-		cause := []struct{ state, pin, pin2, code string }{
-			{"retired", "team", "", CodeToolRetired}, {"approved", "deniedServer", "", CodeToolBlocked}, {"approved", "retiredServer", "", CodeToolRetired},
-			{"retired", "team", "far", CodeToolRetired}, {"approved", "retiredServer", "far", CodeToolRetired},
-		}[rnd.Intn(5)]
-		specs := []vspec{{ver: "5", created: 50, state: cause.state, pin: cause.pin, pin2: cause.pin2}}
+		// the running version R is stopped by construction, in one of six ways; the sixth is that its object is gone (ADR 0033 Amendment 6, point 2)
+		cause := []struct {
+			state, pin, pin2, code string
+			gone                   bool
+		}{
+			{"retired", "team", "", CodeToolRetired, false}, {"approved", "deniedServer", "", CodeToolBlocked, false}, {"approved", "retiredServer", "", CodeToolRetired, false},
+			{"retired", "team", "far", CodeToolRetired, false}, {"approved", "retiredServer", "far", CodeToolRetired, false}, {"", "", "", CodeReferenceNotFound, true},
+		}[rnd.Intn(6)]
+		var specs []vspec
+		if !cause.gone {
+			specs = []vspec{{ver: "5", created: 50, state: cause.state, pin: cause.pin, pin2: cause.pin2}}
+		}
 		judged := map[string]vspec{} // the versions that are approved or deprecated with every pin fine: the only ones that can be served
 		for k, ver := range []string{"1", "2", "3", "4", "6", "7", "8"} {
 			if rnd.Intn(3) == 0 {
@@ -153,10 +159,14 @@ func TestAStopIsNeverHidden(t *testing.T) {
 		mode := []string{api.ModeSelf, api.ModeTwoPerson, "unknown-mode"}[rnd.Intn(3)]
 		strictFrom := []int{0, 5, 100000}[rnd.Intn(3)]
 		sc := buildScene(t, specs, loaded, mode, rnd.Intn(2) == 0, strictFrom)
-		if r := sc.item.Version("lookup.5"); r == nil || r.KeepRunning.Allowed {
-			t.Fatalf("case %d: the scene is wrong, version 5 must be stopped by construction: %+v", i, r)
+		r5 := sc.item.Version("lookup.5")
+		if cause.gone && r5 != nil || !cause.gone && (r5 == nil || r5.KeepRunning.Allowed) {
+			t.Fatalf("case %d: the scene is wrong, version 5 must be stopped (or gone) by construction: %+v", i, r5)
 		}
-		hash := []string{"", "sha256:" + strings.Repeat("e", 64), sc.hash("5")}[rnd.Intn(3)]
+		hash := []string{"", "sha256:" + strings.Repeat("e", 64)}[rnd.Intn(2)]
+		if !cause.gone && rnd.Intn(3) == 0 {
+			hash = sc.hash("5")
+		}
 		plain := Reference{Namespace: teamNS, Name: "lookup"}
 		pinned := func(v string) Reference { return Reference{Namespace: teamNS, Name: "lookup", Version: v} }
 		var ref, runRef Reference
@@ -179,12 +189,12 @@ func TestAStopIsNeverHidden(t *testing.T) {
 		}
 		changed := ref != runRef
 		in := ResolveInput{Ref: ref, PlatformNamespace: platformNS, ServedNamespaces: []string{teamNS}, Allow: allow, Profile: &sc.item, RunningProfile: &sc.item,
-			Running: &Running{Ref: runRef, Profile: "lookup", Version: "5", Hash: hash}}
+			Running: &Running{Ref: runRef, Profile: "lookup", Version: "5", Hash: hash}, RunningGone: cause.gone}
 		got := Resolve(in)
 		newAgent := in
 		newAgent.New, newAgent.Running = true, nil
 		fresh := Resolve(newAgent)
-		desc := fmt.Sprintf("case %d: cause=%s hash=%q ref=%+v run=%+v allow=%v loaded=%v mode=%s specs=%+v -> %s %s %s (%s)", i, cause.pin+"/"+cause.state, hash, ref, runRef, allow, loaded, mode, specs, got.Outcome, got.Version, got.Code, got.Message)
+		desc := fmt.Sprintf("case %d: gone=%v cause=%s hash=%q ref=%+v run=%+v allow=%v loaded=%v mode=%s specs=%+v -> %s %s %s (%s)", i, cause.gone, cause.pin+"/"+cause.state, hash, ref, runRef, allow, loaded, mode, specs, got.Outcome, got.Version, got.Code, got.Message)
 		// classes that must occur
 		if changed {
 			seen["changed"]++
@@ -194,6 +204,12 @@ func TestAStopIsNeverHidden(t *testing.T) {
 		}
 		if cause.pin == "retiredServer" || cause.pin == "deniedServer" {
 			seen["server-pin stop"]++
+		}
+		if cause.gone {
+			seen["gone"]++
+			if changed {
+				seen["gone and changed"]++
+			}
 		}
 		if cause.pin2 == "far" && !contains(loaded, platformNS) {
 			seen["stop plus own unknown pin"]++
@@ -240,7 +256,7 @@ func TestAStopIsNeverHidden(t *testing.T) {
 			t.Fatalf("%s\na stop is never kept, never unknown, never a wait", desc)
 		}
 	}
-	for _, class := range []string{"changed", "narrowed or gated", "server-pin stop", "stop plus own unknown pin", "blind newer", "deprecated served"} {
+	for _, class := range []string{"changed", "narrowed or gated", "server-pin stop", "stop plus own unknown pin", "blind newer", "deprecated served", "gone", "gone and changed"} {
 		if seen[class] == 0 {
 			t.Errorf("the class %q never occurred", class)
 		}

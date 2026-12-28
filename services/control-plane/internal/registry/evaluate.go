@@ -572,6 +572,10 @@ func (e *engine) checkPins(res *VersionResult, p parsed) {
 			pr.Stop, pr.Code, pr.Message = true, CodeBlocked, "the server version "+ref.Name+" is on the platform deny list"
 		case sv.State == api.StateRetired:
 			pr.Stop, pr.Code, pr.Message = true, CodeServerRetired, "the server version "+ref.Name+" is retired"
+		case !e.platform && strings.HasPrefix(sv.Version, seedPrefix):
+			// a profile in a team namespace that pins a chart-managed server version: not available yet (ADR 0033 Amendment 1 point 5, Amendment 6 point 4).
+			// It refuses a new use only. Every stop above (retired, blocked, a wrong hash) was decided first, so this never hides one.
+			pr.Code, pr.Message = CodePolicyViolation, "the server version "+ref.Name+" is managed by the chart, and a profile in a team namespace that pins one (a profile that mixes seeded and team servers) is not available yet: pin only server versions of the namespace "+e.ns.Name
 		case sv.State == api.StateLapsed:
 			pr.Code, pr.Message = CodeLapsed, "the server version "+ref.Name+" has no approval that counts now, so a new use of the profile waits. "+e.guidanceIn(ref.Namespace)
 		case sv.State == api.StateDraft:
