@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-// The platform packages (plan, policy, api) hold platform words only. An upstream product's name belongs to its adapter, to
+// The platform packages (plan, policy, api, access, registry) hold platform words only. An upstream product's name belongs to its adapter, to
 // the catalog's adapter-owned section, or to the chart. This reads every non-test file of the three packages and refuses the
 // five words below (case-insensitive) in code, in identifiers and in strings; a comment may use them only when it cites an ADR.
 func TestPlatformPackagesHoldNoUpstreamVocabulary(t *testing.T) {
 	banned := []string{"kagent", "toolhive", "vmcp", "harness", "modelconfig"}
 	files := 0
-	for _, pkg := range []string{"plan", "policy", "api", "access"} {
+	for _, pkg := range []string{"plan", "policy", "api", "access", "registry", "registry/contenthash"} {
 		list, err := filepath.Glob(filepath.Join("..", pkg, "*.go"))
 		if err != nil || len(list) == 0 {
 			t.Fatalf("%s: no files: %v", pkg, err)
@@ -54,7 +54,7 @@ func TestPlatformPackagesHoldNoUpstreamVocabulary(t *testing.T) {
 			}
 		}
 	}
-	if files < 4 {
+	if files < 6 {
 		t.Fatalf("scanned %d files: the test is broken", files)
 	}
 }
