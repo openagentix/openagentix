@@ -134,7 +134,11 @@ func TestRegistrySpikeGuard(t *testing.T) {
 		{"RoleBinding to the one Role", "rbac.authorization.k8s.io", "rolebindings", rb(gw, gw, "spike-registry-gateway"), true, spikeController},
 		{"RoleBinding to another Role", "rbac.authorization.k8s.io", "rolebindings", rb(gw, gw, "tools-vmcp"), false, spikeController},
 		{"RoleBinding for another subject", "rbac.authorization.k8s.io", "rolebindings", rb(gw, "default", "spike-registry-gateway"), false, spikeController},
-		{"RoleBinding to a ClusterRole", "rbac.authorization.k8s.io", "rolebindings", func() m { o := rb(gw, gw, "spike-registry-gateway"); o["roleRef"].(m)["kind"] = "ClusterRole"; return o }(), false, spikeController},
+		{"RoleBinding to a ClusterRole", "rbac.authorization.k8s.io", "rolebindings", func() m {
+			o := rb(gw, gw, "spike-registry-gateway")
+			o["roleRef"].(m)["kind"] = "ClusterRole"
+			return o
+		}(), false, spikeController},
 		{"NetworkPolicy on the pods of its own gateway, ingress", "networking.k8s.io", "networkpolicies", np(gw, gwLabels, []any{"Ingress"}), true, spikeController},
 		{"NetworkPolicy on every pod", "networking.k8s.io", "networkpolicies", np(gw, m{}, []any{"Ingress"}), false, spikeController},
 		{"NetworkPolicy on the pods of another gateway", "networking.k8s.io", "networkpolicies", np(gw, m{"app": "virtualmcpserver", "toolhive-name": "tools"}, []any{"Ingress"}), false, spikeController},
