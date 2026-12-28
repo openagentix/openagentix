@@ -69,7 +69,12 @@ var (
 func statusSchemas(t *testing.T) map[string]map[string]any {
 	t.Helper()
 	if _, err := exec.LookPath("yq"); err != nil {
-		t.Skip("yq not installed")
+		// Every test of this package reads the CRD status schemas with yq (the Python jq wrapper), and there is no YAML reader in this module. In CI a missing
+		// yq must not turn the whole suite into skips.
+		if os.Getenv("CI") != "" {
+			t.Fatal("yq is not installed: the CRD status schemas cannot be read, and in CI that is a failure, not a skip (hack/ci/install-tools.sh yq)")
+		}
+		t.Skip("SKIPPED, NOT PASSED: yq (pip install yq==3.4.3) is not installed, so the CRD status schemas cannot be read and this test did not run")
 	}
 	schemaOnce.Do(func() {
 		schemas = map[string]map[string]any{}
@@ -1292,5 +1297,259 @@ func TestAKeyQueuedBeforeTheNamespaceLostSyncIsNotEvaluated(t *testing.T) {
 	c.evaluate(context.Background(), k)
 	if n != 1 {
 		t.Fatal("evaluated after the namespace lost sync")
+	}
+}
+
+// ---- a watch that does not deliver is not in sync (one state machine for each store) ----
+
+// failWatches makes every watch of the registry kind plural in ns answer 500 while on is true; list counts the lists of it.
+func failWatches(e *env, plural, ns string, on *atomic.Bool, lists *atomic.Int32) {
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if !strings.Contains(r.Path, "/namespaces/"+ns+"/"+plural) || r.Method != "GET" {
+			return 0, nil, false
+		}
+		if strings.Contains(r.Query, "watch=true") {
+			if on.Load() {
+				return 500, map[string]any{"kind": "Status", "code": 500, "reason": "InternalError"}, true
+			}
+		} else if lists != nil {
+			lists.Add(1)
+		}
+		return 0, nil, false
+	}
+}
+
+func (e *env) noEvaluationFrom(ns string, d time.Duration) {
+	e.t.Helper()
+	time.Sleep(d)
+	for _, k := range e.trace() {
+		if k.NS == ns {
+			e.t.Fatalf("%v was evaluated while the namespace was not in sync", k)
+		}
+	}
+}
+
+// A watch that keeps failing (it never says 410) leaves the cache without events: the namespace is not in sync, nothing is evaluated from it, and a
+// retirement that arrived meanwhile shows when the watch works again. The state change is logged once, not once for each attempt.
+func TestAWatchThatKeepsFailingMakesTheNamespaceNotInSync(t *testing.T) {
+	e := newEnv(t, policy(), func(c *Config) { c.Backoff = 20 * time.Millisecond })
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	var fail atomic.Bool
+	failWatches(e, "registryapprovals", team, &fail, nil)
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	e.quiet()
+	fail.Store(true)
+	e.srv.EndWatches("registryapprovals", team)
+	until(t, "the namespace is reported not in sync", func() bool {
+		s, ok := notInSync(e, team)
+		return ok && s.Failing && slices.Contains(s.Kinds, api.RegistryApprovalKind)
+	})
+	e.resetTrace()
+	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+	e.item("toolservers", team, "other")
+	e.noEvaluationFrom(team, 400*time.Millisecond) // many attempts at 20 ms
+	if _, ok := notInSync(e, team); !ok {
+		t.Fatal("the namespace went back to in sync while its watch still fails")
+	}
+	if got := e.ctl.Lookup(team, api.ToolServerVersionKind, n); got != NotLoaded {
+		t.Errorf("a namespace not in sync is NotLoaded, got %v", got)
+	}
+	if n := strings.Count(e.log.String(), "registry cache not in sync"); n != 1 {
+		t.Errorf("the change of state is logged once, got %d lines", n)
+	}
+	fail.Store(false)
+	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	until(t, "in sync again", func() bool { _, ok := notInSync(e, team); return !ok })
+}
+
+// After a 410 the cache is known to be incomplete: it is not in sync while the list that follows is still running.
+func TestAGoneWatchMakesTheNamespaceNotInSyncWhileTheListRuns(t *testing.T) {
+	e := newEnv(t, policy())
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	var hold atomic.Bool
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if hold.Load() && r.Method == "GET" && strings.Contains(r.Path, "/namespaces/"+team+"/registryapprovals") && !strings.Contains(r.Query, "watch=true") {
+			<-release
+		}
+		return 0, nil, false
+	}
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	e.quiet()
+	hold.Store(true)
+	e.srv.DropWatches("registryapprovals", team, "http")
+	until(t, "the namespace is reported not in sync while the list is held", func() bool { _, ok := notInSync(e, team); return ok })
+	e.resetTrace()
+	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+	e.item("toolservers", team, "other")
+	e.noEvaluationFrom(team, 300*time.Millisecond)
+	hold.Store(false)
+	once.Do(func() { close(release) })
+	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	until(t, "in sync again", func() bool { _, ok := notInSync(e, team); return !ok })
+}
+
+// A watch that ends cleanly (the server's timeout) is not a failure: the namespace stays in sync, the watch starts again from the last version, and the
+// cache is not listed again.
+func TestACleanWatchEndKeepsTheNamespaceInSyncAndListsNothingAgain(t *testing.T) {
+	e := newEnv(t, policy())
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	var off atomic.Bool
+	var lists atomic.Int32
+	failWatches(e, "registryapprovals", team, &off, &lists)
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	e.quiet()
+	before := lists.Load()
+	for i := 0; i < 3; i++ {
+		e.srv.EndWatches("registryapprovals", team)
+		time.Sleep(1200 * time.Millisecond) // the watch starts again after a second
+		if len(e.ctl.NotInSync()) != 0 {
+			t.Fatalf("a clean end of the watch is not a failure: %v", e.ctl.NotInSync())
+		}
+	}
+	if got := lists.Load(); got != before {
+		t.Errorf("%d lists after the clean ends, want none", got-before)
+	}
+	// events still arrive on the new watch
+	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+}
+
+// The platform namespace is read by every decision: a watch of it that fails stops every namespace, and all resume when a list works again.
+func TestAPlatformWatchThatFailsStopsEveryNamespaceAndAllResume(t *testing.T) {
+	e := newEnv(t, policy(), func(c *Config) { c.Backoff = 20 * time.Millisecond })
+	e.item("toolservers", team, "vuln")
+	e.item("toolservers", team2, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	var fail atomic.Bool
+	failWatches(e, "registryapprovals", plat, &fail, nil)
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	e.quiet()
+	fail.Store(true)
+	e.srv.EndWatches("registryapprovals", plat)
+	until(t, "the platform namespace is reported", func() bool { s, ok := notInSync(e, plat); return ok && s.Failing })
+	e.resetTrace()
+	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
+	e.item("toolservers", team2, "other")
+	e.noEvaluationFrom(team, 300*time.Millisecond)
+	e.noEvaluationFrom(team2, 0)
+	if n := strings.Count(e.log.String(), "registry cache not in sync"); n != 1 {
+		t.Errorf("the change of state is logged once, got %d lines", n)
+	}
+	fail.Store(false)
+	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	e.waitStatus("toolservers", team2, "other", func(m map[string]any) bool { return m["conditions"] != nil })
+}
+
+// During a slow first sync (the first list has not returned) a namespace is reported not in sync, so that an operator sees which one holds the start back.
+func TestANamespaceWhoseFirstListIsSlowIsReportedNotInSync(t *testing.T) {
+	e := newEnv(t, policy())
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "GET" && strings.Contains(r.Path, "/namespaces/"+team+"/toolservers") && !strings.Contains(r.Query, "watch=true") {
+			<-release
+		}
+		return 0, nil, false
+	}
+	e.start()
+	until(t, "the slow namespace is reported", func() bool {
+		s, ok := notInSync(e, team)
+		return ok && slices.Contains(s.Kinds, api.ToolServerKind)
+	})
+	once.Do(func() { close(release) })
+	until(t, "in sync", func() bool { return len(e.ctl.NotInSync()) == 0 })
+}
+
+// ---- gaps found by the mutation pass ----
+
+func (e *env) approveAt(ns, name, kind, subject, hash, state, user string, created time.Time) {
+	spec := map[string]any{"subject": map[string]any{"kind": kind, "name": subject}, "state": state, "approver": map[string]any{"user": user}, "reason": "ok"}
+	if state == api.StateApproved {
+		spec["subject"].(map[string]any)["hash"] = hash
+	}
+	m := meta(ns, name)
+	m["creationTimestamp"] = created.UTC().Format(time.RFC3339)
+	e.srv.Seed("registryapprovals", map[string]any{"metadata": m, "spec": spec})
+}
+
+// Old stop decisions are kept in the capped list, even when 70 newer Approved ones exist (the order is the kind of decision first, the age second).
+func TestOldStopDecisionsStayInTheCappedListBeneathNewerApprovals(t *testing.T) {
+	e := newEnv(t, policy())
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	t0 := time.Now().Add(-48 * time.Hour)
+	e.approveAt(team, "stop-a", api.ToolServerVersionKind, n, "", api.StateRetired, "alice", t0)
+	e.approveAt(team, "stop-b", api.ToolServerVersionKind, n, "", api.StateRetired, "bob", t0.Add(time.Minute))
+	e.approveAt(team, "dep", api.ToolServerVersionKind, n, "", api.StateDeprecated, "alice", t0.Add(2*time.Minute))
+	for i := 0; i < 70; i++ {
+		e.approveAt(team, fmt.Sprintf("ok-%02d", i), api.ToolServerVersionKind, n, h, api.StateApproved, "alice", t0.Add(time.Hour+time.Duration(i)*time.Minute))
+	}
+	e.start()
+	st := e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	l := st["approvals"].([]any)
+	if len(l) != 64 {
+		t.Fatalf("%d names", len(l))
+	}
+	for _, must := range []any{"stop-a", "stop-b", "dep"} {
+		if !slices.Contains(l, must) {
+			t.Errorf("%v is older than the Approved ones and still belongs in the list: %v", must, l)
+		}
+	}
+}
+
+// Among Approved approvals the newest are kept, not the oldest. The logic judges at most 64 Approved ones; with three stop decisions on top, three
+// Approved ones leave the list, and they are the oldest.
+func TestTheCappedListKeepsTheNewestApprovedOnes(t *testing.T) {
+	e := newEnv(t, policy())
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	t0 := time.Now().Add(-48 * time.Hour)
+	for i := 0; i < 64; i++ {
+		e.approveAt(team, fmt.Sprintf("ok-%02d", i), api.ToolServerVersionKind, n, h, api.StateApproved, "alice", t0.Add(time.Duration(i)*time.Minute))
+	}
+	for i := 0; i < 3; i++ {
+		e.approveAt(team, fmt.Sprintf("dep-%d", i), api.ToolServerVersionKind, n, "", api.StateDeprecated, "alice", t0.Add(time.Duration(i)*time.Minute))
+	}
+	e.start()
+	st := e.waitStatus("toolserverversions", team, n, func(m map[string]any) bool {
+		c, _ := m["controller"].(map[string]any)
+		return c["approvalsLeftOut"] == float64(3)
+	})
+	l := st["approvals"].([]any)
+	if len(l) != 64 || !slices.Contains(l, any("ok-63")) || !slices.Contains(l, any("ok-03")) || slices.Contains(l, any("ok-00")) || slices.Contains(l, any("ok-02")) {
+		t.Fatalf("the three oldest Approved ones (ok-00 to ok-02) are the ones left out: %v", l)
+	}
+}
+
+// The cut of a long message is part of conditions(): a message from any path is cut, not only the one a test happens to use.
+func TestConditionsCutALongMessageFromAnyPath(t *testing.T) {
+	c, err := New(Config{Policy: policy()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("é", 3000)
+	for _, k := range []struct{ kind, typ, reason string }{
+		{api.ToolServerVersionKind, "Accepted", "Accepted"}, {api.ToolProfileVersionKind, "Accepted", "Accepted"},
+		{api.RegistryApprovalKind, "Accepted", "Accepted"}, {api.ToolServerKind, "Ready", "Ready"}, {api.ToolProfileKind, "Ready", "Unknown"},
+	} {
+		got := c.conditions(k.kind, &obj{Gen: 1}, "2026-12-28T00:00:00Z", api.Condition{Type: k.typ, Status: "True", Reason: k.reason, Message: long})
+		if len(got) != 1 || len([]rune(got[0].Message)) != 1024 {
+			t.Errorf("%s: %d characters in the message", k.kind, len([]rune(got[0].Message)))
+		}
 	}
 }

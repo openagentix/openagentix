@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
@@ -344,19 +345,25 @@ func (c *Controller) reflect(ctx context.Context, ns, kind string) {
 			continue
 		}
 		c.replace(skey{ns, kind}, items)
+		// One state machine for each store: list (in sync), then watch from the last resourceVersion. How a watch ends tells what to do:
+		//   - io.EOF is a clean end (the server's timeout, a normal close). The store stays in sync and the watch starts again from the last
+		//     resourceVersion. If that start fails, it is a failure like any other, so a server that cannot be reached is seen at the next start.
+		//   - A failed start, an error event, a 410 or a broken stream (anything else) is a failure: the store is marked not in sync at once, nothing is
+		//     evaluated from its namespace, and the loop goes back to a list (after the backoff, except for a 410, which only needs a new list).
 		for ctx.Err() == nil {
 			st, err := c.cfg.Kube.Watch(ctx, r, ns, rv)
 			if err != nil {
-				if errors.Is(err, kube.ErrGone) {
-					break
+				if ctx.Err() != nil {
+					return
 				}
-				if ctx.Err() == nil {
-					c.cfg.Log.Warn("registry watch failed", "outcome", "watch_failed", "kind", kind, "namespace", ns, "err", err)
+				c.notInSync(skey{ns, kind}, "watch_failed", "the watch failed", err)
+				if !errors.Is(err, kube.ErrGone) {
 					sleep(c.cfg.Backoff)
 				}
-				continue
+				break
 			}
-			gone := false
+			c.inSync(skey{ns, kind})
+			var end error
 			done := make(chan struct{})
 			go func() {
 				select {
@@ -368,7 +375,7 @@ func (c *Controller) reflect(ctx context.Context, ns, kind string) {
 			for {
 				e, err := st.Next()
 				if err != nil {
-					gone = errors.Is(err, kube.ErrGone)
+					end = err
 					break
 				}
 				if v := e.ResourceVersion(); v != "" {
@@ -381,19 +388,30 @@ func (c *Controller) reflect(ctx context.Context, ns, kind string) {
 			}
 			close(done)
 			st.Close()
-			if gone {
+			if ctx.Err() != nil {
+				return
+			}
+			if !errors.Is(end, io.EOF) {
+				c.notInSync(skey{ns, kind}, "watch_failed", "the watch failed", end)
+				if !errors.Is(end, kube.ErrGone) {
+					sleep(c.cfg.Backoff)
+				}
 				break
 			}
-			if ctx.Err() == nil {
-				sleep(time.Second)
-			}
+			sleep(time.Second)
 		}
 	}
 }
 
-// listFailed marks the cache of one kind in one namespace not in sync, and nothing is evaluated from the namespace until a list succeeds (the platform
-// namespace is read by every other namespace's decisions, so its failure stops them all). It is logged when the state changes, not on every retry.
+// listFailed marks the cache of one kind in one namespace not in sync after a failed list.
 func (c *Controller) listFailed(sk skey, err error) {
+	c.notInSync(sk, "list_failed", "the list failed", err)
+}
+
+// notInSync marks the cache of one kind in one namespace not in sync (a list or a watch failed), and nothing is evaluated from the namespace until a list
+// succeeds (the platform namespace is read by every other namespace's decisions, so its failure stops them all). It is logged when the state changes, not on
+// every retry.
+func (c *Controller) notInSync(sk skey, outcome, what string, err error) {
 	c.mu.Lock()
 	st := c.stores[sk]
 	was := st.failing
@@ -407,13 +425,13 @@ func (c *Controller) listFailed(sk skey, err error) {
 	}
 	c.mu.Unlock()
 	if !was {
-		c.cfg.Log.Warn("registry cache not in sync: the list failed, nothing is evaluated from this namespace until a list succeeds", "outcome", "list_failed", "kind", sk.Kind, "namespace", sk.NS, "err", err)
+		c.cfg.Log.Warn("registry cache not in sync: "+what+", nothing is evaluated from this namespace until a list succeeds", "outcome", outcome, "kind", sk.Kind, "namespace", sk.NS, "err", err)
 	} else {
-		c.cfg.Log.Debug("registry list failed again", "outcome", "list_failed", "kind", sk.Kind, "namespace", sk.NS, "err", err)
+		c.cfg.Log.Debug("registry cache still not in sync", "outcome", outcome, "kind", sk.Kind, "namespace", sk.NS, "err", err)
 	}
 }
 
-// replace sets the cache to a full list: what changed against the old content is handled like an event, and the cache is then in sync.
+// replace sets the cache to a full list: what changed against the old content is handled like an event. The store is not in sync before its watch is open.
 func (c *Controller) replace(sk skey, items []kube.Object) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -428,6 +446,14 @@ func (c *Controller) replace(sk skey, items []kube.Object) {
 			c.applyLocked(sk, "DELETED", kube.Object{"metadata": map[string]any{"name": name}})
 		}
 	}
+}
+
+// inSync marks a store in sync once its watch is open on the list that was just read: a list alone is not enough, because a watch that cannot start
+// leaves the cache without events. It is the one place that returns a store to in sync, and then the objects of the namespace are queued.
+func (c *Controller) inSync(sk skey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.stores[sk]
 	st.synced = true
 	if st.failing {
 		st.failing = false

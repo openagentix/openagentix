@@ -3,9 +3,11 @@ package kubetest
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"sort"
+	"time"
 	"unicode/utf8"
 )
 
@@ -90,6 +92,26 @@ func checkSchema(sc map[string]any, v any, path string, errs *[]string) {
 		if mn, ok := num(sc["minItems"]); ok && float64(len(l)) < mn {
 			add("has %d items, at least %v", len(l), mn)
 		}
+		// x-kubernetes-list-type: map with list-map-keys: every item has each key, and no two items have the same keys
+		if lt, _ := sc["x-kubernetes-list-type"].(string); lt == "map" {
+			seen := map[string]bool{}
+			keys, _ := sc["x-kubernetes-list-map-keys"].([]any)
+			for i, e := range l {
+				m, _ := e.(map[string]any)
+				id := ""
+				for _, k := range keys {
+					kv, ok := m[k.(string)]
+					if !ok {
+						add("item %d has no %q (a list-map key)", i, k)
+					}
+					id += fmt.Sprintf("%v\x00", kv)
+				}
+				if seen[id] {
+					add("item %d repeats the key of an earlier item", i)
+				}
+				seen[id] = true
+			}
+		}
 		if it, ok := sc["items"].(map[string]any); ok {
 			for i, e := range l {
 				checkSchema(it, e, fmt.Sprintf("%s[%d]", path, i), errs)
@@ -104,6 +126,11 @@ func checkSchema(sc map[string]any, v any, path string, errs *[]string) {
 		if mx, ok := num(sc["maxLength"]); ok && float64(utf8.RuneCountInString(s)) > mx {
 			add("is %d characters long, at most %v", utf8.RuneCountInString(s), mx)
 		}
+		if sc["format"] == "date-time" {
+			if _, err := time.Parse(time.RFC3339, s); err != nil {
+				add("%q is not a date-time", s)
+			}
+		}
 		if p, ok := sc["pattern"].(string); ok && !regexp.MustCompile(p).MatchString(s) {
 			add("does not match %s", p)
 		}
@@ -112,6 +139,12 @@ func checkSchema(sc map[string]any, v any, path string, errs *[]string) {
 		if !ok || f != float64(int64(f)) {
 			add("must be an integer")
 			return
+		}
+		switch sc["format"] {
+		case "int32":
+			if f < math.MinInt32 || f > math.MaxInt32 {
+				add("%v does not fit int32", f)
+			}
 		}
 		if mn, ok := num(sc["minimum"]); ok && f < mn {
 			add("%v is below the minimum %v", f, mn)

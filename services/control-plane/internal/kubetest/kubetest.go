@@ -136,6 +136,17 @@ func (s *Server) DropWatches(plural, ns, mode string) {
 	}
 }
 
+// EndWatches ends the open watches of a collection cleanly (the stream just closes, as at a server timeout). The next watch is answered as usual.
+func (s *Server) EndWatches(plural, ns string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := plural + "/" + ns
+	if s.kick != nil && s.kick[k] != nil {
+		close(s.kick[k])
+		delete(s.kick, k)
+	}
+}
+
 // Requests returns a copy of the request log.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
