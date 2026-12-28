@@ -436,3 +436,7 @@ A second independent review of the same pull request led to three more changes (
 - A second find came from a new test: a platform namespace with no registry object at all never made the controller Ready, because nothing was queued and the worker was never woken to look at the first pass. A fresh install is that case.
 - A test that pins today's behaviour of `gitOpsIdentities` showed that one applier identity on both sides is still `SelfApproval`. The ADR may mean otherwise; the decision is left open and the logic is unchanged.
 
+## 2026-12-28: one GitOps applier on both sides
+
+- The test that pinned `gitOpsIdentities` showed that the opt-in did nothing for the common setup. Argo CD and Flux use one ServiceAccount to publish and to approve, and that was `SelfApproval`, so agents would wait for an approval that could never count. ADR 0033 Amendment 5 follows section 3: one listed `system:` identity on both sides counts, with `approvedVia: GitOps`. A person on both sides, or an unlisted applier, is still refused.
+

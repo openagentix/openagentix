@@ -50,7 +50,7 @@ var Codes = []CodeDoc{
 	{CodeAccepted, "approval,version", "it is valid and it counts", "RegistryApproval/Accepted"},
 	{CodeSubjectNotFound, "approval", "the version it names does not exist in this namespace (or is another kind)", "RegistryApproval/Accepted"},
 	{CodeHashMismatch, "approval,version,resolution", "an Approved decision, or a reference, carries a hash that is not the version's hash, so it counts as no approval", "RegistryApproval/Accepted"},
-	{CodeSelfApproval, "approval", "mode two-person: the approver is the version's publisher (Approved only)", "RegistryApproval/Accepted"},
+	{CodeSelfApproval, "approval", "mode two-person: the approver is the version's publisher, unless that one identity is a listed GitOps identity whose name starts with system: (Approved only)", "RegistryApproval/Accepted"},
 	{CodeSharedIdentity, "approval", "mode two-person: the publisher or the approver has a name that starts with system: (a ServiceAccount or a system user), and not both are listed GitOps identities (Approved only)", "RegistryApproval/Accepted"},
 	{CodePlatformApprovalNotAllowed, "approval", "approver.platform written by an identity that may not write it (Approved only)", "RegistryApproval/Accepted"},
 	{CodePolicyViolation, "approval,version,resolution", "the object breaks a rule of the policy or of the schema, or the policy does not admit it; the sentence says which", "ToolServerVersion/Accepted"},

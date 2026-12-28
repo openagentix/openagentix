@@ -200,11 +200,16 @@ func (e *engine) evalApproval(vi versionInfo, a Approval) ApprovalResult {
 		r.Accepted, r.Code, r.Message = true, CodeAccepted, "a platform approval of the exact content"
 		return r
 	}
+	oneApplier := false
 	if mode == api.ModeTwoPerson {
 		if user == vi.publishedBy {
-			return ignore(CodeSelfApproval, "in mode two-person the approver may not be the publisher of the version")
-		}
-		if isSharedIdentity(user) || isSharedIdentity(vi.publishedBy) {
+			// One listed applier on both sides is the normal GitOps case (ADR 0033 Amendment 5). Only a system: name that the operator
+			// listed counts; a person, listed or not, and an applier that is not listed stay a self approval.
+			if !(isSharedIdentity(user) && e.gitOps[user]) {
+				return ignore(CodeSelfApproval, "in mode two-person the approver may not be the publisher of the version")
+			}
+			r.ApprovedVia, oneApplier = "GitOps", true
+		} else if isSharedIdentity(user) || isSharedIdentity(vi.publishedBy) {
 			if !(e.gitOps[user] && e.gitOps[vi.publishedBy]) {
 				return ignore(CodeSharedIdentity, "in mode two-person a name that starts with system: (a ServiceAccount or a system user) cannot stand for a person on either side, unless both identities are listed GitOps identities")
 			}
@@ -213,7 +218,9 @@ func (e *engine) evalApproval(vi versionInfo, a Approval) ApprovalResult {
 	}
 	r.Accepted, r.Code = true, CodeAccepted
 	r.Message = "an approval of the exact content, mode " + mode
-	if r.ApprovedVia != "" {
+	if oneApplier {
+		r.Message += ", via GitOps: the cluster saw one applier identity, not two people"
+	} else if r.ApprovedVia != "" {
 		r.Message += ", via GitOps: the cluster saw two applier identities, not two people"
 	}
 	return r

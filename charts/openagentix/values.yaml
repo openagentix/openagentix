@@ -849,8 +849,9 @@ controlPlane:
       # Usernames that may delete registry objects anywhere and write approver.platform in any namespace. Empty by default; each use is a logged API request.
       breakGlassIdentities: []
       # Usernames of Argo CD or Flux appliers (ADR 0033 section 3, "GitOps"). In a two-person namespace, when the publisher and the approver of a version are two
-      # DIFFERENT listed identities, the approval counts and status says approvedVia: GitOps: the cluster did not see two people. The same listed identity on both
-      # sides is still SelfApproval, and a listed identity with one that is not listed is still SharedIdentity (tested in the controller, release 0.4 part 2a).
+      # listed identities, or one listed identity whose name starts with system: on both sides (one applier, ADR 0033 Amendment 5), the approval counts and status
+      # says approvedVia: GitOps: the cluster did not see two people. A person on both sides is still SelfApproval, and a listed identity with one that is not
+      # listed is still SharedIdentity.
       # Empty by default.
       gitOpsIdentities: []
       # The platform deny list (ADR 0033 section 3 and Amendment 3, point 5). A version whose image digest or remote origin is listed is Blocked, whatever its

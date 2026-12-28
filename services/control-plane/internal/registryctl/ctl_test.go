@@ -1168,12 +1168,12 @@ func TestAnEmptyPlatformNamespaceIsReady(t *testing.T) {
 	e.waitReady()
 }
 
-// What gitOpsIdentities does today, in mode two-person (pinned, not judged against the ADR: see the ADR section 3 "GitOps"). The controller says what the
+// What gitOpsIdentities does in mode two-person (ADR 0033 section 3 "GitOps" and Amendment 5). The controller says what the
 // decision logic says, and this test records it for the three cases.
 func TestGitOpsIdentitiesInTwoPersonMode(t *testing.T) {
 	const a, b, person = "system:serviceaccount:argocd:applier-a", "system:serviceaccount:argocd:applier-b", "carol"
 	cases := []struct{ name, publisher, approver, wantState, wantCode, wantVia string }{
-		{"the same listed identity publishes and approves", a, a, "Draft", "SelfApproval", ""},
+		{"the same listed identity publishes and approves", a, a, "Approved", "Accepted", "GitOps"},
 		{"two different listed identities", a, b, "Approved", "Accepted", "GitOps"},
 		{"one listed identity and one that is not", a, person, "Draft", "SharedIdentity", ""},
 	}
