@@ -310,9 +310,14 @@ func combine(in ResolveInput, ref Reference, run *Running, stop stopVerdict, t t
 	}
 	changed := !unchanged
 	if stop.kind == stopYes {
-		// a version that cannot be judged is neither a reason to wait nor a target: only a judged one that counts is
-		if u := t.usable; u != nil && u.Name != stop.cur.Name {
-			return useFallback(ref.Namespace, u, ref.Name)
+		if changed {
+			// a changed reference gets exactly what a new agent with that reference gets, nothing more
+			if t.kind == tUse {
+				return use(ref.Namespace, t.v, ref.Name)
+			}
+		} else if u := t.usable; u != nil && !(ref.Namespace == run.Ref.Namespace && in.Profile.Name == run.Profile && u.Version == run.Version) {
+			// the reference is the same: the agent moves to the version the profile serves now (a version that cannot be judged is neither a wait nor a target)
+			return useFallback(ref.Namespace, u, in.Profile.Name)
 		}
 		msg := stop.msg
 		if changed && t.msg != "" {
@@ -376,6 +381,7 @@ func useFallback(ns string, v *VersionResult, item string) Resolution {
 	r := use(ns, v, item)
 	if v.State == api.StateDeprecated {
 		r.Current, r.CurrentCode, r.CurrentMessage = false, CodeDeprecated, "the version "+v.Version+" is deprecated; move to a newer one"
+		r.Code, r.Message = CodeDeprecated, "the version the agent ran had to stop, so it was moved to the deprecated version "+v.Version+": it should move to a newer version"
 	}
 	return r
 }
