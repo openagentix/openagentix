@@ -38,6 +38,8 @@ type Kube interface {
 	ListAll(ctx context.Context, r kube.Resource, ns, selector string, pageSize, maxItems int) ([]kube.Object, string, error)
 	Watch(ctx context.Context, r kube.Resource, ns, rv string) (*kube.Stream, error)
 	PatchMerge(ctx context.Context, r kube.Resource, ns, name, sub string, patch kube.Object) error
+	// Get reads one object by name. The controller uses it for one thing only: the Namespace object of a served namespace (ADR 0033 Amendment 6, point 6).
+	Get(ctx context.Context, r kube.Resource, ns, name string) (kube.Object, error)
 }
 
 // Config of the controller.
@@ -178,6 +180,16 @@ type Controller struct {
 	refused       map[okey]bool  // objects whose full status the API server refused, until a full status is accepted
 	lastPatchTime time.Time
 
+	// The inputs for resolution (ADR 0033 Amendment 6). gen counts the changes of anything a Profile answer reads: the caches, their sync state, what
+	// the controller remembers and the answers about a namespace's phase. A memoised Profile answer is valid for one value of it.
+	gen         uint64
+	memo        map[Key]memoEntry
+	retiredSeen map[okey]map[string]bool // version objects this run saw Retired, by namespace, kind and name: the content hashes (memory that only says no)
+	phases      map[string]*phaseEntry
+	phaseLock   map[string]*sync.Mutex // one reader of a namespace's phase at a time
+	onChange    []func(Key)
+	profHash    map[Key][32]byte
+
 	q         *queue
 	readyFlag atomic.Bool
 }
@@ -219,8 +231,10 @@ func New(cfg Config) (*Controller, error) {
 		serverRes: map[registry.ServerKey]registry.VersionResult{}, serverKeysOf: map[Key][]registry.ServerKey{},
 		known: map[string]map[registry.KnownKey]bool{}, lastState: map[okey]string{}, desired: map[okey][32]byte{},
 		q: newQueue(), retries: map[Key]func(){}, refused: map[okey]bool{},
+		memo: map[Key]memoEntry{}, retiredSeen: map[okey]map[string]bool{}, phases: map[string]*phaseEntry{}, phaseLock: map[string]*sync.Mutex{}, profHash: map[Key][32]byte{},
 	}
 	for _, ns := range c.served {
+		c.phaseLock[ns] = &sync.Mutex{}
 		for _, k := range kinds {
 			c.stores[skey{ns, k}] = &store{objs: map[string]*obj{}}
 		}
@@ -257,6 +271,16 @@ func (c *Controller) Lookup(ns, kind, name string) Presence {
 		return Present
 	}
 	return Absent
+}
+
+// Served reports whether ns is a namespace this controller serves (the platform namespace included).
+func (c *Controller) Served(ns string) bool {
+	for _, s := range c.served {
+		if s == ns {
+			return true
+		}
+	}
+	return false
 }
 
 // nsSynced: all five caches of a namespace are in sync. Callers hold c.mu.
@@ -456,6 +480,7 @@ func (c *Controller) listFailed(sk skey, err error) {
 // every retry.
 func (c *Controller) notInSync(sk skey, outcome, what string, err error) {
 	c.mu.Lock()
+	c.gen++
 	st := c.stores[sk]
 	was := st.failing
 	st.failing, st.synced = true, false
@@ -497,6 +522,7 @@ func (c *Controller) inSync(sk skey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := c.stores[sk]
+	c.gen++
 	st.synced = true
 	if st.failing {
 		st.failing = false
@@ -561,6 +587,7 @@ func approvalKey(ns, name string, s api.RegistryApprovalSpec) Key {
 
 // applyLocked updates the cache and the indexes for one object and queues what the change touches.
 func (c *Controller) applyLocked(sk skey, typ string, o kube.Object) {
+	c.gen++
 	st := c.stores[sk]
 	name := kube.Meta(o).String("name")
 	old := st.objs[name]
@@ -595,6 +622,7 @@ func (c *Controller) applyLocked(sk skey, typ string, o kube.Object) {
 			}
 			delete(c.desired, okey{sk.NS, sk.Kind, name})
 			delete(c.lastState, okey{sk.NS, sk.Kind, name})
+			delete(c.retiredSeen, okey{sk.NS, sk.Kind, name})
 		default:
 			if set == nil {
 				set = map[string]struct{}{}

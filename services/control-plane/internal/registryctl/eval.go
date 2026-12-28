@@ -26,7 +26,8 @@ type snapshot struct {
 	servers   map[registry.ServerKey]registry.VersionResult
 	loaded    []string
 	known     map[registry.KnownKey]bool
-	usedBy    int32 // servers: the profiles that pin a version of it
+	stopped   map[registry.KnownKey]bool // the versions of this item this run saw Retired (memory that only says no)
+	usedBy    int32                      // servers: the profiles that pin a version of it
 }
 
 type orphan struct {
@@ -66,11 +67,7 @@ func (c *Controller) evaluate(ctx context.Context, k Key) {
 	snap := c.snapshotOf(k)
 	ns := c.cfg.Policy.NamespaceFor(k.NS)
 	now := c.cfg.Now()
-	res := registry.EvaluateItem(registry.ItemInput{
-		Namespace: ns, PlatformNamespace: c.platform, Policy: c.pol, Now: now,
-		Kind: k.Kind, Name: k.Name, Exists: snap.exists, Versions: snap.versions, Approvals: snap.approvals,
-		Known: snap.known, Servers: snap.servers, LoadedNamespaces: snap.loaded,
-	})
+	res, activeKnown := c.judge(ctx, k, snap, ns)
 	if len(res.PolicyProblems) > 0 {
 		// the policy was refused at load, so this cannot happen. If it does it is a bug: say so and write no answer that could be read as a yes.
 		c.cfg.Log.Error("registry policy has an entry without a normal form at run time: this is a bug, no status is written", "outcome", "policy_problem", "kind", k.Kind, "namespace", k.NS, "item", k.Name)
@@ -79,7 +76,7 @@ func (c *Controller) evaluate(ctx context.Context, k Key) {
 	if k.Kind == api.ToolServerKind {
 		c.storeServerResults(k, res)
 	}
-	c.remember(k.NS, res)
+	c.remember(k.NS, res, activeKnown)
 
 	stamp := now.UTC().Format(time.RFC3339)
 	var failed bool
@@ -109,9 +106,36 @@ func (c *Controller) evaluate(ctx context.Context, k Key) {
 	for _, o := range snap.orphans {
 		write(api.RegistryApprovalKind, o.name, c.orphanStatus(o, stamp))
 	}
+	if k.Kind == api.ToolProfileKind {
+		c.profileEvaluated(k, res)
+	}
 	if failed {
 		c.retryLater(k)
 	}
+}
+
+// itemInput is the input of the decision logic for one item, with the namespace as the caller knows it.
+func (c *Controller) itemInput(k Key, snap snapshot, ns registry.Namespace) registry.ItemInput {
+	return registry.ItemInput{
+		Namespace: ns, PlatformNamespace: c.platform, Policy: c.pol, Now: c.cfg.Now(),
+		Kind: k.Kind, Name: k.Name, Exists: snap.exists, Versions: snap.versions, Approvals: snap.approvals,
+		Known: snap.known, Stopped: snap.stopped, Servers: snap.servers, LoadedNamespaces: snap.loaded,
+	}
+}
+
+// judge runs the decision logic for one item. The namespace is first taken as not terminating. Only when a version is Lapsed, or a version this run saw
+// stopped is not stopped any more, the phase of the namespace is read (Terminating: one GET by name, kept for ten seconds) and the item is judged again with
+// the answer: terminating, or unknown when the read failed. activeKnown is true when the answer says the namespace is not being deleted.
+func (c *Controller) judge(ctx context.Context, k Key, snap snapshot, ns registry.Namespace) (res registry.ItemResult, activeKnown bool) {
+	in := c.itemInput(k, snap, ns)
+	res = registry.EvaluateItem(in)
+	if !needsPhase(res, snap.stopped) {
+		return res, false
+	}
+	term, err := c.Terminating(ctx, k.NS)
+	ns.Terminating, ns.TerminatingUnknown = err == nil && term, err != nil
+	in.Namespace = ns
+	return registry.EvaluateItem(in), err == nil && !term
 }
 
 // evaluateStray writes the status of an approval that names no version kind: there is no version for it to count for.
@@ -172,6 +196,11 @@ func (c *Controller) hasServerVersion(sk registry.ServerKey) bool {
 func (c *Controller) snapshotOf(k Key) snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.snapshotLocked(k)
+}
+
+// snapshotLocked is snapshotOf for a caller that holds c.mu.
+func (c *Controller) snapshotLocked(k Key) snapshot {
 	s := snapshot{vobj: map[string]*obj{}, aobj: map[string]*obj{}}
 	vk := versionKindOf(k.Kind)
 	if it := c.stores[skey{k.NS, k.Kind}].objs[k.Name]; it != nil && k.Name != "" {
@@ -190,6 +219,12 @@ func (c *Controller) snapshotOf(k Key) snapshot {
 			continue
 		}
 		s.vobj[name] = o
+		for h := range c.retiredSeen[okey{k.NS, vk, name}] {
+			if s.stopped == nil {
+				s.stopped = map[registry.KnownKey]bool{}
+			}
+			s.stopped[registry.KnownKey{Kind: vk, Name: name, Hash: h}] = true
+		}
 		s.versions = append(s.versions, registry.Version{Kind: vk, Name: name, Created: o.Created, Spec: o.Spec})
 		for an := range c.appsBySubject[subj{k.NS, vk, name}] {
 			if ao := ast.objs[an]; ao != nil {
@@ -281,15 +316,41 @@ func (c *Controller) storeServerResults(k Key, res registry.ItemResult) {
 }
 
 // remember keeps, for this run only, which content was counted as approved. The logic uses it only to call a version Lapsed instead of Draft.
-func (c *Controller) remember(ns string, res registry.ItemResult) {
+func (c *Controller) remember(ns string, res registry.ItemResult, activeKnown bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.known[ns] == nil {
 		c.known[ns] = map[registry.KnownKey]bool{}
 	}
 	for _, v := range res.Versions {
-		if v.Hash != "" && (v.State == api.StateApproved || v.State == api.StateDeprecated) {
-			c.known[ns][registry.KnownKey{Kind: v.Kind, Name: v.Name, Hash: v.Hash}] = true
+		if v.Hash == "" {
+			continue
+		}
+		kk := registry.KnownKey{Kind: v.Kind, Name: v.Name, Hash: v.Hash}
+		if v.State == api.StateApproved || v.State == api.StateDeprecated {
+			if !c.known[ns][kk] {
+				c.gen++
+			}
+			c.known[ns][kk] = true
+		}
+		// The memory of stops (ADR 0033 Amendment 6, point 6): a version counted as Retired is remembered. It is forgotten only when the phase was read in
+		// this evaluation and says the namespace is not being deleted, and the version is not Retired any more: then the approvals that are left decide.
+		ok := okey{ns, v.Kind, v.Name}
+		switch {
+		case v.State == api.StateRetired:
+			if !c.retiredSeen[ok][v.Hash] {
+				if c.retiredSeen[ok] == nil {
+					c.retiredSeen[ok] = map[string]bool{}
+				}
+				c.retiredSeen[ok][v.Hash] = true
+				c.gen++
+			}
+		case activeKnown && c.retiredSeen[ok][v.Hash]:
+			delete(c.retiredSeen[ok], v.Hash)
+			if len(c.retiredSeen[ok]) == 0 {
+				delete(c.retiredSeen, ok)
+			}
+			c.gen++
 		}
 	}
 }

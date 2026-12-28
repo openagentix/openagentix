@@ -115,6 +115,9 @@ func newEnv(t *testing.T, pol *catalog.PolicyRegistry, mutate ...func(*Config)) 
 	}
 	cl := kube.New(srv.URL, http.DefaultClient, func() (string, error) { return "", nil })
 	e := &env{t: t, srv: srv, cl: cl, log: &safeBuf{}}
+	for _, ns := range []string{plat, team, team2} {
+		srv.SeedNamespace(ns, "Active") // the controller reads a Namespace only when a decision needs its phase; a namespace that is not there is a 404, which means terminating
+	}
 	cfg := Config{Kube: cl, Policy: pol, Log: slog.New(slog.NewJSONHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Backoff: 20 * time.Millisecond, Trace: func(k Key) { e.mu.Lock(); e.traced = append(e.traced, k); e.mu.Unlock() }}
 	for _, m := range mutate {
