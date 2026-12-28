@@ -489,6 +489,29 @@ func TestTheStoppedVersionOfAnotherProfileIsNotItsOwnFallback(t *testing.T) {
 	}
 }
 
+// The caller gives two copies of the same item, one for what runs and one for the reference. When the two disagree (one copy is older),
+// the stop known from one copy wins: a change of the reference never hands the stopped version back.
+func TestAChangedReferenceNeverHandsTheStoppedVersionBack(t *testing.T) {
+	runScene := buildScene(t, []vspec{{"5", 50, "retired", "team", ""}}, []string{teamNS}, api.ModeSelf, false, 0)
+	older := buildScene(t, []vspec{{"5", 50, "approved", "team", ""}}, []string{teamNS}, api.ModeSelf, false, 0)
+	pinned := Reference{Namespace: teamNS, Name: "lookup", Version: "5"}
+	plain := Reference{Namespace: teamNS, Name: "lookup"}
+	for name, c := range map[string]struct{ from, to Reference }{
+		"a pin on 5 to no pin": {pinned, plain},
+		"no pin to a pin on 5": {plain, pinned},
+	} {
+		got := resolveTwo(runScene, older, c.to, runOf(runScene, "5", c.from))
+		if got.Outcome != OutcomeRefused || got.Code != CodeToolRetired {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	// the twin: the older copy serves another version, which a new agent would get, so the agent moves to it
+	older = buildScene(t, []vspec{{"5", 50, "approved", "team", ""}, {"6", 60, "approved", "team", ""}}, []string{teamNS}, api.ModeSelf, false, 0)
+	if got := resolveTwo(runScene, older, plain, runOf(runScene, "5", pinned)); got.Outcome != OutcomeUse || got.Version != "6" {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestAKnownStopIsNotHiddenByTheRunningVersionsOwnUnknownPin(t *testing.T) {
 	plain := Reference{Namespace: teamNS, Name: "lookup"}
 	sc := buildScene(t, []vspec{{"5", 50, "approved", "retiredServer", "far"}}, []string{teamNS}, api.ModeSelf, false, 0)

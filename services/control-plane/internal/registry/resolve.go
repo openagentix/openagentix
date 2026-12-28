@@ -310,12 +310,17 @@ func combine(in ResolveInput, ref Reference, run *Running, stop stopVerdict, t t
 	}
 	changed := !unchanged
 	if stop.kind == stopYes {
+		// the version that must stop is never handed back, on either path. The two copies of an item the caller gives (one for what runs,
+		// one for the reference) can disagree when one is older; the stop known from one copy wins.
+		stopped := func(v *VersionResult) bool {
+			return ref.Namespace == run.Ref.Namespace && ref.Name == run.Profile && v.Version == run.Version
+		}
 		if changed {
 			// a changed reference gets exactly what a new agent with that reference gets, nothing more
-			if t.kind == tUse {
+			if t.kind == tUse && !stopped(t.v) {
 				return use(ref.Namespace, t.v, ref.Name)
 			}
-		} else if u := t.usable; u != nil && !(ref.Namespace == run.Ref.Namespace && in.Profile.Name == run.Profile && u.Version == run.Version) {
+		} else if u := t.usable; u != nil && !stopped(u) {
 			// the reference is the same: the agent moves to the version the profile serves now (a version that cannot be judged is neither a wait nor a target)
 			return useFallback(ref.Namespace, u, in.Profile.Name)
 		}
