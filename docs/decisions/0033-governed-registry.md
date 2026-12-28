@@ -1,6 +1,6 @@
 # ADR 0033: a governed registry of tool servers, tool profiles, knowledge sources and skills
 
-Status: Accepted (2026-12-27), Amendment 1 (2026-12-28, from the spike of issue #431), not built. Slice 1 is planned for release 0.4 and slice 2 for 0.5. Nothing here is built; every statement about behaviour is a design and is *unverified* until its slice is proven.
+Status: Accepted (2026-12-27), Amendment 1 (2026-12-28, from the spike of issue #431), Amendment 2 (2026-12-28, from building the kinds and the guard, issue #432). The kinds, their schemas and their admission guard of slice 1 are built; the controller, the chart seeding and the console are not. Slice 1 is planned for release 0.4 and slice 2 for 0.5. Every statement about behaviour of the controller is a design and is *unverified* until its slice is proven.
 Date: 2026-12-27
 Issue: https://github.com/openagentix/openagentix/issues/140 (design: should tool profiles be creatable from the console?); release tracking #67
 Replaces: none. Fills in the `ToolServer`, `ToolProfile`, `KnowledgeCollection`, `KnowledgeSource` and `Skill` rows of the "Scope" table of [ADR 0007](0007-control-plane-and-agent-builder.md) and its "Skill registry" section, and changes ADR 0007, ADR 0010 and ADR 0031 in the points named under "Relation to other records".
@@ -592,6 +592,7 @@ Before slice 1 is called done:
 - Through a Git hub repository, the cluster sees the applier, not the people; the modes then live in the Git review.
 - A retirement needs a running controller to take effect; an operator can remove the gateway object by hand meanwhile.
 - Tool gateway pods cost memory per served profile version; the caps bound it, and a capped version is not rendered.
+- **The guard alone protects registry objects against a delete** (Amendment 2, point 5). With the registry switch off or the chart removed, the kept objects can be deleted by whoever has the rights, and deleting a registry CRD (a cluster administrator) removes its objects. A change of a version or an approval stays refused, because that rule is in the schema.
 
 ## Decisions of the maintainer
 
@@ -654,3 +655,28 @@ The spike ran on a kind cluster in CI (run 52161735687, 76 checks, 0 failed; the
 5. **Tool names carry the entry's name.** With the chart's prefix format the agent sees `<entry name>_<tool>`, and the entry name has a hash. A clean name needs `conflictResolution: manual` with renames, which the spike did not try. The slice must decide this before a console page shows tool names. Mixed profiles: the spike did not combine chart-seeded and team servers in one gateway. An entry can point at a seeded server's proxy, but the policy of a proxy in `mcp.serversNamespace` names its allowed gateways one by one. The fallback stays: slice 1 refuses a profile version that mixes seeded and team servers, with a sentence.
 
 The chart's own gateways, their backends, uids, restarts and group were unchanged while the controller's objects existed and after their delete. The signing keys of the API server must be readable by the gateway (the chart's `anonymousKeys` setting does this for container agents); the registry's install check must name it.
+
+## Amendment 2 (2026-12-28), what building the kinds and the guard decided, issue #432
+
+The five kinds, their schemas, the admission guard, the Roles and the chart switch of slice 1 are built (pull request #439), with the controller not yet acting on them. These points record what the build decided where this record left a choice. Where a point differs from an earlier sentence, this amendment is the one that holds.
+
+1. **One platform namespace.** In slice 1 the platform namespace is the controller's namespace. More than one platform namespace is a later value.
+2. **`subject.hash` is refused, not only unused, on a `Deprecated` or `Retired` approval.** Those decisions name the version object, whatever its content. An `Approved` decision must carry the hash.
+3. **Items have required fields.** A `ToolServer` and a `ToolProfile` require `description` and `owner.team`. `spec.sharing` is refused, even when it is empty.
+4. **The guard holds no approval-mode logic.** It cannot read the author of another object, so the modes `self` and `two-person` are checks of the controller (issue #433). The chart refuses the mode `policy` until release 0.5. This replaces the sentence in section 3 that says the guard gets the modes rendered in. The guard still checks what one object says about itself: the user in `publishedBy` and `approver.user`, who may write `approver.platform` and `source.image`, the key lists, and the delete rule.
+5. **Append-only, and what protects the delete.** A version and an approval cannot be changed, by a rule of the schema and by the guard. The schema rule stays when the registry switch is turned off or the chart is removed, because the CRDs and the objects are kept. Protection against a delete is the guard's alone: with the switch off or the chart removed, whoever has the rights can delete the kept objects, and deleting a registry CRD (a cluster administrator) removes its objects. The Limits section names this.
+6. **`toolProfileRef` is a field of `AgentDefinition` whenever the control plane is on.** The CRD gains the optional field and one rule (set at most one of `toolProfile` and `toolProfileRef`). The default render, with the control plane off, is unchanged. Until the controller acts on the field, every runtime refuses it with the sentence "not available yet".
+7. **`status.controller` is an open object of at most 32 keys** until the controller work (issue #433) defines its fields.
+8. **Three Roles for people:** publisher, approver and viewer, per served namespace, bound to nobody and carrying no aggregation label.
+9. **The registry needs both tool namespace switches** of ADR 0031 (`mcp.virtual.ownServiceAccounts` and `mcp.serversNamespace`). The chart refuses it otherwise.
+10. **Version strings that start with `chart-` are reserved** to the platform approver identities of the policy, in the platform namespace, for the seeding of section 6. The guard refuses them from anyone else.
+11. **A secret shape in an approval's `reason` is refused by the guard.** It uses the same shapes the platform already scans for in definitions (`secretShapes` in `policy.go`, from `memory-expiry.sh`), as RE2 patterns. A cheap check for a literal that starts a shape comes before each pattern, so a pattern runs only when its literal is present. A test compares the rendered patterns with the ones in `policy.go`. Measured on the Kubernetes CEL code, an approval with an ordinary reason of the longest allowed length costs under 5,000 units, and the costliest reason found (every literal present) under 15,000; the API server allows 10,000,000. The checks are linear in the length of the reason, and the reason is at most 1,024 characters. The controller still checks the reason fields it writes.
+12. **Hand-over to the controller work (issue #433) and the seeding work (issue #434):**
+    - Labels and annotations on registry objects carry no trust. Anyone who may write the object may set them.
+    - Seeding checks that the hash suffix of a `chart-` version equals the hash of the content.
+    - While a namespace is terminating, a version whose approval is already gone is not treated as lapsed and running.
+    - A version's item must exist in the same namespace; if not, the condition says `ReferenceNotFound`.
+    - The controller acts only on status values it wrote itself in the current run of its checks; a status value it finds is recomputed, never trusted.
+    - `generateName` is allowed on a `RegistryApproval` only (not on items or versions, whose names carry meaning). Approvals the controller makes arrive with the mode `policy`.
+
+Limits added: the delete protection is the guard's alone (point 5); a namespace deleted and made again frees its names; the cost figures above are measured on the Kubernetes CEL code offline, on objects at the schema maximum, not on an API server and not on a cluster under load (the API server test in CI shows only that the policies are accepted and refuse what they should).

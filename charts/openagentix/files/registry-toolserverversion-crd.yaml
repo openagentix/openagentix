@@ -1,0 +1,172 @@
+# CustomResourceDefinition of ToolServerVersion (ADR 0033, slice 1). Group openagentix.io, version v1alpha1.
+# One version of a ToolServer, as its own object. The whole spec is IMMUTABLE by the rule `self == oldSelf`: the API server itself refuses a change, so a
+# new version is a new object. Off by default: the chart installs this CRD only when controlPlane.registry.enabled is true. In this release the kinds
+# and the admission guard exist and the controller does not act on them yet.
+#   - name: <toolServer>.<version> (a CEL rule on the object), so the API server keeps a version string unique per item;
+#   - version: 1 to 40 characters of lower case letters, digits, '.' and '-', starting and ending with a letter or digit;
+#   - source: exactly one of remote and image. Slice 1: people write remote only; image is accepted by the admission guard only from the platform approver
+#     identities in the platform namespace (chart seeding). The image is pinned by digest (the schema refuses a tag). ADR 0033 records this as the second
+#     stated exception to "no image field in a spec" (the first is spec.runtime.container.image, ADR 0015);
+#   - no defaults and no float fields anywhere in the spec: what is stored is what was written, and the content hash is over exactly that;
+#   - every string and list has a limit, so the rules stay within the API server's cost budget. The largest object is about 28 KiB of spec (ADR 0033, "Size limits").
+# What a version does not hold: environment values, Secret mounts, settings for an image server, or a credential value. A remote server names only the
+# header and the key of its credential; the Secret's name is derived by the controller (ADR 0033, section 4).
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: toolserverversions.openagentix.io
+  labels:
+    app.kubernetes.io/part-of: openagentix
+spec:
+  group: openagentix.io
+  scope: Namespaced
+  names:
+    kind: ToolServerVersion
+    listKind: ToolServerVersionList
+    plural: toolserverversions
+    singular: toolserverversion
+    shortNames: [otsv]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Server, type: string, jsonPath: .spec.toolServer}
+        - {name: Version, type: string, jsonPath: .spec.version}
+        - {name: State, type: string, jsonPath: .status.state}
+        - {name: Accepted, type: string, jsonPath: '.status.conditions[?(@.type=="Accepted")].status'}
+        - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: "self.metadata.name == self.spec.toolServer + '.' + self.spec.version"
+              message: "the name of a version must be <toolServer>.<version>"
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [toolServer, version, publishedBy, source, tools]
+              x-kubernetes-validations:
+                - rule: "self == oldSelf"
+                  message: "a version cannot be changed: publish a new version"
+              properties:
+                toolServer:
+                  type: string
+                  minLength: 1
+                  maxLength: 40
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                  description: The ToolServer (an item of this namespace) that this is a version of. A DNS label of at most 40 characters.
+                version:
+                  type: string
+                  minLength: 1
+                  maxLength: 40
+                  pattern: '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'
+                  description: The version string. Never reused for the same item, because version objects cannot be deleted.
+                publishedBy:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: The user who published the version. The admission guard requires it to equal the requesting user on create.
+                source:
+                  type: object
+                  description: Where the server is. Exactly one member.
+                  x-kubernetes-validations:
+                    - rule: "(has(self.remote) ? 1 : 0) + (has(self.image) ? 1 : 0) == 1"
+                      message: "set exactly one of remote and image"
+                  properties:
+                    remote:
+                      type: object
+                      required: [url, transport]
+                      description: An MCP endpoint that already runs. The only source a team may write in slice 1.
+                      properties:
+                        url:
+                          type: string
+                          minLength: 9
+                          maxLength: 2048
+                          pattern: '^https?://[^\s/?#@]+([/?#][^\s]*)?$'
+                          description: The MCP endpoint. No user name or password in the address. Its origin must match the platform policy and must be https outside the cluster (the controller checks both).
+                        transport: {type: string, enum: [streamable-http, sse]}
+                        credential:
+                          type: object
+                          required: [header, key]
+                          description: The header and the Secret key that carry the credential. The Secret's name is derived by the controller and never written here.
+                          properties:
+                            header: {type: string, minLength: 1, maxLength: 64, pattern: '^[A-Za-z][A-Za-z0-9-]*$'}
+                            key: {type: string, minLength: 1, maxLength: 253, pattern: '^[-._a-zA-Z0-9]+$'}
+                    image:
+                      type: object
+                      required: [reference, port]
+                      description: A server image, pinned by digest. In slice 1 the admission guard accepts it only from the platform approver identities in the platform namespace.
+                      properties:
+                        reference:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                          pattern: '^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[0-9a-f]{64}$'
+                          description: The image with its digest (repository@sha256:<64 hex>). A tag is refused.
+                        port: {type: integer, format: int32, minimum: 1, maximum: 65535}
+                tools:
+                  type: array
+                  minItems: 1
+                  maxItems: 256
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  description: The tools the version is expected to offer. A hint for reviewers and a limit for profiles; the tool gateway's report is what is true.
+                  items:
+                    type: object
+                    required: [name, effect]
+                    properties:
+                      name: {type: string, minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_.-]+$'}
+                      effect: {type: string, enum: [read, write, unknown], description: "A hint for reviewers, not enforced."}
+            status:
+              type: object
+              description: The public fields are the contract; everything the controller keeps for itself is under controller and may change without notice.
+              properties:
+                observedGeneration: {type: integer, format: int64}
+                conditions:
+                  type: array
+                  maxItems: 4 # Accepted, Synced
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  description: >-
+                      Accepted=True means the version passes the schema, the policy and its reference checks. Reasons. Accepted: Accepted; PolicyViolation; ReferenceNotFound; HashMismatch; Blocked.
+                  items:
+                    type: object
+                    required: [type, status, reason]
+                    properties:
+                      type: {type: string, maxLength: 32}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      reason: {type: string, maxLength: 64}
+                      message: {type: string, maxLength: 1024}
+                      observedGeneration: {type: integer, format: int64}
+                      lastTransitionTime: {type: string, format: date-time}
+                hash:
+                  type: string
+                  maxLength: 71
+                  pattern: '^sha256:[0-9a-f]{64}$'
+                  description: The content hash of the spec (ADR 0033, "The hash"). An approval and a profile pin it.
+                state:
+                  type: string
+                  enum: [Draft, Approved, Deprecated, Lapsed, Retired]
+                  description: Comes from the RegistryApproval objects that name this version, never from its own spec. The most restrictive decision wins.
+                approvals:
+                  type: array
+                  maxItems: 64
+                  description: Names of the RegistryApproval objects that apply.
+                  items: {type: string, maxLength: 253}
+                credentialSecret: {type: string, maxLength: 253, description: "Opaque. The derived name of the credential Secret in the tools namespace."}
+                reachable:
+                  type: string
+                  enum: ["true", "false", "unknown"]
+                  description: From the tool gateway's report; unknown where there is none.
+                controller:
+                  type: object
+                  maxProperties: 32
+                  x-kubernetes-preserve-unknown-fields: true
+                  description: What the controller remembers between passes. None of it is secret. Not part of the contract.

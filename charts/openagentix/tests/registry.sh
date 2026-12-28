@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Chart tests of ADR 0033, slice 1: the registry kinds, their admission guard and their Roles (controlPlane.registry). Sourced by run.sh (it shares eq, q, count,
+# docs, render_err, CP9, CPSVC and CHART). The guard's expressions are EXECUTED by hack/ci/guardtest (make test-guard), not only rendered here.
+echo "# registry (ADR 0033, slice 1): off by default"
+RGV=(--set controlPlane.registry.enabled=true --set mcp.virtual.ownServiceAccounts=true --set mcp.serversNamespace=mcp-servers)
+RGKINDS='toolservers toolserverversions toolprofiles toolprofileversions registryapprovals'
+eq "registry defaults: off, no served namespace"            "$(yq -c '.controlPlane.registry|[.enabled,.namespaces]' "$CHART/values.yaml")" '[false,[]]'
+eq "policy.registry defaults: mode self, no identity"       "$(yq -c '.controlPlane.policy.registry|[.approval.defaultMode,.approval.namespaces,.platformApproverIdentities,.breakGlassIdentities]' "$CHART/values.yaml")" '["self",{},[],[]]'
+RG_H0=$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" 2>&1 | shasum -a 256)
+RG_OFF=$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set controlPlane.registry.enabled=false --set 'controlPlane.registry.namespaces={team-a}' --set controlPlane.policy.registry.approval.defaultMode=two-person --set 'controlPlane.policy.registry.platformApproverIdentities={ci-applier}' --set 'controlPlane.policy.registry.breakGlassIdentities={root}' 2>&1 | shasum -a 256)
+eq "enabled=false with every other registry value set renders byte-identical (control plane demo files)" "$RG_OFF" "$RG_H0"
+RG_PLAIN=$(helm template openagentix "$CHART" -n openagentix-system 2>&1 | shasum -a 256)
+RG_PLAIN2=$(helm template openagentix "$CHART" -n openagentix-system --set controlPlane.registry.enabled=false --set 'controlPlane.registry.namespaces={team-a}' 2>&1 | shasum -a 256)
+eq "the default render (control plane off) is byte-identical with registry values set" "$RG_PLAIN2" "$RG_PLAIN"
+RGPAT='(registry|toolserver|toolprofile|registryapproval)'
+eq "the default render has no registry object"             "$(count "$(docs)" "(.metadata.name|tostring|test(\"$RGPAT\"))")" 0
+eq "the control plane demo render has none either"         "$(count "$(docs "${CP9[@]}")" "(.metadata.name|tostring|test(\"$RGPAT\"))")" 0
+eq "off: the controller's Role has no rule on a registry kind" "$(q "$(docs "${CP9[@]}")" '[.[]|select(.kind=="Role" and .metadata.name=="openagentix-control-plane")|.rules[]|select(.resources|map(test("tool|registry"))|any)]|length')" 0
+eq "off: guard-other excludes no registry kind"            "$(q "$(docs "${CP9[@]}")" '[.[]|select(.kind=="ValidatingAdmissionPolicy")|.spec.matchConstraints.excludeResourceRules[]?|.resources[]|select(test("registry|toolserver|toolprofile"))]|length')" 0
+
+echo "# registry (ADR 0033, slice 1): refused configurations"
+rgfail() { [ -n "$(render_err "${CP9[@]}" "$@")" ] && echo failed || echo rendered; }
+eq "registry needs the control plane"                      "$([ -n "$(render_err --set controlPlane.registry.enabled=true)" ] && echo failed || echo rendered)" failed
+eq "registry needs mcp.virtual.ownServiceAccounts"         "$(rgfail --set controlPlane.registry.enabled=true --set mcp.serversNamespace=mcp-servers)" failed
+eq "registry needs mcp.serversNamespace"                   "$(rgfail --set controlPlane.registry.enabled=true --set mcp.virtual.ownServiceAccounts=true)" failed
+eq "the refusal names ADR 0033 section 4"                  "$(render_err "${CP9[@]}" --set controlPlane.registry.enabled=true --set mcp.serversNamespace=mcp-servers | /usr/bin/grep -cF "ADR 0033, section 4")" 1
+eq "enabled must be a boolean"                             "$(rgfail --set controlPlane.registry.enabled=yes)" failed
+eq "the mode policy is refused until release 0.5"          "$(rgfail "${RGV[@]}" --set controlPlane.policy.registry.approval.defaultMode=policy)" failed
+eq "an unknown mode is refused"                            "$(rgfail "${RGV[@]}" --set controlPlane.policy.registry.approval.defaultMode=any)" failed
+eq "the mode two-person is accepted"                       "$(rgfail "${RGV[@]}" --set controlPlane.policy.registry.approval.defaultMode=two-person)" rendered
+eq "a per namespace mode policy is refused"                "$(rgfail "${RGV[@]}" --set controlPlane.policy.registry.approval.namespaces.team-a.mode=policy)" failed
+eq "a per namespace mode two-person is accepted"           "$(rgfail "${RGV[@]}" --set controlPlane.policy.registry.approval.namespaces.team-a.mode=two-person)" rendered
+eq "an unknown key of a namespace policy is refused"       "$(rgfail "${RGV[@]}" --set controlPlane.policy.registry.approval.namespaces.team-a.mode=self --set controlPlane.policy.registry.approval.namespaces.team-a.x=1)" failed
+eq "a namespace name that is not one is refused"           "$(rgfail "${RGV[@]}" --set 'controlPlane.registry.namespaces={Team_A}')" failed
+eq "a namespace listed twice is refused"                   "$(rgfail "${RGV[@]}" --set 'controlPlane.registry.namespaces={a,a}')" failed
+eq "an identity with a quote is refused"                   "$(rgfail "${RGV[@]}" --set 'controlPlane.policy.registry.breakGlassIdentities={a"b}')" failed
+eq "an identity listed twice is refused"                   "$(rgfail "${RGV[@]}" --set 'controlPlane.policy.registry.platformApproverIdentities={a,a}')" failed
+eq "identities must be a list"                             "$(rgfail "${RGV[@]}" --set controlPlane.policy.registry.platformApproverIdentities=a)" failed
+
+echo "# registry (ADR 0033, slice 1): on"
+D=$(docs "${CP9[@]}" "${RGV[@]}" --set 'controlPlane.registry.namespaces={openagentix-system,security-tools}')
+for k in toolserver toolserverversion toolprofile toolprofileversion registryapproval; do
+  eq "the CRD $k is byte-identical to the service's"       "$(cmp -s "$CHART/files/registry-$k-crd.yaml" "$CPSVC/crd/$k.yaml" && echo identical || echo differs)" identical
+done
+eq "five registry CRDs are rendered"                       "$(count "$D" '.kind=="CustomResourceDefinition" and (.spec.group=="openagentix.io") and (.spec.names.plural|test("^(toolservers|toolserverversions|toolprofiles|toolprofileversions|registryapprovals)$"))')" 5
+eq "each registry CRD is kept on helm uninstall"           "$(q "$D" '[.[]|select(.kind=="CustomResourceDefinition" and (.spec.names.plural|test("^(toolservers|toolserverversions|toolprofiles|toolprofileversions|registryapprovals)$")))|.metadata.annotations["helm.sh/resource-policy"]]|unique|join(",")')" keep
+RGCRDR=$(q "$D" '.[]|select(.kind=="CustomResourceDefinition" and .metadata.name=="toolserverversions.openagentix.io")|del(.metadata.annotations)|walk(if type=="object" then with_entries(select(.value!=null)) else . end)' | jq -S .)
+RGCRDS=$(yq -c . "$CPSVC/crd/toolserverversion.yaml" | jq -S 'walk(if type=="object" then with_entries(select(.value!=null)) else . end)')
+eq "the rendered ToolServerVersion CRD equals the service's CRD (annotations aside)" "$([ "$RGCRDR" = "$RGCRDS" ] && echo identical || echo differs)" identical
+RGCP='.[]|select(.kind=="Role" and .metadata.name=="openagentix-control-plane-registry")'
+eq "the controller has a registry Role in each served namespace" "$(q "$D" "[$RGCP|.metadata.namespace]|sort|join(\",\")")" "openagentix-system,security-tools"
+eq "the controller Role: read and watch the five kinds"    "$(q "$D" "[$RGCP|select(.metadata.namespace==\"security-tools\")|.rules[0]|(.resources|join(\" \")),(.verbs|join(\",\"))]|join(\" | \")")" "toolservers toolserverversions toolprofiles toolprofileversions registryapprovals | get,list,watch"
+eq "the controller Role: patch only the status"            "$(q "$D" "[$RGCP|select(.metadata.namespace==\"security-tools\")|.rules[1]|(.resources|join(\" \")),(.verbs|join(\",\"))]|join(\" | \")")" "toolservers/status toolserverversions/status toolprofiles/status toolprofileversions/status registryapprovals/status | patch"
+eq "the controller Role has exactly two rules"             "$(q "$D" "[$RGCP|select(.metadata.namespace==\"security-tools\")|.rules|length]|first")" 2
+eq "no registry Role gives any right on a Secret"          "$(q "$D" '[.[]|select(.kind=="Role" and (.metadata.name|test("registry")))|.rules[]|select(.resources|index("secrets") or index("*"))]|length')" 0
+eq "no registry Role has a wildcard verb or resource"      "$(q "$D" '[.[]|select(.kind=="Role" and (.metadata.name|test("registry")))|.rules[]|(.verbs[],.resources[],.apiGroups[])|select(.=="*")]|length')" 0
+eq "no registry Role has the delete verb"                  "$(q "$D" '[.[]|select(.kind=="Role" and (.metadata.name|test("registry")))|.rules[]|.verbs[]|select(.=="delete" or .=="deletecollection")]|length')" 0
+eq "no registry Role can create a status (no create on /status)" "$(q "$D" '[.[]|select(.kind=="Role" and (.metadata.name|test("registry")))|.rules[]|select((.resources|map(test("/status"))|any) and (.verbs|index("create") or index("update")))]|length')" 0
+eq "the controller binding names the controller's ServiceAccount only" "$(q "$D" '[.[]|select(.kind=="RoleBinding" and .metadata.name=="openagentix-control-plane-registry")|[.subjects[]|.kind+"/"+.name+"@"+.namespace]|join(",")]|unique|join(";")')" "ServiceAccount/openagentix-control-plane@openagentix-system"
+PUB='.[]|select(.kind=="Role" and .metadata.name=="openagentix-registry-publisher" and .metadata.namespace=="security-tools")|.rules'
+eq "publisher: write and update the two items"            "$(q "$D" "$PUB|.[0]|(.resources|join(\",\"))+\" \"+(.verbs|join(\",\"))")" "toolservers,toolprofiles get,list,watch,create,update,patch"
+eq "publisher: create but never change a version"          "$(q "$D" "$PUB|.[1]|(.resources|join(\",\"))+\" \"+(.verbs|join(\",\"))")" "toolserverversions,toolprofileversions get,list,watch,create"
+eq "publisher: read approvals and every status"            "$(q "$D" "$PUB|.[2]|(.resources|join(\",\"))+\" \"+(.verbs|join(\",\"))")" "registryapprovals,toolservers/status,toolserverversions/status,toolprofiles/status,toolprofileversions/status,registryapprovals/status get,list,watch"
+eq "publisher: three rules, no more"                       "$(q "$D" "$PUB|length")" 3
+APP='.[]|select(.kind=="Role" and .metadata.name=="openagentix-registry-approver" and .metadata.namespace=="security-tools")|.rules'
+eq "approver: create approvals, no update, no delete"      "$(q "$D" "$APP|.[0]|(.resources|join(\",\"))+\" \"+(.verbs|join(\",\"))")" "registryapprovals get,list,watch,create"
+eq "approver: read the items, the versions and every status" "$(q "$D" "$APP|.[1]|(.verbs|join(\",\"))+\" \"+(.resources|length|tostring)")" "get,list,watch 9"
+eq "approver: two rules, no more"                          "$(q "$D" "$APP|length")" 2
+eq "approver: no right to write an item or a version"      "$(q "$D" "[$APP[]|select((.resources|map(select(test(\"tool\")))|length)>0)|.verbs[]|select(.!=\"get\" and .!=\"list\" and .!=\"watch\")]|length")" 0
+VIEW='.[]|select(.kind=="Role" and .metadata.name=="openagentix-registry-viewer" and .metadata.namespace=="security-tools")|.rules'
+eq "viewer: read only"                                     "$(q "$D" "[$VIEW[]|.verbs[]]|unique|join(\",\")")" "get,list,watch"
+eq "viewer: ten resources (five kinds and their status)"   "$(q "$D" "$VIEW|.[0].resources|length")" 10
+eq "three people Roles in every served namespace"          "$(count "$D" '.kind=="Role" and (.metadata.name|test("^openagentix-registry-(publisher|approver|viewer)$"))')" 6
+eq "the people Roles are NOT bound by the chart"           "$(q "$D" '[.[]|select(.kind=="RoleBinding" or .kind=="ClusterRoleBinding")|select(.roleRef.name|test("openagentix-registry-(publisher|approver|viewer)"))]|length')" 0
+eq "the people Roles carry no aggregation label"           "$(q "$D" '[.[]|select(.kind=="Role" and (.metadata.name|test("^openagentix-registry-(publisher|approver|viewer)$")))|(.metadata.labels//{})|keys[]|select(test("aggregate-to"))]|length')" 0
+eq "no ClusterRole is added for the registry"              "$(count "$D" '.kind=="ClusterRole" and (.metadata.name|tostring|test("registry"))')" 0
+eq "no ClusterRoleBinding is added for the registry"       "$(count "$D" '.kind=="ClusterRoleBinding" and (.metadata.name|tostring|test("registry"))')" 0
+eq "no Secret object is rendered by the registry"          "$(count "$D" '.kind=="Secret" and (.metadata.name|tostring|test("registry|toolserver|toolprofile"))')" 0
+DD=$(docs "${CP9[@]}" "${RGV[@]}")
+eq "no served namespace set: the controller's namespace only" "$(q "$DD" '[.[]|select(.kind=="Role" and (.metadata.name|test("^openagentix-registry-")))|.metadata.namespace]|unique|join(",")')" "openagentix-system"
+eq "the guard has two policies, each with one Deny binding" "$(q "$D" '[.[]|select(.kind=="ValidatingAdmissionPolicyBinding" and (.spec.policyName|test("registry")))|.spec.validationActions|join(",")]|join(" ")')" "Deny Deny"
+GP='.[]|select(.kind=="ValidatingAdmissionPolicy" and .metadata.name=="openagentix-registry-guard")'
+eq "the all-users policy fails closed"                      "$(q "$D" "$GP|.spec.failurePolicy")" Fail
+eq "the all-users policy matches the five kinds and their status" "$(q "$D" "$GP|.spec.matchConstraints.resourceRules[0].resources|length")" 10
+eq "the all-users policy matches create, update and delete only" "$(q "$D" "$GP|.spec.matchConstraints.resourceRules[0].operations|join(\",\")")" "CREATE,UPDATE,DELETE"
+eq "the all-users policy has no match condition"            "$(q "$D" "$GP|(.spec.matchConditions//[])|length")" 0
+CGP='.[]|select(.kind=="ValidatingAdmissionPolicy" and .metadata.name=="openagentix-control-plane-guard-registry")'
+eq "the controller policy fails closed"                     "$(q "$D" "$CGP|.spec.failurePolicy")" Fail
+eq "the controller policy is limited to the controller's ServiceAccount" "$(q "$D" "$CGP|.spec.matchConditions[0].expression|contains(\"system:serviceaccount:openagentix-system:openagentix-control-plane\")")" true
+eq "guard-other leaves the registry kinds to their own policy" "$(q "$D" '[.[]|select(.kind=="ValidatingAdmissionPolicy" and .metadata.name=="openagentix-control-plane-guard-other")|.spec.matchConstraints.excludeResourceRules[]|.resources[]|select(.=="registryapprovals" or .=="toolservers/status")]|length')" 2
+eq "the identity lists are rendered into the policy"        "$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set 'controlPlane.policy.registry.platformApproverIdentities={system:serviceaccount:openagentix-system:applier}' --set 'controlPlane.policy.registry.breakGlassIdentities={root-admin}')" '.[]|select(.kind=="ValidatingAdmissionPolicy" and .metadata.name=="openagentix-registry-guard")|[.spec.variables[]|select(.name=="platformUser" or .name=="breakGlass")|.expression]|join(" ")')" 'variables.user in ["system:serviceaccount:openagentix-system:applier"] variables.user in ["root-admin"]'
+eq "the identity lists default to none (nobody is a platform approver)" "$(q "$D" "$GP|[.spec.variables[]|select(.name==\"platformUser\" or .name==\"breakGlass\")|.expression]|join(\" \")")" 'variables.user in [] variables.user in []'
+eq "the registry on adds no ResourceQuota, no NetworkPolicy and no Deployment" "$(q "$D" '[.[]|select((.kind=="ResourceQuota" or .kind=="NetworkPolicy" or .kind=="Deployment") and (.metadata.name|test("registry|toolserver|toolprofile")))]|length')" 0
+eq "the registry on does not change the agent definition policy file" "$(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson|has("registry")')" false

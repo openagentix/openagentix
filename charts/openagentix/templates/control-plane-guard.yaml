@@ -464,6 +464,13 @@ spec:
         operations: ["*"]
         resources: [agentaccesses, agentaccesses/status]
   {{- end }}
+  {{- if include "oa.regOn" . }}
+      # the registry kinds (ADR 0033) are judged by control-plane-guard-registry.yaml: their status only, every other write refused there
+      - apiGroups: [openagentix.io]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: [toolservers, toolservers/status, toolserverversions, toolserverversions/status, toolprofiles, toolprofiles/status, toolprofileversions, toolprofileversions/status, registryapprovals, registryapprovals/status]
+  {{- end }}
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
   validations:
     # The controller's ServiceAccount writes Secrets, one ConfigMap, the five kagent kinds and its own definitions, and nothing else.

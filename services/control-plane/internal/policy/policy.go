@@ -151,6 +151,11 @@ func Validate(in Input) []string {
 		}
 	}
 
+	// ADR 0033: a reference to a registry tool profile is refused on every runtime until the controller acts on it (never silently ignored)
+	if s.ToolProfileRef != nil {
+		add("toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile")
+	}
+
 	// model
 	switch {
 	case !c.HasModel(s.Model):

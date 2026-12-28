@@ -1,0 +1,102 @@
+# CustomResourceDefinition of ToolProfile (ADR 0033, slice 1). Group openagentix.io, version v1alpha1.
+# The item of the registry: a named set of tools drawn from approved tool server versions. An agent names the profile. It holds what may change (the
+# description, the owner); each version is its own object (ToolProfileVersion) and cannot change. Off by default: the chart installs this CRD only when
+# controlPlane.registry.enabled is true. In this release the kinds and the admission guard exist and the controller does not act on them yet.
+# Same rules as ToolServer: the name is a DNS label of at most 40 characters without dots; spec.sharing is RESERVED and any value is refused.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: toolprofiles.openagentix.io
+  labels:
+    app.kubernetes.io/part-of: openagentix
+spec:
+  group: openagentix.io
+  scope: Namespaced
+  names:
+    kind: ToolProfile
+    listKind: ToolProfileList
+    plural: toolprofiles
+    singular: toolprofile
+    shortNames: [otp]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Team, type: string, jsonPath: .spec.owner.team}
+        - {name: Served, type: string, jsonPath: .status.servedVersion}
+        - {name: Ready, type: string, jsonPath: '.status.conditions[?(@.type=="Ready")].status'}
+        - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: "self.metadata.name.size() <= 40"
+              message: "name must be at most 40 characters"
+            - rule: "self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')"
+              message: "name must be a DNS label: lower case letters, digits and dashes (no dots)"
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [description, owner]
+              x-kubernetes-validations:
+                - rule: "!has(self.sharing)"
+                  message: "spec.sharing is not available yet"
+              properties:
+                description: {type: string, minLength: 1, maxLength: 512, description: "What the profile is for, in one or two sentences."}
+                owner:
+                  type: object
+                  required: [team]
+                  description: Who looks after the profile. Informational, like the label openagentix.io/team; it never decides access.
+                  properties:
+                    team: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                sharing:
+                  type: object
+                  description: Reserved. Which other namespaces may use the profile. Not available yet; any value is refused.
+                  properties:
+                    namespaces:
+                      type: array
+                      maxItems: 50
+                      items: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+            status:
+              type: object
+              description: The public fields are the contract; everything the controller keeps for itself is under controller and may change without notice.
+              properties:
+                observedGeneration: {type: integer, format: int64}
+                conditions:
+                  type: array
+                  maxItems: 4 # Ready, Synced
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  description: >-
+                      Ready=True means status.servedVersion is rendered on the tool gateway, no server version it names is retired or blocked, and the gateway reports it ready. Reasons. Ready: Ready; AwaitingApproval; ServerRetired; Blocked; NotRendered (also: held back by a gateway cap); GatewayNotReady; GatewayUnknown (Unknown: no report). Synced: Synced; TransientError.
+                  items:
+                    type: object
+                    required: [type, status, reason]
+                    properties:
+                      type: {type: string, maxLength: 32}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      reason: {type: string, maxLength: 64}
+                      message: {type: string, maxLength: 1024}
+                      observedGeneration: {type: integer, format: int64}
+                      lastTransitionTime: {type: string, format: date-time}
+                servedVersion:
+                  type: string
+                  maxLength: 40
+                  description: The version that agents get when they do not pin one. Absent when none is served. It moves to a new version only after that version is rendered and the gateway reports it ready.
+                usedBy:
+                  type: object
+                  description: How many agents use the profile. A count only; the users are a paged console query.
+                  properties:
+                    agents: {type: integer, format: int32, minimum: 0}
+                controller:
+                  type: object
+                  maxProperties: 32
+                  x-kubernetes-preserve-unknown-fields: true
+                  description: What the controller remembers between passes. None of it is secret. Not part of the contract.

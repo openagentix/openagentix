@@ -1,0 +1,111 @@
+# CustomResourceDefinition of ToolServer (ADR 0033, slice 1). Group openagentix.io, version v1alpha1.
+# The item of the registry: one MCP server a team may offer to agents. It holds what may change (the description, the owner). Each version is its own
+# object (ToolServerVersion) and cannot change. Off by default: the chart installs this CRD only when controlPlane.registry.enabled is true.
+# In this release the kinds and the admission guard exist and the controller does not act on them yet.
+#   - name: a DNS label of at most 40 characters, no dots (the name of a version object is <item>.<version>), by two CEL rules on the object;
+#   - spec.sharing is RESERVED (slice 2): any value is refused with "not available yet";
+#   - the status is a contract (conditions, observedGeneration, versions, usedBy); what the controller keeps for itself is under status.controller.
+# The controller and the admission guard check all of it again; the schema is the first, cheap line of defence at `kubectl apply` time.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: toolservers.openagentix.io
+  labels:
+    app.kubernetes.io/part-of: openagentix
+spec:
+  group: openagentix.io
+  scope: Namespaced
+  names:
+    kind: ToolServer
+    listKind: ToolServerList
+    plural: toolservers
+    singular: toolserver
+    shortNames: [ots]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Team, type: string, jsonPath: .spec.owner.team}
+        - {name: Ready, type: string, jsonPath: '.status.conditions[?(@.type=="Ready")].status'}
+        - {name: Approved, type: integer, jsonPath: .status.versions.approved}
+        - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: "self.metadata.name.size() <= 40"
+              message: "name must be at most 40 characters"
+            - rule: "self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')"
+              message: "name must be a DNS label: lower case letters, digits and dashes (no dots)"
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [description, owner]
+              x-kubernetes-validations:
+                - rule: "!has(self.sharing)"
+                  message: "spec.sharing is not available yet"
+              properties:
+                description: {type: string, minLength: 1, maxLength: 512, description: "What the server does, in one or two sentences."}
+                owner:
+                  type: object
+                  required: [team]
+                  description: Who looks after the server. Informational, like the label openagentix.io/team; it never decides access.
+                  properties:
+                    team: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                sharing:
+                  type: object
+                  description: Reserved. Which other namespaces may use the server. Not available yet; any value is refused.
+                  properties:
+                    namespaces:
+                      type: array
+                      maxItems: 50
+                      items: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+            status:
+              type: object
+              description: The public fields are the contract; everything the controller keeps for itself is under controller and may change without notice.
+              properties:
+                observedGeneration: {type: integer, format: int64}
+                conditions:
+                  type: array
+                  maxItems: 4 # Ready, Synced
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  description: >-
+                      Ready=True means at least one version is Approved, Deprecated or Lapsed and, where the tool gateway can report on it, the gateway reports it reachable. Reasons. Ready: Ready; AwaitingApproval (no version is approved yet); AllRetired (every version is retired); Blocked (the deny list stops it); NotReachable (the tool gateway reports it not ready); ReachabilityUnknown (Unknown: no report). Synced: Synced; TransientError.
+                  items:
+                    type: object
+                    required: [type, status, reason]
+                    properties:
+                      type: {type: string, maxLength: 32}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      reason: {type: string, maxLength: 64}
+                      message: {type: string, maxLength: 1024}
+                      observedGeneration: {type: integer, format: int64}
+                      lastTransitionTime: {type: string, format: date-time}
+                versions:
+                  type: object
+                  description: How many versions are in each state. Counts only, never a list.
+                  properties:
+                    approved: {type: integer, format: int32, minimum: 0}
+                    draft: {type: integer, format: int32, minimum: 0}
+                    deprecated: {type: integer, format: int32, minimum: 0}
+                    lapsed: {type: integer, format: int32, minimum: 0}
+                    retired: {type: integer, format: int32, minimum: 0}
+                usedBy:
+                  type: object
+                  description: How many profile versions and agents use the server. Counts only; the users are a paged console query.
+                  properties:
+                    profiles: {type: integer, format: int32, minimum: 0}
+                    agents: {type: integer, format: int32, minimum: 0}
+                controller:
+                  type: object
+                  maxProperties: 32
+                  x-kubernetes-preserve-unknown-fields: true
+                  description: What the controller remembers between passes. None of it is secret. Not part of the contract.

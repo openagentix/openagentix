@@ -70,6 +70,9 @@ The values below are the defaults from `charts/openagentix/values.yaml`. They ar
 | `controlPlane.policy.access.callerNamespaces` | `[]` |
 | `controlPlane.policy.access.allowedMethods` | `["SendMessage","SendStreamingMessage"]` |
 | `controlPlane.policy.access.maxGrants` | `30` |
+| `controlPlane.policy.registry.approval.defaultMode` | `"self"` |
+| `controlPlane.policy.registry.platformApproverIdentities` | `[]` |
+| `controlPlane.policy.registry.breakGlassIdentities` | `[]` |
 | `controlPlane.policy.reservedNames` | `[]` |
 | `controlPlane.policy.suspendAll` | `false` |
 <!-- generated:end policy-defaults -->
@@ -116,6 +119,7 @@ These values are not part of the policy file. They sit next to it in `controlPla
 | `controlPlane.apiServerPorts` | `[443,6443]` |
 | `controlPlane.containerAgents` | `{"enabled":false,"namespace":"openagentix-workloads","runtimeClassName":"","publicUrl":"","gatewayPodPort":0,"imagePullPolicy":"Always","responseTimeoutSeconds":300,"maxInFlightPerAgent":32,"toolProfiles":[],"serviceAccountTokens":{"issuer":"https://kubernetes.default.svc.cluster.local","jwksUrl":"https://kubernetes.default.svc/openid/v1/jwks","anonymousKeys":true}}` |
 | `controlPlane.agentAccess` | `{"enabled":false,"consolePlayground":false,"maxObjects":100}` |
+| `controlPlane.registry` | `{"enabled":false,"namespaces":[]}` |
 | `controlPlane.memoryDefaultTtlDays` | `15` |
 <!-- generated:end cp-defaults -->
 

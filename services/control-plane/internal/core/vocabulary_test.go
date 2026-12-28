@@ -79,3 +79,42 @@ func TestVocabularyScanSeesAPlantedWord(t *testing.T) {
 		t.Fatalf("hits %d, want 3 (a comment, a string, an identifier; the ADR comment is allowed)", hits)
 	}
 }
+
+// ADR 0033: the registry kinds are platform words only. Their CRDs (the schema, the descriptions and the printer columns are what a person reads) may not
+// name an upstream product either. The words are the five above and the names of the upstream kinds the registry's adapters write.
+func TestRegistryCRDsHoldNoUpstreamVocabulary(t *testing.T) {
+	files := []string{"toolserver", "toolserverversion", "toolprofile", "toolprofileversion", "registryapproval"}
+	for _, f := range files {
+		src, err := os.ReadFile(filepath.Join("..", "..", "crd", f+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hits := registryUpstreamWords(string(src)); len(hits) > 0 {
+			t.Errorf("%s.yaml names an upstream product: %v", f, hits)
+		}
+	}
+	// the Go types of the registry are in package api, which the first test scans; this makes sure the file is there to be scanned
+	if _, err := os.Stat(filepath.Join("..", "api", "registry.go")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func registryUpstreamWords(text string) []string {
+	var hits []string
+	low := strings.ToLower(text)
+	for _, w := range []string{"kagent", "toolhive", "vmcp", "harness", "modelconfig", "virtualmcp", "mcpserver", "mcpgroup", "mcpexternalauth", "agentgateway", "stacklok"} {
+		if strings.Contains(low, w) {
+			hits = append(hits, w)
+		}
+	}
+	return hits
+}
+
+func TestRegistryVocabularyScanSeesAPlantedWord(t *testing.T) {
+	if got := registryUpstreamWords("description: served by a VirtualMCPServer of ToolHive"); len(got) != 3 {
+		t.Fatalf("want virtualmcp, mcpserver and toolhive, got %v", got)
+	}
+	if got := registryUpstreamWords("description: an MCP endpoint that already runs"); len(got) != 0 {
+		t.Fatalf("MCP is a platform word: %v", got)
+	}
+}

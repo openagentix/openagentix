@@ -400,9 +400,23 @@ A second independent review of the same pull request led to three more changes (
 - The offline test of the script was written after the script, not before. It could not have found either of these live faults.
 
 
+## 2026-12-28: the registry kinds and their guard, tested without a cluster
+
+- Issue #432 added the five registry kinds, their guard and their Roles (ADR 0033, slice 1). The controller does not act on them yet.
+- A CRD rule that the API server refuses is found only on a real API server, and this work had no cluster. The guard test module now loads the API server's own CRD code (`k8s.io/apiextensions-apiserver`). It runs the static validation of each CRD, which compiles the CEL rules and checks their cost, and it validates objects with the schema, the list-map keys, the pruning and the rules, a transition rule (`self == oldSelf`) included. It showed the real size of the largest objects: the guard costs at most 5,000 units for a profile or a server version at the size limits, far under the budget.
+- The guard cannot see the author of another object. The modes `self` and `two-person` are therefore the controller's check and not the guard's. The guard checks what one object says about itself: the user in `publishedBy` and `approver.user`, the append-only rules, the allowlists of keys, and the delete rule.
+- The delete rule uses the namespace object (`namespaceObject.metadata.deletionTimestamp`), not the name of the namespace controller's identity, so it holds whatever identity a cluster gives that controller. A test case for it needed the test engine to pass a namespace object, which it did not do before.
+- `make test-apiserver` runs the cases that need a real API server (the CRDs install, a version cannot change, a bad name, a delete, a namespace delete, both profile fields). The author did not run it: the brief banned a local cluster, so CI runs it first.
+
 ## 2026-12-28: two guard cases failed because only one of two policies was waited for
 
 - Issue #194. In the `apiserver` job, "the controller may create the NetworkPolicy with the third egress rule" and "egress to the profile's server for Substrate agents is refused" failed now and then and passed on a rerun. Seen in runs 52172106762, 147778375504's run, 147769578389's run, 147672861848's run and a December 1 run (job logs 142902648371), in about 6 of 28 failed pull request runs.
 - In every failed log the answer was the text of the old policy ("admits only the A2A gate ... DNS and the model gateway") and the step before had taken 0.08 s. In a green log that step took 1.3 s. The test waited for the Deployment guard to admit a Deployment, then asserted on the NetworkPolicy guard, which is a second policy that the API server reloads on its own.
 - What changed: the test also waits (at most 60 s, and prints how long it waited) until the NetworkPolicy guard admits the third egress rule, before the two cases run.
 - What was learned: when a test updates several admission policies, wait for each one by the object it guards. One policy being live says nothing about the next.
+
+## 2026-12-28: hardening of the registry kinds after review
+
+- An independent review of the registry kinds (pull request #439) led to a short list of changes, all inside the design. An approval is now append-only by a rule of its schema too, so the rule holds when the registry switch is turned off and the guard is gone. A reference to a registry tool profile is refused on every runtime, not only the built-in one. Version strings that start with `chart-` belong to the platform. A secret shape in an approval's reason is refused. `generateName` is allowed on approvals only.
+- The cost test now builds each object at the schema maxima and asserts at most 5,000 units. Measured: server version 4,000, profile version 1,000, approval 3,000. The secret-shape rule first cost 20,000 units for the longest reason. A cheap literal check before each pattern brought it to 3,000, and 15,000 when every literal is present.
+- What was learned: a test that replaces a rule by `true` and stays green shows a rule with no test. Two cases for the labels and annotations of a status write closed such a gap. The decisions are in ADR 0033, Amendment 2.

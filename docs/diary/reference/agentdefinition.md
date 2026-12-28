@@ -100,6 +100,10 @@ The table is generated from the CRD. "Limits and checks" shows the schema limits
 | `spec.instructionsFrom.configMap.name` | string | yes | min length 1; max length 253 |  |
 | `spec.instructionsFrom.configMap.key` | string | yes | min length 1; max length 253 |  |
 | `spec.toolProfile` | string | no | max length 20; pattern `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | Required when tools are listed. Names a tool profile of the platform catalog. |
+| `spec.toolProfileRef` | object | no |  | Reserved until the registry is built (ADR 0033): the controller refuses a value with "not available yet". Names a registry tool profile by namespace, name and, optionally, version. Set only one of toolProfile and toolProfileRef. |
+| `spec.toolProfileRef.namespace` | string | yes | min length 1; max length 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |  |
+| `spec.toolProfileRef.name` | string | yes | min length 1; max length 40; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |  |
+| `spec.toolProfileRef.version` | string | no | min length 1; max length 40; pattern `^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$` | Pins one version. Without it the profile's served version applies. |
 | `spec.tools` | array of string | no | max 64 items | Agent-side tool names; each must be offered by the tool profile. |
 | `spec.knowledge` | object | no |  | The knowledge tools and prompt, when the platform has them and the policy allows it. |
 | `spec.knowledge.enabled` | boolean | no |  |  |
@@ -154,6 +158,7 @@ These rules are in the CRD. The API server checks them before the controller see
 | `self.metadata.name.size() <= 40` | the object | name must be at most 40 characters |
 | `self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')` | the object | name must be a DNS label: lower case letters, digits and dashes, starting with a letter |
 | `(has(self.runtime) && has(self.runtime.type) && self.runtime.type == 'container') || has(self.instructions) != has(self.instructionsFrom)` | `spec` | set exactly one of instructions and instructionsFrom |
+| `!(has(self.toolProfile) && has(self.toolProfileRef))` | `spec` | set only one of toolProfile and toolProfileRef |
 <!-- generated:end ad-object-rules -->
 
 ### What the platform decides
@@ -204,35 +209,36 @@ The controller returns these sentences in `status.violations`, in this order of 
 | 15 | instructions are %d bytes; at most %d |
 | 16 | instructions contain something shaped like a secret (%s); remove it |
 | 17 | %s contains something shaped like a secret (%s); remove it |
-| 18 | model %q is not in the platform catalog (%s) |
-| 19 | model %q is not allowed by the platform policy |
-| 20 | toolProfile %q is not defined (defined: %s) |
-| 21 | toolProfile %q is not allowed by the platform policy |
-| 22 | %s adds tools, so it needs a toolProfile: the shared tool server filters on the client side only |
-| 23 | the definition lists tools but names no toolProfile: the shared tool server filters on the client side only |
-| 24 | the platform policy requires a toolProfile |
-| 25 | %s |
-| 26 | the definition lists tool %q twice |
-| 27 | %s is not allowed by the platform policy |
-| 28 | %s is not available on this platform |
-| 29 | knowledge.collections: selecting collections is not available yet; leave the list empty |
-| 30 | notify.destinations: selecting destinations is not available yet; leave the list empty |
-| 31 | memory is not allowed by the platform policy |
-| 32 | memory is not installed on this platform |
-| 33 | the memory expiry job is off, so the time limit would not be enforced; memory is refused until an operator turns it on |
-| 34 | memory.ttlDays must be at least 1 |
-| 35 | memory.ttlDays %d is above the platform maximum of %d |
-| 36 | skill %q is listed twice |
-| 37 | skill %q is not in the platform catalog |
-| 38 | skill %q is not allowed by the platform policy |
-| 39 | skill %q has no version %q in the platform catalog (it offers %q); leave version empty to take it |
-| 40 | egress.allow has %d origins; at most %d are allowed |
-| 41 | egress.allow entry %q is not an origin: use `https://host[:port]` or `http://host[:port]`, a lower case DNS name (a wildcard replaces exactly one leftmost label), no path, no query, no address |
-| 42 | egress.allow lists %q twice |
-| 43 | egress.allow entry %q uses a port of the runtime controller (%s): no origin may use it, whatever the host (it can never be listed) |
-| 44 | egress.allow entry %q is %s (it can never be listed) |
-| 45 | egress.allow entry %q names a cluster-internal or local host (an address, a name without a dot, .svc or .cluster.local, or a last label such as .internal, .local, .lan or .corp that only looks public); the policy cannot allow it unless the operator lists exactly host:port in egress.inClusterDestinations |
-| 46 | egress.allow entry %q is not matched by the platform policy |
+| 18 | toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile |
+| 19 | model %q is not in the platform catalog (%s) |
+| 20 | model %q is not allowed by the platform policy |
+| 21 | toolProfile %q is not defined (defined: %s) |
+| 22 | toolProfile %q is not allowed by the platform policy |
+| 23 | %s adds tools, so it needs a toolProfile: the shared tool server filters on the client side only |
+| 24 | the definition lists tools but names no toolProfile: the shared tool server filters on the client side only |
+| 25 | the platform policy requires a toolProfile |
+| 26 | %s |
+| 27 | the definition lists tool %q twice |
+| 28 | %s is not allowed by the platform policy |
+| 29 | %s is not available on this platform |
+| 30 | knowledge.collections: selecting collections is not available yet; leave the list empty |
+| 31 | notify.destinations: selecting destinations is not available yet; leave the list empty |
+| 32 | memory is not allowed by the platform policy |
+| 33 | memory is not installed on this platform |
+| 34 | the memory expiry job is off, so the time limit would not be enforced; memory is refused until an operator turns it on |
+| 35 | memory.ttlDays must be at least 1 |
+| 36 | memory.ttlDays %d is above the platform maximum of %d |
+| 37 | skill %q is listed twice |
+| 38 | skill %q is not in the platform catalog |
+| 39 | skill %q is not allowed by the platform policy |
+| 40 | skill %q has no version %q in the platform catalog (it offers %q); leave version empty to take it |
+| 41 | egress.allow has %d origins; at most %d are allowed |
+| 42 | egress.allow entry %q is not an origin: use `https://host[:port]` or `http://host[:port]`, a lower case DNS name (a wildcard replaces exactly one leftmost label), no path, no query, no address |
+| 43 | egress.allow lists %q twice |
+| 44 | egress.allow entry %q uses a port of the runtime controller (%s): no origin may use it, whatever the host (it can never be listed) |
+| 45 | egress.allow entry %q is %s (it can never be listed) |
+| 46 | egress.allow entry %q names a cluster-internal or local host (an address, a name without a dot, .svc or .cluster.local, or a last label such as .internal, .local, .lan or .corp that only looks public); the policy cannot allow it unless the operator lists exactly host:port in egress.inClusterDestinations |
+| 47 | egress.allow entry %q is not matched by the platform policy |
 <!-- generated:end ad-violations -->
 
 ## `status`

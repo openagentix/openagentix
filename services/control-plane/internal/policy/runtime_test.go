@@ -183,3 +183,16 @@ func TestBuiltinIsUnaffectedAndContainerIsOffByDefault(t *testing.T) {
 		t.Fatalf("%v", v)
 	}
 }
+
+// ADR 0033: toolProfileRef is refused on every runtime until the controller acts on it, never silently ignored.
+func TestContainerAgentWithToolProfileRefIsRefused(t *testing.T) {
+	v := runC(t, func(d *api.AgentDefinition, _ *catalog.Catalog, _ *catalog.Policy) {
+		d.Spec.ToolProfileRef = &api.ToolProfileRef{Namespace: "security-tools", Name: "lookup"}
+	})
+	if !has(v, "toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile") {
+		t.Fatalf("a container agent with toolProfileRef must be refused: %q", v)
+	}
+	if v := runC(t, nil); has(v, "toolProfileRef") {
+		t.Fatalf("a container agent without it is not told about it: %q", v)
+	}
+}

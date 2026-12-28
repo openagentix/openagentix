@@ -600,6 +600,73 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- if and $c.enabled $a.enabled -}}true{{- end -}}
 {{- end -}}
 
+{{/* "true" when the governed registry (ADR 0033, slice 1) is switched on. Needs the control plane (oa.regCheck fails the render otherwise). */}}
+{{- define "oa.regOn" -}}
+{{- $c := .Values.controlPlane | default dict -}}
+{{- $r := $c.registry | default dict -}}
+{{- if and $c.enabled $r.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* The namespaces whose registry objects the controller serves, as a JSON list: controlPlane.registry.namespaces, or the controller's namespace. */}}
+{{- define "oa.regNamespaces" -}}
+{{- $r := (.Values.controlPlane | default dict).registry | default dict -}}
+{{- $l := $r.namespaces | default list -}}
+{{- if not $l }}{{ $l = list (include "oa.cpNamespace" .) }}{{ end -}}
+{{- $l | toJson -}}
+{{- end -}}
+
+{{/* The registry policy of the platform team (controlPlane.policy.registry) as JSON: {defaultMode, namespaces, platform, breakGlass}. The identity lists are the lists the admission guard has rendered in. */}}
+{{- define "oa.regPolicy" -}}
+{{- $r := ((.Values.controlPlane | default dict).policy | default dict).registry | default dict -}}
+{{- $a := $r.approval | default dict -}}
+{{- dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict) "platform" ($r.platformApproverIdentities | default list) "breakGlass" ($r.breakGlassIdentities | default list) | toJson -}}
+{{- end -}}
+
+{{/* Fails the render when controlPlane.registry is not usable. Prints nothing. Called by control-plane-registry.yaml. */}}
+{{- define "oa.regCheck" -}}
+{{- $c := .Values.controlPlane | default dict -}}
+{{- $r := $c.registry | default dict -}}
+{{- if and (hasKey $r "enabled") (not (kindIs "bool" $r.enabled)) }}{{ fail "controlPlane.registry.enabled must be true or false" }}{{ end -}}
+{{- if and $r.enabled (not $c.enabled) }}{{ fail "controlPlane.registry.enabled needs controlPlane.enabled=true (the controller serves the registry)" }}{{ end -}}
+{{- if $r.enabled -}}
+{{- /* ADR 0033, section 4: without both switches of ADR 0031 every tool gateway pod can read every team's credential Secret, and a derived Secret name would isolate nothing */ -}}
+{{- if not (and .Values.mcp.enabled .Values.mcp.virtual.ownServiceAccounts) }}{{ fail "controlPlane.registry.enabled needs mcp.enabled=true and mcp.virtual.ownServiceAccounts=true (ADR 0033, section 4: otherwise every tool gateway pod could read every team's credential Secret)" }}{{ end -}}
+{{- if not .Values.mcp.serversNamespace }}{{ fail "controlPlane.registry.enabled needs mcp.serversNamespace to be set (ADR 0033, section 4; ADR 0031 Amendment 1): image servers and their runners must live apart from the tool gateways' Secrets" }}{{ end -}}
+{{- $ns := $r.namespaces | default list -}}
+{{- if not (kindIs "slice" $ns) }}{{ fail "controlPlane.registry.namespaces must be a list of namespace names (empty: the controller's namespace)" }}{{ end -}}
+{{- if gt (len $ns) 50 }}{{ fail "controlPlane.registry.namespaces lists more than 50 namespaces (slice 1 serves at most 50, one Role each)" }}{{ end -}}
+{{- if ne (len $ns) (len (uniq $ns)) }}{{ fail "controlPlane.registry.namespaces lists a namespace twice" }}{{ end -}}
+{{- range $n := $ns -}}
+{{- if not (and (kindIs "string" $n) (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $n)) }}{{ fail (printf "controlPlane.registry.namespaces entry %v is not a namespace name" $n) }}{{ end -}}
+{{- end -}}
+{{- $p := ((($c.policy | default dict).registry) | default dict) -}}
+{{- $a := $p.approval | default dict -}}
+{{- $modes := list "self" "two-person" -}}
+{{- $dm := $a.defaultMode | default "self" -}}
+{{- if eq (toString $dm) "policy" }}{{ fail "controlPlane.policy.registry.approval.defaultMode: the mode policy follows in release 0.5 (ADR 0033); use self or two-person" }}{{ end -}}
+{{- if not (has (toString $dm) $modes) }}{{ fail (printf "controlPlane.policy.registry.approval.defaultMode %q must be self or two-person" (toString $dm)) }}{{ end -}}
+{{- $nm := $a.namespaces | default dict -}}
+{{- if not (kindIs "map" $nm) }}{{ fail "controlPlane.policy.registry.approval.namespaces must be a map of namespace name to {mode, approverContact}" }}{{ end -}}
+{{- range $n, $v := $nm -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $n) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces key %q is not a namespace name" $n) }}{{ end -}}
+{{- if not (kindIs "map" $v) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s must be {mode, approverContact}" $n) }}{{ end -}}
+{{- range $k, $_ := $v }}{{ if not (has $k (list "mode" "approverContact")) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s: unknown key %q (mode and approverContact only)" $n $k) }}{{ end }}{{ end -}}
+{{- if eq (toString $v.mode) "policy" }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s.mode: the mode policy follows in release 0.5 (ADR 0033); use self or two-person" $n) }}{{ end -}}
+{{- if not (has (toString $v.mode) $modes) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s.mode %q must be self or two-person" $n (toString $v.mode)) }}{{ end -}}
+{{- if and $v.approverContact (not (and (kindIs "string" $v.approverContact) (regexMatch "^[^\\x00-\\x1f]{1,128}$" $v.approverContact))) }}{{ fail (printf "controlPlane.policy.registry.approval.namespaces.%s.approverContact must be a team or group name of at most 128 characters" $n) }}{{ end -}}
+{{- end -}}
+{{- range $f := list "platformApproverIdentities" "breakGlassIdentities" -}}
+{{- $l := (get $p $f) | default list -}}
+{{- if not (kindIs "slice" $l) }}{{ fail (printf "controlPlane.policy.registry.%s must be a list of user names" $f) }}{{ end -}}
+{{- if ne (len $l) (len (uniq $l)) }}{{ fail (printf "controlPlane.policy.registry.%s lists an identity twice" $f) }}{{ end -}}
+{{- if gt (len $l) 32 }}{{ fail (printf "controlPlane.policy.registry.%s lists more than 32 identities" $f) }}{{ end -}}
+{{- range $i := $l -}}
+{{- if not (and (kindIs "string" $i) (regexMatch "^[^\\s\"'\\\\]{1,256}$" $i)) }}{{ fail (printf "controlPlane.policy.registry.%s entry %v must be a user name of at most 256 characters with no space, quote or backslash" $f $i) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* "true" when the console's Playground takes AgentAccess grants (controlPlane.agentAccess.consolePlayground). */}}
 {{- define "oa.aaConsoleOn" -}}
 {{- $a := (.Values.controlPlane | default dict).agentAccess | default dict -}}

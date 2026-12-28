@@ -113,6 +113,37 @@ block_aa_switch_defaults() {
   yq '.controlPlane.agentAccess' "$VALUES" | jq -r 'to_entries[] | "| `controlPlane.agentAccess.\(.key)` | `\(.value | tojson)` |"'
 }
 
+# The registry (ADR 0033, slice 1): five kinds, each with its own CRD. rg-<kind>-names, -spec-fields and -status-fields; one table of reasons for all;
+# and the defaults of the two value blocks.
+RG_DIR="$ROOT/services/control-plane/crd"
+RG_GO="$ROOT/services/control-plane/internal/api/registry.go"
+for _k in toolserver toolserverversion toolprofile toolprofileversion registryapproval; do
+  eval "block_rg_${_k}_names() { CRD_FILE=\"$RG_DIR/${_k}.yaml\" block_ad_names; }"
+  eval "block_rg_${_k}_spec_fields() { CRD_FILE=\"$RG_DIR/${_k}.yaml\" block_ad_spec_fields; }"
+  eval "block_rg_${_k}_status_fields() { CRD_FILE=\"$RG_DIR/${_k}.yaml\" block_ad_status_fields; }"
+  eval "block_rg_${_k}_object_rules() { CRD_FILE=\"$RG_DIR/${_k}.yaml\" block_ad_object_rules; }"
+done
+block_rg_reasons() {
+  echo "| Kind | Condition | Reason | Status | Meaning |"
+  echo "|---|---|---|---|---|"
+  perl -ne '
+    if (/^\s*"(\w+)\/(\w+)":\s*\{\s*$/) { $k = $1; $c = $2; next }
+    if ($c && /^\s*\{"([^"]+)",\s*"([^"]+)",\s*"((?:[^"\\]|\\.)*)"\},?\s*$/) { my ($re,$s,$m)=($1,$2,$3); $m =~ s/\|/\\|/g; print "| `$k` | `$c` | `$re` | $s | $m |\n"; }' "$RG_GO"
+}
+block_rg_switch_defaults() {
+  echo "| Key | Default |"
+  echo "|---|---|"
+  yq '.controlPlane.registry' "$VALUES" | jq -r 'to_entries[] | "| `controlPlane.registry.\(.key)` | `\(.value | tojson)` |"'
+}
+block_rg_policy_defaults() {
+  echo "| Key | Default |"
+  echo "|---|---|"
+  yq '.controlPlane.policy.registry' "$VALUES" | jq -r '
+    def flat($p): to_entries[] | .key as $k | .value as $v
+      | if ($v | type) == "object" and ($v | length) > 0 then ($v | flat($p + $k + ".")) else "| `controlPlane.policy.registry.\($p + $k)` | `\($v | tojson)` |" end;
+    flat("")'
+}
+
 emit_block() {
   local fn="block_${1//-/_}"
   if ! declare -F "$fn" >/dev/null; then echo "gen-reference: unknown block $1" >&2; return 2; fi
