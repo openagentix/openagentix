@@ -1,0 +1,182 @@
+{{- /*
+The output guard of the tool gateways of the governed registry (ADR 0033 Amendment 7, point 7): what even a compromised controller can write in the tools
+namespace. One ValidatingAdmissionPolicy with a Deny binding, failurePolicy Fail, for the controller's ServiceAccount only, and only for a request in the tools
+namespace (mcp.namespace). Renders nothing unless controlPlane.enabled and controlPlane.registry.enabled are true.
+The seven kinds of one gateway (VirtualMCPServer, MCPGroup, MCPServerEntry, MCPExternalAuthConfig, ServiceAccount, RoleBinding, NetworkPolicy):
+  every name is derived:         gateway, group, account, binding, network policy tp-<profile>-<8 hex>; entry ts-<server>-<8 hex>; auth config <entry>-noauth
+  every object carries           the managed-by label of the controller and the registry-gateway label, and no other label; a delete is judged by the same two labels and the name
+  a key ALLOWLIST                for the spec of the gateway, the entry and the network policy (a field that is not listed is refused, whatever its value)
+  the gateway                    runs as the account of its own name on the group of its own name, takes calls only with the chart's shared identity settings and its own name as
+                                 audience, has an inline allow list of call_tool and list_tools statements only, discovers its backends, and has no pod template
+  an entry                       sits in a group of the same family, takes no plaintext header, names a Secret only by the derived name toolserver.<ns>.<server>.<8 hex>, and
+                                 allows a private endpoint only for a host inside the cluster (ends .svc or .svc.cluster.local)
+  an owner reference             is one VirtualMCPServer of the gateway's own name, on the six other kinds only
+  the binding                    one subject (the account of the same name) and the one Role openagentix-registry-gateway
+  the network policy             ingress only, on the pods of its own gateway, from exactly the two peers of the catalog and one port
+This guard reads only the object it judges. It cannot tell that a Secret named by an entry exists or belongs to the right team (the derived name and the
+owner check are the controller's work, ADR 0033 section 4). Other policies skip the seven kinds in the tools namespace (control-plane-guard.yaml and
+control-plane-guard-workload.yaml say so); this one skips every other namespace, so each write has one judge. Executed in hack/ci/guardtest (make test-guard) and,
+against a real API server, hack/ci/apiserver-test.sh.
+*/ -}}
+{{- if include "oa.regOn" . }}
+{{- $ns := include "oa.cpNamespace" . }}
+{{- $sa := "openagentix-control-plane" }}
+{{- $tns := .Values.mcp.namespace }}
+{{- $rg := include "oa.regGatewaySettings" . | fromJson }}
+{{- $gw := "^tp-[a-z0-9-]{1,20}-[0-9a-f]{8}$" }}
+{{- $ent := "^ts-[a-z0-9-]{1,20}-[0-9a-f]{8}$" }}
+{{- $peerExprs := list }}
+{{- range $p := $rg.peers }}{{ $peerExprs = append $peerExprs (printf "{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': %s}}, 'podSelector': {'matchLabels': %s}}" ($p.namespace | toJson) ($p.podLabels | toJson)) }}{{ end }}
+{{- $peers := printf "dyn([%s])" (join ", " $peerExprs) }}
+{{- $metaKeys := "['name', 'namespace', 'labels', 'annotations', 'ownerReferences', 'uid', 'resourceVersion', 'generation', 'creationTimestamp', 'deletionTimestamp', 'deletionGracePeriodSeconds', 'finalizers', 'managedFields']" }}
+{{- $statement := `^permit[(]principal, action == Action::"(call_tool|list_tools)", resource( == Tool::"[A-Za-z0-9_.-]{1,130}")?[)];$` }}
+{{- $privateHost := `^https?://([a-z0-9]([-a-z0-9]*[a-z0-9])?[.])+svc([.]cluster[.]local)?(:[0-9]{1,5})?([/?#].*)?$` }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-control-plane-guard-registry-gateway
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [toolhive.stacklok.dev]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [virtualmcpservers, mcpgroups, mcpserverentries, mcpexternalauthconfigs]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [serviceaccounts]
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings]
+      - apiGroups: [networking.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [networkpolicies]
+  {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
+    # only the tools namespace: the other namespaces have their own judges (guard-other, guard-workload)
+    - name: only-the-tools-namespace
+      expression: {{ printf "request.namespace == %s" ($tns | toJson) | toJson }}
+  variables:
+    - name: cur
+      expression: "request.operation == 'DELETE' ? dyn(oldObject) : dyn(object)"
+    - name: res
+      expression: "request.resource.resource"
+    - name: nm
+      expression: "variables.cur.metadata.name"
+    - name: del
+      expression: "request.operation == 'DELETE'"
+  validations:
+    - message: "a gateway object: the name must be derived (tp-<profile>-<8 hex> for the gateway, group, account, binding and network policy; ts-<server>-<8 hex> for an entry; <entry>-noauth for its auth config)"
+      expression: >-
+        (variables.res == 'mcpserverentries' ? variables.nm.matches({{ $ent | toJson }})
+          : variables.res == 'mcpexternalauthconfigs' ? (variables.nm.endsWith('-noauth') && variables.nm.substring(0, variables.nm.size() - 7).matches({{ $ent | toJson }}))
+          : variables.nm.matches({{ $gw | toJson }}))
+    - message: "a gateway object: the labels must be exactly the managed-by label of the control plane and openagentix.io/registry-gateway (the name of the gateway, and for the gateway, group, account, binding and network policy their own name)"
+      expression: >-
+        has(variables.cur.metadata.labels) && variables.cur.metadata.labels.size() == 2
+        && variables.cur.metadata.labels.all(k, k in ['app.kubernetes.io/managed-by', 'openagentix.io/registry-gateway'])
+        && 'app.kubernetes.io/managed-by' in variables.cur.metadata.labels && variables.cur.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane'
+        && 'openagentix.io/registry-gateway' in variables.cur.metadata.labels && variables.cur.metadata.labels['openagentix.io/registry-gateway'].matches({{ $gw | toJson }})
+        && (variables.res in ['mcpserverentries', 'mcpexternalauthconfigs'] || variables.cur.metadata.labels['openagentix.io/registry-gateway'] == variables.nm)
+    - message: "a gateway object: the metadata must hold only the name, namespace, labels, annotations, owner references and what the API server adds"
+      expression: "variables.del || variables.cur.metadata.all(k, k in {{ $metaKeys }})"
+    - message: "a gateway object: an owner reference is one VirtualMCPServer of the gateway's own name, on the six kinds that the gateway owns; the gateway has none"
+      expression: >-
+        variables.del || !has(variables.cur.metadata.ownerReferences) || (
+          variables.res != 'virtualmcpservers' && variables.cur.metadata.ownerReferences.size() == 1
+          && variables.cur.metadata.ownerReferences[0].all(k, k in ['apiVersion', 'kind', 'name', 'uid', 'blockOwnerDeletion', 'controller'])
+          && variables.cur.metadata.ownerReferences[0].kind == 'VirtualMCPServer'
+          && variables.cur.metadata.ownerReferences[0].apiVersion.startsWith('toolhive.stacklok.dev/')
+          && variables.cur.metadata.ownerReferences[0].name == variables.cur.metadata.labels['openagentix.io/registry-gateway'])
+    - message: "VirtualMCPServer: the annotations must name the registry namespace, profile, version and hash"
+      expression: >-
+        variables.del || variables.res != 'virtualmcpservers' || (
+          has(variables.cur.metadata.annotations)
+          && ['openagentix.io/registry-namespace', 'openagentix.io/registry-profile', 'openagentix.io/registry-version', 'openagentix.io/registry-hash'].all(k, k in variables.cur.metadata.annotations && variables.cur.metadata.annotations[k].size() <= 256))
+    - message: "VirtualMCPServer: only the listed spec keys, run as the account of the same name on the group of the same name, with no pod template"
+      expression: >-
+        variables.del || variables.res != 'virtualmcpservers' || (
+          variables.cur.spec.all(k, k in ['groupRef', 'serviceAccount', 'config', 'incomingAuth', 'outgoingAuth', 'telemetryConfigRef', 'serviceType', 'sessionAffinity'])
+          && has(variables.cur.spec.serviceAccount) && variables.cur.spec.serviceAccount == variables.nm
+          && variables.cur.spec.groupRef.name == variables.nm)
+    - message: "VirtualMCPServer: calls need the shared identity settings {{ $rg.identityConfig }} with the gateway's own name as audience, and the allow list must be inline call_tool and list_tools statements only"
+      expression: >-
+        variables.del || variables.res != 'virtualmcpservers' || (
+          variables.cur.spec.incomingAuth.all(k, k in ['type', 'oidcConfigRef', 'authzConfig'])
+          && variables.cur.spec.incomingAuth.type == 'oidc'
+          && variables.cur.spec.incomingAuth.oidcConfigRef.name == {{ $rg.identityConfig | toJson }}
+          && has(variables.cur.spec.incomingAuth.oidcConfigRef.audience) && variables.cur.spec.incomingAuth.oidcConfigRef.audience == variables.nm
+          && has(variables.cur.spec.incomingAuth.authzConfig) && variables.cur.spec.incomingAuth.authzConfig.type == 'inline'
+          && variables.cur.spec.incomingAuth.authzConfig.inline.policies.size() <= 300
+          && variables.cur.spec.incomingAuth.authzConfig.inline.policies.all(p, p.matches({{ $statement | toJson }})))
+    - message: "VirtualMCPServer: backends are discovered, and the aggregation denies a tool that no filter lists"
+      expression: >-
+        variables.del || variables.res != 'virtualmcpservers' || (
+          (!has(variables.cur.spec.outgoingAuth) || variables.cur.spec.outgoingAuth.source == 'discovered')
+          && has(variables.cur.spec.config) && variables.cur.spec.config.aggregation.defaultToolVisibility == 'deny'
+          && variables.cur.spec.config.aggregation.conflictResolutionConfig.prefixFormat == {{ $rg.prefixFormat | toJson }})
+    - message: "MCPServerEntry: only the listed spec keys, in a group of the gateway family, with the unauthenticated config of the same name, no plaintext header, and Secrets only by the derived name"
+      expression: >-
+        variables.del || variables.res != 'mcpserverentries' || (
+          variables.cur.spec.all(k, k in ['remoteUrl', 'allowPrivateEndpoint', 'transport', 'groupRef', 'externalAuthConfigRef', 'headerForward'])
+          && variables.cur.spec.groupRef.name.matches({{ $gw | toJson }})
+          && variables.cur.spec.groupRef.name == variables.cur.metadata.labels['openagentix.io/registry-gateway']
+          && has(variables.cur.spec.externalAuthConfigRef) && variables.cur.spec.externalAuthConfigRef.name == variables.nm + '-noauth'
+          && variables.cur.spec.transport in ['streamable-http', 'sse']
+          && variables.cur.spec.remoteUrl.matches('^https?://[^\\s"\'\\\\]{1,1000}$')
+          && (!has(variables.cur.spec.headerForward) || (
+                variables.cur.spec.headerForward.all(k, k == 'addHeadersFromSecret')
+                && variables.cur.spec.headerForward.addHeadersFromSecret.size() <= 1
+                && variables.cur.spec.headerForward.addHeadersFromSecret.all(h,
+                     h.all(k, k in ['headerName', 'valueSecretRef'])
+                     && h.headerName.matches('^[A-Za-z][A-Za-z0-9-]{0,63}$')
+                     && h.valueSecretRef.all(k, k in ['name', 'key'])
+                     && h.valueSecretRef.key.matches('^[-._a-zA-Z0-9]{1,253}$')
+                     && h.valueSecretRef.name.matches('^toolserver[.][a-z0-9-]+[.][a-z0-9-]+[.][0-9a-f]{8}$')))))
+    - message: "MCPServerEntry: allowPrivateEndpoint is allowed only for a host inside the cluster (it ends in .svc or .svc.cluster.local)"
+      expression: >-
+        variables.del || variables.res != 'mcpserverentries' || !has(variables.cur.spec.allowPrivateEndpoint) || variables.cur.spec.allowPrivateEndpoint == false
+        || variables.cur.spec.remoteUrl.matches({{ $privateHost | toJson }})
+    - message: "MCPExternalAuthConfig: the type must be unauthenticated"
+      expression: "variables.del || variables.res != 'mcpexternalauthconfigs' || (variables.cur.spec.all(k, k == 'type') && variables.cur.spec.type == 'unauthenticated')"
+    - message: "MCPGroup: only a description in the spec"
+      expression: "variables.del || variables.res != 'mcpgroups' || !has(variables.cur.spec) || variables.cur.spec.all(k, k == 'description')"
+    - message: "ServiceAccount: no secrets, pull secrets or token settings"
+      expression: "variables.del || variables.res != 'serviceaccounts' || (!has(variables.cur.secrets) && !has(variables.cur.imagePullSecrets) && !has(variables.cur.automountServiceAccountToken))"
+    - message: "RoleBinding: one subject, the account of the same name in the tools namespace, and the one Role {{ $rg.role }}"
+      expression: >-
+        variables.del || variables.res != 'rolebindings' || (
+          has(variables.cur.subjects) && variables.cur.subjects.size() == 1
+          && variables.cur.subjects[0].kind == 'ServiceAccount' && variables.cur.subjects[0].name == variables.nm && variables.cur.subjects[0].namespace == {{ $tns | toJson }}
+          && variables.cur.roleRef.kind == 'Role' && variables.cur.roleRef.name == {{ $rg.role | toJson }})
+    - message: "NetworkPolicy: ingress only, on the pods of its own gateway, from the two peers of the catalog on one port, and nothing else"
+      expression: >-
+        variables.del || variables.res != 'networkpolicies' || (
+          variables.cur.spec.all(k, k in ['podSelector', 'policyTypes', 'ingress'])
+          && variables.cur.spec.policyTypes == ['Ingress']
+          && variables.cur.spec.podSelector.all(k, k == 'matchLabels')
+          && variables.cur.spec.podSelector.matchLabels.size() == 2
+          && variables.cur.spec.podSelector.matchLabels['app'] == 'virtualmcpserver'
+          && variables.cur.spec.podSelector.matchLabels['toolhive-name'] == variables.nm
+          && variables.cur.spec.ingress.size() == 1
+          && variables.cur.spec.ingress[0].all(k, k in ['from', 'ports'])
+          && variables.cur.spec.ingress[0].ports == dyn([{'protocol': dyn('TCP'), 'port': dyn({{ $rg.port }})}])
+          && variables.cur.spec.ingress[0].from == {{ $peers }})
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-control-plane-guard-registry-gateway
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  policyName: openagentix-control-plane-guard-registry-gateway
+  validationActions: [Deny]
+{{- end }}

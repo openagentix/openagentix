@@ -758,8 +758,8 @@ controlPlane:
     # Keep it above policy.access.maxGrants.
     maxObjects: 100
   # The governed registry of tool servers and tool profiles (ADR 0033, slice 1): the kinds ToolServer, ToolServerVersion, ToolProfile, ToolProfileVersion and
-  # RegistryApproval, their admission guard and their Roles. OFF by default and nothing is rendered while it is off. In this release the CRDs, the guard and the
-  # Roles exist and the controller does not act on the kinds yet. It needs controlPlane.enabled, mcp.virtual.ownServiceAccounts=true and mcp.serversNamespace
+  # RegistryApproval, their admission guard and their Roles. OFF by default and nothing is rendered while it is off. The controller renders one tool gateway for each served
+  # team profile version in mcp.namespace (ADR 0033 Amendment 7); no agent uses them yet. It needs controlPlane.enabled, mcp.virtual.ownServiceAccounts=true and mcp.serversNamespace
   # (ADR 0031: without both, every tool gateway pod could read every team's credential Secret). The platform's own settings are in policy.registry below.
   registry:
     enabled: false
@@ -769,6 +769,11 @@ controlPlane:
     # The most objects of each kind one served namespace may hold: a ResourceQuota (count/<kind>.openagentix.io) in every served namespace, and the bound of the
     # controller's lists. The defaults are the design targets of ADR 0033 section 7. When a count is reached no new object of that kind can be created, a Retired
     # approval included: raise the number here, or have a break-glass identity clean up. The platform deny list works whatever the counts are.
+    # The most tool gateways (one pod each) the controller keeps (ADR 0033 Amendment 7): per served namespace, and in the cluster. A version that would pass a
+    # cap gets no gateway: its profile says NotRendered and names the cap. A gateway that exists is never removed because of a cap. Whole numbers from 1 to 100000;
+    # the per-namespace cap may not be more than the total. Changing either restarts the controller (the policy file changes).
+    maxGatewaysPerNamespace: 20
+    maxGateways: 200
     quota:
       toolServers: 1000
       toolServerVersions: 10000

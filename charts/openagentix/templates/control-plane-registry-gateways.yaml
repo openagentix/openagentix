@@ -1,0 +1,84 @@
+{{- /*
+The Roles of the tool gateways of the governed registry (ADR 0033 Amendment 7). Renders nothing unless controlPlane.enabled and controlPlane.registry.enabled are
+true (with the registry off the chart renders byte-identically to a chart without this file). All of it is in the tools namespace (mcp.namespace).
+  openagentix-registry-gateway                  the one Role of every registry gateway: the rules of a tool server account of ADR 0031 (read the tool group kinds, report
+                                                the gateway's own status, read ConfigMaps) with no right on Secrets. The controller binds it to each gateway's account.
+  openagentix-control-plane-registry-gateways   the controller's Role: create, patch and delete the seven kinds of a gateway and nothing else, read and watch its own
+                                                gateways, and `bind` on the one Role above by name. No Secret of any kind, no `escalate`, no wildcard. The output guard
+                                                (control-plane-guard-registry-gateway.yaml) limits what these writes may say.
+*/ -}}
+{{- if include "oa.regOn" . }}
+{{- $tns := .Values.mcp.namespace }}
+{{- $sa := "openagentix-control-plane" }}
+{{- $cpns := include "oa.cpNamespace" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openagentix-registry-gateway
+  namespace: {{ $tns }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [toolhive.stacklok.dev]
+    resources: [mcpgroups, mcpservers, mcpremoteproxies, mcpserverentries, mcpexternalauthconfigs, mcptoolconfigs]
+    verbs: [get, list, watch]
+  - apiGroups: [toolhive.stacklok.dev]
+    resources: [virtualmcpservers]
+    verbs: [get]
+  - apiGroups: [toolhive.stacklok.dev]
+    resources: [virtualmcpservers/status]
+    verbs: [update, patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}-registry-gateways
+  namespace: {{ $tns }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+rules:
+  # the gateway itself is also read and watched (its own cache, its uid, its readiness); the other six kinds are written, never read
+  - apiGroups: [toolhive.stacklok.dev]
+    resources: [virtualmcpservers]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [toolhive.stacklok.dev]
+    resources: [mcpgroups, mcpserverentries, mcpexternalauthconfigs]
+    verbs: [create, patch, delete]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [create, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [create, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [create, patch, delete]
+  # bind the one Role of the gateways and no other (the API server refuses a binding to a Role the controller does not hold, unless it may bind it)
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles]
+    verbs: [bind]
+    resourceNames: [openagentix-registry-gateway]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}-registry-gateways
+  namespace: {{ $tns }}
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ $cpns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $sa }}-registry-gateways
+{{- end }}

@@ -55,6 +55,11 @@ spec:
         operations: [CREATE, UPDATE, DELETE]
         resources: [{{ $k.id }}]
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
+  {{- if and (include "oa.regOn" $) (has $k.id (list "serviceaccounts" "networkpolicies")) }}
+    # the tool gateways of the registry (ADR 0033 Amendment 7) write these two kinds in the tools namespace: control-plane-guard-registry-gateway.yaml judges them there
+    - name: not-the-tools-namespace
+      expression: {{ printf "request.namespace != %s" ($.Values.mcp.namespace | toJson) | toJson }}
+  {{- end }}
   variables:
     - name: cur
       expression: "dyn(object)"
