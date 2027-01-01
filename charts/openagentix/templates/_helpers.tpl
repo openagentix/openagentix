@@ -1116,7 +1116,7 @@ CIDR parser; it is stricter than Go's (no embedded IPv4 form), so an entry that 
 
 {{/* networkPolicy.dnsExtraPodLabels (ADR 0006 Amendment 7, issue #387): extra DNS pods in kube-system, chosen by label (NodeLocal DNSCache: k8s-app=node-local-dns).
 On GKE Dataplane V2 an ipBlock rule did not match traffic to the cache pods, a namespace and pod selector did. Returns the list of label maps as JSON ("[]" when empty).
-The list is narrow: at most 4 entries, no duplicate, each a non-empty map of at most 3 labels with string keys and non-empty string values. An empty map would select every pod of kube-system. */}}
+The list is narrow: at most 4 entries, no duplicate, each a non-empty map of at most 3 labels that follow Kubernetes label syntax (key: optional DNS-subdomain prefix and a name; name and value at most 63 characters, alphanumeric at both ends; the value is not empty). An empty map would select every pod of kube-system. */}}
 {{- define "oa.dnsExtraPodLabels" -}}
 {{- $v := .Values.networkPolicy.dnsExtraPodLabels | default list -}}
 {{- if not (kindIs "slice" $v) }}{{ fail (printf "networkPolicy.dnsExtraPodLabels must be a list of label maps, got %v" $v) }}{{ end -}}
@@ -1128,6 +1128,17 @@ The list is narrow: at most 4 entries, no duplicate, each a non-empty map of at 
 {{- if gt (len .) 3 }}{{ fail (printf "networkPolicy.dnsExtraPodLabels entry %v has more than 3 labels" .) }}{{ end -}}
 {{- range $k, $l := . }}
 {{- if or (not (kindIs "string" $l)) (eq $l "") }}{{ fail (printf "networkPolicy.dnsExtraPodLabels label %s must have a non-empty string value" $k) }}{{ end -}}
+{{- /* Kubernetes label syntax: key = optional DNS-subdomain prefix (at most 253) and "/" and a name; name and value at most 63 characters, alphanumeric at both ends */ -}}
+{{- $nameRe := "^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$" -}}
+{{- $parts := splitList "/" $k -}}
+{{- if gt (len $parts) 2 }}{{ fail (printf "networkPolicy.dnsExtraPodLabels key %q has more than one slash" $k) }}{{ end -}}
+{{- $name := last $parts -}}
+{{- if or (gt (len $name) 63) (not (regexMatch $nameRe $name)) }}{{ fail (printf "networkPolicy.dnsExtraPodLabels key %q is not a label key: the name after the optional prefix is 1 to 63 letters, digits, - _ . and starts and ends with a letter or digit" $k) }}{{ end -}}
+{{- if eq (len $parts) 2 }}
+{{- $prefix := first $parts -}}
+{{- if or (eq $prefix "") (gt (len $prefix) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*$" $prefix)) }}{{ fail (printf "networkPolicy.dnsExtraPodLabels key %q has a prefix that is not a DNS name (lower case, at most 253 characters)" $k) }}{{ end -}}
+{{- end }}
+{{- if or (gt (len $l) 63) (not (regexMatch $nameRe $l)) }}{{ fail (printf "networkPolicy.dnsExtraPodLabels label %s has a value that is not a label value: 1 to 63 letters, digits, - _ . and starts and ends with a letter or digit" $k) }}{{ end -}}
 {{- end }}
 {{- end -}}
 {{- toJson $v -}}

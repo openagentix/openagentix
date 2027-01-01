@@ -20,15 +20,21 @@ t "the reason is printed with its count" "$(sed -n 2p <<<"$OUT")" "      skipped
 OUT=$(pass=10 fail=0; smoke_summary_reset; smoke_skip 2 "a"; smoke_skip 3 "b"; smoke_summary)
 t "two skips add up" "$(sed -n 1p <<<"$OUT")" "smoke: passed=10 failed=0 skipped=5"
 
-OUT=$(pass=10 fail=0; smoke_summary_reset; smoke_skip ? "SMOKE_CONSOLE=0, the profile has no console"; smoke_skip 2 "b"; smoke_summary)
+OUT=$(pass=10 fail=0; smoke_summary_reset; smoke_skip '?' "SMOKE_CONSOLE=0, the profile has no console"; smoke_skip 2 "b"; smoke_summary)
 t "an unknown count is shown with a plus" "$(sed -n 1p <<<"$OUT")" "smoke: passed=10 failed=0 skipped=2+"
 t "an unknown count is named in its line" "$(sed -n 2p <<<"$OUT")" "      skipped some: SMOKE_CONSOLE=0, the profile has no console"
 
-OUT=$(pass=1 fail=0; smoke_summary_reset; smoke_skip ? "only unknown"; smoke_summary | sed -n 1p)
+OUT=$(pass=1 fail=0; smoke_summary_reset; smoke_skip '?' "only unknown"; smoke_summary | sed -n 1p)
 t "only unknown skips: skipped=some" "$OUT" "smoke: passed=1 failed=0 skipped=some"
 
 OUT=$(pass=1 fail=0; smoke_summary_reset; smoke_skip abc "bad count" 2>&1; echo "rc=$?")
 t "a count that is not a number or ? is refused" "$(grep -c 'rc=1' <<<"$OUT")" 1
+
+# "?" is a glob: with a one-character file in the working directory an unquoted ? would be replaced by that name and the skip would be lost
+GD=$(mktemp -d); touch "$GD/x"
+OUT=$(cd "$GD" && pass=1 fail=0 && . "$OLDPWD/hack/ci/lib/smoke-summary.sh" && smoke_summary_reset && smoke_skip '?' "glob" && smoke_summary | sed -n 1p); rm -rf "$GD"
+t "an unknown count still counts with a one-character file present" "$OUT" "smoke: passed=1 failed=0 skipped=some"
+t "smoke.sh never passes an unquoted ? to smoke_skip" "$(grep -c 'smoke_skip ? ' hack/ci/smoke.sh)" 0
 
 # smoke.sh itself: it sources the library, has no bare summary line, and every skipped block reports
 t "smoke.sh sources the summary library" "$(grep -c '^\. hack/ci/lib/smoke-summary.sh' hack/ci/smoke.sh)" 1

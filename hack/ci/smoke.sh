@@ -70,7 +70,7 @@ if [ "$STUB" = 1 ]; then
   grep -qi 'Example Domain' <<<"$ANS" && bad "the page was fetched: the profile did not stop the fetch tool" || ok "no page content came back: the agent has no fetch tool"
 else
   echo "      (skipped with a real model: the prompt is scripted for the stub)"
-  smoke_skip ? "SMOKE_STUB=0: the checks that expect the stub model's scripted answers"
+  smoke_skip '?' "SMOKE_STUB=0: the checks that expect the stub model's scripted answers"
 fi
 
 echo "# 4. a forbidden definition is refused"
@@ -158,11 +158,11 @@ if [ "${SMOKE_CONSOLE:-1}" = 1 ]; then
     check "the console log holds no message text and no answer text" "$(grep -c -i 'lodash\|stub model' <<<"$CL")" 0
   else
     echo "# 5b. the Playground route (skipped: SMOKE_PLAYGROUND=0)"
-    smoke_skip ? "SMOKE_PLAYGROUND=0: the Playground route checks (console.playground is off)"
+    smoke_skip '?' "SMOKE_PLAYGROUND=0: the Playground route checks (console.playground is off)"
   fi
 else
   echo "# 5. console API (skipped: SMOKE_CONSOLE=0, the profile has no console)"
-  smoke_skip ? "SMOKE_CONSOLE=0: the console API and Playground checks (the profile has no console)"
+  smoke_skip '?' "SMOKE_CONSOLE=0: the console API and Playground checks (the profile has no console)"
 fi
 
 # 6. bring your own agent (ADR 0015), only when the quick start was installed with QUICKSTART_BYO=1 (SMOKE_BYO=1)
@@ -313,7 +313,7 @@ if [ "${SMOKE_BYO:-0}" = 1 ]; then
   refuse_def byo-bad-tools "tools cannot be listed" "$GOODREF" '{"tools":["osv_query_vulnerability"]}'
   refuse_def byo-bad-profile "is not defined" "$GOODREF" '{"toolProfile":"nope"}'
 else
-  smoke_skip ? "SMOKE_BYO is not 1: the container agent checks (the quick start was not installed with QUICKSTART_BYO=1)"
+  smoke_skip '?' "SMOKE_BYO is not 1: the container agent checks (the quick start was not installed with QUICKSTART_BYO=1)"
 fi
 
 echo

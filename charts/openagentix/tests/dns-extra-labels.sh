@@ -43,6 +43,25 @@ dlfail "an empty label value is refused" '[{"k8s-app":""}]'
 dlfail "an entry twice is refused" '[{"k8s-app":"node-local-dns"},{"k8s-app":"node-local-dns"}]'
 dlfail "more than 4 entries are refused" '[{"a":"1"},{"a":"2"},{"a":"3"},{"a":"4"},{"a":"5"}]'
 dlfail "more than 3 labels in an entry are refused" '[{"a":"1","b":"2","c":"3","d":"4"}]'
+# Kubernetes label syntax: key = optional DNS-subdomain prefix (max 253) + "/" + name; name and value max 63 chars, alphanumeric at both ends; value non-empty here
+dlfail "an empty key is refused" '[{"":"x"}]'
+dlfail "a key with a space is refused" '[{"a b":"x"}]'
+dlfail "a key with two slashes is refused" '[{"a/b/c":"x"}]'
+dlfail "a key with a quote is refused" '[{"a\"b":"x"}]'
+dlfail "a key that starts with a dash is refused" '[{"-a":"x"}]'
+dlfail "a key name above 63 characters is refused" "[{\"$(printf 'a%.0s' $(seq 1 64))\":\"x\"}]"
+dlfail "a key prefix above 253 characters is refused" "[{\"$(printf 'a%.0s' $(seq 1 254))/name\":\"x\"}]"
+dlfail "a key prefix with upper case is refused" '[{"Example.com/name":"x"}]'
+dlfail "a key with an empty name is refused" '[{"example.com/":"x"}]'
+dlfail "a value with a space is refused" '[{"k8s-app":"a b"}]'
+dlfail "a value with a newline is refused" '[{"k8s-app":"a\nb"}]'
+dlfail "a value with a quote is refused" '[{"k8s-app":"a\"b"}]'
+dlfail "a value that ends with a dash is refused" '[{"k8s-app":"a-"}]'
+dlfail "a value above 63 characters is refused" "[{\"k8s-app\":\"$(printf 'a%.0s' $(seq 1 64))\"}]"
+dlfail "a value of 100000 characters is refused" "[{\"k8s-app\":\"$(head -c 100000 /dev/zero | tr '\0' a)\"}]"
+for ok in '[{"k8s-app":"node-local-dns"}]' '[{"example.com/name":"a_b.c-d"}]' '[{"a":"A"}]' "[{\"k8s-app\":\"$(printf 'a%.0s' $(seq 1 63))\"}]"; do
+  eq "valid labels render: ${ok:0:50}" "$([ -z "$(render_err --set-json "networkPolicy.dnsExtraPodLabels=$ok")" ] && echo rendered || echo failed)" rendered
+done
 eq "a bad value fails the render even when nothing uses it (default values)" "$(render_err --set-json 'networkPolicy.dnsExtraPodLabels=[{}]' | /usr/bin/grep -cF networkPolicy.dnsExtraPodLabels)" 1
 eq "a valid entry renders" "$([ -z "$(render_err "${DXA[@]}" --set-json "$DLV")" ] && echo rendered || echo failed)" rendered
 

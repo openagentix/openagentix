@@ -23,9 +23,11 @@
 # (allowInsecureHTTP) need an extra egress rule of your own.
 #
 # DNS: the rule below admits the kube-dns pods only. With NodeLocal DNSCache the
-# pod asks a link-local address on its own node (commonly 169.254.20.10), which
-# this policy blocks (169.254.0.0/16 is excluded on purpose, it holds cloud
-# metadata); add a /32 ipBlock for that exact address on UDP/TCP 53 if you run it.
+# pod asks the cache pods of kube-system, which this policy blocks. Add a second
+# peer to the DNS rule: a namespaceSelector for kube-system together with a
+# podSelector for the label k8s-app: node-local-dns, on UDP/TCP 53. An ipBlock
+# for the cache address does not work: on GKE Dataplane V2 it did not match the
+# cache pods (issue #387). The chart does this with networkPolicy.dnsExtraPodLabels.
 # Names that resolve only through DNS are the one thing this policy cannot
 # police: a webhook hostname that resolves to a public address is allowed.
 #
