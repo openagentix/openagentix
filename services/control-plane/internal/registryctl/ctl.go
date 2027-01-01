@@ -198,6 +198,8 @@ type Controller struct {
 	phaseLock   map[string]*sync.Mutex // one reader of a namespace's phase at a time
 	onChange    []func(Key)
 	profHash    map[Key][32]byte
+	held        map[Key]registry.Held // set by the gateway controller (gateway.go)
+	facts       map[Key]*GatewayFacts
 
 	q         *queue
 	readyFlag atomic.Bool
@@ -242,6 +244,7 @@ func New(cfg Config) (*Controller, error) {
 		q: newQueue(), retries: map[Key]func(){}, refused: map[okey]bool{},
 		memo: map[Key]memoEntry{}, retiredSeen: map[okey]map[string]string{}, dels: map[string]uint64{}, phaseRead: map[string]bool{}, phaseKick: map[string]chan struct{}{},
 		phases: map[string]*phaseEntry{}, phaseLock: map[string]*sync.Mutex{}, profHash: map[Key][32]byte{},
+		held: map[Key]registry.Held{}, facts: map[Key]*GatewayFacts{},
 	}
 	for _, ns := range c.served {
 		c.phaseLock[ns] = &sync.Mutex{}

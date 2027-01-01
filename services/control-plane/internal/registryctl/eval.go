@@ -29,6 +29,9 @@ type snapshot struct {
 	stopped   map[registry.KnownKey]string // the versions of this item this run saw Retired or Deprecated, with the state (memory that only says no)
 	dels      uint64                       // the deletion counter of the namespace when the caches were copied
 	usedBy    int32                        // servers: the profiles that pin a version of it
+	held      registry.Held                // profiles: what the gateway controller holds back
+	facts     *GatewayFacts                // profiles: what the gateway controller knows of the gateways (immutable once stored)
+	reach     map[string]string            // servers: status.reachable of each version object
 }
 
 type orphan struct {
@@ -97,7 +100,7 @@ func (c *Controller) evaluate(ctx context.Context, k Key) {
 			continue
 		}
 		c.noteState(k.NS, vk, v, ns.Mode)
-		write(vk, v.Name, c.versionStatus(vk, v, o, snap.aobj, stamp))
+		write(vk, v.Name, c.versionStatus(vk, k.NS, v, o, snap, stamp))
 		for _, a := range v.Approvals {
 			if ao := snap.aobj[a.Name]; ao != nil {
 				write(api.RegistryApprovalKind, a.Name, c.approvalStatus(a, ao, stamp))
@@ -120,7 +123,7 @@ func (c *Controller) itemInput(k Key, snap snapshot, ns registry.Namespace) regi
 	return registry.ItemInput{
 		Namespace: ns, PlatformNamespace: c.platform, Policy: c.pol, Now: c.cfg.Now(),
 		Kind: k.Kind, Name: k.Name, Exists: snap.exists, Versions: snap.versions, Approvals: snap.approvals,
-		Known: snap.known, Stopped: snap.stopped, Servers: snap.servers, LoadedNamespaces: snap.loaded,
+		Known: snap.known, Stopped: snap.stopped, Servers: snap.servers, LoadedNamespaces: snap.loaded, Held: snap.held,
 	}
 }
 
@@ -273,6 +276,19 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 			}
 		}
 		s.usedBy = int32(len(profiles))
+		s.reach = map[string]string{}
+		for name := range c.versionsByItem[k] {
+			s.reach[name] = c.reachOf(registry.ServerKey{Namespace: k.NS, Name: name})
+		}
+	}
+	if k.Kind == api.ToolProfileKind {
+		if h := c.held[k]; len(h) > 0 {
+			s.held = make(registry.Held, len(h))
+			for vk, m := range h {
+				s.held[vk] = m
+			}
+		}
+		s.facts = c.facts[k]
 	}
 	return s
 }
