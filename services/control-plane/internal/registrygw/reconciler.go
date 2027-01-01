@@ -956,7 +956,7 @@ func (r *Reconciler) rollback(ctx context.Context, g Gateway, at *attempt) {
 		}
 		err := r.cfg.Kube.DeleteIfUID(ctx, x.m, x.uid)
 		if err != nil && !kube.IsNotFound(err) {
-			r.cfg.Log.Warn("an object of a tool gateway that was refused could not be removed: the next pass does it", "outcome", "rollback_failed", "namespace", g.Namespace, "profile", g.Profile, "version", g.Version, "kind", x.m.Resource.Plural, "err", err)
+			r.cfg.Log.Warn("an object of a tool gateway that was refused could not be removed: it is tried once and not again", "outcome", "rollback_failed", "namespace", g.Namespace, "profile", g.Profile, "version", g.Version, "kind", x.m.Resource.Plural, "err", err)
 			continue
 		}
 		r.mu.Lock()

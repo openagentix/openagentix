@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
+	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
 )
 
@@ -169,5 +170,40 @@ func TestLookupAndDeleteIfUIDRefuseWhatTheAdapterDidNotList(t *testing.T) {
 	}
 	if o, err := k.Lookup(context.Background(), kube.Manifest{Resource: gw, Object: obj, Namespace: "tools"}); err != nil || o != nil || len(r.calls) != 1 {
 		t.Fatalf("control: %v %v %v", o, err, r.calls)
+	}
+}
+
+// The rollback deletes by uid: the request carries the uid as a precondition, so an object that somebody else made at the same name (another uid) is not deleted.
+func TestDeleteIfUIDSendsTheUidPreconditionAndLeavesAnObjectWithAnotherUid(t *testing.T) {
+	srv := kubetest.New()
+	defer srv.Close()
+	cl := kube.New(srv.URL, srv.Client(), func() (string, error) { return "t", nil })
+	res := kube.Resource{Version: "v1", Plural: "serviceaccounts", Kind: "ServiceAccount", Namespaced: true}
+	k, err := registrygw.NewKube(cl, "tools", []kube.Resource{res}, "a=b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := kube.Manifest{Resource: res, Namespace: "tools", Object: kube.Object{"metadata": map[string]any{"name": "x"}}}
+	made := srv.Seed("serviceaccounts", kube.Object{"metadata": map[string]any{"namespace": "tools", "name": "x"}})
+	uid := kube.Meta(made).String("uid")
+	if uid == "" {
+		t.Fatal("the fake gave no uid")
+	}
+	if err := k.DeleteIfUID(context.Background(), m, "another-uid"); !kube.IsConflict(err) {
+		t.Fatalf("a delete with another uid: %v", err)
+	}
+	if _, ok := srv.Get("serviceaccounts", "tools", "x"); !ok {
+		t.Fatal("an object with another uid was deleted")
+	}
+	if err := k.DeleteIfUID(context.Background(), m, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := srv.Get("serviceaccounts", "tools", "x"); ok {
+		t.Fatal("the object with the uid was not deleted")
+	}
+	for _, r := range srv.Requests() {
+		if r.Method == "DELETE" && !strings.Contains(string(r.Body), `"uid"`) {
+			t.Errorf("a delete without the uid precondition: %s", r.Body)
+		}
 	}
 }
