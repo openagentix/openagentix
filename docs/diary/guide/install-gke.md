@@ -1,7 +1,7 @@
 ---
 title: Install on GKE (run once)
 sidebar_position: 3.7
-description: The quick start was installed once on a GKE Standard cluster on 2026-11-26, with the images built in Cloud Build by hand. The runbook as it was run, the timings, what it proved and what it did not, the teardown, and the helper scripts in hack/gke.
+description: The quick start was installed on GKE Standard clusters on 2026-11-26, 2026-12-19 and 2027-01-01. The first run used images built in Cloud Build by hand; the last run used images the installer built itself. The runbook as it was run, the timings, what it proved and what it did not, the teardown, and the helper scripts in hack/gke.
 ---
 
 # Install on GKE (run once)
@@ -10,12 +10,20 @@ description: The quick start was installed once on a GKE Standard cluster on 202
 
 Read the limits before you read this as "GKE is supported":
 
-- **The images were a manual step.** They were built in Cloud Build and passed to the chart in a values file, and the installer was told not to build them (`SKIP_*_IMAGE=1`). The installer's own registry mode (`IMAGE_REGISTRY`, [issue 162](https://github.com/openagentix/openagentix/issues/162), ADR 0022) was added after this run and is tested offline only; it has not been run on GKE.
+- **The images were a manual step in this run.** They were built in Cloud Build and passed to the chart in a values file, and the installer was told not to build them (`SKIP_*_IMAGE=1`). The installer's own registry mode (`IMAGE_REGISTRY`, [issue 162](https://github.com/openagentix/openagentix/issues/162), ADR 0022) was added after this run. It ran once on GKE on 2027-01-01, see [Clusters tested](#clusters-tested).
 - **One manual `kubectl` patch was needed:** the new cluster had no default StorageClass, and the preflight stopped the install until one was marked.
 - **The model gateway's Service got a public load balancer address.** This is the known gap ([issue 165](https://github.com/openagentix/openagentix/issues/165), ADR 0023 in [PR 173](https://github.com/openagentix/openagentix/pull/173)). Nothing else of the install was exposed.
 - One run, one node, one zone, about 21 minutes. Not shown: a real model, bring your own agent, Autopilot, GKE Sandbox, arm64, a long run, the console in a browser. The full list is in [What was not shown](#what-was-not-shown).
 
-The helper scripts in [`hack/gke/`](https://github.com/openagentix/openagentix/tree/main/hack/gke) repeat the run in a new project and delete it at the end. They were written from this run afterwards and are tested offline only (a fake `gcloud`); they have not been run against a real project yet.
+The helper scripts in [`hack/gke/`](https://github.com/openagentix/openagentix/tree/main/hack/gke) repeat the run in a new project and delete it at the end. They were written from this run afterwards and are tested offline with a fake `gcloud`. The 2027-01-01 run used them against a real project (`up.sh`, `install.sh`, `down.sh`); see [Clusters tested](#clusters-tested) for which parts.
+
+## Clusters tested
+
+| Date | Cluster | What ran | What it showed | Limits |
+|---|---|---|---|---|
+| 2026-11-26 | GKE Standard `1.37.2-gke.1606000`, 1 Spot `c3-standard-4`, Dataplane V2 | The quick start by hand; images from Cloud Build; `NODE_SETTINGS=daemonset` | Smoke 13 of 13, network policy enforced | One node. NodeLocal DNSCache was not checked. `standard-rwo` marked by hand |
+| 2026-12-19 | GKE Standard `1.37.3-gke.1094000`, 3 Spot `c3-standard-4`, Dataplane V2, NodeLocal DNSCache on | Two replicas of the gate and the console; nine images from Cloud Build; the installer ran from a VM | Smoke 24 of 27 until a DNS rule was added by hand, then 32 of 32 (issue #387) | By hand, one run |
+| 2027-01-01 | GKE Standard `1.37.3-gke.1094000`, 3 Spot `c3-standard-4`, Dataplane V2, NodeLocal DNSCache added later | `hack/gke/up.sh` and `hack/gke/install.sh` against a new project, with `GKE_IMAGES=installer`: the installer built and pushed four images itself; a node settings comparison; egress and a tool call on kagent 1.1.1; two replicas | See the sections below. Stub model only. About 48 minutes, then the project was deleted | One run. `RELEASE_VERSION` and `IMAGES=all` were not run. Issue #387 is not fixed |
 
 ## Result at a glance
 
@@ -211,7 +219,7 @@ SKIP_A2A_GATE_IMAGE=1 SKIP_STUB_MODEL_IMAGE=1 SKIP_CONTROL_PLANE_IMAGE=1 SKIP_CO
 VALUES_FILE=gke-images.yaml ./install.sh 2>&1 | tee gke-install.log
 ```
 
-- `NODE_SETTINGS=daemonset` applies the DaemonSet that sets `proxy_arp` and `proxy_ndp` on the node. It rolled out on GKE. Whether it is needed there was **not** tested (no run without it).
+- `NODE_SETTINGS=daemonset` applies the DaemonSet that sets `proxy_arp` and `proxy_ndp` on the node. It rolled out on GKE. In this run it was not compared with a run without it; the 2027-01-01 run did that once, see [Node settings](#node-settings-observed-on-2027-01-01).
 - `SKIP_SKILL=1`: the example skill needs a local registry; the quick start does not use it.
 - Result: exit 0 after 625 s; `AgentDefinition quickstart` Ready at +625 s; 49 pods Running; the four images were pulled from Artifact Registry.
 
@@ -245,7 +253,7 @@ On 2026-12-19 the cluster ran Dataplane V2 with NodeLocal DNSCache. The DNS rule
 
 The chart has one value for a destination it does not know, `networkPolicy.dnsExtraCIDRs` (a list of CIDRs, empty by default). When it is set, every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs, Agent Kourier's broker and the per-agent policy of container agents) also allows UDP and TCP port 53, and only port 53, to those CIDRs. The list is narrow on purpose: at most 8 entries, an IPv4 prefix of /24 or longer, an IPv6 prefix of /120 or longer. **Port 53 to an address is a network path to whatever listens there, not only DNS: list only the DNS address of your cluster, never a range.**
 
-**This is not proven on GKE yet, and issue #387 stays open until a live run.** From Google's page on NodeLocal DNSCache: the cache pods do not use host networking on Dataplane V2 without Cloud DNS; the name server address in a pod's `/etc/resolv.conf` is `169.254.20.10` when the cluster uses Cloud DNS, and then the kube-dns Service address can differ; Google's example policy names the kube-dns Service address. So there are two candidates, and the right one for your cluster is not known in advance. Find it in a pod:
+**Update 2027-01-01: the value did not work on Dataplane V2.** See [NodeLocal DNSCache: known problem](#nodelocal-dnscache-known-problem-issue-387) below. Issue #387 stays open. What follows is the earlier text. From Google's page on NodeLocal DNSCache: the cache pods do not use host networking on Dataplane V2 without Cloud DNS; the name server address in a pod's `/etc/resolv.conf` is `169.254.20.10` when the cluster uses Cloud DNS, and then the kube-dns Service address can differ; Google's example policy names the kube-dns Service address. So there are two candidates, and the right one for your cluster is not known in advance. Find it in a pod:
 
 ```sh
 kubectl run dns-probe --rm -it --restart=Never --image=busybox:1.36 -- cat /etc/resolv.conf   # the nameserver line
@@ -270,6 +278,58 @@ Pass the same list of values files on every run. This is checked by render, Go a
 
 Limits: the run was done once; a Spot node can be reclaimed during the run; a real model adds the provider's charges; `what-works.md` keeps the wording "tested offline only" for these parts until a run is recorded there. The recipe with every command is in the [hack/gke README](https://github.com/openagentix/openagentix/blob/main/hack/gke/README.md).
 
+## Second live run (2027-01-01)
+
+One run by hand with the helper scripts, in a new project that was deleted at the end (about 48 minutes). Main was at `0c9c90db`. The cluster was GKE Standard `1.37.3-gke.1094000`, zonal, rapid channel, three Spot `c3-standard-4` nodes, Dataplane V2. The stub model answered; no key was used and no paid call was made. The rows of [what works](../what-works.md) dated 2027-01-01 hold the results and limits. This section holds what you need to repeat it.
+
+### The installer built and pushed its own images
+
+`hack/gke/up.sh` ran with `GKE_IMAGES=installer` (no Cloud Build). On the runner VM:
+
+```sh
+gcloud auth configure-docker us-central1-docker.pkg.dev
+GKE_IMAGES=installer NODE_SETTINGS=none VALUES_FILE=<your values files> hack/gke/install.sh ~/.openagentix/gke/<project>/state.env
+```
+
+On the first attempt the installer built and pushed `a2a-gate`, `stub-model`, `control-plane` and `console` for `linux/amd64` to Artifact Registry and used them by digest. No fallback to Cloud Build was needed. The preflight gave 10 pass, 1 warn, 0 fail. The cluster had no default StorageClass, and the installer marked `standard-rwo` itself (no hand patch). No Service of type `LoadBalancer` existed after the install; the only NodePort was `kube-system/default-http-backend`, a GKE system Service that the installer warned about. 68 pods were Running and `quickstart` was Ready. The install took 6 min 54 s the first time (it includes the image build and the prerequisites) and 2 min 15 s after `./uninstall.sh`, when the images and prerequisites were already there. The two times are not comparable. The build alone was not timed; the installer waited for the images from about 199 s to 357 s into the run.
+
+Limits: one run, one operator, a VM with 2 vCPU. `RELEASE_VERSION` and `IMAGES=all` were not run.
+
+### The runner VM recipe
+
+Run the installer from a VM in the same project (see above). What the VM needs, as it was made:
+
+- A Debian 12 VM such as `e2-standard-2` in the project, with `--scopes=cloud-platform`.
+- For its service account (the default compute account here): `roles/container.admin` and `roles/browser`, and the `cloudresourcemanager` API enabled, because `hack/gke/install.sh` checks the project label. Grants to the default compute account are acceptable only in a throwaway project.
+- The VM's address in the cluster's master authorized networks.
+- The tools the scripts call: `gcloud`, `kubectl`, Helm 3.x (3.22.0 here; Helm 4 is refused), `jq`, `yq` 3.4.3 (the Python wrapper), and the repository checked out at the commit you want.
+- `docker` with a **buildx plugin**. Debian 12's `docker.io` package does not ship buildx, and the installer needs `docker buildx build`. In this run the plugin binary (v0.19.3) came from the buildx releases page and went into `~/.docker/cli-plugins/docker-buildx`. Check with `docker buildx version` before you start.
+- `gcloud auth configure-docker us-central1-docker.pkg.dev`, or the region of your registry.
+
+Pass the same list of values files on every run. A run with fewer values than the release has is refused (`release ... has 2 value(s) that this run does not have`). That is correct, and it means you must keep the list.
+
+### Node settings, observed on 2027-01-01
+
+The quick start was installed twice on the same cluster, `NODE_SETTINGS=none` first, then `NODE_SETTINGS=daemonset` after `./uninstall.sh`. Both times `quickstart` became Ready and the smoke test gave the same result. A host network pod that only read `/proc/sys` showed `proxy_arp` and `proxy_ndp` as 0 and 0 without the DaemonSet and 1 and 1 with it. The answer through the gate and a tool call worked in both cases.
+
+So on this cluster type (GKE Standard, Dataplane V2, COS nodes, gVisor through Agent Substrate) the quick start worked without the DaemonSet. This is one observation. It was one cluster, one order, not repeated, and only the quick start path was checked. Whether an agent that uses the network from its sandbox in other ways needs the sysctls is not known. The installer's default for a remote cluster is already "no node settings", and the `hack/gke/install.sh` wrapper still defaults to `daemonset`. Neither default was changed. If you want to try without the DaemonSet on GKE, pass `NODE_SETTINGS=none` to the wrapper, and keep the DaemonSet if anything in the agent's network path fails.
+
+### NodeLocal DNSCache: known problem (issue #387)
+
+This run turned the NodeLocal DNSCache addon on after the cluster was up (`gcloud container clusters update --update-addons=NodeLocalDNS=ENABLED`, 5 s; `up.sh` has no input for it yet). The three cache pods were not on the host network, and a pod's `/etc/resolv.conf` named the kube-dns Service address, not `169.254.20.10`.
+
+**`networkPolicy.dnsExtraCIDRs` did not fix it.** The install with the Service address in the list finished, and the smoke test gave 24 passed and 3 failed (Playground route 502, `gate_unreachable`, and two audit checks). A test pod with the console's labels could not resolve names with an extra rule for the Service address, for `169.254.20.10` or for the pod range of the cache pods. On Dataplane V2 the cache pods are pods, and a CIDR rule does not match them. A rule that names the `kube-system` namespace and the pods labelled `k8s-app=node-local-dns` worked: with one such hand-made policy for each restricted workload, smoke passed 32 of 32.
+
+So: **do not rely on `dnsExtraCIDRs` on Dataplane V2 with NodeLocal DNSCache.** The hand-made policy is a workaround that this run used, not a chart feature. The fix is tracked in [issue 387](https://github.com/openagentix/openagentix/issues/387), which stays open. When the smoke test runs fewer than 32 checks (27 here), the rest were skipped because the console path failed; the summary line says only `passed=24 failed=3`.
+
+### Egress and a tool call on kagent 1.1.1
+
+With the allowed origin set in both the chart values (`controlPlane.policy.egress.allowedOrigins`) and the definition (`spec.egress.allow`), a scripted call from the agent's sandbox fetched the listed origin (4846 bytes). Two origins that were not listed failed with `bad address` from `wget`: they did not resolve. No HTTP status was captured, so "refused with an HTTP status" is **not** shown. The sandbox has `wget` only, no `curl` and no `python`; write probe scripts for that. A tool call through the tool profile worked; the gate audit line and the tool server's audit event carry the same session id. The tool server saw an actor that is one per session (`actor/kagent/session-<id>`), not one per agent. `hack/ci/netpol-test.sh` reported ingress and egress to the internet enforced.
+
+### Two replicas
+
+With `hack/gke/values-two-replicas.yaml` on top (install 1 min 37 s), the gate and the console were 2 of 2 and smoke passed 32 of 32, with the hand-made DNS policies still in place. Ten test calls all reached one gate pod, so both replicas serving was not shown in this run.
+
 ## Teardown
 
 The run deleted the **whole project**. That removes the cluster, the node, its disks, the load balancer, the images and the grants in one step, and disables billing for the project.
@@ -286,7 +346,7 @@ If you must keep the project, delete the LoadBalancer Services and the PVCs befo
 
 ## Helper scripts
 
-[`hack/gke/`](https://github.com/openagentix/openagentix/tree/main/hack/gke) has `up.sh` (steps 1 to 5), `install.sh` (steps 6 and 7; it sets `SET_DEFAULT_STORAGECLASS=standard-rwo` when the cluster has no default) and `down.sh` (the teardown). `up.sh` takes `NODES` (1 to 5) and an image mode (four images from this commit, `IMAGES=all` for nine, or `RELEASE_VERSION` for the signed release images and no build); `install.sh` takes `PROFILE`, a `VALUES_FILE` list and an optional `ANTHROPIC_API_KEY_FILE`. `up.sh` always makes a new project, refuses to run without `PROJECT_PREFIX`, `ORG_ID`, `BILLING_ACCOUNT`, `MAX_HOURS` and `AUTHORIZED_CIDR`, prints the teardown command before it creates anything, and prints no credential or billing id. `down.sh` deletes only a project with the label that `up.sh` sets. They are tested offline with a fake `gcloud` (`hack/gke/tests/run.sh`) and have **not** been run against a real project. See the [README](https://github.com/openagentix/openagentix/blob/main/hack/gke/README.md).
+[`hack/gke/`](https://github.com/openagentix/openagentix/tree/main/hack/gke) has `up.sh` (steps 1 to 5), `install.sh` (steps 6 and 7; it sets `SET_DEFAULT_STORAGECLASS=standard-rwo` when the cluster has no default) and `down.sh` (the teardown). `up.sh` takes `NODES` (1 to 5) and an image mode (four images from this commit, `IMAGES=all` for nine, or `RELEASE_VERSION` for the signed release images and no build); `install.sh` takes `PROFILE`, a `VALUES_FILE` list and an optional `ANTHROPIC_API_KEY_FILE`. `up.sh` always makes a new project, refuses to run without `PROJECT_PREFIX`, `ORG_ID`, `BILLING_ACCOUNT`, `MAX_HOURS` and `AUTHORIZED_CIDR`, prints the teardown command before it creates anything, and prints no credential or billing id. `down.sh` deletes only a project with the label that `up.sh` sets. They are tested offline with a fake `gcloud` (`hack/gke/tests/run.sh`) and ran against a real project on 2027-01-01 (see [Clusters tested](#clusters-tested) for which parts; `RELEASE_VERSION` and `IMAGES=all` were not run). See the [README](https://github.com/openagentix/openagentix/blob/main/hack/gke/README.md).
 
 ## What was proven
 
@@ -304,15 +364,15 @@ On one GKE Standard cluster (Kubernetes 1.37.2, one Spot `c3-standard-4`, Datapl
 
 - A real model (the stub answered).
 - Bring your own agent (container agents) on GKE: `QUICKSTART_BYO=1` is still refused in remote mode, and the service account issuer path for it was not exercised.
-- The installer's registry mode ([issue 162](https://github.com/openagentix/openagentix/issues/162)); the images were a manual step. The mode exists now (`hack/gke/install.sh` with `GKE_IMAGES=installer`), tested offline only.
-- Whether the node sysctls DaemonSet is needed on GKE (no run without it).
+- The installer's registry mode ([issue 162](https://github.com/openagentix/openagentix/issues/162)) in this run; the images were a manual step. The mode ran later, on 2027-01-01 (see above).
+- Whether the node sysctls DaemonSet is needed on GKE for more than the quick start path (one comparison on 2027-01-01 worked without it, once).
 - The model gateway Service as `ClusterIP` (ADR 0023 is not merged).
 - GKE Sandbox, Autopilot, arm64 nodes, Calico. (More than one node was run on 2026-12-19, see above.)
 - Long-run stability, node upgrades, Spot preemption.
 - The console in a browser (only its API was checked).
-- `uninstall.sh` on GKE (the project was deleted instead).
+- `uninstall.sh` on GKE in this first run (the project was deleted instead). It ran on 2027-01-01 (`removed release openagentix. Upstream components and namespaces were left in place.`).
 - The cost (not read from billing yet).
-- `hack/gke/` scripts against a real project.
+- In this first run, `hack/gke/` scripts against a real project (they ran on 2027-01-01, see [Clusters tested](#clusters-tested)).
 
 ## How Agent Substrate's gVisor relates to GKE Sandbox
 

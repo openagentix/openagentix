@@ -65,9 +65,11 @@ printf 'Bearer canary-%s' "$(head -c 33 /dev/urandom | base64 | tr -dc 'A-Za-z0-
 [ -s "$PRIV/val" ] || { echo "registry-live: could not make a credential value"; exit 1; }
 KP="$K --as=$PUB"; KA="$K --as=$APP"
 item() { jq -nc --arg k "$1" --arg n "$2" --arg ns "$RNS" '{apiVersion:"openagentix.io/v1alpha1",kind:$k,metadata:{name:$n,namespace:$ns},spec:{description:"live proof",owner:{team:"registry-ci"}}}'; }
-item ToolServer osv | $KP apply --validate=false -f - >/dev/null 2>&1 || bad "the publisher makes the tool server item" "apply failed"
-item ToolProfile lookup | $KP apply --validate=false -f - >/dev/null 2>&1 || bad "the publisher makes the tool profile item" "apply failed"
-jq -nc --arg ns "$RNS" --arg u "$PUB" --arg url "$REMOTE" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolServerVersion",metadata:{name:"osv.1.0.0",namespace:$ns},spec:{toolServer:"osv",version:"1.0.0",publishedBy:$u,source:{remote:{url:$url,transport:"streamable-http",credential:{header:"Authorization",key:"value"}}},tools:[{name:"query_vulnerability",effect:"read"}]}}' | $KP apply --validate=false -f - >/dev/null 2>&1 || bad "the publisher makes the tool server version" "apply failed"
+# mustapply <description> <kubectl prefix>: reads an object on standard input; on a failure it prints the answer of the API server and stops the run (nothing below can mean anything)
+mustapply() { local out; if out=$(cat | $2 apply --validate=false -f - 2>&1); then ok "$1"; else bad "$1" "$(printf '%s' "$out" | head -c 600)"; echo "registry-live: passed=$PASS failed=$FAIL (stopped: the objects below need this one)"; exit 1; fi; }
+item ToolServer osv | mustapply "the publisher makes the tool server item" "$KP"
+item ToolProfile lookup | mustapply "the publisher makes the tool profile item" "$KP"
+jq -nc --arg ns "$RNS" --arg u "$PUB" --arg url "$REMOTE" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolServerVersion",metadata:{name:"osv.1.0.0",namespace:$ns},spec:{toolServer:"osv",version:"1.0.0",publishedBy:$u,source:{remote:{url:$url,transport:"streamable-http",credential:{header:"Authorization",key:"value"}}},tools:[{name:"query_vulnerability",effect:"read"}]}}' | mustapply "the publisher makes the tool server version" "$KP"
 have_hash() { [ -n "$($K get "$1" -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)" ]; }
 wait_for 120 "hash" have_hash toolserverversion.openagentix.io/osv.1.0.0; SVHASH=$($K get toolserverversion.openagentix.io/osv.1.0.0 -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)
 check "the controller computed the hash of the server version" "$(printf '%s' "$SVHASH" | /usr/bin/grep -cE '^sha256:[0-9a-f]{64}$')" 1
