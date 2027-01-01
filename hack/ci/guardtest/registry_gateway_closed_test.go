@@ -323,3 +323,28 @@ func TestAHarmlessUpstreamDefaultIsAllowedAndOnlyThatValue(t *testing.T) {
 		t.Errorf("entitiesJson with entities is refused")
 	}
 }
+
+// The CRD of the upstream (v0.67.1, read from its source) defaults three fields of the audit block when the block is there: detectApplicationErrors true,
+// maxDataSize 1024 and maxDelegationDepth 10. The API server adds them before admission. The first live run of the closed guard was refused for exactly this.
+func TestTheDefaultsTheUpstreamCRDAddsToTheAuditBlockAreAllowedAndNoOtherValue(t *testing.T) {
+	e, tns := gwEngine(t)
+	with := func(k string, v any) m {
+		o := gwSet(tns)["virtualmcpservers"]
+		o["spec"].(m)["config"].(m)["audit"].(m)[k] = v
+		return o
+	}
+	all := gwSet(tns)["virtualmcpservers"]
+	a := all["spec"].(m)["config"].(m)["audit"].(m)
+	a["detectApplicationErrors"], a["maxDataSize"], a["maxDelegationDepth"] = true, int64(1024), int64(10)
+	if v := judge(e, tns, "virtualmcpservers", "CREATE", all, nil); !v.Allowed {
+		t.Errorf("the three defaults together: %v", v.Why)
+	}
+	for _, c := range []struct {
+		k string
+		v any
+	}{{"maxDataSize", int64(10485760)}, {"maxDelegationDepth", int64(1000)}, {"detectApplicationErrors", "yes"}, {"logFile", "/etc/x"}, {"component", "x"}, {"eventTypes", []any{"x"}}} {
+		if v := judge(e, tns, "virtualmcpservers", "CREATE", with(c.k, c.v), nil); v.Allowed {
+			t.Errorf("audit.%s=%v is refused", c.k, c.v)
+		}
+	}
+}

@@ -156,7 +156,7 @@ spec:
           && (!has(variables.cur.spec.incomingAuth.authzConfig.inline.entitiesJson) || variables.cur.spec.incomingAuth.authzConfig.inline.entitiesJson == '[]')
           && variables.cur.spec.incomingAuth.authzConfig.inline.policies.size() <= 300
           && variables.cur.spec.incomingAuth.authzConfig.inline.policies.all(p, p.matches({{ $statement | toJson }})))
-    - message: "VirtualMCPServer: backends are discovered (no outgoing auth of its own), and the config holds only the aggregation (prefixed names, a tool that no filter lists is denied, plain filters) and an audit that never copies request or response data"
+    - message: "VirtualMCPServer: backends are discovered (no outgoing auth of its own), and the config holds only the aggregation (prefixed names, a tool that no filter lists is denied, plain filters) and an audit that never copies request or response data (with the three values that the upstream CRD defaults, and only those values)"
       expression: >-
         variables.del || variables.res != 'virtualmcpservers' || (
           (!has(variables.cur.spec.outgoingAuth) || (variables.cur.spec.outgoingAuth.all(k, k == 'source') && variables.cur.spec.outgoingAuth.source == 'discovered'))
@@ -169,9 +169,12 @@ spec:
           && (!has(variables.cur.spec.config.aggregation.tools) || (variables.cur.spec.config.aggregation.tools.size() <= 16
                && variables.cur.spec.config.aggregation.tools.all(t, t.all(k, k in ['workload', 'filter']) && t.workload.matches({{ $ent | toJson }})
                     && t.filter.size() <= 256 && t.filter.all(f, f.matches({{ $tool | toJson }})))))
-          && (!has(variables.cur.spec.config.audit) || (variables.cur.spec.config.audit.all(k, k in ['enabled', 'includeRequestData', 'includeResponseData'])
+          && (!has(variables.cur.spec.config.audit) || (variables.cur.spec.config.audit.all(k, k in ['enabled', 'includeRequestData', 'includeResponseData', 'detectApplicationErrors', 'maxDataSize', 'maxDelegationDepth'])
                && (!has(variables.cur.spec.config.audit.includeRequestData) || variables.cur.spec.config.audit.includeRequestData == false)
-               && (!has(variables.cur.spec.config.audit.includeResponseData) || variables.cur.spec.config.audit.includeResponseData == false))))
+               && (!has(variables.cur.spec.config.audit.includeResponseData) || variables.cur.spec.config.audit.includeResponseData == false)
+               && (!has(variables.cur.spec.config.audit.detectApplicationErrors) || type(variables.cur.spec.config.audit.detectApplicationErrors) == bool)
+               && (!has(variables.cur.spec.config.audit.maxDataSize) || variables.cur.spec.config.audit.maxDataSize == 1024)
+               && (!has(variables.cur.spec.config.audit.maxDelegationDepth) || variables.cur.spec.config.audit.maxDelegationDepth == 10))))
     - message: "MCPServerEntry: only the listed spec keys, in a group of the gateway family, with the unauthenticated config of the same name, no plaintext header, and Secrets only by the derived name"
       expression: >-
         variables.del || variables.res != 'mcpserverentries' || (

@@ -1095,7 +1095,7 @@ GW=tp-lookup-1a2b3c4d5e6f7a8b
 ENT=ts-osv-5e6f7a8b9c0d1e2f
 LBL='"labels":{"app.kubernetes.io/managed-by":"openagentix-control-plane","openagentix.io/registry-gateway":"'$GW'"}'
 AS_CTL() { kubectl --as="$SA" -n "$TNS" "$@"; }
-VM=$(jq -nc --arg gw "$GW" --arg tns "$TNS" --argjson l "{$LBL}" '{apiVersion:"toolhive.stacklok.dev/v1beta1",kind:"VirtualMCPServer",metadata:({name:$gw,namespace:$tns,annotations:{"openagentix.io/registry-namespace":"team-a","openagentix.io/registry-profile":"lookup","openagentix.io/registry-version":"3","openagentix.io/registry-hash":"sha256:abc"}}+$l),spec:{groupRef:{name:$gw},serviceAccount:$gw,config:{aggregation:{conflictResolution:"prefix",conflictResolutionConfig:{prefixFormat:"{workload}_"},defaultToolVisibility:"deny"}},incomingAuth:{type:"oidc",oidcConfigRef:{name:"substrate-actor-jwt",audience:$gw},authzConfig:{type:"inline",inline:{policies:["permit(principal, action == Action::\"list_tools\", resource);"]}}},outgoingAuth:{source:"discovered"}}}')
+VM=$(jq -nc --arg gw "$GW" --arg tns "$TNS" --argjson l "{$LBL}" '{apiVersion:"toolhive.stacklok.dev/v1beta1",kind:"VirtualMCPServer",metadata:({name:$gw,namespace:$tns,annotations:{"openagentix.io/registry-namespace":"team-a","openagentix.io/registry-profile":"lookup","openagentix.io/registry-version":"3","openagentix.io/registry-hash":"sha256:abc"}}+$l),spec:{groupRef:{name:$gw},serviceAccount:$gw,config:{aggregation:{conflictResolution:"prefix",conflictResolutionConfig:{prefixFormat:"{workload}_"},defaultToolVisibility:"deny"},audit:{enabled:true,includeRequestData:false,includeResponseData:false}},incomingAuth:{type:"oidc",oidcConfigRef:{name:"substrate-actor-jwt",audience:$gw},authzConfig:{type:"inline",inline:{policies:["permit(principal, action == Action::\"list_tools\", resource);"]}}},outgoingAuth:{source:"discovered"}}}')
 refused "a gateway with a pod template is refused by the guard" "only the listed spec keys" bash -c "jq '.spec.podTemplateSpec={spec:{}}' <<<'$VM' | kubectl --as='$SA' create -f -"
 refused "a gateway that copies request and response data into the audit is refused by the guard" "audit that never copies request or response data" bash -c "jq '.spec.config.audit={enabled:true,includeRequestData:true,includeResponseData:true}' <<<'$VM' | kubectl --as='$SA' create -f -"
 refused "a gateway with a load balancer service is refused by the guard" "a cluster-internal service" bash -c "jq '.spec.serviceType=\"LoadBalancer\"' <<<'$VM' | kubectl --as='$SA' create -f -"
@@ -1115,7 +1115,7 @@ child() { # child <apiVersion> <kind> <name> <body json> -> the object with the 
 }
 SAO=$(child v1 ServiceAccount "$GW" '{}')
 allowed "the account of the gateway is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$SAO'"
-refused "an account with a pull secret is refused by the guard" "ServiceAccount: no secrets, pull secrets or token settings" bash -c "jq '.imagePullSecrets=[{name:\"x\"}]' <<<'$SAO' | kubectl --as='$SA' create -f - --dry-run=server"
+refused "an account with a pull secret is refused by the guard" "the object holds only apiVersion, kind, metadata" bash -c "jq '.imagePullSecrets=[{name:\"x\"}]' <<<'$SAO' | kubectl --as='$SA' create -f - --dry-run=server"
 RBO=$(child rbac.authorization.k8s.io/v1 RoleBinding "$GW" '{"subjects":[{"kind":"ServiceAccount","name":"'$GW'","namespace":"'$TNS'"}],"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"openagentix-registry-gateway"}}')
 allowed "the binding of the gateway account to the one gateway Role is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$RBO'"
 RBX=$(jq -c '.metadata.name="tp-other-0000000000000000"|.metadata.labels["openagentix.io/registry-gateway"]="tp-other-0000000000000000"|.roleRef.name="rg-other-secrets"|.subjects[0].name="tp-other-0000000000000000"|del(.metadata.ownerReferences)' <<<"$RBO")
@@ -1137,7 +1137,7 @@ refused "a network policy with no peer list that matches the catalog is refused 
 refused "a write of any other kind in the tools namespace is refused (no right)" "forbidden" kubectl --as="$SA" -n "$TNS" create configmap rg-x --from-literal=a=b
 # a delete is judged by the labels
 kubectl -n "$TNS" create serviceaccount rg-not-ours >/dev/null
-refused "a delete of an account that the controller did not make is refused by the guard" "openagentix-control-plane-guard-registry-gateway" kubectl --as="$SA" -n "$TNS" delete serviceaccount rg-not-ours
+refused "a delete of an account that the controller did not make (no labels) is judged by the workload guard, not stepped aside for" "openagentix-control-plane-guard-workload-serviceaccounts" kubectl --as="$SA" -n "$TNS" delete serviceaccount rg-not-ours
 allowed "a delete of the group that the controller made is allowed" kubectl --as="$SA" -n "$TNS" delete mcpgroup.toolhive.stacklok.dev "$GW"
 # garbage collection follows the owner reference: the controller deletes the gateway and the API server removes the entry, the auth config, the account and the binding
 allowed "the controller deletes the gateway" kubectl --as="$SA" -n "$TNS" delete virtualmcpserver "$GW"
