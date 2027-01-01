@@ -3,6 +3,7 @@ package toolhive
 import (
 	"encoding/json"
 	"math/rand/v2"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,7 +20,7 @@ func gwAdapter() *Adapter {
 		Namespaces: catalog.Namespaces{Tools: "mcp-tools"},
 		Tools: catalog.ToolSections{Toolhive: &catalog.ToolhiveSettings{RegistryGateways: &catalog.RegistryGateways{
 			Role: "openagentix-registry-gateway", IdentityConfig: "substrate-actor-jwt", Port: 4483, PrefixFormat: "{workload}_",
-			Peers: []catalog.GatewayPeer{{Namespace: "ate-system", PodLabels: map[string]string{"app": "atenet-egress"}}, {Namespace: "kagent", PodLabels: map[string]string{"app.kubernetes.io/name": "kagent"}}},
+			Peers: []catalog.GatewayPeer{{Namespace: "ate-system", PodLabels: map[string]string{"app": "atenet-egress"}}, {Namespace: "kagent", PodLabels: map[string]string{"app.kubernetes.io/name": "kagent", "app.kubernetes.io/component": "controller"}}},
 		}}},
 	}
 	return New(cat)
@@ -466,5 +467,40 @@ func TestEveryGatewayObjectCarriesTheIdentityAndTheDraftIsNotSealed(t *testing.T
 	}
 	if out.Draft.Object["spec"] == nil || out.Draft.Resource != out.Primary.Resource {
 		t.Errorf("the draft is the same object without the seal")
+	}
+}
+
+// TestTheRenderedGatewayMatchesTheGoldenFileThatTheGuardTestReads writes nothing unless UPDATE_GOLDEN is set. The admission guard test (hack/ci/guardtest) reads
+// this file and requires the guard to allow every object, so the shape that the renderer makes and the shape that the guard allows cannot drift apart without a
+// red test. A first run against a real API server refused the draft because no test had ever judged the renderer's own output.
+func TestTheRenderedGatewayMatchesTheGoldenFileThatTheGuardTestReads(t *testing.T) {
+	a := gwAdapter()
+	out, err := a.GatewayObjects(sampleGateway(a), "uid-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := map[string]any{"draft": out.Draft.Object, "sealed": out.Primary.Object}
+	kids := []any{}
+	for _, c := range out.Children {
+		kids = append(kids, c.Object)
+	}
+	doc["children"] = kids
+	got, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	const path = "testdata/gateway-set.json"
+	if os.Getenv("UPDATE_GOLDEN") != "" {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v (run with UPDATE_GOLDEN=1)", err)
+	}
+	if string(want) != string(got) {
+		t.Errorf("the rendered gateway differs from %s (run with UPDATE_GOLDEN=1 and the guard test)", path)
 	}
 }

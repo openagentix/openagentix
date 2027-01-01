@@ -152,7 +152,8 @@ spec:
           && has(variables.cur.spec.incomingAuth.oidcConfigRef.audience) && variables.cur.spec.incomingAuth.oidcConfigRef.audience == variables.nm
           && has(variables.cur.spec.incomingAuth.authzConfig) && variables.cur.spec.incomingAuth.authzConfig.all(k, k in ['type', 'inline'])
           && variables.cur.spec.incomingAuth.authzConfig.type == 'inline'
-          && variables.cur.spec.incomingAuth.authzConfig.inline.all(k, k == 'policies')
+          && variables.cur.spec.incomingAuth.authzConfig.inline.all(k, k in ['policies', 'entitiesJson'])
+          && (!has(variables.cur.spec.incomingAuth.authzConfig.inline.entitiesJson) || variables.cur.spec.incomingAuth.authzConfig.inline.entitiesJson == '[]')
           && variables.cur.spec.incomingAuth.authzConfig.inline.policies.size() <= 300
           && variables.cur.spec.incomingAuth.authzConfig.inline.policies.all(p, p.matches({{ $statement | toJson }})))
     - message: "VirtualMCPServer: backends are discovered (no outgoing auth of its own), and the config holds only the aggregation (prefixed names, a tool that no filter lists is denied, plain filters) and an audit that never copies request or response data"

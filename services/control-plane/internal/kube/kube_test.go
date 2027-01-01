@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -326,5 +327,34 @@ func TestListAllTakesItsOwnPageSizeAndBound(t *testing.T) {
 	}
 	if _, _, err := c.ListAll(context.Background(), defs, "kagent", "", 2, 4); err == nil {
 		t.Fatal("a list over the bound must fail, never be cut short")
+	}
+}
+
+// A refusal by an admission policy names the policy's own sentence, and nothing else of the API's message: the sentence is static text of the chart, so it
+// holds no object data, and without it a 422 from a real cluster says only "Invalid" (the first live run of the closed guard did exactly that).
+func TestAnAdmissionRefusalNamesThePolicySentenceAndNoOtherMessage(t *testing.T) {
+	msg := func(m string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "reason": "Invalid", "code": 422, "message": m})
+		}
+	}
+	apply := func(h http.HandlerFunc) error {
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		c := kube.New(srv.URL, srv.Client(), func() (string, error) { return "tok", nil })
+		_, err := c.Get(context.Background(), defs, "kagent", "a")
+		return err
+	}
+	err := apply(msg(`virtualmcpservers.toolhive.stacklok.dev "x" is invalid: ValidatingAdmissionPolicy 'p' with binding 'p-b' denied request: a gateway: the spec holds only the keys of the list`))
+	if err == nil || !strings.Contains(err.Error(), "422 Invalid: a gateway: the spec holds only the keys of the list") || !strings.Contains(err.Error(), "422 Invalid") {
+		t.Fatalf("the policy sentence is in the error: %v", err)
+	}
+	if err := apply(msg(`the object "secret-value-xyz" is invalid`)); err == nil || strings.Contains(err.Error(), "secret-value-xyz") {
+		t.Fatalf("another message is not repeated: %v", err)
+	}
+	long := strings.Repeat("x", 2000)
+	if err := apply(msg("ValidatingAdmissionPolicy 'p' with binding 'b' denied request: " + long)); err == nil || len(err.Error()) > 600 {
+		t.Fatalf("the sentence is cut: %d", len(err.Error()))
 	}
 }

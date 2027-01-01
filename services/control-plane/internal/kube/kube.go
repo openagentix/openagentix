@@ -72,10 +72,44 @@ type Error struct {
 	Op     string
 	Code   int
 	Reason string
+	// Denial is the sentence of an admission policy that refused the request, and nothing else of the API's message (see denial).
+	Denial string
 }
 
 func (e *Error) Error() string {
+	if e.Denial != "" {
+		return fmt.Sprintf("kubernetes API: %s: %d %s: %s", e.Op, e.Code, e.Reason, e.Denial)
+	}
 	return fmt.Sprintf("kubernetes API: %s: %d %s", e.Op, e.Code, e.Reason)
+}
+
+// denialMark is what the API server writes before the sentence of a policy that refused a request.
+const denialMark = "denied request: "
+
+// denial returns the sentence of a ValidatingAdmissionPolicy from the API's message. That sentence is static text of the chart, it holds no object data, and
+// it is the only way to know which rule refused (the reason is just "Invalid"). Any other message is not repeated: it may quote what was sent. At most 300 bytes.
+func denial(b []byte) string {
+	var s struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(b, &s)
+	if !strings.Contains(s.Message, "ValidatingAdmissionPolicy '") {
+		return ""
+	}
+	i := strings.Index(s.Message, denialMark)
+	if i < 0 {
+		return ""
+	}
+	d := s.Message[i+len(denialMark):]
+	if len(d) > 300 {
+		d = d[:300]
+	}
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, d)
 }
 
 // ErrGone means the resourceVersion is too old: list again.
@@ -193,7 +227,7 @@ func (c *Client) do(ctx context.Context, op, method, path string, q url.Values, 
 		return nil, fmt.Errorf("kubernetes API: %s: read response: %w", op, err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, &Error{Op: op, Code: resp.StatusCode, Reason: reason(raw)}
+		return nil, &Error{Op: op, Code: resp.StatusCode, Reason: reason(raw), Denial: denial(raw)}
 	}
 	var out Object
 	if len(bytes.TrimSpace(raw)) > 0 {

@@ -306,3 +306,20 @@ func TestTheStepAsideIsForExactResourcesWithTheLabelsAndNothingElse(t *testing.T
 		t.Errorf("a delete of a gateway without the labels was allowed")
 	}
 }
+
+// The upstream CRD may default a field that the renderer does not write. What the API server adds before admission is judged like what the controller sends, so
+// a default that is harmless must be allowed and pinned, and a value that is not the default is refused.
+func TestAHarmlessUpstreamDefaultIsAllowedAndOnlyThatValue(t *testing.T) {
+	e, tns := gwEngine(t)
+	with := func(v any) m {
+		o := gwSet(tns)["virtualmcpservers"]
+		o["spec"].(m)["incomingAuth"].(m)["authzConfig"].(m)["inline"].(m)["entitiesJson"] = v
+		return o
+	}
+	if v := judge(e, tns, "virtualmcpservers", "CREATE", with("[]"), nil); !v.Allowed {
+		t.Errorf("entitiesJson [] is the default: %v", v.Why)
+	}
+	if v := judge(e, tns, "virtualmcpservers", "CREATE", with(`[{"uid":{"type":"User","id":"x"}}]`), nil); v.Allowed {
+		t.Errorf("entitiesJson with entities is refused")
+	}
+}
