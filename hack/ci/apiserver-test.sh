@@ -889,6 +889,9 @@ RGARGS=("${ARGS[@]}" --set controlPlane.registry.enabled=true --set mcp.virtual.
         --set 'controlPlane.policy.registry.platformApproverIdentities={system:serviceaccount:openagentix-system:platform-applier}'
         --set 'controlPlane.policy.registry.breakGlassIdentities={break-glass-admin}')
 helm "${RGARGS[@]}" | yq -c 'select(.!=null)' > "$TMP/rg.jsonl"
+# the tools namespace of the registry gateways (ADR 0033 Amendment 7): the gateway Role is rendered there, and it must exist before the Roles are applied
+TNS=$(jq -r 'select(.kind=="Role" and .metadata.name=="openagentix-registry-gateway")|.metadata.namespace' "$TMP/rg.jsonl")
+kubectl get namespace "$TNS" >/dev/null 2>&1 || kubectl create namespace "$TNS" >/dev/null
 RGPLURALS='^(toolservers|toolserverversions|toolprofiles|toolprofileversions|registryapprovals)$'
 jq -c "select(.kind==\"CustomResourceDefinition\" and (.spec.names.plural|test(\"$RGPLURALS\")))" "$TMP/rg.jsonl" > "$TMP/rg-crds.jsonl"
 [ "$(jq -s length "$TMP/rg-crds.jsonl")" = 5 ] && ok "the render has the five registry CRDs" || bad "the render has the five registry CRDs" "got $(jq -s length "$TMP/rg-crds.jsonl")"
@@ -901,7 +904,7 @@ for c in toolservers toolserverversions toolprofiles toolprofileversions registr
 done
 # the AgentDefinition CRD of this render carries toolProfileRef: apply it again so the field is known to the API server
 jq -c 'select(.kind=="CustomResourceDefinition" and .metadata.name=="agentdefinitions.openagentix.io")' "$TMP/rg.jsonl" | kubectl apply --server-side --validate=strict --force-conflicts -f - >/dev/null
-jq -c 'select(.kind|IN("Role","RoleBinding","ClusterRole","ClusterRoleBinding")) | select(.metadata.name|test("^openagentix-(control-plane-registry|registry-(publisher|approver|viewer|namespaces))$"))' "$TMP/rg.jsonl" > "$TMP/rg-rbac.jsonl"
+jq -c 'select(.kind|IN("Role","RoleBinding","ClusterRole","ClusterRoleBinding")) | select(.metadata.name|test("^openagentix-(control-plane-registry(-gateways)?|registry-(publisher|approver|viewer|namespaces|gateway))$"))' "$TMP/rg.jsonl" > "$TMP/rg-rbac.jsonl"
 allowed "the registry Roles and the one ClusterRole are accepted (strict validation)" bash -c "kubectl apply --server-side --validate=strict -f - < '$TMP/rg-rbac.jsonl'"
 # The one cluster-scoped right of the registry controller (ADR 0033 Amendment 6, point 6): read a served Namespace by name. The API server answers, so a
 # resourceNames rule that does not work, or a right that is wider than it should be, shows here. (A denied review prints no; an empty answer is not a pass.)
@@ -926,7 +929,7 @@ for qns in openagentix-system "$RGT"; do
 done
 jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding")' "$TMP/rg.jsonl" > "$TMP/rg-policies.jsonl"
 allowed "the policies of the guard with the registry on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-policies.jsonl'"
-for p in openagentix-registry-guard openagentix-control-plane-guard-registry; do
+for p in openagentix-registry-guard openagentix-control-plane-guard-registry openagentix-control-plane-guard-registry-gateway; do
   j=""
   for _ in $(seq 1 90); do
     j=$(kubectl get validatingadmissionpolicy "$p" -o json)
@@ -1048,6 +1051,89 @@ BOTH=$(jq -c '.spec.toolProfileRef={namespace:"team-a",name:"lookup"}|.spec.tool
 refused "setting both toolProfile and toolProfileRef is refused" "set only one of toolProfile and toolProfileRef" kubectl apply --dry-run=server -f - <<<"$BOTH"
 ONLYREF=$(jq -c '.metadata.name="rg-ref"|del(.spec.toolProfile)|.spec.toolProfileRef={namespace:"team-a",name:"lookup"}' <<<"$DEF")
 allowed "toolProfileRef alone is accepted by the schema (the controller refuses it, not the schema)" kubectl apply --dry-run=server -f - <<<"$ONLYREF"
+
+# ---- The tool gateways of the registry (ADR 0033 Amendment 7): the Roles and the output guard, on a real API server ----
+echo "# registry gateways: the controller's rights (RBAC) and the output guard in the tools namespace (a real API server, stand-in ToolHive CRDs)"
+kubectl apply --server-side -f hack/ci/apiserver/toolhive-crds.yaml >/dev/null
+for c in virtualmcpservers mcpgroups mcpserverentries mcpexternalauthconfigs; do
+  for _ in $(seq 1 90); do
+    [ "$(kubectl get crd "$c.toolhive.stacklok.dev" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)" = True ] && break
+    sleep 1
+  done
+done
+[ -n "$TNS" ] && ok "the render has the gateway Role in the tools namespace ($TNS)" || bad "the render has the gateway Role in the tools namespace" "no Role openagentix-registry-gateway"
+allowed "the gateway Roles and their binding are accepted (strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-rbac.jsonl'"
+# a Role that reads Secrets, the control for the refusal to bind a Role that the controller does not hold
+kubectl apply -n "$TNS" -f - >/dev/null <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: rg-other-secrets}
+rules: [{apiGroups: [""], resources: [secrets], verbs: [get, list, watch]}]
+YAML
+RGCAN() { kubectl auth can-i "$@" --as="$SA" -n "$TNS" 2>/dev/null; }
+for v in create patch delete; do
+  [ "$(RGCAN $v virtualmcpservers.toolhive.stacklok.dev)" = yes ] && ok "can: $v virtualmcpservers" || bad "can: $v virtualmcpservers" "$(RGCAN $v virtualmcpservers.toolhive.stacklok.dev)"
+done
+for r in mcpgroups.toolhive.stacklok.dev mcpserverentries.toolhive.stacklok.dev mcpexternalauthconfigs.toolhive.stacklok.dev serviceaccounts rolebindings.rbac.authorization.k8s.io networkpolicies.networking.k8s.io; do
+  [ "$(RGCAN create "$r") $(RGCAN delete "$r")" = "yes yes" ] && ok "can: create and delete $r" || bad "can: create and delete $r" "$(RGCAN create "$r") $(RGCAN delete "$r")"
+done
+for x in "get secrets" "list secrets" "create secrets" "watch secrets" "update virtualmcpservers.toolhive.stacklok.dev" "escalate roles.rbac.authorization.k8s.io" "create roles.rbac.authorization.k8s.io" "create deployments.apps" "bind roles.rbac.authorization.k8s.io/rg-other-secrets"; do
+  [ "$(RGCAN $x)" = no ] && ok "cannot: $x" || bad "cannot: $x" "$(RGCAN $x)"
+done
+[ "$(RGCAN bind roles.rbac.authorization.k8s.io/openagentix-registry-gateway)" = yes ] && ok "can: bind the one gateway Role" || bad "can: bind the one gateway Role" "$(RGCAN bind roles.rbac.authorization.k8s.io/openagentix-registry-gateway)"
+# the writes of the controller, as the controller (no system:masters: the Role is what lets it write)
+GW=tp-lookup-1a2b3c4d
+ENT=ts-osv-5e6f7a8b
+LBL='"labels":{"app.kubernetes.io/managed-by":"openagentix-control-plane","openagentix.io/registry-gateway":"'$GW'"}'
+AS_CTL() { kubectl --as="$SA" -n "$TNS" "$@"; }
+VM=$(jq -nc --arg gw "$GW" --arg tns "$TNS" --argjson l "{$LBL}" '{apiVersion:"toolhive.stacklok.dev/v1beta1",kind:"VirtualMCPServer",metadata:({name:$gw,namespace:$tns,annotations:{"openagentix.io/registry-namespace":"team-a","openagentix.io/registry-profile":"lookup","openagentix.io/registry-version":"3","openagentix.io/registry-hash":"sha256:abc"}}+$l),spec:{groupRef:{name:$gw},serviceAccount:$gw,config:{aggregation:{conflictResolution:"prefix",conflictResolutionConfig:{prefixFormat:"{workload}_"},defaultToolVisibility:"deny"}},incomingAuth:{type:"oidc",oidcConfigRef:{name:"substrate-actor-jwt",audience:$gw},authzConfig:{type:"inline",inline:{policies:["permit(principal, action == Action::\"list_tools\", resource);"]}}},outgoingAuth:{source:"discovered"}}}')
+refused "a gateway with a pod template is refused by the guard" "only the listed spec keys" bash -c "jq '.spec.podTemplateSpec={spec:{}}' <<<'$VM' | kubectl --as='$SA' create -f -"
+refused "a gateway with a permit-all statement is refused by the guard" "inline call_tool and list_tools statements only" bash -c "jq '.spec.incomingAuth.authzConfig.inline.policies=[\"permit(principal, action, resource);\"]' <<<'$VM' | kubectl --as='$SA' create -f -"
+refused "a gateway with the shared audience is refused by the guard" "the gateway's own name as audience" bash -c "jq '.spec.incomingAuth.oidcConfigRef.audience=\"openagentix-vmcp\"' <<<'$VM' | kubectl --as='$SA' create -f -"
+refused "a gateway named like a chart gateway is refused by the guard" "the name must be derived" bash -c "jq '.metadata.name=\"tools-lookup\"' <<<'$VM' | kubectl --as='$SA' create -f -"
+allowed "the gateway with the derived names is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$VM'"
+GWUID=$(kubectl -n "$TNS" get virtualmcpserver "$GW" -o jsonpath='{.metadata.uid}' 2>/dev/null)
+[ -n "$GWUID" ] && ok "the gateway has a uid for its owner references" || bad "the gateway has a uid for its owner references" "none"
+OWN=$(jq -nc --arg gw "$GW" --arg uid "$GWUID" '[{apiVersion:"toolhive.stacklok.dev/v1beta1",kind:"VirtualMCPServer",name:$gw,uid:$uid,blockOwnerDeletion:false}]')
+child() { # child <apiVersion> <kind> <name> <body json> -> the object with the labels and the owner reference
+  jq -nc --arg av "$1" --arg k "$2" --arg n "$3" --arg tns "$TNS" --argjson l "{$LBL}" --argjson o "$OWN" --argjson b "$4" '{apiVersion:$av,kind:$k,metadata:({name:$n,namespace:$tns,ownerReferences:$o}+$l)}+$b'
+}
+SAO=$(child v1 ServiceAccount "$GW" '{}')
+allowed "the account of the gateway is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$SAO'"
+refused "an account with a pull secret is refused by the guard" "ServiceAccount: no secrets, pull secrets or token settings" bash -c "jq '.imagePullSecrets=[{name:\"x\"}]' <<<'$SAO' | kubectl --as='$SA' create -f - --dry-run=server"
+RBO=$(child rbac.authorization.k8s.io/v1 RoleBinding "$GW" '{"subjects":[{"kind":"ServiceAccount","name":"'$GW'","namespace":"'$TNS'"}],"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"openagentix-registry-gateway"}}')
+allowed "the binding of the gateway account to the one gateway Role is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$RBO'"
+RBX=$(jq -c '.metadata.name="tp-other-00000000"|.metadata.labels["openagentix.io/registry-gateway"]="tp-other-00000000"|.roleRef.name="rg-other-secrets"|.subjects[0].name="tp-other-00000000"|del(.metadata.ownerReferences)' <<<"$RBO")
+refused "a binding to a Role that the controller does not hold is refused (no right to bind it)" "forbidden" bash -c "kubectl --as='$SA' create -f - <<<'$RBX'"
+RBY=$(jq -c '.roleRef.name="openagentix-registry-gateway"|.subjects[0].name="default"' <<<"$RBX")
+refused "a binding of another subject to the gateway Role is refused by the guard" "RoleBinding: one subject" bash -c "kubectl --as='$SA' create -f - <<<'$RBY'"
+GRP=$(child toolhive.stacklok.dev/v1beta1 MCPGroup "$GW" '{"spec":{"description":"x"}}')
+allowed "the group is created as the controller, owned by the gateway" bash -c "kubectl --as='$SA' create -f - <<<'$GRP'"
+refused "a group of the shared name is refused by the guard" "the name must be derived" bash -c "jq '.metadata.name=\"tools\"' <<<'$GRP' | kubectl --as='$SA' create -f -"
+EO=$(child toolhive.stacklok.dev/v1beta1 MCPServerEntry "$ENT" '{"spec":{"remoteUrl":"http://x.mcp-tools.svc.cluster.local:8080/mcp","transport":"streamable-http","allowPrivateEndpoint":true,"groupRef":{"name":"'$GW'"},"externalAuthConfigRef":{"name":"'$ENT'-noauth"},"headerForward":{"addHeadersFromSecret":[{"headerName":"Authorization","valueSecretRef":{"name":"toolserver.team-a.osv.9c0d1e2f","key":"value"}}]}}}')
+allowed "the entry with the derived Secret is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$EO'"
+refused "an entry with a plaintext header is refused by the guard" "no plaintext header" bash -c "jq '.metadata.name=\"ts-osv-00000000\"|.spec.externalAuthConfigRef.name=\"ts-osv-00000000-noauth\"|.spec.headerForward={addPlaintextHeaders:{Authorization:\"x\"}}' <<<'$EO' | kubectl --as='$SA' create -f -"
+refused "an entry that names another team's Secret is refused by the guard" "Secrets only by the derived name" bash -c "jq '.metadata.name=\"ts-osv-00000001\"|.spec.externalAuthConfigRef.name=\"ts-osv-00000001-noauth\"|.spec.headerForward.addHeadersFromSecret[0].valueSecretRef.name=\"records-mcp-auth\"' <<<'$EO' | kubectl --as='$SA' create -f -"
+refused "a private endpoint outside the cluster is refused by the guard" "allowPrivateEndpoint is allowed only for a host inside the cluster" bash -c "jq '.metadata.name=\"ts-osv-00000002\"|.spec.externalAuthConfigRef.name=\"ts-osv-00000002-noauth\"|.spec.remoteUrl=\"https://metadata.example/mcp\"' <<<'$EO' | kubectl --as='$SA' create -f -"
+AUTH=$(child toolhive.stacklok.dev/v1beta1 MCPExternalAuthConfig "$ENT-noauth" '{"spec":{"type":"unauthenticated"}}')
+allowed "the unauthenticated config is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$AUTH'"
+NPO=$(child networking.k8s.io/v1 NetworkPolicy "$GW" '{"spec":{"podSelector":{"matchLabels":{"app":"virtualmcpserver","toolhive-name":"'$GW'"}},"policyTypes":["Ingress"],"ingress":[{"ports":[{"protocol":"TCP","port":4483}],"from":[]}]}}')
+refused "a network policy with no peer list that matches the catalog is refused by the guard" "NetworkPolicy: ingress only" bash -c "kubectl --as='$SA' create -f - <<<'$NPO'"
+refused "a write of any other kind in the tools namespace is refused (no right)" "forbidden" kubectl --as="$SA" -n "$TNS" create configmap rg-x --from-literal=a=b
+# a delete is judged by the labels
+kubectl -n "$TNS" create serviceaccount rg-not-ours >/dev/null
+refused "a delete of an account that the controller did not make is refused by the guard" "the labels must be exactly" kubectl --as="$SA" -n "$TNS" delete serviceaccount rg-not-ours
+allowed "a delete of the group that the controller made is allowed" kubectl --as="$SA" -n "$TNS" delete mcpgroup.toolhive.stacklok.dev "$GW"
+# garbage collection follows the owner reference: the controller deletes the gateway and the API server removes the entry, the auth config, the account and the binding
+allowed "the controller deletes the gateway" kubectl --as="$SA" -n "$TNS" delete virtualmcpserver "$GW"
+GC=no
+for _ in $(seq 1 120); do
+  n=$(kubectl -n "$TNS" get mcpserverentries.toolhive.stacklok.dev,mcpexternalauthconfigs.toolhive.stacklok.dev,serviceaccounts,rolebindings -o name 2>/dev/null | /usr/bin/grep -c "$GW\|$ENT" || true)
+  [ "$n" = 0 ] && { GC=yes; break; }
+  sleep 2
+done
+[ "$GC" = yes ] && ok "the objects the gateway owns are removed by the API server after one delete of the gateway" || bad "the objects the gateway owns are removed after one delete" "still there after 240 s: $(kubectl -n "$TNS" get mcpserverentries.toolhive.stacklok.dev,mcpexternalauthconfigs.toolhive.stacklok.dev,serviceaccounts,rolebindings -o name 2>&1 | /usr/bin/grep "$GW\|$ENT" | head -5)"
+kubectl -n "$TNS" delete role rg-other-secrets serviceaccount rg-not-ours >/dev/null 2>&1 || true
 kubectl delete rolebinding rg-alice rg-bob -n "$RGT" >/dev/null 2>&1 || true
 
 echo
