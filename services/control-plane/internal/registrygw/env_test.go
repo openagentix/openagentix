@@ -24,6 +24,9 @@ import (
 	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
 )
 
+// testMaxBackoff is the cap of the waits of a refused version in the tests: the first wait is 20 ms and it doubles to this.
+const testMaxBackoff = 160 * time.Millisecond
+
 const (
 	plat  = "plat"
 	team  = "team"
@@ -138,7 +141,7 @@ func newEnvWith(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter
 		t.Fatal(err)
 	}
 	e.ctl, e.ad, e.caps = ctl, ad, caps
-	e.rec = registrygw.New(registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: caps, Log: lg, Backoff: 20 * time.Millisecond, AllowedOrigins: policy().AllowedRemoteOrigins})
+	e.rec = registrygw.New(registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins})
 	t.Cleanup(e.stop)
 	return e
 }
@@ -161,7 +164,7 @@ func (e *env) restart(c registrygw.KubeClient, ad *toolhive.Adapter) {
 		e.t.Fatal(err)
 	}
 	e.ctl, e.ad = ctl, ad
-	e.rec = registrygw.New(registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: e.caps, Log: lg, Backoff: 20 * time.Millisecond, AllowedOrigins: policy().AllowedRemoteOrigins})
+	e.rec = registrygw.New(registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: e.caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins})
 }
 
 func (e *env) start() {

@@ -28,7 +28,7 @@ const (
 	MaxVersionLength     = 40
 	MaxDescriptionLength = 512
 	MaxReasonLength      = 1024
-	MaxURLLength         = 2048
+	MaxURLLength         = 1008
 	MaxToolNameLength    = 64
 	MaxServerTools       = 256
 	MaxProfileServers    = 16
@@ -459,7 +459,7 @@ var registryReasons = map[string][]Reason{
 		{"Lapsed", "False", "a server version a version of the profile names has no approval that counts now, so a new use waits"},
 		{"Unknown", "Unknown", "a server version the profile names is in a namespace the controller has not loaded: nothing was decided, it tries again. Also used when the API server refused the full status (see the same reason of the other kinds)"},
 		{"NotRendered", "False", "the version is not on a ready tool gateway yet, a gateway cap held it back, or its gateway name is in use by another profile version (the message starts with NameCollision); the message says which"},
-		{"RenderRefused", "False", "the cluster refused to write the tool gateway of the served version (an admission policy, a schema or a right), and a name is not taken; the message repeats the chart's own policy sentence when there is one"},
+		{"RenderRefused", "False", "the cluster refused the tool gateway of the served version when the controller checked it with a dry run, before any write (or refused a write after the check accepted it): an admission policy, a schema or a right, and a name is not taken; the message repeats the chart's own policy sentence when there is one; it is checked again at a longer wait each time (ADR 0033 Amendment 9)"},
 		{"GatewayNotReady", "False", "the tool gateway reports it not ready"},
 		{"GatewayUnknown", "Unknown", "no report from the tool gateway yet: the controller has not read the gateway of the served version, or the gateway does not report a state. Without the gateway settings in the catalog (the registry on but no gateways) a profile that has a version to serve stays Unknown"},
 	},

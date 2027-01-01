@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -175,11 +176,22 @@ func (s *Server) Requests() []Request {
 	return append([]Request(nil), s.log...)
 }
 
-// Matching returns the logged requests of a method whose path contains sub.
-func (s *Server) Matching(method, sub string) []Request {
+// DryRun says whether the request asked for a dry run (dryRun=All): the API server runs authorization, admission and validation for it and stores nothing.
+func (r Request) DryRun() bool {
+	v, _ := url.ParseQuery(r.Query)
+	return v.Get("dryRun") != ""
+}
+
+// Matching returns the logged requests of a method whose path contains sub. A dry-run request is not counted: it writes nothing (see MatchingDryRun).
+func (s *Server) Matching(method, sub string) []Request { return s.matching(method, sub, false) }
+
+// MatchingDryRun returns the logged dry-run requests of a method whose path contains sub.
+func (s *Server) MatchingDryRun(method, sub string) []Request { return s.matching(method, sub, true) }
+
+func (s *Server) matching(method, sub string, dry bool) []Request {
 	var out []Request
 	for _, r := range s.Requests() {
-		if r.Method == method && strings.Contains(r.Path, sub) {
+		if r.Method == method && strings.Contains(r.Path, sub) && r.DryRun() == dry {
 			out = append(out, r)
 		}
 	}
@@ -370,6 +382,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, o)
 	case r.Method == http.MethodPost && name == "":
 		s.create(w, plural, ns, body)
+	case r.Method == http.MethodPatch && req.DryRun():
+		s.dryPatch(w, plural, ns, name, req.ContentType, body)
 	case r.Method == http.MethodPatch:
 		s.patch(w, plural, ns, name, sub, req.ContentType, body)
 	case r.Method == http.MethodPut:
@@ -399,6 +413,30 @@ func (s *Server) create(w http.ResponseWriter, plural, ns string, body []byte) {
 	s.objs[key(plural, ns, name)] = o
 	s.emit(plural, ns, "ADDED", o)
 	writeJSON(w, 201, deepCopy(o))
+}
+
+// dryPatch answers a dry-run apply or merge patch as the real one would (201 for an object that does not exist yet, 200 for one that does, with the merged
+// object) and keeps nothing: no object, no event, no resourceVersion, no uid.
+func (s *Server) dryPatch(w http.ResponseWriter, plural, ns, name, ct string, body []byte) {
+	var p Object
+	if json.Unmarshal(body, &p) != nil {
+		status(w, 400, "BadRequest")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, exists := s.objs[key(plural, ns, name)]
+	switch {
+	case !exists && strings.HasPrefix(ct, "application/apply-patch"):
+		meta(p)["namespace"] = ns
+		writeJSON(w, 201, p)
+	case !exists:
+		status(w, 404, "NotFound")
+	default:
+		next := deepCopy(cur)
+		merge(next, p)
+		writeJSON(w, 200, next)
+	}
 }
 
 func (s *Server) patch(w http.ResponseWriter, plural, ns, name, sub, ct string, body []byte) {

@@ -116,15 +116,27 @@ func TestOriginAllowListProperty(t *testing.T) {
 		items := []string{"vulndb", "shared", "x"}
 		versions := []string{"1", "2.0", "9", "rc-1"}
 		item, ver := items[rnd.Intn(len(items))], versions[rnd.Intn(len(versions))]
-		v := remoteVersion(item, ver, src.write(rnd), 1)
+		url := src.write(rnd)
+		// A URL that the tool gateway guard would refuse (an upper case scheme or host inside the cluster, a trailing dot, user information: ADR 0033
+		// Amendment 9) is not accepted, so it never counts, whatever its origin. That is a rule about the URL and not about the origin: it is checked by
+		// the limits file test. Here the oracle says which URLs it is, so that the origin rules are still checked on every one of the others.
+		refusedURL := GatewayURLProblem(url) != ""
+		v := remoteVersion(item, ver, url, 1)
 		a := approval("a", 2, v, api.StateApproved, other)
 		r := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Policy: Policy{AllowOrigins: allow, DenyOrigins: deny}, Now: at(1000),
 			Kind: api.ToolServerKind, Name: item, Exists: true, Versions: []Version{v}, Approvals: []Approval{a}})
 		checkCodes(t, r)
 		got := r.Versions[0]
 		desc := fmt.Sprintf("case %d: source=%v allow=%v deny=%v -> state=%s blocked=%v by=%s accepted=%v/%s newuse=%+v served=%q", i, src, allow, deny, got.State, got.Blocked, got.BlockedBy, got.Accepted, got.AcceptedCode, got.NewUse, r.Served)
+		if refusedURL && wantState == "approved" {
+			wantState, wantCode = "unaccepted", CodePolicyViolation
+		}
 		classes[wantState+"/"+wantCode]++
 		switch wantState {
+		case "unaccepted":
+			if got.Accepted || got.NewUse.Allowed || r.Served != "" || got.AcceptedCode != CodePolicyViolation {
+				t.Fatalf("%s\na URL that the tool gateway guard refuses is not accepted and never counts", desc)
+			}
 		case "approved":
 			if got.Blocked || got.State != api.StateApproved || !got.NewUse.Allowed || r.Served != ver {
 				t.Fatalf("%s\nan origin that is listed counts", desc)
@@ -142,7 +154,7 @@ func TestOriginAllowListProperty(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []string{"approved/Accepted", "blocked/Blocked", "blocked/OriginNotAllowed"} {
+	for _, c := range []string{"approved/Accepted", "blocked/Blocked", "blocked/OriginNotAllowed", "unaccepted/PolicyViolation"} {
 		if classes[c] < 50 {
 			t.Errorf("the class %s occurred %d times", c, classes[c])
 		}

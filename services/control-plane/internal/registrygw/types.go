@@ -107,6 +107,9 @@ type Kube interface {
 	Lookup(ctx context.Context, m kube.Manifest) (kube.Object, error)
 	// Apply writes one object with server-side apply and returns what the API server kept. The namespace is the tools namespace.
 	Apply(ctx context.Context, m kube.Manifest) (kube.Object, error)
+	// DryRunApply sends what Apply would send with dryRun=All. It runs authorization, admission and validation as the real request does and writes nothing. It
+	// needs the same right as Apply and no other (ADR 0033 Amendment 9).
+	DryRunApply(ctx context.Context, m kube.Manifest) error
 	// DeleteIfUID removes the object at the name of m only while it still has the uid. It is the only delete there is: none works by name, so an object that
 	// somebody else made at a name is never removed (ADR 0033 Amendment 8).
 	DeleteIfUID(ctx context.Context, m kube.Manifest, uid string) error
@@ -121,6 +124,7 @@ type KubeClient interface {
 	WatchSelected(ctx context.Context, r kube.Resource, ns, selector, rv string) (*kube.Stream, error)
 	Get(ctx context.Context, r kube.Resource, ns, name string) (kube.Object, error)
 	ApplyObject(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) (kube.Object, error)
+	ApplyDryRun(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) error
 	ListNamed(ctx context.Context, r kube.Resource, ns, name string) ([]kube.Object, error)
 	DeleteUID(ctx context.Context, r kube.Resource, ns, name, uid string) error
 }
@@ -178,6 +182,13 @@ func (k *clusterKube) Apply(ctx context.Context, m kube.Manifest) (kube.Object, 
 		return nil, ErrNotAllowed
 	}
 	return k.c.ApplyObject(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), m.Object)
+}
+
+func (k *clusterKube) DryRunApply(ctx context.Context, m kube.Manifest) error {
+	if !k.ok(m) {
+		return ErrNotAllowed
+	}
+	return k.c.ApplyDryRun(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), m.Object)
 }
 
 func (k *clusterKube) Lookup(ctx context.Context, m kube.Manifest) (kube.Object, error) {

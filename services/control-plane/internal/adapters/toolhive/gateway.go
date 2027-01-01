@@ -47,7 +47,6 @@ var (
 	headerRE      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
 	secretKeyRE   = regexp.MustCompile(`^[-._a-zA-Z0-9]{1,253}$`)
 	secretNameRE  = regexp.MustCompile(`^toolserver[.][a-z0-9-]+[.][a-z0-9-]+[.][0-9a-f]{16}$`)
-	urlRE         = regexp.MustCompile(`^https?://[^\s"'\\]+$`)
 )
 
 // hex16 is the first 16 hex (64 bits) of the sha256 of the parts. Each part is written with its length in front, so two lists of parts never give the same
@@ -135,8 +134,9 @@ func invalid(format string, args ...any) error {
 }
 
 // GatewayObjects renders the seven objects of a gateway (ADR 0033 Amendment 1, point 2). It refuses, before anything is written, what the output guard would
-// refuse: a name that does not match its pattern, a tool name that could change the allow list, a header or Secret name off its pattern, and a private endpoint
-// outside the cluster. With an owner uid the children name the gateway as their owner, so that one delete of the gateway removes them all.
+// refuse: a name that does not match its pattern, a tool name that could change the allow list, a header or Secret name off its pattern, a URL that is too long
+// or holds a space, a quote or a backslash, and a private endpoint outside the cluster or written in a form that is not the canonical one (the limits file
+// testdata/gateway-limits.json holds a value just inside and just outside each of these rules, and the guard test reads it, ADR 0033 Amendment 9). With an owner uid the children name the gateway as their owner, so that one delete of the gateway removes them all.
 func (a *Adapter) GatewayObjects(g registrygw.Gateway, ownerUID string) (registrygw.Rendered, error) {
 	rg := a.s.RegistryGateways
 	if rg == nil || a.toolsNS == "" {
@@ -199,8 +199,10 @@ func (a *Adapter) GatewayObjects(g registrygw.Gateway, ownerUID string) (registr
 			return registrygw.Rendered{}, invalid("the server version %s/%s is listed twice", s.Namespace, s.Object)
 		}
 		seen[e] = true
-		if !urlRE.MatchString(s.URL) {
-			return registrygw.Rendered{}, invalid("the URL of %s is not an http or https URL", s.Object)
+		// the guard's rules for the URL are one function of the decision logic (registry.GatewayURLProblem): a URL that it would refuse is not accepted there
+		// and is refused here, before anything is written
+		if p := registry.GatewayURLProblem(s.URL); p != "" {
+			return registrygw.Rendered{}, invalid("the URL of %s: %s", s.Object, p)
 		}
 		if s.Transport != "streamable-http" && s.Transport != "sse" {
 			return registrygw.Rendered{}, invalid("the transport of %s must be streamable-http or sse", s.Object)

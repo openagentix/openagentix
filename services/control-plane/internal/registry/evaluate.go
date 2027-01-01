@@ -283,6 +283,7 @@ type parsed struct {
 	digest      string
 	origin      string
 	originBad   bool
+	urlProblem  string // the tool gateway guard would refuse the URL (GatewayURLProblem)
 	tools       []string
 	pins        []api.ProfileServer
 	err         string
@@ -385,6 +386,7 @@ func parseVersion(v Version) parsed {
 			p.digest = normalizeDigest(s.Source.Image.Reference)
 		}
 		if s.Source.Remote != nil {
+			p.urlProblem = GatewayURLProblem(s.Source.Remote.URL)
 			if o, ok := normalOrigin(s.Source.Remote.URL); ok {
 				p.origin = o
 			} else {
@@ -437,6 +439,8 @@ func (e *engine) evalVersion(v Version, itemExists bool, approvals []Approval) V
 		res.AcceptedCode, res.AcceptedMessage = CodeReferenceNotFound, "the item "+p.item+" does not exist in the namespace "+e.ns.Name
 	case strings.HasPrefix(p.version, seedPrefix) && !e.platform:
 		res.AcceptedCode, res.AcceptedMessage = CodePolicyViolation, "a version string that starts with chart- is reserved to the platform namespace"
+	case p.urlProblem != "":
+		res.AcceptedCode, res.AcceptedMessage = CodePolicyViolation, p.urlProblem
 	default:
 		res.Accepted, res.AcceptedCode, res.AcceptedMessage = true, CodeAccepted, "the version passes the schema, the policy and its reference checks"
 	}

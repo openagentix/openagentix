@@ -88,9 +88,17 @@ spec:
                         url:
                           type: string
                           minLength: 9
-                          maxLength: 2048
+                          maxLength: 1008
                           pattern: '^https?://[^\s/?#@]+([/?#][^\s]*)?$'
-                          description: The MCP endpoint. No user name or password in the address. Its origin must match the platform policy and must be https outside the cluster (the controller checks both).
+                          description: The MCP endpoint. No user name or password in the address, and no space, quote or backslash. At most 1000 characters after the scheme. A host inside the cluster is written in lower case with no trailing dot. Its origin must match the platform policy and must be https outside the cluster (the controller checks both).
+                          x-kubernetes-validations:
+                            - rule: >-
+                                self.matches('^https?://[^\\s"\'\\\\]{1,1000}$')
+                              message: "a URL is http or https followed by 1 to 1000 characters with no space, quote or backslash (the tool gateway cannot use another)"
+                            - rule: >-
+                                !self.matches('(?i)^https?://[^/?#]*[.]svc([.]cluster[.]local)?[.]?(:[0-9]*)?([/?#].*)?$')
+                                || self.matches('^https?://([a-z0-9]([-a-z0-9]*[a-z0-9])?[.])+svc([.]cluster[.]local)?(:[0-9]{1,5})?([/?#].*)?$')
+                              message: "the host of a server inside the cluster is written in lower case with no trailing dot and no underscore, as <service>.<namespace>.svc or <service>.<namespace>.svc.cluster.local"
                         transport: {type: string, enum: [streamable-http, sse]}
                         credential:
                           type: object

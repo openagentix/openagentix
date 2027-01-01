@@ -1,0 +1,831 @@
+{
+ "about": "The limits of the tool gateway guard that a team can reach through a server version or a profile version, with a value just inside and a value just outside of each. Every judge reads this file: the renderer (services/control-plane/internal/adapters/toolhive), the decision logic (internal/registry), the CRD schema of the server version and the gateway guard (hack/ci/guardtest). For each case, want says what each judge must answer. Where two judges are named for one case they must agree, and the guard must never accept less than the renderer renders (ADR 0033 Amendment 9).",
+ "limits": [
+  {
+   "id": "url-length",
+   "guard": [
+    "{1,1000}"
+   ],
+   "what": "the URL of an entry: 1 to 1000 characters after the scheme"
+  },
+  {
+   "id": "url-characters",
+   "guard": [],
+   "what": "no space, quote or backslash in the URL (the same expression as url-length)"
+  },
+  {
+   "id": "private-host",
+   "guard": [
+    "{1,5}"
+   ],
+   "what": "the host of an entry with a private endpoint: lower case, no trailing dot, .svc or .svc.cluster.local, a port of at most 5 digits"
+  },
+  {
+   "id": "header-name",
+   "guard": [
+    "{0,63}"
+   ],
+   "what": "the name of the header that carries a credential"
+  },
+  {
+   "id": "secret-key",
+   "guard": [
+    "{1,253}"
+   ],
+   "what": "the key in the credential Secret"
+  },
+  {
+   "id": "tool-name",
+   "guard": [
+    "{1,64}"
+   ],
+   "what": "the name of a tool in a filter"
+  },
+  {
+   "id": "servers-per-gateway",
+   "guard": [
+    "tools.size() <= 16"
+   ],
+   "what": "the aggregation lists 1 to 16 servers"
+  },
+  {
+   "id": "tools-per-server",
+   "guard": [
+    "filter.size() <= 256"
+   ],
+   "what": "a filter lists 1 to 256 tools"
+  },
+  {
+   "id": "tools-in-all",
+   "guard": [
+    "policies.size() <= 300"
+   ],
+   "what": "at most 300 statements in the allow list"
+  }
+ ],
+ "ignored": [
+  {
+   "token": "{1,20}",
+   "why": "the part of a derived name that the renderer cuts to 20 characters (cut20), so no team value can be longer"
+  },
+  {
+   "token": "{16}",
+   "why": "the 16 hex of a derived name, made by the renderer"
+  },
+  {
+   "token": "{64}",
+   "why": "the sha256 of the content hash annotation, made by the controller"
+  },
+  {
+   "token": "{1,200}",
+   "why": "the part of an upstream finalizer name: a finalizer is the upstream's, not a team field"
+  },
+  {
+   "token": "{1,130}",
+   "why": "the tool name in a statement is the entry name (40) and 1 and a tool name (64): 105 at most, so the tool-name limit is the smaller one"
+  },
+  {
+   "token": "{1,128}",
+   "why": "the version string in an annotation: the schema allows 40 characters (api.MaxVersionLength)"
+  },
+  {
+   "token": "size() <= 253",
+   "why": "the namespace and profile names in an annotation: a namespace is a DNS label (63) and a profile name at most 40"
+  },
+  {
+   "token": "size() <= 1",
+   "why": "one credential header for each entry: the renderer writes one"
+  },
+  {
+   "token": "size() == 1",
+   "why": "structure of a list of one (owner references, subjects, ingress, labels are exactly two), not a size a team sets"
+  },
+  {
+   "token": "size() == 2",
+   "why": "structure: the two labels and the two pod selector labels"
+  },
+  {
+   "token": "size() >= 1",
+   "why": "the lower bounds of the counts above (1 server, 1 tool)"
+  }
+ ],
+ "cases": [
+  {
+   "limit": "url-length",
+   "name": "https, 1000 characters after the scheme",
+   "field": "url",
+   "value": {
+    "prefix": "https://docs.example/",
+    "pad": "a",
+    "n": 987,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept",
+    "decision": "accept"
+   }
+  },
+  {
+   "limit": "url-length",
+   "name": "https, 1001 characters after the scheme",
+   "field": "url",
+   "value": {
+    "prefix": "https://docs.example/",
+    "pad": "a",
+    "n": 988,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "url-length",
+   "name": "http, 1000 characters after the scheme",
+   "field": "url",
+   "value": {
+    "prefix": "http://docs.example/",
+    "pad": "a",
+    "n": 987,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept",
+    "decision": "accept"
+   }
+  },
+  {
+   "limit": "url-length",
+   "name": "http, 1001 characters after the scheme",
+   "field": "url",
+   "value": {
+    "prefix": "http://docs.example/",
+    "pad": "a",
+    "n": 988,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "url-length",
+   "name": "the longest the schema of an older release allowed (2048)",
+   "field": "url",
+   "value": {
+    "prefix": "https://docs.example/",
+    "pad": "a",
+    "n": 2027,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "url-length",
+   "name": "the shortest URL",
+   "field": "url",
+   "value": {
+    "prefix": "https://a",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept",
+    "decision": "accept"
+   }
+  },
+  {
+   "limit": "url-characters",
+   "name": "a double quote in the path",
+   "field": "url",
+   "value": {
+    "prefix": "https://docs.example/a\"b",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "url-characters",
+   "name": "an apostrophe in the path",
+   "field": "url",
+   "value": {
+    "prefix": "https://docs.example/a'b",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "url-characters",
+   "name": "a backslash in the path",
+   "field": "url",
+   "value": {
+    "prefix": "https://docs.example/a\\b",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "url-characters",
+   "name": "a space in the path",
+   "field": "url",
+   "value": {
+    "prefix": "https://docs.example/a b",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "url-characters",
+   "name": "a query with plain characters",
+   "field": "url",
+   "value": {
+    "prefix": "https://docs.example/mcp?q=a%20b&x=1#f",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept",
+    "decision": "accept"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a .svc host",
+   "field": "url",
+   "value": {
+    "prefix": "http://records.team.svc:8080/mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "allowPrivate": true,
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept",
+    "decision": "accept"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a .svc.cluster.local host with a port",
+   "field": "url",
+   "value": {
+    "prefix": "http://records.team.svc.cluster.local:8080/mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "allowPrivate": true,
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept",
+    "decision": "accept"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a .svc.cluster.local host with no port and no path",
+   "field": "url",
+   "value": {
+    "prefix": "http://records.team.svc.cluster.local",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "allowPrivate": true,
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept",
+    "decision": "accept"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a host with upper case letters",
+   "field": "url",
+   "value": {
+    "prefix": "http://Records.team.svc.cluster.local:8080/mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "allowPrivate": true,
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a host with a trailing dot",
+   "field": "url",
+   "value": {
+    "prefix": "http://records.team.svc.cluster.local.:8080/mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "allowPrivate": true,
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a .svc host with a trailing dot and no port",
+   "field": "url",
+   "value": {
+    "prefix": "http://records.team.svc./mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "allowPrivate": true,
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a label with an underscore",
+   "field": "url",
+   "value": {
+    "prefix": "http://rec_ords.team.svc:8080/mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "allowPrivate": true,
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a label that starts with a hyphen",
+   "field": "url",
+   "value": {
+    "prefix": "http://-records.team.svc:8080/mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "allowPrivate": true,
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse",
+    "decision": "refuse"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a port of six digits",
+   "field": "url",
+   "value": {
+    "prefix": "http://records.team.svc:123456/mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "allowPrivate": true,
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "a host that only ends like a cluster host further on",
+   "field": "url",
+   "value": {
+    "prefix": "http://records.team.svc.example.com/mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept",
+    "decision": "accept"
+   }
+  },
+  {
+   "limit": "private-host",
+   "name": "an upper case host that is not in the cluster and has no private endpoint",
+   "field": "url",
+   "value": {
+    "prefix": "https://Docs.Example.COM/mcp",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept",
+    "decision": "accept"
+   }
+  },
+  {
+   "limit": "header-name",
+   "name": "a header of 64 characters",
+   "field": "header",
+   "value": {
+    "prefix": "H",
+    "pad": "a",
+    "n": 63,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept"
+   }
+  },
+  {
+   "limit": "header-name",
+   "name": "a header of 65 characters",
+   "field": "header",
+   "value": {
+    "prefix": "H",
+    "pad": "a",
+    "n": 64,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "header-name",
+   "name": "a header that starts with a digit",
+   "field": "header",
+   "value": {
+    "prefix": "1abc",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "header-name",
+   "name": "a header with an underscore",
+   "field": "header",
+   "value": {
+    "prefix": "X_Key",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "header-name",
+   "name": "a header with hyphens",
+   "field": "header",
+   "value": {
+    "prefix": "X-Api-Key",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept"
+   }
+  },
+  {
+   "limit": "secret-key",
+   "name": "a key of 253 characters",
+   "field": "key",
+   "value": {
+    "prefix": "",
+    "pad": "k",
+    "n": 253,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept"
+   }
+  },
+  {
+   "limit": "secret-key",
+   "name": "a key of 254 characters",
+   "field": "key",
+   "value": {
+    "prefix": "",
+    "pad": "k",
+    "n": 254,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "secret-key",
+   "name": "an empty key",
+   "field": "key",
+   "value": {
+    "prefix": "",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "secret-key",
+   "name": "a key with a space",
+   "field": "key",
+   "value": {
+    "prefix": "a b",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "secret-key",
+   "name": "a key with dots, hyphens and underscores",
+   "field": "key",
+   "value": {
+    "prefix": "a.b-c_d",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept"
+   }
+  },
+  {
+   "limit": "tool-name",
+   "name": "a tool name of 64 characters",
+   "field": "tool",
+   "value": {
+    "prefix": "",
+    "pad": "t",
+    "n": 64,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept"
+   }
+  },
+  {
+   "limit": "tool-name",
+   "name": "a tool name of 65 characters",
+   "field": "tool",
+   "value": {
+    "prefix": "",
+    "pad": "t",
+    "n": 65,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "tool-name",
+   "name": "an empty tool name",
+   "field": "tool",
+   "value": {
+    "prefix": "",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "tool-name",
+   "name": "a tool name with a space",
+   "field": "tool",
+   "value": {
+    "prefix": "a b",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "tool-name",
+   "name": "a tool name with a double quote",
+   "field": "tool",
+   "value": {
+    "prefix": "a\"b",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "tool-name",
+   "name": "a tool name with dots, hyphens and underscores",
+   "field": "tool",
+   "value": {
+    "prefix": "a.b-c_d",
+    "pad": "a",
+    "n": 0,
+    "suffix": ""
+   },
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept"
+   }
+  },
+  {
+   "limit": "servers-per-gateway",
+   "name": "16 servers of one tool",
+   "field": "counts",
+   "servers": 16,
+   "tools": 1,
+   "want": {
+    "render": "accept",
+    "guard": "accept"
+   }
+  },
+  {
+   "limit": "servers-per-gateway",
+   "name": "17 servers of one tool",
+   "field": "counts",
+   "servers": 17,
+   "tools": 1,
+   "want": {
+    "render": "refuse",
+    "guard": "refuse"
+   }
+  },
+  {
+   "limit": "tools-per-server",
+   "name": "one server of 256 tools",
+   "field": "counts",
+   "servers": 1,
+   "tools": 256,
+   "want": {
+    "render": "accept",
+    "guard": "accept",
+    "crd": "accept"
+   }
+  },
+  {
+   "limit": "tools-per-server",
+   "name": "one server of 257 tools",
+   "field": "counts",
+   "servers": 1,
+   "tools": 257,
+   "want": {
+    "render": "refuse",
+    "guard": "refuse",
+    "crd": "refuse"
+   }
+  },
+  {
+   "limit": "tools-in-all",
+   "name": "two servers of 128 tools (256 in all)",
+   "field": "counts",
+   "servers": 2,
+   "tools": 128,
+   "want": {
+    "render": "accept",
+    "guard": "accept"
+   }
+  },
+  {
+   "limit": "tools-in-all",
+   "name": "two servers of 129 tools (258 in all): the renderer is stricter, as the profile schema is (256 in all)",
+   "field": "counts",
+   "servers": 2,
+   "tools": 129,
+   "want": {
+    "render": "refuse",
+    "guard": "accept"
+   }
+  },
+  {
+   "limit": "tools-in-all",
+   "name": "two servers of 150 tools (301 statements)",
+   "field": "counts",
+   "servers": 2,
+   "tools": 150,
+   "want": {
+    "render": "refuse",
+    "guard": "refuse"
+   }
+  }
+ ]
+}

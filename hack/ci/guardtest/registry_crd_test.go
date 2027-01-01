@@ -222,8 +222,8 @@ func TestToolServerVersionCRD(t *testing.T) {
 	}))
 	c.refuse(t, "an unknown transport", "Unsupported value", edit(good, func(s m) { s["source"].(m)["remote"].(m)["transport"] = "websocket" }))
 	c.refuse(t, "a URL with a password", "should match", edit(good, func(s m) { s["source"].(m)["remote"].(m)["url"] = "https://u:p@mcp.example/mcp" }))
-	c.refuse(t, "a URL of 2049 bytes", "Too long", edit(good, func(s m) { s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 2029) }))
-	c.allow(t, "a URL of 2048 bytes", edit(good, func(s m) { s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 2028) }))
+	c.refuse(t, "a URL of 1009 bytes", "Too long", edit(good, func(s m) { s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 989) }))
+	c.allow(t, "a URL of 1008 bytes", edit(good, func(s m) { s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 988) }))
 	c.refuse(t, "a credential with a value", "unknown field", edit(good, func(s m) { s["source"].(m)["remote"].(m)["credential"].(m)["value"] = "x" }))
 	c.refuse(t, "a float port", "Invalid value", edit(good, func(s m) {
 		s["source"] = m{"image": m{"reference": "ghcr.io/example/osv-mcp@sha256:" + strings.Repeat("a", 64), "port": 80.5}}
@@ -236,7 +236,7 @@ func TestToolServerVersionCRD(t *testing.T) {
 			l = append(l, m{"name": n, "effect": "unknown"})
 		}
 		s["tools"] = l
-		s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 2028)
+		s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 988)
 	}))
 	c.refuse(t, "257 tools", "Too many", edit(good, func(s m) { s["tools"] = tools(257) }))
 	c.refuse(t, "a duplicate tool name", "Duplicate value", edit(good, func(s m) {
@@ -261,7 +261,7 @@ func TestToolServerVersionCRD(t *testing.T) {
 			l = append(l, m{"name": n, "effect": "unknown"})
 		}
 		s["tools"] = l
-		s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 2028)
+		s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 988)
 	})
 	c.allow(t, "the largest version on update (self == oldSelf within the cost budget)", big, big)
 }
