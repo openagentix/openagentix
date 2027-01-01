@@ -29,7 +29,7 @@ eq "both values: the console has one extra rule with both kinds of peer" "$(q "$
 DLOS=$(docs "${DXA[@]}" --set platform=openshift --set-json "$DLV")
 eq "on, openshift: every policy with a DNS rule has the selector rule" "$(q "$DLOS" '[.[]|select(.kind=="NetworkPolicy" and ('"$DLHAS"') and (('"$DLEXTRA"')!=1))|.metadata.name]|join(",")')" ""
 # Agent Kourier's broker egress
-dlbe() { docs "${DXK[@]}" "$@" | jq -c '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-channels")|.data.brokerEgress|fromjson|[.[]|select(any(.ports[]?; .port==53))]|length'; }
+dlbe() { docs "${DXK[@]}" | jq -c '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-channels")|.data.brokerEgress|fromjson|[.[]|select(any(.ports[]?; .port==53))]|length'; }
 eq "channels: one DNS rule in the broker egress by default is not there with no extra" "$(dlbe)" 0
 eq "channels: the broker egress gets the selector rule (port 53 only)" "$(docs "${DXK[@]}" --set-json "$DLV" | jq -c '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-channels")|.data.brokerEgress|fromjson|[.[]|select(any(.to[]?; .podSelector.matchLabels["k8s-app"]=="node-local-dns"))|[.ports[]|"\(.protocol)/\(.port)"]|sort]')" '[["TCP/53","UDP/53"]]'
 
