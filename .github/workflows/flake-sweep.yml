@@ -39,7 +39,7 @@ jobs:
   sweep:
     needs: matrix
     runs-on: ubuntu-24.04
-    timeout-minutes: 60            # one module, 20 runs of its tests with -race (one run takes 1-3 minutes in ci)
+    timeout-minutes: 90            # one module, 20 runs of its tests with -race (one run takes 1-3 minutes in ci)
     strategy:
       fail-fast: false             # a failing module must not hide the others
       matrix: ${{ fromJSON(needs.matrix.outputs.go_matrix) }}
@@ -59,4 +59,7 @@ jobs:
         env:
           COUNT: ${{ inputs.count || '20' }}
           MODULE: ${{ matrix.dir }}
+          # the longest package (the registry decision logic with its property tests) took about 25 minutes for 20 runs on a good night and
+          # passed the default of 30 minutes on a slow runner: that is a limit that was too tight, not a flaky test
+          SWEEP_TIMEOUT: 60m
         run: hack/ci/flake-sweep.sh "$MODULE" --count "$COUNT" --summary "$GITHUB_STEP_SUMMARY"
