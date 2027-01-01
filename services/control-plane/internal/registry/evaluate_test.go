@@ -361,8 +361,13 @@ func TestANamespaceBeingDeletedIsNotReportedLapsed(t *testing.T) {
 	v := serverVersion("vulndb", "1.0.0", author, 1)
 	n := ns(api.ModeSelf)
 	n.Terminating = true
-	got := only(t, evalWithKnown(n, Policy{AllowOrigins: testAllow}, []Version{v}, nil, v))
+	item := evalWithKnown(n, Policy{AllowOrigins: testAllow}, []Version{v}, nil, v)
+	got := only(t, item)
 	wantState(t, got, api.StateDraft, CodeNamespaceTerminating)
+	// the item says why nothing is served: not "awaiting approval", which would ask a person to approve in a namespace that is being deleted
+	if item.Code != CodeNamespaceTerminating {
+		t.Errorf("the item's reason is %q, want %q", item.Code, CodeNamespaceTerminating)
+	}
 	// the twin: the same without the deletion is lapsed
 	got = only(t, evalWithKnown(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, nil, v))
 	wantState(t, got, api.StateLapsed, "")
