@@ -433,6 +433,9 @@ LOGN=$($K logs -n "$CPNS" deploy/openagentix-control-plane --tail=20000 2>&1 | /
 check "the control for the log: it holds the lines of the gateways that were made before" "$([ "${LOGN:-0}" -gt 0 ] && echo yes || echo no)" yes
 $K patch validatingadmissionpolicy "$VAP_NAME" --type=json -p "$VAP_LOW" >/dev/null 2>&1 && VAP_PATCH=1 || bad "the admin lowers the URL limit of the gateway guard" "patch failed"
 check "the guard now has the lowered limit" "$($K get validatingadmissionpolicy "$VAP_NAME" -o json 2>/dev/null | jq -r --argjson i "${VIDX:-0}" '.spec.validations[$i].expression|contains("{1,30}")')" true
+# the API server compiles a changed policy in the background: the first run of this job rendered the gateway within a second of the patch, before the
+# lowered rule was in force, and the render was accepted. Wait for it. The test below stays able to fail: if the rule were not in force, the render is accepted.
+sleep 20
 $K create -f - >/dev/null 2>&1 <<YAML || bad "the publisher makes the tool profile item of the refused render" "create failed"
 apiVersion: openagentix.io/v1alpha1
 kind: ToolProfile
