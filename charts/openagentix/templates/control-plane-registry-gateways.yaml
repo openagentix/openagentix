@@ -43,22 +43,23 @@ metadata:
     app: control-plane
     {{- include "oa.labels" . | nindent 4 }}
 rules:
-  # the gateway itself is also read and watched (its own cache, its uid, its readiness); the other six kinds are written, never read
+  # the gateway is read by name (its uid) and all seven kinds are listed and watched by the controller's own label selector (so that a child that was deleted by hand is
+  # written again, and no object that is not the controller's is seen); there is no get of the six others and no Secret
   - apiGroups: [toolhive.stacklok.dev]
     resources: [virtualmcpservers]
     verbs: [get, list, watch, create, patch, delete]
   - apiGroups: [toolhive.stacklok.dev]
     resources: [mcpgroups, mcpserverentries, mcpexternalauthconfigs]
-    verbs: [create, patch, delete]
+    verbs: [list, watch, create, patch, delete]
   - apiGroups: [""]
     resources: [serviceaccounts]
-    verbs: [create, patch, delete]
+    verbs: [list, watch, create, patch, delete]
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [rolebindings]
-    verbs: [create, patch, delete]
+    verbs: [list, watch, create, patch, delete]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
-    verbs: [create, patch, delete]
+    verbs: [list, watch, create, patch, delete]
   # bind the one Role of the gateways and no other (the API server refuses a binding to a Role the controller does not hold, unless it may bind it)
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [roles]

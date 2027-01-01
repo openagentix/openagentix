@@ -502,7 +502,7 @@ These are the reasons the controller writes. It checks each reason against this 
 | `ToolProfile` | `Ready` | `PolicyViolation` | False | a version of the profile names a server version the policy does not admit, or a tool that server version does not offer; the message says which |
 | `ToolProfile` | `Ready` | `Lapsed` | False | a server version a version of the profile names has no approval that counts now, so a new use waits |
 | `ToolProfile` | `Ready` | `Unknown` | Unknown | a server version the profile names is in a namespace the controller has not loaded: nothing was decided, it tries again. Also used when the API server refused the full status (see the same reason of the other kinds) |
-| `ToolProfile` | `Ready` | `NotRendered` | False | the served version is not on the tool gateway yet, or a gateway cap held it back; the message names the cap |
+| `ToolProfile` | `Ready` | `NotRendered` | False | the version is not on a ready tool gateway yet, a gateway cap held it back, or its gateway name is in use by another profile version (the message starts with NameCollision); the message says which |
 | `ToolProfile` | `Ready` | `GatewayNotReady` | False | the tool gateway reports it not ready |
 | `ToolProfile` | `Ready` | `GatewayUnknown` | Unknown | no report from the tool gateway yet: the controller has not read the gateway of the served version, or the gateway does not report a state. Without the gateway settings in the catalog (the registry on but no gateways) a profile that has a version to serve stays Unknown |
 | `ToolProfile` | `Synced` | `Synced` | True | the last pass could read everything it needed |
@@ -637,7 +637,7 @@ These are the reasons the logic returns. When the controller writes them to stat
 | `Ready` | item | at least one version can be served |
 | `AllRetired` | item | every version is retired or blocked |
 | `ServerRetired` | item, version | a server version the profile version pins is retired |
-| `NotRendered` | item, version | a cap of the tool gateways holds the version back |
+| `NotRendered` | item, version | a cap of the tool gateways, a name collision, or a gateway that is not ready yet holds the version back |
 | `ToolRetired` | resolution | the version the agent uses is retired: its tools stop |
 | `ToolBlocked` | resolution | the version the agent uses is on the deny list: its tools stop |
 | `PreviousGenerationRunning` | resolution | the changed definition is refused and the previous one keeps running |

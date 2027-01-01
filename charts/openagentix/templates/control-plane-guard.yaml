@@ -473,9 +473,10 @@ spec:
   {{- end }}
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
   {{- if include "oa.regOn" . }}
-    # the tool gateways of the registry (ADR 0033 Amendment 7): the seven kinds of a gateway in the tools namespace are judged by control-plane-guard-registry-gateway.yaml
+    # the tool gateways of the registry (ADR 0033 Amendment 7): an object of the seven kinds of a gateway in the tools namespace that carries the controller's two labels
+    # is judged by control-plane-guard-registry-gateway.yaml (the exact kind, never a subresource); everything else stays here
     - name: not-a-registry-gateway-object
-      expression: {{ printf "!(request.namespace == %s && request.resource.resource in ['virtualmcpservers', 'mcpgroups', 'mcpserverentries', 'mcpexternalauthconfigs', 'serviceaccounts', 'rolebindings', 'networkpolicies'])" (.Values.mcp.namespace | toJson) | toJson }}
+      expression: {{ include "oa.regGatewayMine" . | toJson }}
   {{- end }}
   validations:
     # The controller's ServiceAccount writes Secrets, one ConfigMap, the five kagent kinds and its own definitions, and nothing else.

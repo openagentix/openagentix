@@ -56,9 +56,9 @@ spec:
         resources: [{{ $k.id }}]
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
   {{- if and (include "oa.regOn" $) (has $k.id (list "serviceaccounts" "networkpolicies")) }}
-    # the tool gateways of the registry (ADR 0033 Amendment 7) write these two kinds in the tools namespace: control-plane-guard-registry-gateway.yaml judges them there
-    - name: not-the-tools-namespace
-      expression: {{ printf "request.namespace != %s" ($.Values.mcp.namespace | toJson) | toJson }}
+    # the tool gateways of the registry (ADR 0033 Amendment 7) write these two kinds in the tools namespace: control-plane-guard-registry-gateway.yaml judges the objects that carry its labels there (oa.regGatewayMine)
+    - name: not-a-registry-gateway-object
+      expression: {{ include "oa.regGatewayMine" $ | toJson }}
   {{- end }}
   variables:
     - name: cur

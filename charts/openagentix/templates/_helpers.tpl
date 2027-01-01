@@ -1483,3 +1483,12 @@ roleRef:
 {{- else -}}0
 {{- end -}}
 {{- end -}}
+
+{{- /* The step-aside of the other guards (ADR 0033 Amendment 7): true for a request that the registry gateway guard judges, and for no other. It names the exact kind
+(no subresource), the tools namespace, and an object that carries the controller's two labels; every other request stays under the other guards, whatever its
+kind or subresource (serviceaccounts/token and virtualmcpservers/status, for one, are still judged there). The expression is a CEL text that is true when the
+other guard must look at the request. */ -}}
+{{- define "oa.regGatewayMine" -}}
+{{- $o := "dyn(request.operation == 'DELETE' ? oldObject : object)" -}}
+{{- printf "!((!has(request.subResource) || request.subResource == '') && request.namespace == %s && request.resource.resource in ['virtualmcpservers', 'mcpgroups', 'mcpserverentries', 'mcpexternalauthconfigs', 'serviceaccounts', 'rolebindings', 'networkpolicies'] && has(%s.metadata.labels) && 'openagentix.io/registry-gateway' in %s.metadata.labels && 'app.kubernetes.io/managed-by' in %s.metadata.labels && %s.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane')" (.Values.mcp.namespace | toJson) $o $o $o $o -}}
+{{- end -}}

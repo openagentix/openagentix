@@ -38,17 +38,20 @@ func gwEngine(t *testing.T, extra ...string) (*engine, string) {
 
 func TestRegistryGatewayGuard(t *testing.T) {
 	e, tns := gwEngine(t)
-	const gw, ent = "tp-lookup-1a2b3c4d", "ts-osv-5e6f7a8b"
-	const sec = "toolserver.team-a.osv.9c0d1e2f"
+	const gw, ent = "tp-lookup-1a2b3c4d5e6f7a8b", "ts-osv-5e6f7a8b9c0d1e2f"
+	const sec = "toolserver.team-a.osv.9c0d1e2f3a4b5c6d"
 	labels := func(g string) m {
 		return m{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": g}
 	}
-	meta := func(n string) m { return m{"name": n, "namespace": tns, "labels": labels(gw)} }
+	ident := func() m {
+		return m{"openagentix.io/registry-namespace": "team-a", "openagentix.io/registry-profile": "lookup", "openagentix.io/registry-version": "3"}
+	}
+	meta := func(n string) m { return m{"name": n, "namespace": tns, "labels": labels(gw), "annotations": ident()} }
 	owned := func(o m) m {
 		o["metadata"].(m)["ownerReferences"] = []any{m{"apiVersion": "toolhive.stacklok.dev/v1beta1", "kind": "VirtualMCPServer", "name": gw, "uid": "u-1", "blockOwnerDeletion": false}}
 		return o
 	}
-	stmts := []any{`permit(principal, action == Action::"call_tool", resource == Tool::"ts-osv-5e6f7a8b_query");`, `permit(principal, action == Action::"list_tools", resource);`}
+	stmts := []any{`permit(principal, action == Action::"call_tool", resource == Tool::"ts-osv-5e6f7a8b9c0d1e2f_query");`, `permit(principal, action == Action::"list_tools", resource);`}
 	vmcp := func(mod func(m)) m {
 		md := meta(gw)
 		md["annotations"] = m{"openagentix.io/registry-namespace": "team-a", "openagentix.io/registry-profile": "lookup", "openagentix.io/registry-version": "3", "openagentix.io/registry-hash": "sha256:abc", "openagentix.io/registry-render": "0123456789abcdef"}
@@ -143,7 +146,7 @@ func TestRegistryGatewayGuard(t *testing.T) {
 		{name: "MCPGroup with a derived name", group: th, resource: "mcpgroups", obj: owned(m{"metadata": meta(gw), "spec": m{"description": "x"}}), allow: true},
 		{name: "MCPGroup named like the shared group", group: th, resource: "mcpgroups", obj: owned(m{"metadata": withMeta(m{"metadata": meta("tools")}, func(md m) {})["metadata"], "spec": m{}})},
 		{name: "MCPGroup with an owner that is another kind", group: th, resource: "mcpgroups", obj: withMeta(owned(m{"metadata": meta(gw), "spec": m{}}), func(md m) { md["ownerReferences"].([]any)[0].(m)["kind"] = "Deployment" })},
-		{name: "MCPGroup with an owner that is another gateway", group: th, resource: "mcpgroups", obj: withMeta(owned(m{"metadata": meta(gw), "spec": m{}}), func(md m) { md["ownerReferences"].([]any)[0].(m)["name"] = "tp-other-00000000" })},
+		{name: "MCPGroup with an owner that is another gateway", group: th, resource: "mcpgroups", obj: withMeta(owned(m{"metadata": meta(gw), "spec": m{}}), func(md m) { md["ownerReferences"].([]any)[0].(m)["name"] = "tp-other-0000000000000000" })},
 		{name: "MCPGroup with two owners", group: th, resource: "mcpgroups", obj: withMeta(owned(m{"metadata": meta(gw), "spec": m{}}), func(md m) {
 			md["ownerReferences"] = append(md["ownerReferences"].([]any), md["ownerReferences"].([]any)[0])
 		})},
@@ -153,7 +156,7 @@ func TestRegistryGatewayGuard(t *testing.T) {
 		})},
 		{name: "MCPServerEntry with a plaintext header", group: th, resource: "mcpserverentries", obj: entry(func(s m) { s["headerForward"] = m{"addPlaintextHeaders": m{"Authorization": "x"}} })},
 		{name: "MCPServerEntry in the shared group", group: th, resource: "mcpserverentries", obj: entry(func(s m) { s["groupRef"] = m{"name": "tools"} })},
-		{name: "MCPServerEntry in the group of another gateway", group: th, resource: "mcpserverentries", obj: entry(func(s m) { s["groupRef"] = m{"name": "tp-other-00000000"} })},
+		{name: "MCPServerEntry in the group of another gateway", group: th, resource: "mcpserverentries", obj: entry(func(s m) { s["groupRef"] = m{"name": "tp-other-0000000000000000"} })},
 		{name: "MCPServerEntry with a field that is not listed", group: th, resource: "mcpserverentries", obj: entry(func(s m) { s["caBundleRef"] = m{"configMapRef": m{"name": "x"}} })},
 		{name: "MCPServerEntry with another auth config", group: th, resource: "mcpserverentries", obj: entry(func(s m) { s["externalAuthConfigRef"] = m{"name": "other"} })},
 		{name: "MCPServerEntry that is not named ts-", group: th, resource: "mcpserverentries", obj: func() m { o := entry(nil); o["metadata"].(m)["name"] = "osv"; return o }()},
@@ -255,9 +258,9 @@ func contains(l []string, s string) bool {
 // Each write has one judge: the gateway guard in the tools namespace, the others elsewhere, and nobody else is looked at.
 func TestRegistryGatewayGuardIsTheOnlyJudgeInTheToolsNamespace(t *testing.T) {
 	e, tns := gwEngine(t, containerSets...)
-	meta := m{"name": "tp-lookup-1a2b3c4d", "namespace": tns, "labels": m{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": "tp-lookup-1a2b3c4d"}}
+	meta := m{"name": "tp-lookup-1a2b3c4d5e6f7a8b", "namespace": tns, "labels": m{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": "tp-lookup-1a2b3c4d5e6f7a8b"}}
 	for _, r := range []struct{ group, resource string }{{"", "serviceaccounts"}, {"networking.k8s.io", "networkpolicies"}, {"rbac.authorization.k8s.io", "rolebindings"}, {"toolhive.stacklok.dev", "mcpgroups"}} {
-		v := e.eval(request{Name: r.resource, User: gwController, Op: "CREATE", Group: r.group, Resource: r.resource, Namespace: tns, ObjName: "tp-lookup-1a2b3c4d", Object: m{"metadata": meta, "spec": m{}}})
+		v := e.eval(request{Name: r.resource, User: gwController, Op: "CREATE", Group: r.group, Resource: r.resource, Namespace: tns, ObjName: "tp-lookup-1a2b3c4d5e6f7a8b", Object: m{"metadata": meta, "spec": m{}}})
 		judges := 0
 		for _, n := range v.Matched {
 			if strings.HasPrefix(n, "openagentix-control-plane-guard") {
@@ -310,8 +313,8 @@ const costBoundGatewayStatements = 200_000
 
 func TestRegistryGatewayGuardCostOfTheLargestObjects(t *testing.T) {
 	e, tns := gwEngine(t)
-	gw := "tp-" + strings.Repeat("a", 20) + "-1a2b3c4d"
-	ent := "ts-" + strings.Repeat("b", 20) + "-5e6f7a8b"
+	gw := "tp-" + strings.Repeat("a", 20) + "-1a2b3c4d5e6f7a8b"
+	ent := "ts-" + strings.Repeat("b", 20) + "-5e6f7a8b9c0d1e2f"
 	labels := m{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": gw}
 	long := func(n int) string { return strings.Repeat("a", n) }
 	// 256 tools of 96 characters each (<entry>_<tool>, the entry of 31 and a tool of 64), one call_tool statement for each, and list_tools
@@ -320,18 +323,29 @@ func TestRegistryGatewayGuardCostOfTheLargestObjects(t *testing.T) {
 		stmts = append(stmts, fmt.Sprintf(`permit(principal, action == Action::"call_tool", resource == Tool::"%s_%s%03d");`, ent, long(60), i))
 	}
 	stmts = append(stmts, `permit(principal, action == Action::"list_tools", resource);`)
+	ident := m{"openagentix.io/registry-namespace": long(63), "openagentix.io/registry-profile": long(63), "openagentix.io/registry-version": long(63)}
+	// the aggregation lists 16 servers of 16 tools each (256 tools of 64 characters)
+	var aggTools []any
+	for i := 0; i < 16; i++ {
+		var filter []any
+		for j := 0; j < 16; j++ {
+			filter = append(filter, fmt.Sprintf("%s%02d%02d", long(60), i, j))
+		}
+		aggTools = append(aggTools, m{"workload": ent, "filter": filter})
+	}
 	vmcp := m{"metadata": m{"name": gw, "namespace": tns, "labels": labels, "annotations": m{
 		"openagentix.io/registry-namespace": long(63), "openagentix.io/registry-profile": long(63), "openagentix.io/registry-version": long(63), "openagentix.io/registry-hash": "sha256:" + long(64)}},
 		"spec": m{"groupRef": m{"name": gw}, "serviceAccount": gw,
-			"config":       m{"aggregation": m{"conflictResolution": "prefix", "conflictResolutionConfig": m{"prefixFormat": "{workload}_"}, "defaultToolVisibility": "deny"}},
+			"config": m{"aggregation": m{"conflictResolution": "prefix", "conflictResolutionConfig": m{"prefixFormat": "{workload}_"}, "defaultToolVisibility": "deny", "tools": aggTools},
+				"audit": m{"enabled": true, "includeRequestData": false, "includeResponseData": false}},
 			"incomingAuth": m{"type": "oidc", "oidcConfigRef": m{"name": gwIdentity, "audience": gw}, "authzConfig": m{"type": "inline", "inline": m{"policies": stmts}}},
 			"outgoingAuth": m{"source": "discovered"}}}
-	entry := m{"metadata": m{"name": ent, "namespace": tns, "labels": labels,
+	entry := m{"metadata": m{"name": ent, "namespace": tns, "labels": labels, "annotations": ident,
 		"ownerReferences": []any{m{"apiVersion": "toolhive.stacklok.dev/v1beta1", "kind": "VirtualMCPServer", "name": gw, "uid": long(36)}}},
 		"spec": m{"remoteUrl": "http://" + long(60) + "." + long(60) + ".svc.cluster.local:8080/" + long(800), "transport": "streamable-http", "allowPrivateEndpoint": true,
 			"groupRef": m{"name": gw}, "externalAuthConfigRef": m{"name": ent + "-noauth"},
-			"headerForward": m{"addHeadersFromSecret": []any{m{"headerName": "A" + long(63), "valueSecretRef": m{"name": "toolserver." + long(30) + "." + long(30) + ".9c0d1e2f", "key": long(253)}}}}}}
-	np := m{"metadata": m{"name": gw, "namespace": tns, "labels": labels}, "spec": m{"podSelector": m{"matchLabels": m{"app": "virtualmcpserver", "toolhive-name": gw}}, "policyTypes": []any{"Ingress"},
+			"headerForward": m{"addHeadersFromSecret": []any{m{"headerName": "A" + long(63), "valueSecretRef": m{"name": "toolserver." + long(30) + "." + long(30) + ".9c0d1e2f3a4b5c6d", "key": long(253)}}}}}}
+	np := m{"metadata": m{"name": gw, "namespace": tns, "labels": labels, "annotations": ident}, "spec": m{"podSelector": m{"matchLabels": m{"app": "virtualmcpserver", "toolhive-name": gw}}, "policyTypes": []any{"Ingress"},
 		"ingress": []any{m{"ports": []any{m{"protocol": "TCP", "port": int64(4483)}}, "from": []any{
 			m{"namespaceSelector": m{"matchLabels": m{"kubernetes.io/metadata.name": "ate-system"}}, "podSelector": m{"matchLabels": m{"app": "atenet-egress"}}},
 			m{"namespaceSelector": m{"matchLabels": m{"kubernetes.io/metadata.name": "kagent"}}, "podSelector": m{"matchLabels": m{"app.kubernetes.io/name": "kagent", "app.kubernetes.io/component": "controller"}}}}}}}}
@@ -344,13 +358,25 @@ func TestRegistryGatewayGuardCostOfTheLargestObjects(t *testing.T) {
 			t.Fatalf("%s: the largest valid object is refused: %v", name, v.Why)
 		}
 		saved := costBudget
-		var found int64
+		var found, lo int64
 		for _, b := range []int64{1_000, 2_000, 5_000, 10_000, 20_000, 30_000, 50_000, 75_000, 100_000, 200_000, 500_000, 1_000_000} {
 			costBudget = b
 			if v := e.eval(r); v.Allowed {
 				found = b
 				break
 			}
+			lo = b
+		}
+		// the bucket is coarse: find the cost itself, to the nearest 250 units
+		for hi := found; found != 0 && hi-lo > 250; {
+			mid := (lo + hi) / 2
+			costBudget = mid
+			if v := e.eval(r); v.Allowed {
+				hi = mid
+			} else {
+				lo = mid
+			}
+			found = hi
 		}
 		costBudget = saved
 		t.Logf("%s: allowed with a cost budget of %d (the API server's is %d)", name, found, saved)
