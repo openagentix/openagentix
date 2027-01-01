@@ -51,14 +51,15 @@ type Reconciler struct {
 	cfg     Config
 	allowed map[string]bool
 
-	mu      sync.Mutex
-	gws     map[string]*ownGW                     // the controller's own gateways by name
-	byProf  map[registryctl.Key]map[string]*ownGW // the same, by profile item, then by version string
-	perNS   map[string]int
-	waiting map[registryctl.Key]struct{} // profile items that wait for a free place under a cap
-	kids    map[string]*ownKid           // the controller's own children (by kind plural and name), so that a missing one is seen without a request
-	kindOK  []bool                       // for each kind, whether its first list was read and its watch is running
-	warned  map[string]bool              // what was already logged once (a name that is not ours, a collision); bounded
+	mu       sync.Mutex
+	gws      map[string]*ownGW                     // the controller's own gateways by name
+	byProf   map[registryctl.Key]map[string]*ownGW // the same, by profile item, then by version string
+	perNS    map[string]int
+	waiting  map[registryctl.Key]struct{} // profile items that wait for a free place under a cap
+	kids     map[string]*ownKid           // the controller's own children (by kind plural and name), so that a missing one is seen without a request
+	kindOK   []bool                       // for each kind, whether its first list was read and its watch is running
+	collided map[string]time.Time         // gateway name -> when a create found the name taken (bounded at 1000)
+	warned   map[string]bool              // what was already logged once (a name that is not ours, a collision); bounded
 
 	q      *queue
 	syncCh chan struct{}
@@ -92,7 +93,7 @@ func New(cfg Config) *Reconciler {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	r := &Reconciler{cfg: cfg, allowed: map[string]bool{}, gws: map[string]*ownGW{}, byProf: map[registryctl.Key]map[string]*ownGW{}, perNS: map[string]int{}, waiting: map[registryctl.Key]struct{}{},
-		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, q: newQueue(), syncCh: make(chan struct{})}
+		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, collided: map[string]time.Time{}, q: newQueue(), syncCh: make(chan struct{})}
 	for _, o := range cfg.AllowedOrigins {
 		if n, ok := registry.NormalOrigin(o); ok {
 			r.allowed[n] = true
@@ -601,6 +602,36 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 			continue
 		}
 		cur := have[v.Version]
+		r.mu.Lock()
+		at, wasTaken := r.collided[gw.Name]
+		r.mu.Unlock()
+		if wasTaken && time.Since(at) < r.cfg.Backoff {
+			// a name was found taken a moment ago: nothing is written again before the backoff, or our own writes would start the pass again and again
+			msg := collision(gw)
+			held[vk] = msg
+			facts.Versions[v.Name] = registryctl.VersionGateway{NotRendered: msg}
+			r.q.addAfter(k, r.cfg.Backoff)
+			continue
+		}
+		taken := func(err error) bool {
+			if !errors.Is(err, errNameTaken) {
+				return false
+			}
+			r.mu.Lock()
+			if len(r.collided) >= 1000 {
+				r.collided = map[string]time.Time{}
+			}
+			r.collided[gw.Name] = time.Now()
+			r.mu.Unlock()
+			r.q.addAfter(k, r.cfg.Backoff)
+			msg := collision(gw)
+			held[vk] = msg
+			facts.Versions[v.Name] = registryctl.VersionGateway{NotRendered: msg}
+			r.warnOnce("collision/"+gw.Name+"/"+k.NS+"/"+k.Name, func() {
+				r.cfg.Log.Warn("a tool gateway is not rendered: a name is in use by an object that the controller did not make", "outcome", "gateway_name_collision", "namespace", k.NS, "profile", k.Name, "version", v.Version, "gateway", gw.Name)
+			})
+			return true
+		}
 		switch {
 		case cur == nil:
 			if msg := r.capped(k.NS, v.Version); msg != "" {
@@ -613,22 +644,34 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 				continue
 			}
 			if err := r.create(ctx, gw, out); err != nil {
+				if taken(err) {
+					continue
+				}
 				return err
 			}
 			r.cfg.Log.Info("a tool gateway was rendered", "outcome", "gateway_rendered", "namespace", k.NS, "profile", k.Name, "version", v.Version, "gateway", gw.Name)
 		case cur.id.Fingerprint != out.Fingerprint || cur.id.Hash != gw.Hash:
 			if err := r.update(ctx, gw, out, cur); err != nil {
+				if taken(err) {
+					continue
+				}
 				return err
 			}
 			r.cfg.Log.Info("a tool gateway was written again: its render changed or it was not complete", "outcome", "gateway_updated", "namespace", k.NS, "profile", k.Name, "version", v.Version, "gateway", gw.Name)
 		default:
 			if missing := r.missing(out); len(missing) > 0 {
 				if err := r.writeMissing(ctx, gw, out, cur, missing); err != nil {
+					if taken(err) {
+						continue
+					}
 					return err
 				}
 				r.cfg.Log.Info("a tool gateway object that was missing was written again", "outcome", "gateway_repaired", "namespace", k.NS, "profile", k.Name, "version", v.Version, "gateway", gw.Name, "objects", len(missing))
 			}
 		}
+		r.mu.Lock()
+		delete(r.collided, gw.Name)
+		r.mu.Unlock()
 		live = append(live, built{v, out, keys})
 	}
 
@@ -765,6 +808,14 @@ func kidKey(m kube.Manifest) string {
 	return m.Resource.Plural + "/" + kube.Meta(m.Object).String("name")
 }
 
+// errNameTaken says that a create found an object at the name, and the labelled cache did not show it: it is not the controller's.
+var errNameTaken = errors.New("the name is taken by an object that the controller did not make")
+
+// collision is the sentence of a profile version that cannot be rendered because a name is in use. It does not name the other owner.
+func collision(g Gateway) string {
+	return "NameCollision: the name " + g.Name + " of the tool gateway of version " + g.Version + " is already in use by another profile version or by an object that the controller did not make. Nothing was written over it and nothing of it was changed (ADR 0033 Amendment 7)"
+}
+
 // foreign says, as a sentence, that an object of the render already exists under the same name and was made for another profile version, or "" when none was.
 // It reads the cache only. The sentence does not name the other version: the status of one team must not tell another who holds a name.
 func (r *Reconciler) foreign(g Gateway, out Rendered) string {
@@ -782,7 +833,7 @@ func (r *Reconciler) foreign(g Gateway, out Rendered) string {
 	if !taken {
 		return ""
 	}
-	return "NameCollision: the name " + g.Name + " of the tool gateway of version " + g.Version + " is already in use by another profile version. Nothing was written and nothing of the other version was changed (ADR 0033 Amendment 7)"
+	return collision(g)
 }
 
 // missing lists the children of a render that the cache does not have.
@@ -801,7 +852,11 @@ func (r *Reconciler) missing(out Rendered) []kube.Manifest {
 // create writes the gateway (without its seal), reads the uid the API server gave it, writes the other six objects with the gateway as their owner, and then
 // writes the seal: the render annotation says that all seven were written. A gateway without it is written again by the next pass.
 func (r *Reconciler) create(ctx context.Context, g Gateway, out Rendered) error {
-	if err := r.cfg.Kube.Apply(ctx, out.Draft); err != nil {
+	// a create, not an apply: the name may hold an object that the controller did not make and that the labelled cache cannot show
+	if err := r.cfg.Kube.Create(ctx, out.Draft); err != nil {
+		if kube.IsConflict(err) {
+			return errNameTaken
+		}
 		return err
 	}
 	// the cache learns of it at once, so that the count of a cap and a second pass see it before the watch does
@@ -885,8 +940,20 @@ func (r *Reconciler) finish(ctx context.Context, g Gateway, out Rendered, uid st
 func (r *Reconciler) writeChildren(ctx context.Context, g Gateway, children []kube.Manifest) error {
 	var first error
 	for _, m := range children {
-		if err := r.cfg.Kube.Apply(ctx, m); err != nil {
-			if first == nil {
+		r.mu.Lock()
+		known := r.kids[kidKey(m)] != nil
+		r.mu.Unlock()
+		var err error
+		if known {
+			err = r.cfg.Kube.Apply(ctx, m) // the cache knows it as the controller's
+		} else {
+			err = r.cfg.Kube.Create(ctx, m) // a create: a name that is taken is not written over
+			if kube.IsConflict(err) {
+				err = errNameTaken
+			}
+		}
+		if err != nil {
+			if first == nil || (errors.Is(err, errNameTaken) && !errors.Is(first, errNameTaken)) {
 				first = err
 			}
 			continue

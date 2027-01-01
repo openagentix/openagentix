@@ -36,6 +36,21 @@ func (e *env) requestsOn(method, name string) int {
 	return n
 }
 
+// requestsOnKind is requestsOn for one kind: the name of a gateway is also the name of its children.
+func (e *env) requestsOnKind(method, plural, name string) int {
+	n := 0
+	for _, r := range e.srv.Requests() {
+		want := "/namespaces/" + tools + "/" + plural
+		if name != "" {
+			want += "/" + name
+		}
+		if r.Method == method && strings.HasSuffix(r.Path, want) {
+			n++
+		}
+	}
+	return n
+}
+
 // passes asks for n passes over the profile, with a pause between them, and waits for the queue to drain.
 func (e *env) passes(n int) {
 	for i := 0; i < n; i++ {
@@ -173,6 +188,13 @@ func (f *flaky) Apply(ctx context.Context, r kube.Resource, ns, name string, obj
 		return errors.New("a failure on purpose")
 	}
 	return f.Client.Apply(ctx, r, ns, name, obj)
+}
+
+func (f *flaky) Create(ctx context.Context, r kube.Resource, ns string, obj kube.Object) (kube.Object, error) {
+	if r.Plural == "networkpolicies" && f.fail.Add(-1) >= 0 {
+		return nil, errors.New("a failure on purpose")
+	}
+	return f.Client.Create(ctx, r, ns, obj)
 }
 
 func sealed(o kube.Object) bool {
@@ -335,3 +357,57 @@ func TestARestartNeverMovesTheServedVersionToAGatewayThatIsNotKnownToBeReady(t *
 }
 
 var _ = registrygw.Caps{}
+
+// ---- round 2: an object that the controller did not make sits at a derived name, and is not in the labelled cache ----
+
+// The identity check reads the label-selected cache, so an object without the labels is invisible to it. The first write of each of the seven objects is
+// therefore a create that fails when the name is taken, never a forced apply. The object stays as it was (no PATCH, PUT or DELETE), and the profile says why.
+func TestAnObjectOfAnotherOwnerAtADerivedNameReceivesNoWriteForAnyOfTheSevenKinds(t *testing.T) {
+	names := map[string]string{} // plural -> one derived name
+	{
+		e := newEnv(t, bigCaps)
+		server, h := e.scene("lookup")
+		e.publishApproved("lookup", "1", server, h)
+		e.start()
+		gw := e.gateway("lookup", "1")
+		until(t, "sealed", func() bool { o, _ := e.srv.Get("virtualmcpservers", tools, gw); return sealed(o) })
+		for _, p := range []string{"virtualmcpservers", "mcpgroups", "mcpserverentries", "mcpexternalauthconfigs", "serviceaccounts", "rolebindings", "networkpolicies"} {
+			l := e.srv.List(p, tools)
+			if len(l) == 0 {
+				t.Fatalf("no %s in the first run", p)
+			}
+			names[p] = kube.Meta(l[0]).String("name")
+		}
+	}
+	for plural, name := range names {
+		t.Run(plural, func(t *testing.T) {
+			e := newEnv(t, bigCaps)
+			e.srv.Seed(plural, map[string]any{"metadata": map[string]any{"namespace": tools, "name": name, "annotations": map[string]any{"x.example.invalid/owner": "CANARY-re461b"}},
+				"spec": map[string]any{"theirs": "CANARY-re461b"}})
+			server, h := e.scene("lookup")
+			e.publishApproved("lookup", "1", server, h)
+			e.start()
+			until(t, "the profile says why", func() bool {
+				c := cond(e.status("toolprofiles", team, "lookup"), "Ready")
+				msg, _ := c["message"].(string)
+				return c != nil && c["reason"] == "NotRendered" && strings.HasPrefix(msg, "NameCollision")
+			})
+			time.Sleep(400 * time.Millisecond)
+			for _, m := range []string{"PATCH", "PUT", "DELETE"} {
+				if n := e.requestsOnKind(m, plural, name); n != 0 {
+					t.Errorf("%s of the foreign %s %s: %d requests", m, plural, name, n)
+				}
+			}
+			if n := e.requestsOnKind("POST", plural, ""); n > 40 { // 400 ms at a 20 ms backoff is about 20 tries: a hot loop would be hundreds
+				t.Errorf("%d creates over about 0.6 s: a taken name is retried at the backoff only", n)
+			}
+			o, _ := e.srv.Get(plural, tools, name)
+			if lb, _ := o["metadata"].(map[string]any)["labels"].(map[string]any); lb["openagentix.io/registry-gateway"] != nil || o["spec"].(map[string]any)["theirs"] != "CANARY-re461b" {
+				t.Errorf("the foreign object was changed: %v", o)
+			}
+			if e.served("lookup") != "" {
+				t.Errorf("a version was served: %q", e.served("lookup"))
+			}
+		})
+	}
+}

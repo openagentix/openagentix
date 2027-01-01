@@ -102,7 +102,10 @@ type Kube interface {
 	Watch(ctx context.Context, kind int, rv string) (*kube.Stream, error)
 	// GetGateway reads one gateway: the reconciler needs its uid to name it as the owner of the rest.
 	GetGateway(ctx context.Context, name string) (kube.Object, error)
-	// Apply writes one object (server-side apply). The namespace is the tools namespace.
+	// Create writes one object that is not known to be the controller's: a create, so that a name that is taken gives kube.IsConflict and nothing is
+	// written over the object there. The namespace is the tools namespace.
+	Create(ctx context.Context, m kube.Manifest) error
+	// Apply writes one object that the cache knows to be the controller's (server-side apply). The namespace is the tools namespace.
 	Apply(ctx context.Context, m kube.Manifest) error
 	// DeleteGateway deletes one gateway. Its owned objects go with it.
 	DeleteGateway(ctx context.Context, name string) error
@@ -117,6 +120,7 @@ type KubeClient interface {
 	WatchSelected(ctx context.Context, r kube.Resource, ns, selector, rv string) (*kube.Stream, error)
 	Get(ctx context.Context, r kube.Resource, ns, name string) (kube.Object, error)
 	Apply(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) error
+	Create(ctx context.Context, r kube.Resource, ns string, obj kube.Object) (kube.Object, error)
 	Delete(ctx context.Context, r kube.Resource, ns, name string) error
 }
 
@@ -169,6 +173,14 @@ func (k *clusterKube) Apply(ctx context.Context, m kube.Manifest) error {
 		return ErrNotAllowed
 	}
 	return k.c.Apply(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), m.Object)
+}
+
+func (k *clusterKube) Create(ctx context.Context, m kube.Manifest) error {
+	if !k.allowed[m.Resource.Group+"/"+m.Resource.Plural] || (m.Namespace != "" && m.Namespace != k.ns) {
+		return ErrNotAllowed
+	}
+	_, err := k.c.Create(ctx, m.Resource, k.ns, m.Object)
+	return err
 }
 
 func (k *clusterKube) DeleteGateway(ctx context.Context, name string) error {

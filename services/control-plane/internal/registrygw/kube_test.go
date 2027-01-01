@@ -19,7 +19,7 @@ func TestTheGatewayKubeHasNoMethodThatCouldTouchASecret(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		names = append(names, typ.Method(i).Name)
 	}
-	want := map[string]bool{"Kinds": true, "List": true, "Watch": true, "GetGateway": true, "Apply": true, "DeleteGateway": true}
+	want := map[string]bool{"Kinds": true, "List": true, "Watch": true, "GetGateway": true, "Create": true, "Apply": true, "DeleteGateway": true}
 	for _, n := range names {
 		if !want[n] {
 			t.Errorf("method %s is not one of the five the gateway controller is allowed: a new one needs the ADR and a review", n)
@@ -64,6 +64,10 @@ func (r *rec) Get(_ context.Context, res kube.Resource, _, _ string) (kube.Objec
 func (r *rec) Apply(_ context.Context, res kube.Resource, _, _ string, _ kube.Object) error {
 	r.calls = append(r.calls, "apply "+res.Plural)
 	return nil
+}
+func (r *rec) Create(_ context.Context, res kube.Resource, _ string, _ kube.Object) (kube.Object, error) {
+	r.calls = append(r.calls, "create "+res.Plural)
+	return nil, nil
 }
 func (r *rec) Delete(_ context.Context, res kube.Resource, _, _ string) error {
 	r.calls = append(r.calls, "delete "+res.Plural)
