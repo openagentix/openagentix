@@ -35,6 +35,36 @@ type PolicyRegistry struct {
 	// Quota is the number of objects of each kind the chart lets one served namespace hold (a ResourceQuota). The controller reads no more than this
 	// (plus a margin) in one list, so a namespace that has no more than the quota can always be listed. 0 means the default of the ADR (section 7).
 	Quota PolicyRegistryQuota `json:"quota"`
+	// Gateways are the caps of the tool gateways the controller renders (ADR 0033 Amendment 7, point 4). 0 means the default of the ADR (section 7).
+	Gateways PolicyRegistryGateways `json:"gateways"`
+}
+
+// PolicyRegistryGateways are the caps on the tool gateways (one pod each): per served namespace, and in the cluster.
+type PolicyRegistryGateways struct {
+	MaxPerNamespace int `json:"maxPerNamespace"`
+	Max             int `json:"max"`
+}
+
+// The defaults of ADR 0033 section 7.
+const (
+	DefaultMaxGatewaysPerNamespace = 20
+	DefaultMaxGateways             = 200
+)
+
+// PerNamespace is the most gateways of one served namespace (the default when 0).
+func (g PolicyRegistryGateways) PerNamespace() int {
+	if g.MaxPerNamespace > 0 {
+		return g.MaxPerNamespace
+	}
+	return DefaultMaxGatewaysPerNamespace
+}
+
+// Total is the most gateways in the cluster (the default when 0).
+func (g PolicyRegistryGateways) Total() int {
+	if g.Max > 0 {
+		return g.Max
+	}
+	return DefaultMaxGateways
 }
 
 // PolicyRegistryQuota holds the object counts, per kind, of one served namespace.
@@ -231,6 +261,11 @@ func (r *PolicyRegistry) validate() []error {
 		if q.v < 0 || q.v > 1000000 {
 			errs = append(errs, fmt.Errorf("registry.quota.%s %d must be between 0 (the default) and 1000000", q.name, q.v))
 		}
+	}
+	if g := r.Gateways; g.MaxPerNamespace < 0 || g.MaxPerNamespace > 100000 || g.Max < 0 || g.Max > 100000 {
+		errs = append(errs, fmt.Errorf("registry.gateways.maxPerNamespace %d and registry.gateways.max %d must be between 0 (the default) and 100000", g.MaxPerNamespace, g.Max))
+	} else if g.PerNamespace() > g.Total() {
+		errs = append(errs, fmt.Errorf("registry.gateways.maxPerNamespace %d is more than registry.gateways.max %d", g.PerNamespace(), g.Total()))
 	}
 	for _, p := range registry.InvalidDenyEntries(r.RegistryPolicy()) {
 		errs = append(errs, fmt.Errorf("%s entry %q is refused: %s", originListKey(p.List), p.Entry, p.Reason))

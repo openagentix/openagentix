@@ -200,6 +200,55 @@ type ToolhiveSettings struct {
 	// listed so the console can show them. They are never resolved (Profile does not look here), so a definition that names one
 	// is refused as an unknown profile and nothing a built agent may select changes. Absent when there is none.
 	ChartProfiles []ToolhiveProfile `json:"chartProfiles,omitempty"`
+	// RegistryGateways is what the adapter needs to render the tool gateways of the governed registry (ADR 0033 Amendment 7). Absent unless the registry is on.
+	RegistryGateways *RegistryGateways `json:"registryGateways,omitempty"`
+}
+
+// RegistryGateways holds the chart's facts that the tools adapter writes into the tool gateways of the registry: the one Role they are bound to, the shared
+// identity settings their callers' tokens are checked with, the port, the tool name prefix and the only peers that may call them.
+type RegistryGateways struct {
+	Role           string `json:"role"`           // the one Role of every registry gateway (no right on Secrets)
+	IdentityConfig string `json:"identityConfig"` // the chart's shared identity settings in the tools namespace
+	Port           int    `json:"port"`
+	PrefixFormat   string `json:"prefixFormat"` // must be "{workload}_": the tool names an agent sees are <entry>_<tool>
+	// Peers are the callers a gateway admits (its network policy): the egress proxy of the agent sandboxes and the runtime's controller. At most two.
+	Peers []GatewayPeer `json:"peers"`
+}
+
+// GatewayPeer is a namespace and the labels of the pods in it that may call a registry gateway.
+type GatewayPeer struct {
+	Namespace string            `json:"namespace"`
+	PodLabels map[string]string `json:"podLabels"`
+}
+
+var nsLabelNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+func (g *RegistryGateways) validate() []error {
+	var errs []error
+	if !nsLabelNameRE.MatchString(g.Role) {
+		errs = append(errs, errors.New("tools.toolhive.registryGateways.role must be an object name"))
+	}
+	if !nsLabelNameRE.MatchString(g.IdentityConfig) {
+		errs = append(errs, errors.New("tools.toolhive.registryGateways.identityConfig must be an object name"))
+	}
+	if g.Port < 1 || g.Port > 65535 {
+		errs = append(errs, errors.New("tools.toolhive.registryGateways.port must be between 1 and 65535"))
+	}
+	if g.PrefixFormat != "{workload}_" {
+		errs = append(errs, errors.New(`tools.toolhive.registryGateways.prefixFormat must be "{workload}_"`))
+	}
+	if len(g.Peers) < 1 || len(g.Peers) > 2 {
+		errs = append(errs, errors.New("tools.toolhive.registryGateways.peers must list one or two peers (the egress proxy of the sandboxes, and the runtime's controller)"))
+	}
+	for i, p := range g.Peers {
+		if !nsLabelNameRE.MatchString(p.Namespace) {
+			errs = append(errs, fmt.Errorf("tools.toolhive.registryGateways.peers[%d].namespace must be a namespace name", i))
+		}
+		if len(p.PodLabels) == 0 {
+			errs = append(errs, fmt.Errorf("tools.toolhive.registryGateways.peers[%d].podLabels must not be empty: a peer with no labels would admit every pod of its namespace", i))
+		}
+	}
+	return errs
 }
 
 // Profile returns the profile called name.
@@ -315,6 +364,9 @@ func (c *Catalog) validate() error {
 			errs = append(errs, errors.New("tools.toolhive is required when adapters.tools is toolhive"))
 		} else {
 			need("tools.toolhive.codeModeTool", t.CodeModeTool)
+			if t.RegistryGateways != nil {
+				errs = append(errs, t.RegistryGateways.validate()...)
+			}
 			seen := map[string]bool{}
 			for i, p := range t.Profiles {
 				if p.Name == "" || seen[p.Name] {

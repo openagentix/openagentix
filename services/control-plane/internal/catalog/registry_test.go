@@ -176,3 +176,35 @@ func TestPolicyRegistryAllowedRemoteOriginsRefusals(t *testing.T) {
 		}
 	}
 }
+
+// ---- the caps of the tool gateways (ADR 0033 Amendment 7, point 4) -------------------------------------------------------
+
+func TestPolicyRegistryGatewayCapsDefaultToTheADR(t *testing.T) {
+	p, err := LoadPolicy(write(t, registryGood))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, m := p.Registry.Gateways.PerNamespace(), p.Registry.Gateways.Total(); n != 20 || m != 200 {
+		t.Fatalf("defaults: %d per namespace, %d in all; the ADR says 20 and 200", n, m)
+	}
+	p, err = LoadPolicy(write(t, strings.Replace(registryGood, `"blocked":`, `"gateways": {"maxPerNamespace": 3, "max": 7}, "blocked":`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, m := p.Registry.Gateways.PerNamespace(), p.Registry.Gateways.Total(); n != 3 || m != 7 {
+		t.Fatalf("set: %d %d", n, m)
+	}
+}
+
+func TestPolicyRegistryGatewayCapsRefusals(t *testing.T) {
+	for name, g := range map[string]string{
+		"negative":        `{"maxPerNamespace": -1}`,
+		"too large":       `{"max": 100001}`,
+		"per ns over all": `{"maxPerNamespace": 30, "max": 10}`,
+		"unknown key":     `{"maxPerNamespaces": 3}`,
+	} {
+		if _, err := LoadPolicy(write(t, strings.Replace(registryGood, `"blocked":`, `"gateways": `+g+`, "blocked":`, 1))); err == nil {
+			t.Errorf("%s: must be refused", name)
+		}
+	}
+}

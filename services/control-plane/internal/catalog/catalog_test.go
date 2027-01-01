@@ -563,3 +563,41 @@ func TestChartProfilesAreListedButNeverResolved(t *testing.T) {
 		}
 	}
 }
+
+// The tools adapter's settings for the registry's tool gateways (ADR 0033 Amendment 7): present only with the registry on, and checked at load.
+func TestRegistryGatewaySettingsLoadAndAreChecked(t *testing.T) {
+	base, _ := os.ReadFile("../../testdata/catalog.json")
+	good := `"registryGateways": {"role": "openagentix-registry-gateway", "identityConfig": "substrate-actor-jwt", "port": 4483, "prefixFormat": "{workload}_",
+      "peers": [{"namespace": "ate-system", "podLabels": {"app": "atenet-egress"}}, {"namespace": "kagent", "podLabels": {"app.kubernetes.io/name": "kagent"}}]}, `
+	with := func(rg string) string { return strings.Replace(string(base), `"profiles": [`, rg+`"profiles": [`, 1) }
+	c, err := LoadCatalog(write(t, with(good)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.Tools.Toolhive.RegistryGateways
+	if g == nil || g.Role != "openagentix-registry-gateway" || g.Port != 4483 || len(g.Peers) != 2 || g.Peers[1].Namespace != "kagent" {
+		t.Fatalf("%+v", g)
+	}
+	if c0, err := LoadCatalog("../../testdata/catalog.json"); err != nil || c0.Tools.Toolhive.RegistryGateways != nil {
+		t.Fatalf("absent by default: %v %v", err, c0.Tools.Toolhive.RegistryGateways)
+	}
+	for name, c := range map[string]struct{ from, to, want string }{
+		"no role":            {`"role": "openagentix-registry-gateway"`, `"role": ""`, "role"},
+		"bad role":           {`"role": "openagentix-registry-gateway"`, `"role": "a/b"`, "role"},
+		"no identity config": {`"identityConfig": "substrate-actor-jwt"`, `"identityConfig": ""`, "identityConfig"},
+		"bad port":           {`"port": 4483`, `"port": 0`, "port"},
+		"prefix":             {`"prefixFormat": "{workload}_"`, `"prefixFormat": "{workload}-"`, "prefixFormat"},
+		"no peers":           {`"peers": [{"namespace": "ate-system", "podLabels": {"app": "atenet-egress"}}, {"namespace": "kagent", "podLabels": {"app.kubernetes.io/name": "kagent"}}]`, `"peers": []`, "peers"},
+		"three peers":        {`{"namespace": "kagent", "podLabels": {"app.kubernetes.io/name": "kagent"}}]`, `{"namespace": "kagent", "podLabels": {"app.kubernetes.io/name": "kagent"}}, {"namespace": "x", "podLabels": {"a": "b"}}]`, "peers"},
+		"empty pod labels":   {`"podLabels": {"app": "atenet-egress"}`, `"podLabels": {}`, "podLabels"},
+		"bad peer namespace": {`"namespace": "ate-system"`, `"namespace": "A_B"`, "namespace"},
+	} {
+		s := strings.Replace(with(good), c.from, c.to, 1)
+		if s == with(good) {
+			t.Fatalf("%s: input not changed", name)
+		}
+		if _, err := LoadCatalog(write(t, s)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want an error naming %q, got %v", name, c.want, err)
+		}
+	}
+}
