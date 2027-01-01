@@ -948,7 +948,7 @@ var errNameTaken = errors.New("a name of the gateway is in use by an object that
 
 // collision is the sentence of a profile version that cannot be rendered because a name is in use. It does not name the other owner.
 func collision(g Gateway) string {
-	return "NameCollision: the name " + g.Name + " of the tool gateway of version " + g.Version + " is already in use by another profile version or by an object that the controller did not make. Nothing was written over it and nothing of it was changed (ADR 0033 Amendment 7)"
+	return "NameCollision: a name that the tool gateway of version " + g.Version + " needs is in use by an object that the controller did not make. The controller keeps no objects for this version until the name is free (ADR 0033 Amendment 8)"
 }
 
 // foreign says, as a sentence, that an object of the render already exists under the same name and was made for another profile version, or "" when none was.

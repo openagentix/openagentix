@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openagentix/openagentix/services/control-plane/internal/adapters/toolhive"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
 )
@@ -463,6 +464,16 @@ func TestARefusalBecauseANameIsTakenStaysNameCollision(t *testing.T) {
 			if r != "NotRendered" || !strings.HasPrefix(msg, "NameCollision") {
 				t.Errorf("a name that is taken is reported as %s: %q", r, msg)
 			}
+			// the taken name is the one of a child (the account): the sentence says "a name", names no object, and does not say that nothing was changed
+			if strings.Contains(msg, sa) || strings.Contains(msg, e.gateway("lookup", "1")) {
+				t.Errorf("the message names an object: %q", msg)
+			}
+			if strings.Contains(msg, "nothing of it was changed") || strings.Contains(msg, "Amendment 7") {
+				t.Errorf("the message says what is not true or points to the wrong record: %q", msg)
+			}
+			if !strings.Contains(msg, "keeps no objects for this version until the name is free (ADR 0033 Amendment 8)") {
+				t.Errorf("the message does not say that the controller keeps no objects for the version: %q", msg)
+			}
 		})
 	}
 }
@@ -472,5 +483,52 @@ func TestTheSentenceThatMeansATakenNameIsInTheListOfChartSentences(t *testing.T)
 	raw, _ := json.Marshal(kube.ChartDenials())
 	if !strings.Contains(string(raw), "a gateway object: an update may not change a label or the registry namespace, profile or version, and may not take an object that does not carry the labels already") {
 		t.Fatalf("not in the list: %s", raw)
+	}
+}
+
+// A render that the cluster refuses does not take down a gateway that is complete and up: the clean-up is for a taken name, and for a gateway that never was complete.
+// The catalog changes (a peer is added) so that the render changes; the cluster refuses the write of the network policy; the sealed gateway, as it was, and all its
+// children stay, nothing is deleted, and the profile says RenderRefused.
+func TestARefusedRenderOfAChangedVersionKeepsTheCompleteGatewayThatIsUp(t *testing.T) {
+	names := derivedNames(t)
+	np := names["networkpolicies"]
+	e := newEnv(t, bigCaps)
+	var refuse atomic.Bool
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if refuse.Load() && r.Method == "PATCH" && strings.HasSuffix(r.Path, "/networkpolicies/"+np) {
+			return status(422, "Invalid", "spec.ingress: Invalid value")
+		}
+		return 0, nil, false
+	}
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "sealed with all seven objects", func() bool {
+		o, _ := e.srv.Get("virtualmcpservers", tools, gw)
+		return sealed(o) && len(e.srv.List("networkpolicies", tools)) == 1 && len(e.srv.List("serviceaccounts", tools)) == 1
+	})
+	first, _ := e.srv.Get("virtualmcpservers", tools, gw)
+	firstSeal := first["metadata"].(map[string]any)["annotations"].(map[string]any)["openagentix.io/registry-render"]
+	mark := len(e.srv.Requests())
+	refuse.Store(true)
+	cat := adapterCatalog()
+	cat.Tools.Toolhive.RegistryGateways.Peers = append(cat.Tools.Toolhive.RegistryGateways.Peers, cat.Tools.Toolhive.RegistryGateways.Peers[0])
+	cat.Tools.Toolhive.RegistryGateways.Peers[1].Namespace = "kagent"
+	e.stop()
+	e.restart(e.cl, toolhive.New(cat))
+	e.start()
+	until(t, "the refusal is reported", func() bool { r, _ := e.reason(); return r == "RenderRefused" })
+	stays(t, "the complete gateway and its children stay, as they were, while the render is refused", 1500*time.Millisecond, func() bool {
+		o, ok := e.srv.Get("virtualmcpservers", tools, gw)
+		if !ok || !sealed(o) || o["metadata"].(map[string]any)["annotations"].(map[string]any)["openagentix.io/registry-render"] != firstSeal {
+			return false
+		}
+		return len(e.srv.List("networkpolicies", tools)) == 1 && len(e.srv.List("serviceaccounts", tools)) == 1
+	})
+	for _, r := range e.srv.Requests()[mark:] {
+		if r.Method == "DELETE" && strings.Contains(r.Path, "/namespaces/"+tools+"/") {
+			t.Errorf("a delete in the tools namespace after a refused render of a complete gateway: %s", r.Path)
+		}
 	}
 }

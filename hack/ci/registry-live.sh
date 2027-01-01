@@ -21,7 +21,9 @@
 #      is accepted (the control);
 #   9. a name that is taken: an object of the job's admin sits at the derived name of a new profile version before the version is approved. The profile shows the
 #      collision, no object of the controller exists for that version after a bounded wait, the foreign object is unchanged (uid, generation, resource version, managed
-#      fields), and after the foreign object is removed the gateway is made (all seven objects, the account now the controller's).
+#      fields), and after the foreign object is removed the gateway is made (all seven objects, the account now the controller's);
+#  10. the same, after the gateway is up and sealed: the admin removes a child of the controller and makes a foreign object (no identity) at its name. The gateway and its children
+#      are gone within GONE_BOUND seconds (the clean-up delete path), the foreign object is unchanged, and after its removal the gateway comes back and is Ready.
 # Exit 1 when a check fails. Env: KUBECTL, REGISTRY_LIVE_WAIT (seconds to wait for a state, default 300), GONE_BOUND (default 120), QUIET (seconds of the quiet period, default 45).
 set -u
 [ "${REGISTRY_LIVE:-0}" = 1 ] || { echo "registry-live: set REGISTRY_LIVE=1 to run this against the current cluster (it is opt-in)"; exit 0; }
@@ -53,7 +55,7 @@ cleanup() {
 }
 trap cleanup EXIT
 # wait_for <seconds> <description (for the reader of the script)> <command...>: polls the command until it succeeds
-wait_for() { local t=$1; shift; shift; local end=$(( $(now) + t )); while [ "$(now)" -lt "$end" ]; do "$@" >/dev/null 2>&1 && return 0; sleep "$NAP"; done; return 1; }
+wait_for() { local t=$1; shift; shift; [ $# -gt 0 ] && [ -n "$(type -t "$1")" ] || { echo "registry-live: wait_for: no command to wait for (the description is missing?): $*" >&2; exit 2; }; local end=$(( $(now) + t )); while [ "$(now)" -lt "$end" ]; do "$@" >/dev/null 2>&1 && return 0; sleep "$NAP"; done; return 1; }
 jget() { $K get "$@" -o json 2>/dev/null; }
 # count <kubectl get args...>: the number of objects, or "error" when kubectl itself fails. A failed command is never read as "none": a check of "gone" or "nothing left"
 # that counted the output of a broken kubectl would pass on any failure.
@@ -217,7 +219,8 @@ kill "$PF" 2>/dev/null; PF=""
 echo "# 5 the control: a gateway deleted by hand while its version is served comes back"
 $K delete virtualmcpserver "$GW" -n "$TNS" --wait=true >/dev/null 2>&1
 back() { [ -n "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)" ]; }
-wait_for "$WAIT" back && check "the served gateway is made again (a new uid)" "$([ "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}')" != "$GWUID" ] && echo new || echo same)" new || bad "the served gateway is made again" "not within ${WAIT} s"
+check "the uid of the gateway before the delete was read (the control for the comparison below)" "$([ -n "$GWUID" ] && echo yes || echo no)" yes
+wait_for "$WAIT" "the gateway is there" back && { NEWUID=$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null); check "the served gateway is made again (a uid that was read, and not the old one)" "$([ -n "$NEWUID" ] && [ -n "$GWUID" ] && [ "$NEWUID" != "$GWUID" ] && echo new || echo "same or empty (old '$GWUID', now '$NEWUID')")" new; } || bad "the served gateway is made again" "not within ${WAIT} s"
 wait_for "$WAIT" ready gw_ready || bad "the made-again gateway is Ready" "not within ${WAIT} s"
 
 echo "# 6 retire: the gateway goes, and stays gone"
@@ -316,6 +319,53 @@ check "the account at the name is the controller's now (its labels and an owner 
 have_cgw() { [ "$($K get toolprofileversion.openagentix.io/$CP.1 -n "$RNS" -o jsonpath='{.status.gateway}' 2>/dev/null)" = "$CGW" ]; }
 wait_for 120 "the status names the gateway" have_cgw
 check "the profile version names the gateway in its status" "$($K get toolprofileversion.openagentix.io/$CP.1 -n "$RNS" -o jsonpath='{.status.gateway}' 2>/dev/null)" "$CGW"
+
+echo "# 9 a name that is taken after the gateway is up and sealed: the clean-up deletes what the controller made"
+# The gateway of section 8 is made again; it needs the same allowance as the first one to reach the osv proxy (removed with the others on every way out).
+$K apply -f - >/dev/null <<YAML || bad "the proxy of osv admits the gateway of the collision case (a policy of this proof)" "kubectl apply failed"
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: registry-live-$CGW, namespace: $OSVNS, labels: {openagentix.io/registry-live: "1"}}
+spec:
+  podSelector: {matchLabels: {app: mcpserver, toolhive-name: osv}}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{protocol: TCP, port: 8080}]
+      from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: $TNS}}
+          podSelector: {matchLabels: {app: virtualmcpserver, toolhive-name: $CGW}}
+YAML
+cgw_ready() { [ "$($K get virtualmcpserver "$CGW" -n "$TNS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
+wait_for "$WAIT" "the gateway of the collision case is Ready" cgw_ready && ok "the gateway of the collision case is up (Ready)" || bad "the gateway of the collision case is up (Ready)" "not within $WAIT s"
+check "the gateway is sealed (it carries a render fingerprint)" "$([ -n "$($K get virtualmcpserver "$CGW" -n "$TNS" -o jsonpath='{.metadata.annotations.openagentix\.io/registry-render}' 2>/dev/null)" ] && echo sealed || echo unsealed)" sealed
+check "the control: seven objects of the controller exist for the version before the name is taken" "$(mine)" 7
+CGWUID=$($K get virtualmcpserver "$CGW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)
+check "the uid of the gateway was read (the control for the comparison below)" "$([ -n "$CGWUID" ] && echo yes || echo no)" yes
+# The admin removes the account of the gateway and makes a foreign account (no identity labels, no owner) at its name. The controller sees the delete and makes the account
+# again at once, so the admin tries again until its own create wins: a create that finds the controller's account is not a result but a lost race.
+TAKEN=no
+for _ in $(seq 1 40); do
+  $K delete serviceaccount "$CGW" -n "$TNS" --wait=true >/dev/null 2>&1
+  if jq -nc --arg n "$CGW" --arg tns "$TNS" '{apiVersion:"v1",kind:"ServiceAccount",metadata:{name:$n,namespace:$tns,labels:{"live.example.invalid/collide":"1"}}}' | $K create -f - >/dev/null 2>&1; then TAKEN=yes; break; fi
+done
+check "the admin took the name of the account of a gateway that is up (its create won against the controller)" "$TAKEN" yes
+FB2=$(snap_foreign)
+check "the foreign account is the admin's (no label or owner of the controller)" "$(printf '%s' "$FB2" | jq -r '(.[0]!=null) and (.[3]|keys==["live.example.invalid/collide"]) and (.[4]==null)')" true
+F2UID=$(printf '%s' "$FB2" | jq -r '.[0]'); F2GEN=$(printf '%s' "$FB2" | jq -r '.[1]')
+CLEAN_START=$(now)
+cgw_clean() { [ "$(mine)" = 0 ] && [ "$(count virtualmcpserver -n "$TNS" --field-selector "metadata.name=$CGW")" = 0 ]; }
+if wait_for "$GONE_BOUND" "the gateway and its children are gone" cgw_clean; then
+  obs "the gateway and its children were gone $(( $(now) - CLEAN_START )) s after the name was taken (bound: $GONE_BOUND s)"; ok "the gateway and all its children are gone within the bound (the clean-up delete path)"
+else bad "the gateway and all its children are gone within the bound" "still there after $GONE_BOUND s: $(mine) objects of the controller"; fi
+sleep "$QUIET"
+check "they stay gone while the name is taken (nothing is made again in $QUIET s)" "$(mine)" 0
+check "the foreign account is unchanged (uid, generation, labels, owners)" "$($K get serviceaccount "$CGW" -n "$TNS" -o json 2>/dev/null | jq -c '[.metadata.uid,.metadata.generation,.metadata.labels,.metadata.ownerReferences]')" "$(printf '%s' "$FB2" | jq -c '[.[0],.[1],.[3],.[4]]')"
+check "the foreign account has the uid and generation it had when the admin made it" "$($K get serviceaccount "$CGW" -n "$TNS" -o jsonpath='{.metadata.uid} {.metadata.generation}' 2>/dev/null)" "$F2UID $F2GEN"
+check "the profile shows the collision again" "$(ps_json | jq -r '[.status.conditions[]?|select(.type=="Ready")|.message]|join(" ")|startswith("NameCollision")')" true
+$K delete serviceaccount "$CGW" -n "$TNS" --wait=true >/dev/null 2>&1 || bad "the admin removes the foreign account" "delete failed"
+wait_for "$WAIT" "seven objects again" seven && ok "the seven objects of the gateway are made again once the name is free" || bad "the seven objects of the gateway are made again once the name is free" "count: $(mine)"
+wait_for "$WAIT" "the gateway is Ready again" cgw_ready && ok "the gateway is Ready again" || bad "the gateway is Ready again" "not within $WAIT s"
+check "the gateway is a new object (another uid than before the name was taken)" "$([ "$($K get virtualmcpserver "$CGW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$CGWUID" ] && echo new || echo same)" new
 echo
 echo "registry-live: passed=$PASS failed=$FAIL"
 [ "$FAIL" = 0 ]

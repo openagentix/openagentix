@@ -101,5 +101,49 @@ while IFS=$'\t' read -r path cls opt var args _note; do
   check "$path: it never switches or sets the current context of anybody's kubeconfig" "! grep -q 'config use-context\|config set-context\|--set-context' '$TMP/calls'"
 done < <(grep -v '^#' "$TABLE")
 
+echo "# 5 every wait_for call of a live script has the shape its helper needs"
+# A helper that drops an argument (a description for the reader) runs the next word as the command. A call that leaves the description out then runs nothing, returns at
+# once and passes a check that never waited (issue #467). For each script of hack/ci that defines wait_for, the number of `shift` in the definition says how many words
+# come before the command; the command must be the name of a function the script defines or of an ordinary command, and the helper itself must refuse an empty command.
+cat > "$TMP/waitshape.py" <<'PY'
+import re, shlex, sys
+path = sys.argv[1]
+src = open(path).read().split("\n")
+defline = next((l for l in src if re.match(r"\s*wait_for\(\)", l)), None)
+if defline is None:
+    sys.exit(0)
+skip = defline.count("shift;")              # the words the helper drops: the seconds, and a description for each further shift
+funcs = set(re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\(\)", "\n".join(src), re.M))
+bad = []
+for n, l in enumerate(src, 1):
+    t = l.strip()
+    if t.startswith("#") or re.match(r"wait_for\(\)", t):
+        continue
+    l = re.sub(r"\$\(\([^)]*\)\)", "N", l)   # an arithmetic word is one word
+    for m in re.finditer(r"(?:^|[;&|({]\s*|\bif\s+|!\s*)wait_for\s+([^;&|)\n]*)", l):
+        try:
+            w = shlex.split(m.group(1), posix=True)
+        except ValueError:
+            w = m.group(1).split()
+        cmd = w[skip:]
+        if not cmd:
+            bad.append("%s:%d: no command after %d words: %s" % (path, n, skip, m.group(1).strip()[:80]))
+        elif cmd[0] not in funcs and not re.match(r"^[a-z][a-z0-9_-]*$", cmd[0]):
+            bad.append("%s:%d: the command %r is not a function of the script or a plain command" % (path, n, cmd[0]))
+        elif cmd[0] in w[1:skip]:
+            bad.append("%s:%d: the command is also a description word" % (path, n))
+if "wait_for: no command" not in defline:
+    bad.append("%s: the helper does not refuse a missing command" % path)
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+for f in hack/ci/*.sh; do
+  /usr/bin/grep -q '^ *wait_for()' "$f" || continue
+  check "$f: every wait_for call names a command after its description words" "python3 -I '$TMP/waitshape.py' '$f' >'$TMP/ws.out' 2>&1" "$(python3 -I "$TMP/waitshape.py" "$f" 2>&1 | head -5)"
+done
+# the control: the shape check fails on a call without a command
+printf '%s\n' 'wait_for() { local t=$1; shift; shift; [ $# -gt 0 ] || { echo "wait_for: no command"; exit 2; }; "$@"; }' 'x() { :; }' 'wait_for 5 back && echo' > "$TMP/ctl.sh"
+check "the control: a wait_for call with no command is found by the shape check" "! python3 -I '$TMP/waitshape.py' '$TMP/ctl.sh' >/dev/null 2>&1"
+
 echo; echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

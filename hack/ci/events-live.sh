@@ -67,7 +67,7 @@ refresh_ga() { gate_audit > "$TD/ga.jsonl"; }
 # the event id is case-<record id>.<store epoch>-a<attempt> (the epoch is new for every store, ADR 0027 Amendment 2): $1 is case-<record id>
 ok_lines() { jq -c --arg c "$CALLER" --arg e "$1" 'select(.caller==$c and (.event_id|startswith($e + ".")) and .status==200)' "$TD/ga.jsonl" | wc -l | tr -d ' '; }
 # wait <seconds> <command...>: poll every 3 s until the command succeeds
-wait_for() { local t=$1 end; shift; end=$(( $(date +%s) + t )); while [ "$(date +%s)" -lt "$end" ]; do "$@" && return 0; sleep 3; done; return 1; }
+wait_for() { local t=$1 end; shift; [ $# -gt 0 ] && [ -n "$(type -t "$1")" ] || { echo "events-live: wait_for: no command to wait for: $*" >&2; exit 2; }; end=$(( $(date +%s) + t )); while [ "$(date +%s)" -lt "$end" ]; do "$@" && return 0; sleep 3; done; return 1; }
 
 # the records REST port (loopback in the pod): a port-forward, as ctl.sh does
 RP=$(free_port)
