@@ -2,7 +2,7 @@
 # Live proof of the registry's tool gateways (ADR 0033 Amendment 7) on a cluster that ./install.sh set up with hack/ci/registry-live-values.yaml (quick start, stub
 # model, registry on, the namespace registry-ci made before the install):
 #   kind create cluster --name openagentix --config hack/kind-config.yaml ; kubectl create namespace registry-ci
-#   (and, as the e2e job does before the install, the CA ConfigMap ci-apiserver-ca in mcp-tools and the key discovery binding: the gateways trust the API server's tokens)
+#   (and, as the e2e job does before the install, the key discovery binding: the gateways trust the API server's tokens, see hack/ci/registry-live-values.yaml)
 #   PROFILE=quickstart VALUES_FILE=hack/ci/registry-live-values.yaml ./install.sh
 #   REGISTRY_LIVE=1 hack/ci/registry-live.sh
 # Opt-in: it does nothing without REGISTRY_LIVE=1. It refuses a context that is not a named throwaway cluster (hack/ci/lib/require-ci-context.sh, CI variable
@@ -60,6 +60,10 @@ check "the quick start's osv proxy Service exists (the remote server of the proo
 REMOTE="http://mcp-osv-proxy.$OSVNS.svc.cluster.local:8080/mcp"
 if [ "$FAIL" -gt 0 ]; then echo; echo "registry-live: passed=$PASS failed=$FAIL (the cluster is not as the proof needs it)"; exit 1; fi
 
+# The installer wrote the IdP's CA into the ConfigMap that the identity settings name (ci-apiserver-ca); the gateways of this job must verify the API server's keys, so the
+# API server's CA goes in its place (the same step as hack/ci/tool-accounts-live.sh). Before any gateway exists, so that no pod has read the other CA.
+$K get configmap kube-root-ca.crt -n "$TNS" -o json | jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"ci-apiserver-ca",namespace:.metadata.namespace},data:{"ca.crt":.data["ca.crt"]}}' | $K apply -f - >/dev/null 2>&1 || bad "the CA of the API server is put in ci-apiserver-ca" "apply failed"
+check "the CA ConfigMap holds the API server's CA" "$([ "$($K get configmap ci-apiserver-ca -n "$TNS" -o jsonpath='{.data.ca\.crt}' 2>/dev/null)" = "$($K get configmap kube-root-ca.crt -n "$TNS" -o jsonpath='{.data.ca\.crt}' 2>/dev/null)" ] && echo same || echo different)" same
 echo "# 1 publish and approve (mode self: a second person approves)"
 $K create rolebinding ci-publisher -n "$RNS" --role=openagentix-registry-publisher --user="$PUB" >/dev/null 2>&1 || bad "the publisher is bound" "create rolebinding failed"
 $K create rolebinding ci-approver -n "$RNS" --role=openagentix-registry-approver --user="$APP" >/dev/null 2>&1 || bad "the approver is bound" "create rolebinding failed"
