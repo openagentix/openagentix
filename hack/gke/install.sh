@@ -60,6 +60,15 @@ if [ -n "${VALUES_FILE:-}" ]; then
     USER_VALUES+=("$f")
   done
 fi
+# NodeLocal DNSCache (issue #387): the state file says the addon is on, so the values file with the DNS selector rule is added by itself, first in the
+# list of user files and only once. The chart's own DNS rules do not admit the cache pods.
+if [ "$NODE_LOCAL_DNS" = 1 ]; then
+  NLV=hack/gke/values-nodelocal-dns.yaml
+  [ -f "$NLV" ] || die "$NLV is missing"
+  NEW=("$NLV"); for f in ${USER_VALUES[@]+"${USER_VALUES[@]}"}; do [ "$f" = "$NLV" ] || NEW+=("$f"); done
+  USER_VALUES=("${NEW[@]}")
+  echo "== NodeLocal DNSCache is on in this run: adding $NLV"
+fi
 MODEL_KEY=""
 if [ -n "${ANTHROPIC_API_KEY_FILE:-}" ]; then
   [ -z "${ANTHROPIC_API_KEY:-}" ] || die "ANTHROPIC_API_KEY_FILE and ANTHROPIC_API_KEY are both set; use one"

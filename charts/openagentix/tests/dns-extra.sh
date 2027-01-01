@@ -124,4 +124,6 @@ if [ -n "${OA_BASELINE_CHART:-}" ]; then
   eq "default render is byte for byte the render of the baseline chart (OA_BASELINE_CHART)" "$(bh "$CHART")" "$(bh "$OA_BASELINE_CHART")"
   eq "full demo with container agents is byte for byte the render of the baseline chart (OA_BASELINE_CHART)" "$(bh "$CHART" "${RCDEMO[@]}" $GKAPI "${DXCT[@]}")" "$(bh "$OA_BASELINE_CHART" "${RCDEMO[@]}" $GKAPI "${DXCT[@]}")"
 fi
+# shellcheck source=charts/openagentix/tests/dns-extra-labels.sh
+. "$(dirname "$0")/dns-extra-labels.sh"   # ADR 0006 Amendment 7: networkPolicy.dnsExtraPodLabels (issue #387); needs DXV, so it runs before the rm below
 rm -f "$DXV"

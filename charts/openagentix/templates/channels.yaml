@@ -40,10 +40,9 @@ data:
   {{- else }}
   {{- $be = list (dict "to" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.kagent.namespace)) "podSelector" (dict "matchLabels" .Values.networkPolicy.controllerPodLabels))) "ports" (list (dict "port" (int .Values.networkPolicy.controllerPort) "protocol" "TCP"))) }}
   {{- end }}
-  {{- /* NodeLocal DNSCache or another DNS address (networkPolicy.dnsExtraCIDRs): Kourier's own DNS rule only admits the cluster DNS pods, so the broker gets the extra rule here */}}
-  {{- with (include "oa.dnsExtraCIDRs" . | fromJsonArray) }}
-  {{- $peers := list }}{{ range . }}{{ $peers = append $peers (dict "ipBlock" (dict "cidr" .)) }}{{ end }}
-  {{- $be = append $be (dict "to" $peers "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP"))) }}
+  {{- /* NodeLocal DNSCache or another DNS address (networkPolicy.dnsExtraCIDRs, networkPolicy.dnsExtraPodLabels): Kourier's own DNS rule only admits the cluster DNS pods, so the broker gets the extra rule here */}}
+  {{- with (include "oa.dnsExtraPeers" . | fromJsonArray) }}
+  {{- $be = append $be (dict "to" . "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP"))) }}
   {{- end }}
   brokerEgress: {{ $be | toJson | quote }}
 {{- if $c.connections }}
