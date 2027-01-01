@@ -54,7 +54,7 @@ func TestRegistryGatewayGuard(t *testing.T) {
 	stmts := []any{`permit(principal, action == Action::"call_tool", resource == Tool::"ts-osv-5e6f7a8b9c0d1e2f_query");`, `permit(principal, action == Action::"list_tools", resource);`}
 	vmcp := func(mod func(m)) m {
 		md := meta(gw)
-		md["annotations"] = m{"openagentix.io/registry-namespace": "team-a", "openagentix.io/registry-profile": "lookup", "openagentix.io/registry-version": "3", "openagentix.io/registry-hash": "sha256:"+strings.Repeat("0", 64), "openagentix.io/registry-render": "0123456789abcdef"}
+		md["annotations"] = m{"openagentix.io/registry-namespace": "team-a", "openagentix.io/registry-profile": "lookup", "openagentix.io/registry-version": "3", "openagentix.io/registry-hash": "sha256:" + strings.Repeat("0", 64), "openagentix.io/registry-render": "0123456789abcdef"}
 		o := m{"apiVersion": "toolhive.stacklok.dev/v1beta1", "kind": "VirtualMCPServer", "metadata": md, "spec": m{
 			"groupRef": m{"name": gw}, "serviceAccount": gw, "serviceType": "ClusterIP", "sessionAffinity": "ClientIP",
 			"config": m{"aggregation": m{"conflictResolution": "prefix", "conflictResolutionConfig": m{"prefixFormat": "{workload}_"}, "defaultToolVisibility": "deny", "tools": []any{m{"workload": ent, "filter": []any{"query"}}}}, "audit": m{"enabled": true, "includeRequestData": false, "includeResponseData": false}},
