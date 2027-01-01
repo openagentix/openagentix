@@ -30,7 +30,7 @@ func gwSet(tns string) map[string]m {
 	}
 	ownedMeta := func(n string) m { md := meta(n); md["ownerReferences"] = owner(); return md }
 	pmd := meta(cgw)
-	pmd["annotations"] = m{"openagentix.io/registry-namespace": "team-a", "openagentix.io/registry-profile": "lookup", "openagentix.io/registry-version": "3", "openagentix.io/registry-hash": "sha256:abc", "openagentix.io/registry-render": "0123456789abcdef"}
+	pmd["annotations"] = m{"openagentix.io/registry-namespace": "team-a", "openagentix.io/registry-profile": "lookup", "openagentix.io/registry-version": "3", "openagentix.io/registry-hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "openagentix.io/registry-render": "0123456789abcdef"}
 	th := "toolhive.stacklok.dev/v1beta1"
 	return map[string]m{
 		"virtualmcpservers": {"apiVersion": th, "kind": "VirtualMCPServer", "metadata": pmd, "spec": m{
@@ -41,7 +41,7 @@ func gwSet(tns string) map[string]m {
 			"incomingAuth": m{"type": "oidc", "oidcConfigRef": m{"name": gwIdentity, "audience": cgw},
 				"authzConfig": m{"type": "inline", "inline": m{"policies": []any{`permit(principal, action == Action::"call_tool", resource == Tool::"ts-osv-5e6f7a8b9c0d1e2f_query");`, `permit(principal, action == Action::"list_tools", resource);`}}}},
 			"outgoingAuth": m{"source": "discovered"}}},
-		"mcpgroups": {"apiVersion": th, "kind": "MCPGroup", "metadata": ownedMeta(cgw), "spec": m{"description": "x"}},
+		"mcpgroups": {"apiVersion": th, "kind": "MCPGroup", "metadata": ownedMeta(cgw), "spec": m{"description": "Backends of the tool profile version team-a/lookup/3"}},
 		"mcpserverentries": {"apiVersion": th, "kind": "MCPServerEntry", "metadata": ownedMeta(cent), "spec": m{
 			"remoteUrl": "http://x.mcp-tools.svc.cluster.local:8080/mcp", "transport": "streamable-http", "allowPrivateEndpoint": true,
 			"groupRef": m{"name": cgw}, "externalAuthConfigRef": m{"name": cent + "-noauth"},

@@ -1488,7 +1488,19 @@ roleRef:
 (no subresource), the tools namespace, and an object that carries the controller's two labels; every other request stays under the other guards, whatever its
 kind or subresource (serviceaccounts/token and virtualmcpservers/status, for one, are still judged there). The expression is a CEL text that is true when the
 other guard must look at the request. */ -}}
+{{- /* The seven kinds of a registry tool gateway, each paired with its API group: ONE list. The gateway guard's resourceRules and the step-aside of the other
+guards are both made from it, so a kind cannot be released by the step-aside and be missing from the guard that judges it (a same-named resource of another
+group was, in the first version). It is a JSON list of {group, resources}. */ -}}
+{{- define "oa.regGatewayKinds" -}}
+{{- toJson (list (dict "group" "toolhive.stacklok.dev" "resources" (list "virtualmcpservers" "mcpgroups" "mcpserverentries" "mcpexternalauthconfigs")) (dict "group" "" "resources" (list "serviceaccounts")) (dict "group" "rbac.authorization.k8s.io" "resources" (list "rolebindings")) (dict "group" "networking.k8s.io" "resources" (list "networkpolicies"))) -}}
+{{- end -}}
+
 {{- define "oa.regGatewayMine" -}}
 {{- $o := "dyn(request.operation == 'DELETE' ? oldObject : object)" -}}
-{{- printf "!((!has(request.subResource) || request.subResource == '') && request.namespace == %s && request.resource.resource in ['virtualmcpservers', 'mcpgroups', 'mcpserverentries', 'mcpexternalauthconfigs', 'serviceaccounts', 'rolebindings', 'networkpolicies'] && has(%s.metadata.labels) && 'openagentix.io/registry-gateway' in %s.metadata.labels && 'app.kubernetes.io/managed-by' in %s.metadata.labels && %s.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane')" (.Values.mcp.namespace | toJson) $o $o $o $o -}}
+{{- $pairs := list -}}
+{{- range $k := (include "oa.regGatewayKinds" . | fromJsonArray) -}}
+{{- $rs := list -}}{{- range $r := $k.resources -}}{{- $rs = append $rs (printf "'%s'" $r) -}}{{- end -}}
+{{- $pairs = append $pairs (printf "(request.resource.group == '%s' && request.resource.resource in [%s])" $k.group (join ", " $rs)) -}}
+{{- end -}}
+{{- printf "!((!has(request.subResource) || request.subResource == '') && request.namespace == %s && (%s) && has(%s.metadata.labels) && 'openagentix.io/registry-gateway' in %s.metadata.labels && 'app.kubernetes.io/managed-by' in %s.metadata.labels && %s.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane')" (.Values.mcp.namespace | toJson) (join " || " $pairs) $o $o $o $o -}}
 {{- end -}}

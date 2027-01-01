@@ -1,0 +1,47 @@
+{{- /*
+A registry tool gateway may write the status of its own VirtualMCPServer and of no other (ADR 0033 Amendment 7). The controller reads readiness from that
+status. The Role openagentix-registry-gateway is shared by every gateway and grants update and patch on virtualmcpservers/status without resourceNames, because the
+controller may not create Roles. So one policy closes the gap: for an update of virtualmcpservers/status in the tools namespace by a ServiceAccount of the tools
+namespace whose name starts with tp- (the name of a registry gateway; the chart's own gateways have other names), the account name must be the name of the object.
+It does not judge the controller, the operator, the chart's gateways or a person; those can still write status. Renders nothing unless controlPlane.enabled and
+controlPlane.registry.enabled are true. Executed in hack/ci/guardtest.
+*/ -}}
+{{- if include "oa.regOn" . }}
+{{- $tns := .Values.mcp.namespace }}
+{{- $prefix := printf "system:serviceaccount:%s:tp-" $tns }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-registry-gateway-status
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [toolhive.stacklok.dev]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [virtualmcpservers/status]
+  matchConditions:
+    - name: only-the-tools-namespace
+      expression: {{ printf "request.namespace == %s" ($tns | toJson) | toJson }}
+    - name: a-registry-gateway-account
+      expression: {{ printf "request.userInfo.username.startsWith(%s)" ($prefix | toJson) | toJson }}
+  validations:
+    - message: "a registry gateway may write the status of its own object only"
+      expression: {{ printf "request.userInfo.username == %s + request.name" ($prefix | trimSuffix "tp-" | toJson) | toJson }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-registry-gateway-status
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  policyName: openagentix-registry-gateway-status
+  validationActions: [Deny]
+{{- end }}

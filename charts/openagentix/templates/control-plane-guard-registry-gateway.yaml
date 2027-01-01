@@ -35,7 +35,8 @@ against a real API server, hack/ci/apiserver-test.sh.
 {{- range $p := $rg.peers }}{{ $peerExprs = append $peerExprs (printf "{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': %s}}, 'podSelector': {'matchLabels': %s}}" ($p.namespace | toJson) ($p.podLabels | toJson)) }}{{ end }}
 {{- $peers := printf "dyn([%s])" (join ", " $peerExprs) }}
 {{- $metaKeys := "['name', 'namespace', 'labels', 'annotations', 'ownerReferences', 'uid', 'resourceVersion', 'generation', 'creationTimestamp', 'deletionTimestamp', 'deletionGracePeriodSeconds', 'finalizers', 'managedFields']" }}
-{{- $statement := `^permit[(]principal, action == Action::"(call_tool|list_tools)", resource( == Tool::"[A-Za-z0-9_.-]{1,130}")?[)];$` }}
+{{- /* exactly what the renderer writes: a permit for one named tool, and one permit to list; no permit for every tool */ -}}
+{{- $statement := `^permit[(]principal, action == Action::"call_tool", resource == Tool::"[A-Za-z0-9_.-]{1,130}"[)];$|^permit[(]principal, action == Action::"list_tools", resource[)];$` }}
 {{- $privateHost := `^https?://([a-z0-9]([-a-z0-9]*[a-z0-9])?[.])+svc([.]cluster[.]local)?(:[0-9]{1,5})?([/?#].*)?$` }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -48,22 +49,12 @@ metadata:
 spec:
   matchConstraints:
     resourceRules:
-      - apiGroups: [toolhive.stacklok.dev]
+      {{- range $k := (include "oa.regGatewayKinds" . | fromJsonArray) }}
+      - apiGroups: [{{ $k.group | quote }}]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [virtualmcpservers, mcpgroups, mcpserverentries, mcpexternalauthconfigs]
-      - apiGroups: [""]
-        apiVersions: ["v1"]
-        operations: [CREATE, UPDATE, DELETE]
-        resources: [serviceaccounts]
-      - apiGroups: [rbac.authorization.k8s.io]
-        apiVersions: ["*"]
-        operations: [CREATE, UPDATE, DELETE]
-        resources: [rolebindings]
-      - apiGroups: [networking.k8s.io]
-        apiVersions: ["*"]
-        operations: [CREATE, UPDATE, DELETE]
-        resources: [networkpolicies]
+        resources: {{ $k.resources | toJson }}
+      {{- end }}
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
     # only the tools namespace: the other namespaces have their own judges (guard-other, guard-workload)
     - name: only-the-tools-namespace
@@ -113,19 +104,23 @@ spec:
           variables.res != 'virtualmcpservers' && variables.cur.metadata.ownerReferences.size() == 1
           && variables.cur.metadata.ownerReferences[0].all(k, k in ['apiVersion', 'kind', 'name', 'uid', 'blockOwnerDeletion', 'controller'])
           && variables.cur.metadata.ownerReferences[0].kind == 'VirtualMCPServer'
-          && variables.cur.metadata.ownerReferences[0].apiVersion.startsWith('toolhive.stacklok.dev/')
+          && variables.cur.metadata.ownerReferences[0].apiVersion.matches('^toolhive[.]stacklok[.]dev/v[0-9]+((alpha|beta)[0-9]+)?$')
+          && (!has(variables.cur.metadata.ownerReferences[0].blockOwnerDeletion) || variables.cur.metadata.ownerReferences[0].blockOwnerDeletion == false)
+          && (!has(variables.cur.metadata.ownerReferences[0].controller) || variables.cur.metadata.ownerReferences[0].controller == false)
+          && type(variables.cur.metadata.ownerReferences[0].uid) == string
           && variables.cur.metadata.ownerReferences[0].name == variables.cur.metadata.labels['openagentix.io/registry-gateway'])
     - message: "a gateway object: the annotations are the registry namespace, profile and version (every object), and the hash and render annotations (the gateway), and nothing else, apart from the upstream's own (toolhive.stacklok.dev/...)"
       expression: >-
         variables.del || (
           has(variables.cur.metadata.annotations)
-          && ['openagentix.io/registry-namespace', 'openagentix.io/registry-profile', 'openagentix.io/registry-version'].all(k, k in variables.cur.metadata.annotations && variables.cur.metadata.annotations[k].size() > 0 && variables.cur.metadata.annotations[k].size() <= 256)
+          && ['openagentix.io/registry-namespace', 'openagentix.io/registry-profile'].all(k, k in variables.cur.metadata.annotations && type(variables.cur.metadata.annotations[k]) == string && variables.cur.metadata.annotations[k].matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && variables.cur.metadata.annotations[k].size() <= 253)
+          && 'openagentix.io/registry-version' in variables.cur.metadata.annotations && type(variables.cur.metadata.annotations['openagentix.io/registry-version']) == string && variables.cur.metadata.annotations['openagentix.io/registry-version'].matches('^[A-Za-z0-9._+-]{1,128}$')
           && variables.cur.metadata.annotations.all(k,
                k in ['openagentix.io/registry-namespace', 'openagentix.io/registry-profile', 'openagentix.io/registry-version']
                || (variables.res == 'virtualmcpservers' && k in ['openagentix.io/registry-hash', 'openagentix.io/registry-render'])
                || (variables.up && k.matches({{ $upstream | toJson }})))
           && (variables.res != 'virtualmcpservers' || (
-               'openagentix.io/registry-hash' in variables.cur.metadata.annotations && variables.cur.metadata.annotations['openagentix.io/registry-hash'].size() <= 256
+               'openagentix.io/registry-hash' in variables.cur.metadata.annotations && variables.cur.metadata.annotations['openagentix.io/registry-hash'].matches('^sha256:[0-9a-f]{64}$')
                && (!('openagentix.io/registry-render' in variables.cur.metadata.annotations) || variables.cur.metadata.annotations['openagentix.io/registry-render'].matches('^[0-9a-f]{16}$')))))
     - message: "a gateway object: the object holds only apiVersion, kind, metadata and the fields of its own kind"
       expression: >-
@@ -161,20 +156,23 @@ spec:
         variables.del || variables.res != 'virtualmcpservers' || (
           (!has(variables.cur.spec.outgoingAuth) || (variables.cur.spec.outgoingAuth.all(k, k == 'source') && variables.cur.spec.outgoingAuth.source == 'discovered'))
           && has(variables.cur.spec.config) && variables.cur.spec.config.all(k, k in ['aggregation', 'audit'])
+          && has(variables.cur.spec.config.aggregation) && has(variables.cur.spec.config.audit)
+          && has(variables.cur.spec.config.aggregation.conflictResolutionConfig)
           && variables.cur.spec.config.aggregation.all(k, k in ['conflictResolution', 'conflictResolutionConfig', 'defaultToolVisibility', 'tools'])
           && variables.cur.spec.config.aggregation.conflictResolution == 'prefix'
           && variables.cur.spec.config.aggregation.defaultToolVisibility == 'deny'
           && variables.cur.spec.config.aggregation.conflictResolutionConfig.all(k, k == 'prefixFormat')
           && variables.cur.spec.config.aggregation.conflictResolutionConfig.prefixFormat == {{ $rg.prefixFormat | toJson }}
-          && (!has(variables.cur.spec.config.aggregation.tools) || (variables.cur.spec.config.aggregation.tools.size() <= 16
-               && variables.cur.spec.config.aggregation.tools.all(t, t.all(k, k in ['workload', 'filter']) && t.workload.matches({{ $ent | toJson }})
-                    && t.filter.size() <= 256 && t.filter.all(f, f.matches({{ $tool | toJson }})))))
-          && (!has(variables.cur.spec.config.audit) || (variables.cur.spec.config.audit.all(k, k in ['enabled', 'includeRequestData', 'includeResponseData', 'detectApplicationErrors', 'maxDataSize', 'maxDelegationDepth'])
-               && (!has(variables.cur.spec.config.audit.includeRequestData) || variables.cur.spec.config.audit.includeRequestData == false)
-               && (!has(variables.cur.spec.config.audit.includeResponseData) || variables.cur.spec.config.audit.includeResponseData == false)
-               && (!has(variables.cur.spec.config.audit.detectApplicationErrors) || type(variables.cur.spec.config.audit.detectApplicationErrors) == bool)
-               && (!has(variables.cur.spec.config.audit.maxDataSize) || variables.cur.spec.config.audit.maxDataSize == 1024)
-               && (!has(variables.cur.spec.config.audit.maxDelegationDepth) || variables.cur.spec.config.audit.maxDelegationDepth == 10))))
+          && has(variables.cur.spec.config.aggregation.tools) && variables.cur.spec.config.aggregation.tools.size() >= 1 && variables.cur.spec.config.aggregation.tools.size() <= 16
+          && variables.cur.spec.config.aggregation.tools.all(t, t.all(k, k in ['workload', 'filter']) && has(t.workload) && has(t.filter) && t.workload.matches({{ $ent | toJson }})
+               && t.filter.size() >= 1 && t.filter.size() <= 256 && t.filter.all(f, f.matches({{ $tool | toJson }})))
+          && variables.cur.spec.config.audit.all(k, k in ['enabled', 'includeRequestData', 'includeResponseData', 'detectApplicationErrors', 'maxDataSize', 'maxDelegationDepth'])
+          && has(variables.cur.spec.config.audit.enabled) && variables.cur.spec.config.audit.enabled == true
+          && has(variables.cur.spec.config.audit.includeRequestData) && variables.cur.spec.config.audit.includeRequestData == false
+          && has(variables.cur.spec.config.audit.includeResponseData) && variables.cur.spec.config.audit.includeResponseData == false
+          && (!has(variables.cur.spec.config.audit.detectApplicationErrors) || variables.cur.spec.config.audit.detectApplicationErrors == true)
+          && (!has(variables.cur.spec.config.audit.maxDataSize) || variables.cur.spec.config.audit.maxDataSize == 1024)
+          && (!has(variables.cur.spec.config.audit.maxDelegationDepth) || variables.cur.spec.config.audit.maxDelegationDepth == 10))
     - message: "MCPServerEntry: only the listed spec keys, in a group of the gateway family, with the unauthenticated config of the same name, no plaintext header, and Secrets only by the derived name"
       expression: >-
         variables.del || variables.res != 'mcpserverentries' || (
@@ -196,19 +194,25 @@ spec:
                      && h.valueSecretRef.name.matches('^toolserver[.][a-z0-9-]+[.][a-z0-9-]+[.][0-9a-f]{16}$')))))
     - message: "MCPServerEntry: allowPrivateEndpoint is allowed only for a host inside the cluster (it ends in .svc or .svc.cluster.local)"
       expression: >-
-        variables.del || variables.res != 'mcpserverentries' || !has(variables.cur.spec.allowPrivateEndpoint) || variables.cur.spec.allowPrivateEndpoint == false
-        || variables.cur.spec.remoteUrl.matches({{ $privateHost | toJson }})
+        variables.del || variables.res != 'mcpserverentries' || !has(variables.cur.spec.allowPrivateEndpoint) || (type(variables.cur.spec.allowPrivateEndpoint) == bool && (variables.cur.spec.allowPrivateEndpoint == false
+        || variables.cur.spec.remoteUrl.matches({{ $privateHost | toJson }})))
     - message: "MCPExternalAuthConfig: the type must be unauthenticated"
       expression: "variables.del || variables.res != 'mcpexternalauthconfigs' || (variables.cur.spec.all(k, k == 'type') && variables.cur.spec.type == 'unauthenticated')"
     - message: "MCPGroup: only a description in the spec"
-      expression: "variables.del || variables.res != 'mcpgroups' || !has(variables.cur.spec) || variables.cur.spec.all(k, k == 'description')"
+      expression: >-
+        variables.del || variables.res != 'mcpgroups' || (has(variables.cur.spec) && variables.cur.spec.all(k, k == 'description')
+          && has(variables.cur.spec.description)
+          && variables.cur.spec.description == 'Backends of the tool profile version ' + variables.cur.metadata.annotations['openagentix.io/registry-namespace'] + '/'
+               + variables.cur.metadata.annotations['openagentix.io/registry-profile'] + '/' + variables.cur.metadata.annotations['openagentix.io/registry-version'])
     - message: "RoleBinding: one subject, the account of the same name in the tools namespace, and the one Role {{ $rg.role }}"
       expression: >-
         variables.del || variables.res != 'rolebindings' || (
           has(variables.cur.subjects) && variables.cur.subjects.size() == 1
           && variables.cur.subjects[0].all(k, k in ['kind', 'name', 'namespace', 'apiGroup'])
+          && (!has(variables.cur.subjects[0].apiGroup) || variables.cur.subjects[0].apiGroup == '')
           && variables.cur.subjects[0].kind == 'ServiceAccount' && variables.cur.subjects[0].name == variables.nm && variables.cur.subjects[0].namespace == {{ $tns | toJson }}
           && variables.cur.roleRef.all(k, k in ['apiGroup', 'kind', 'name'])
+          && has(variables.cur.roleRef.apiGroup) && variables.cur.roleRef.apiGroup == 'rbac.authorization.k8s.io'
           && variables.cur.roleRef.kind == 'Role' && variables.cur.roleRef.name == {{ $rg.role | toJson }})
     - message: "NetworkPolicy: ingress only, on the pods of its own gateway, from the two peers of the catalog on one port, and nothing else"
       expression: >-
