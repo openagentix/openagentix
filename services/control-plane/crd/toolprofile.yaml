@@ -75,7 +75,7 @@ spec:
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
                   description: >-
-                      Ready=True means status.servedVersion is rendered on the tool gateway, no server version it names is retired or blocked, and the gateway reports it ready. Reasons. Ready: Ready; AwaitingApproval; ServerRetired; Blocked; NotRendered (also: held back by a gateway cap); GatewayNotReady; GatewayUnknown (Unknown: no report). Synced: Synced; TransientError.
+                      Ready=True means status.servedVersion is rendered on the tool gateway, no server version it names is retired or blocked, and the gateway reports it ready. Reasons. Ready: Ready; AwaitingApproval; ServerRetired; Blocked; NotRendered (also: held back by a gateway cap or a name that is taken); RenderRefused; GatewayNotReady; GatewayUnknown (Unknown: no report). Synced: Synced; TransientError.
                   items:
                     type: object
                     required: [type, status, reason]

@@ -135,16 +135,51 @@ func (c *Controller) OnChange(f func(Key)) {
 	c.mu.Unlock()
 }
 
-// profileEvaluated tells the callbacks of OnChange when the evaluated result of a profile is new.
-func (c *Controller) profileEvaluated(k Key, res registry.ItemResult) {
+// profileEvaluated tells the callbacks of OnChange when the evaluated result of a profile is new, and keeps the two facts about the served version that the
+// gateway controller asks for (ProfileServed). hint is the version object that the stored status alone named as served when this result was decided ("" when
+// it did not, see servedNow).
+//
+// The served version rests on the stored status when this is the first result of the profile in this process, the stored status named that very version, and
+// no report of its gateway has been seen: the result then says "served" because the hint lifted the hold on that version, not because anything showed it works.
+// The mark is kept until the served version is another one or its gateway reports ready. Nothing of a profile is kept once the profile is gone, so the
+// memory is bounded by the profiles that exist.
+func (c *Controller) profileEvaluated(k Key, res registry.ItemResult, hint string) {
 	b, err := json.Marshal(res)
 	sum := sha256.Sum256(b)
 	c.mu.Lock()
-	if c.lastServed[k] != res.ServedObject {
+	prev, had := c.profHash[k]
+	if !res.Exists {
+		delete(c.lastServed, k)
+		delete(c.storedServed, k)
+		delete(c.profHash, k)
+		c.gen++
+		if !had {
+			c.mu.Unlock()
+			return
+		}
+		cbs := slices.Clone(c.onChange)
+		c.mu.Unlock()
+		for _, f := range cbs {
+			c.callOnChange(f, k)
+		}
+		return
+	}
+	_, seen := c.lastServed[k]
+	ready := false
+	if f := c.facts[k]; f != nil {
+		ready = f.Versions[res.ServedObject].Ready == "True"
+	}
+	was := c.storedServed[k]
+	switch {
+	case !seen && hint != "" && hint == res.ServedObject && !ready:
+		c.storedServed[k] = hint
+	case was != "" && (was != res.ServedObject || ready):
+		delete(c.storedServed, k)
+	}
+	if c.lastServed[k] != res.ServedObject || !seen || c.storedServed[k] != was {
 		c.lastServed[k] = res.ServedObject
 		c.gen++
 	}
-	prev, had := c.profHash[k]
 	changed := err != nil || !had || prev != sum
 	if err == nil {
 		c.profHash[k] = sum

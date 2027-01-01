@@ -713,6 +713,17 @@ func TestRegistryPoliciesAreWiredSafely(t *testing.T) {
 		if p.Name == gwStatusGuard {
 			continue // it judges the gateways' own accounts, not the controller: see registry_gateway_status_test.go
 		}
+		if p.Name == gwIdentityPolicy {
+			// it judges every account but the controller (ADR 0033 Amendment 8): see registry_gateway_identity_test.go
+			ok := false
+			for _, mc := range p.Spec.MatchConditions {
+				ok = ok || strings.Contains(mc.Expression, `!= "system:serviceaccount:`+releaseNamespace+`:openagentix-control-plane"`)
+			}
+			if !ok {
+				t.Errorf("%s must leave the controller's ServiceAccount to the gateway guard", p.Name)
+			}
+			continue
+		}
 		if everyone && len(p.Spec.MatchConditions) != 0 {
 			t.Errorf("%s is for every user: no match condition", p.Name)
 		}
@@ -720,9 +731,9 @@ func TestRegistryPoliciesAreWiredSafely(t *testing.T) {
 			t.Errorf("%s must be limited to the controller's ServiceAccount", p.Name)
 		}
 	}
-	// the two of slice 1 and the output guard of the tool gateways (ADR 0033 Amendment 7)
-	if len(found) != 4 || !found["openagentix-control-plane-guard-registry-gateway"] || !found[gwStatusGuard] {
-		t.Fatalf("want the two registry policies, the gateway policy and the gateway status policy, got %v", found)
+	// the two of slice 1, the output guard of the tool gateways (ADR 0033 Amendment 7), the status policy and the identity policy (Amendment 8)
+	if len(found) != 5 || !found["openagentix-control-plane-guard-registry-gateway"] || !found[gwStatusGuard] || !found[gwIdentityPolicy] {
+		t.Fatalf("want the two registry policies, the gateway policy, the gateway status policy and the identity policy, got %v", found)
 	}
 	// the registry kinds are left to the policies above: the controller's catch-all policy excludes them
 	for _, p := range r.Policies {

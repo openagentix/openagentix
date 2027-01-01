@@ -1,0 +1,73 @@
+{{- /*
+The identity of a registry tool gateway is the controller's alone (ADR 0033 Amendment 8). Every object the controller makes for a gateway carries the label
+openagentix.io/registry-gateway, the managed-by label with the value openagentix-control-plane, and annotations under openagentix.io/registry-. The controller
+reads them to decide which objects are its own: it deletes what it made, and leaves alone what it did not. So an account that could copy them onto an object of its
+own could have that object adopted, written over or deleted. This policy closes that: in the tools namespace, on the seven kinds of a gateway (one list,
+oa.regGatewayKinds), no account other than the controller may create an object that carries any of them, or change them on an update (set, change or remove).
+An update that leaves them as they are passes, so the upstream operator (finalizers, status, a storage migration that writes every object again) is not judged
+by it. The upstream operator does not copy the labels or annotations of a gateway onto any object of the seven kinds (ToolHive 0.67.1, checked in the source:
+it builds its own labels, and makes no account, binding or policy when the gateway names its own account, which the guard of the gateway requires).
+A cluster admin is judged like every other account; the admin can still remove the policy or its binding, and that is the limit (ADR 0033 Amendment 8).
+Renders nothing unless controlPlane.enabled and controlPlane.registry.enabled are true. Executed in hack/ci/guardtest.
+*/ -}}
+{{- if include "oa.regOn" . }}
+{{- $ns := include "oa.cpNamespace" . }}
+{{- $sa := "openagentix-control-plane" }}
+{{- $tns := .Values.mcp.namespace }}
+{{- /* %[1]s is the map (labels or annotations) of the object that is judged, %[2]s the one it is compared with */ -}}
+{{- $labelsRule := "%[1]s.all(k, !(k.startsWith('openagentix.io/registry-') || (k == 'app.kubernetes.io/managed-by' && %[1]s[k] == 'openagentix-control-plane')) || (k in %[2]s && %[2]s[k] == %[1]s[k]))" }}
+{{- $annotationsRule := "%[1]s.all(k, !k.startsWith('openagentix.io/registry-') || (k in %[2]s && %[2]s[k] == %[1]s[k]))" }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-registry-gateway-identity
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      {{- range $k := (include "oa.regGatewayKinds" . | fromJsonArray) }}
+      - apiGroups: [{{ $k.group | quote }}]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: {{ $k.resources | toJson }}
+      {{- end }}
+  matchConditions:
+    - name: only-the-tools-namespace
+      expression: {{ printf "request.namespace == %s" ($tns | toJson) | toJson }}
+    - name: not-the-controller
+      expression: {{ printf "request.userInfo.username != %s" (printf "system:serviceaccount:%s:%s" $ns $sa | toJson) | toJson }}
+  variables:
+    - name: nl
+      expression: "has(object.metadata.labels) ? dyn(object.metadata.labels) : dyn({})"
+    - name: na
+      expression: "has(object.metadata.annotations) ? dyn(object.metadata.annotations) : dyn({})"
+    # a create has no old object: the old maps are empty, so any reserved key of the new object is a change
+    - name: ol
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata.labels) ? dyn(oldObject.metadata.labels) : dyn({})"
+    - name: oa
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata.annotations) ? dyn(oldObject.metadata.annotations) : dyn({})"
+  validations:
+    - message: "a gateway object: the labels that carry the identity of a registry tool gateway (openagentix.io/registry-*, and managed-by set to openagentix-control-plane) belong to the controller: no other account sets, changes or removes them"
+      expression: >-
+        {{ printf $labelsRule "variables.nl" "variables.ol" }}
+        && {{ printf $labelsRule "variables.ol" "variables.nl" }}
+    - message: "a gateway object: the annotations that carry the identity of a registry tool gateway (openagentix.io/registry-*) belong to the controller: no other account sets, changes or removes them"
+      expression: >-
+        {{ printf $annotationsRule "variables.na" "variables.oa" }}
+        && {{ printf $annotationsRule "variables.oa" "variables.na" }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-registry-gateway-identity
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  policyName: openagentix-registry-gateway-identity
+  validationActions: [Deny]
+{{- end }}

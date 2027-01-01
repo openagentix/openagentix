@@ -190,20 +190,21 @@ type Controller struct {
 
 	// The inputs for resolution (ADR 0033 Amendment 6). gen counts the changes of anything a Profile answer reads: the caches, their sync state, what
 	// the controller remembers and the answers about a namespace's phase. A memoised Profile answer is valid for one value of it.
-	gen         uint64
-	memo        map[Key]memoEntry
-	memoGen     uint64
-	dels        map[string]uint64 // per served namespace: how many objects its caches lost (a deleted object, one dropped by a re-list, one that began to be deleted)
-	phaseRead   map[string]bool   // the Namespace object was read with success at least once in this process
-	phaseKick   map[string]chan struct{}
-	retiredSeen map[okey]map[string]string // version objects this run saw Retired or Deprecated, by namespace, kind and name: content hash to state (memory that only says no)
-	phases      map[string]*phaseEntry
-	phaseLock   map[string]*sync.Mutex // one reader of a namespace's phase at a time
-	onChange    []func(Key)
-	profHash    map[Key][32]byte
-	held        map[Key]registry.Held // set by the gateway controller (gateway.go)
-	lastServed  map[Key]string        // the version object each profile served when it was last evaluated
-	facts       map[Key]*GatewayFacts
+	gen          uint64
+	memo         map[Key]memoEntry
+	memoGen      uint64
+	dels         map[string]uint64 // per served namespace: how many objects its caches lost (a deleted object, one dropped by a re-list, one that began to be deleted)
+	phaseRead    map[string]bool   // the Namespace object was read with success at least once in this process
+	phaseKick    map[string]chan struct{}
+	retiredSeen  map[okey]map[string]string // version objects this run saw Retired or Deprecated, by namespace, kind and name: content hash to state (memory that only says no)
+	phases       map[string]*phaseEntry
+	phaseLock    map[string]*sync.Mutex // one reader of a namespace's phase at a time
+	onChange     []func(Key)
+	profHash     map[Key][32]byte
+	held         map[Key]registry.Held // set by the gateway controller (gateway.go)
+	lastServed   map[Key]string        // the version object each profile served when it was last evaluated
+	storedServed map[Key]string        // the version object that a profile serves on the word of its stored status alone (see ProfileServed)
+	facts        map[Key]*GatewayFacts
 
 	q         *queue
 	readyFlag atomic.Bool
@@ -248,7 +249,7 @@ func New(cfg Config) (*Controller, error) {
 		q: newQueue(), retries: map[Key]func(){}, refused: map[okey]bool{},
 		memo: map[Key]memoEntry{}, retiredSeen: map[okey]map[string]string{}, dels: map[string]uint64{}, phaseRead: map[string]bool{}, phaseKick: map[string]chan struct{}{},
 		phases: map[string]*phaseEntry{}, phaseLock: map[string]*sync.Mutex{}, profHash: map[Key][32]byte{},
-		lastServed: map[Key]string{}, held: map[Key]registry.Held{}, facts: map[Key]*GatewayFacts{},
+		lastServed: map[Key]string{}, storedServed: map[Key]string{}, held: map[Key]registry.Held{}, facts: map[Key]*GatewayFacts{},
 	}
 	for _, ns := range c.served {
 		c.phaseLock[ns] = &sync.Mutex{}

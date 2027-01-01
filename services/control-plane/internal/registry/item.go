@@ -104,7 +104,7 @@ func (e *engine) evalItem(kind, name string, exists bool, versions []Version, by
 			case r.BeyondCap:
 				r.NewUse = Decision{false, CodeNotConsidered, fmt.Sprintf("only the newest %d versions of an item are considered for new use", MaxVersionsPerItem)}
 			case r.Held != "":
-				r.NewUse = Decision{false, CodeNotRendered, r.Held}
+				r.NewUse = Decision{false, HeldCode(r.Held), r.Held}
 			}
 		}
 		switch r.State {
@@ -187,7 +187,7 @@ func (e *engine) itemReason(res *ItemResult) {
 			}
 			switch {
 			case r.Held != "":
-				res.Code, res.Message = CodeNotRendered, r.Held
+				res.Code, res.Message = HeldCode(r.Held), r.Held
 			case r.BeyondCap:
 				continue
 			default:

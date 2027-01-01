@@ -20,10 +20,10 @@ func TestTheGatewayKubeHasNoMethodThatCouldTouchASecret(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		names = append(names, typ.Method(i).Name)
 	}
-	want := map[string]bool{"Kinds": true, "List": true, "Watch": true, "GetGateway": true, "Lookup": true, "Apply": true, "DeleteIfUID": true, "DeleteGateway": true}
+	want := map[string]bool{"Kinds": true, "List": true, "Watch": true, "GetGateway": true, "Lookup": true, "Apply": true, "DeleteIfUID": true}
 	for _, n := range names {
 		if !want[n] {
-			t.Errorf("method %s is not one of the eight the gateway controller is allowed: a new one needs the ADR and a review", n)
+			t.Errorf("method %s is not one of the seven the gateway controller is allowed (every delete carries a uid precondition: there is no delete by name): a new one needs the ADR and a review", n)
 		}
 		if strings.Contains(strings.ToLower(n), "secret") {
 			t.Errorf("method %s", n)
@@ -72,10 +72,6 @@ func (r *rec) ListNamed(_ context.Context, res kube.Resource, _, _ string) ([]ku
 }
 func (r *rec) DeleteUID(_ context.Context, res kube.Resource, _, _, _ string) error {
 	r.calls = append(r.calls, "deleteuid "+res.Plural)
-	return nil
-}
-func (r *rec) Delete(_ context.Context, res kube.Resource, _, _ string) error {
-	r.calls = append(r.calls, "delete "+res.Plural)
 	return nil
 }
 
@@ -205,5 +201,19 @@ func TestDeleteIfUIDSendsTheUidPreconditionAndLeavesAnObjectWithAnotherUid(t *te
 		if r.Method == "DELETE" && !strings.Contains(string(r.Body), `"uid"`) {
 			t.Errorf("a delete without the uid precondition: %s", r.Body)
 		}
+	}
+}
+
+// The delete of the gateway kube goes to the client's delete with a uid precondition, and to no other delete: a delete by name could remove an object that
+// someone else made at the same name.
+func TestDeleteIfUIDCallsTheClientDeleteWithTheUid(t *testing.T) {
+	gw := kube.Resource{Group: "g", Version: "v1", Plural: "gws", Kind: "Gw", Namespaced: true}
+	r := &rec{}
+	k, _ := registrygw.NewKube(r, "tools", []kube.Resource{gw}, "a=b")
+	if err := k.DeleteIfUID(context.Background(), kube.Manifest{Resource: gw, Object: kube.Object{"metadata": map[string]any{"name": "x"}}, Namespace: "tools"}, "u-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 || r.calls[0] != "deleteuid gws" {
+		t.Fatalf("calls: %v", r.calls)
 	}
 }

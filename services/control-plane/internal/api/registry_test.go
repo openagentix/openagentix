@@ -162,7 +162,7 @@ func TestRegistryReasonTables(t *testing.T) {
 		ToolServerKind:         {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "NamespaceTerminating", "Blocked", "NotReachable", "ReachabilityUnknown", "Unknown"}, CondSynced: {"Synced", "TransientError"}},
 		ToolServerVersionKind:  {CondAccepted: {"Accepted", "PolicyViolation", "OriginNotAllowed", "ReferenceNotFound", "HashMismatch", "Blocked", "Unknown"}},
 		ToolProfileVersionKind: {CondAccepted: {"Accepted", "PolicyViolation", "ReferenceNotFound", "HashMismatch", "Blocked", "Unknown"}},
-		ToolProfileKind:        {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "ServerRetired", "NamespaceTerminating", "Blocked", "ReferenceNotFound", "HashMismatch", "PolicyViolation", "Lapsed", "Unknown", "NotRendered", "GatewayNotReady", "GatewayUnknown"}, CondSynced: {"Synced", "TransientError"}},
+		ToolProfileKind:        {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "ServerRetired", "NamespaceTerminating", "Blocked", "ReferenceNotFound", "HashMismatch", "PolicyViolation", "Lapsed", "Unknown", "NotRendered", "RenderRefused", "GatewayNotReady", "GatewayUnknown"}, CondSynced: {"Synced", "TransientError"}},
 		RegistryApprovalKind:   {CondAccepted: {"Accepted", "SubjectNotFound", "HashMismatch", "SelfApproval", "SharedIdentity", "PlatformApprovalNotAllowed", "PolicyViolation", "NotConsidered", "Unknown"}},
 	}
 	for kind, byCond := range cases {

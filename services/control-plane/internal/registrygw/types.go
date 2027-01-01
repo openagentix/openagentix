@@ -107,10 +107,9 @@ type Kube interface {
 	Lookup(ctx context.Context, m kube.Manifest) (kube.Object, error)
 	// Apply writes one object with server-side apply and returns what the API server kept. The namespace is the tools namespace.
 	Apply(ctx context.Context, m kube.Manifest) (kube.Object, error)
-	// DeleteIfUID removes the object at the name of m only while it still has the uid: the rollback of what one attempt made.
+	// DeleteIfUID removes the object at the name of m only while it still has the uid. It is the only delete there is: none works by name, so an object that
+	// somebody else made at a name is never removed (ADR 0033 Amendment 8).
 	DeleteIfUID(ctx context.Context, m kube.Manifest, uid string) error
-	// DeleteGateway deletes one gateway. Its owned objects go with it.
-	DeleteGateway(ctx context.Context, name string) error
 }
 
 // ErrNotAllowed is the error of a write of a kind the adapter did not list, or outside the tools namespace.
@@ -124,7 +123,6 @@ type KubeClient interface {
 	ApplyObject(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) (kube.Object, error)
 	ListNamed(ctx context.Context, r kube.Resource, ns, name string) ([]kube.Object, error)
 	DeleteUID(ctx context.Context, r kube.Resource, ns, name, uid string) error
-	Delete(ctx context.Context, r kube.Resource, ns, name string) error
 }
 
 type clusterKube struct {
@@ -204,8 +202,4 @@ func (k *clusterKube) DeleteIfUID(ctx context.Context, m kube.Manifest, uid stri
 		return ErrNotAllowed
 	}
 	return k.c.DeleteUID(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), uid)
-}
-
-func (k *clusterKube) DeleteGateway(ctx context.Context, name string) error {
-	return k.c.Delete(ctx, k.res[0], k.ns, name)
 }
