@@ -359,7 +359,6 @@ jq -nc --arg n "$CGW" --arg tns "$TNS" '{apiVersion:"v1",kind:"ServiceAccount",m
 check "the admin took the name of the account of a gateway that is up" "$TAKEN" yes
 FB2=$(snap_foreign)
 check "the foreign account is the admin's (no label or owner of the controller)" "$(printf '%s' "$FB2" | jq -r '(.[0]!=null) and (.[3]|keys==["live.example.invalid/collide"]) and (.[4]==null)')" true
-F2UID=$(printf '%s' "$FB2" | jq -r '.[0]'); F2GEN=$(printf '%s' "$FB2" | jq -r '.[1]')
 CP_STOPPED=; cp_scale 1 && wait_for 180 "the controller is running again" cp_up && ok "the controller is started again" || bad "the controller is started again" "not ready after 180 s"
 CLEAN_START=$(now)
 cgw_clean() { [ "$(mine)" = 0 ] && [ "$(count virtualmcpserver -n "$TNS" --field-selector "metadata.name=$CGW")" = 0 ]; }
