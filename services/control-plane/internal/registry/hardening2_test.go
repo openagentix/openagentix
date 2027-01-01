@@ -25,8 +25,8 @@ func rr(item *ItemResult, ref Reference, run *Running) ResolveInput {
 func TestR1AStopNeverDependsOnTheRunningHash(t *testing.T) {
 	plain := Reference{Namespace: teamNS, Name: "lookup"}
 	pinned := func(v string) Reference { return Reference{Namespace: teamNS, Name: "lookup", Version: v} }
-	retired := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "retired"}, pv{"3", 30, "draft"})
-	blocked := profileItem(t, api.ModeSelf, Policy{DenyOrigins: []string{"https://mcp.vulndb.example"}}, false, pv{"1", 10, "approved"})
+	retired := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "retired"}, pv{"3", 30, "draft"})
+	blocked := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://mcp.vulndb.example"}}, false, pv{"1", 10, "approved"})
 	for _, h := range []struct{ name, hash string }{{"empty", ""}, {"wrong", "sha256:" + strings.Repeat("e", 64)}, {"right", "right"}} {
 		hashOfRunning := func(item *ItemResult, ver string) string {
 			if h.hash == "right" {
@@ -40,7 +40,7 @@ func TestR1AStopNeverDependsOnTheRunningHash(t *testing.T) {
 			t.Errorf("unchanged, retired, %s hash: %+v", h.name, got)
 		}
 		// unpinned: the only version is retired
-		only2 := profileItem(t, api.ModeSelf, Policy{}, false, pv{"2", 20, "retired"})
+		only2 := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"2", 20, "retired"})
 		got = Resolve(rr(only2, plain, &Running{Ref: plain, Profile: "lookup", Version: "2", Hash: hashOfRunning(only2, "2")}))
 		if got.Outcome != OutcomeRefused || got.Code != CodeToolRetired {
 			t.Errorf("unpinned, retired, %s hash: %+v", h.name, got)
@@ -81,7 +81,7 @@ func TestR5ZeroCreationTimesAreNeverGrandfathered(t *testing.T) {
 	n.StrictFrom = at(100)
 	v := serverVersion("vulndb", "1", author, 10)
 	a := approval("own", 20, v, api.StateApproved, author)
-	if got := only(t, evalServer(n, Policy{}, []Version{v}, []Approval{a})); got.State != api.StateApproved {
+	if got := only(t, evalServer(n, Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{a})); got.State != api.StateApproved {
 		t.Fatal("twin: both dated before the date must count under self")
 	}
 	vz := v
@@ -93,7 +93,7 @@ func TestR5ZeroCreationTimesAreNeverGrandfathered(t *testing.T) {
 		a Approval
 	}{"zero version time": {vz, a}, "zero approval time": {v, az}, "both zero": {vz, az}} {
 		c.a.Spec.Subject.Name = c.v.Name
-		got := only(t, evalServer(n, Policy{}, []Version{c.v}, []Approval{c.a}))
+		got := only(t, evalServer(n, Policy{AllowOrigins: testAllow}, []Version{c.v}, []Approval{c.a}))
 		if got.State == api.StateApproved || approvalByName(got, "own").Code != CodeSelfApproval {
 			t.Errorf("%s: %s", name, got.State)
 		}
@@ -101,7 +101,7 @@ func TestR5ZeroCreationTimesAreNeverGrandfathered(t *testing.T) {
 	// a date in the future grandfathers everything created before it: the date is a promise that self lasts until then
 	future := ns(api.ModeTwoPerson)
 	future.StrictFrom = at(100000)
-	if got := only(t, evalServer(future, Policy{}, []Version{v}, []Approval{a})); got.State != api.StateApproved {
+	if got := only(t, evalServer(future, Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{a})); got.State != api.StateApproved {
 		t.Fatal("a date in the future means self until that date")
 	}
 }
@@ -109,7 +109,7 @@ func TestR5ZeroCreationTimesAreNeverGrandfathered(t *testing.T) {
 // ---- R3: a deny list entry without a normal form is reported -----------------------------------------------------
 
 func TestR3InvalidDenyEntriesAreReportedAndTheValidOnesStillWork(t *testing.T) {
-	pol := Policy{DenyOrigins: []string{"https://evil.example", "evil.example", "*.evil.example", "https://b\u00fccher.example", "https://010.0.0.1", "HTTPS://Fine.Example:443"}}
+	pol := Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://evil.example", "evil.example", "*.evil.example", "https://b\u00fccher.example", "https://010.0.0.1", "HTTPS://Fine.Example:443"}}
 	bad := InvalidDenyEntries(pol)
 	var got []string
 	for _, b := range bad {
@@ -124,7 +124,7 @@ func TestR3InvalidDenyEntriesAreReportedAndTheValidOnesStillWork(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q want %q", got, want)
 	}
-	if len(InvalidDenyEntries(Policy{DenyOrigins: []string{"https://evil.example", "http://[::1]:8080"}})) != 0 {
+	if len(InvalidDenyEntries(Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://evil.example", "http://[::1]:8080"}})) != 0 {
 		t.Fatal("valid entries are not reported")
 	}
 	// the evaluation carries them and keeps using the valid entries
@@ -148,7 +148,7 @@ func r4Item(t *testing.T, loaded []string, pinNS string) (ItemResult, Version) {
 	t.Helper()
 	srv := serverVersion("shared", "1", "system:serviceaccount:platform:helm", 0)
 	p := profileVersion("lookup", "1", author, 10, pin(pinNS, srv))
-	it := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
+	it := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
 		Versions: []Version{p}, Approvals: []Approval{approval("p", 11, p, api.StateApproved, other)}, LoadedNamespaces: loaded})
 	return it, p
 }
@@ -192,7 +192,7 @@ func TestR4ANewerVersionWithAnUnknownPinMeansNotAnOlderOne(t *testing.T) {
 	p1 := profileVersion("lookup", "1", author, 10, pin(teamNS, srv))
 	p2 := profileVersion("lookup", "2", author, 20, pin(platformNS, plat))
 	servers := serverResults(t, ns(api.ModeSelf), nil, []Version{srv}, []Approval{approval("s", 1, srv, api.StateApproved, other)})
-	it := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
+	it := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
 		Versions: []Version{p1, p2}, Servers: servers, LoadedNamespaces: []string{teamNS},
 		Approvals: []Approval{approval("a1", 11, p1, api.StateApproved, other), approval("a2", 21, p2, api.StateApproved, other)}})
 	if r := Resolve(resolveIn(&it, nil, true)); r.Outcome != OutcomeUnknown {
@@ -211,7 +211,7 @@ func TestR7KnownNeverChangesAnOutcome(t *testing.T) {
 				for _, ownApproval := range []bool{false, true} {
 					build := func(known bool) *ItemResult {
 						srv := serverVersion("vulndb", "1", author, 1)
-						in := NamespaceInput{Namespace: ns(mode), PlatformNamespace: platformNS, Now: at(1000), ToolServers: []Item{{Name: "vulndb"}}, ToolProfiles: []Item{{Name: "lookup"}},
+						in := NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(mode), PlatformNamespace: platformNS, Now: at(1000), ToolServers: []Item{{Name: "vulndb"}}, ToolProfiles: []Item{{Name: "lookup"}},
 							Versions: []Version{srv}, Approvals: []Approval{approval("srv", 2, srv, api.StateApproved, other)}, Known: map[KnownKey]bool{}}
 						for i, s := range []string{s1, s2} {
 							ver := string(rune('1' + i))
@@ -269,7 +269,7 @@ func TestR7KnownNeverChangesAnOutcome(t *testing.T) {
 		t.Fatal(checked)
 	}
 	// and the named case: a new agent that names a lapsed version waits, with the way forward, as for a draft
-	lapsed := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "lapsed"})
+	lapsed := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "lapsed"})
 	in := input(lapsed)
 	in.Ref.Version = "1"
 	got := Resolve(in)

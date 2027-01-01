@@ -27,6 +27,8 @@ type engine struct {
 	gitOps            map[string]bool
 	denyDigests       map[string]bool
 	denyOrigins       map[string]bool
+	allowOrigins      map[string]bool // normal forms of the origins that may count (an http entry outside the cluster is left out: it could never count)
+	stopped           map[KnownKey]string
 	known             map[KnownKey]bool
 	seeds             map[string]bool
 	held              Held
@@ -54,6 +56,7 @@ func newEngine(ns Namespace, platformNS string, p Policy, now time.Time, known m
 		gitOps:            set(p.GitOps),
 		denyDigests:       map[string]bool{},
 		denyOrigins:       map[string]bool{},
+		allowOrigins:      map[string]bool{},
 		known:             known,
 		seeds:             seeds,
 		held:              held,
@@ -71,8 +74,43 @@ func newEngine(ns Namespace, platformNS string, p Policy, now time.Time, known m
 			e.denyOrigins[n] = true
 		}
 	}
+	for _, o := range p.AllowOrigins {
+		if n, ok := normalOrigin(o); ok && originUsable(n) { // an entry that cannot count is reported by InvalidDenyEntries
+			e.allowOrigins[n] = true
+		}
+	}
 	return e
 }
+
+// originUsable says whether an origin in normal form may count at all: https anywhere, http only for a host inside the cluster.
+func originUsable(n string) bool {
+	scheme, rest, _ := strings.Cut(n, "://")
+	switch scheme {
+	case "https":
+		return true
+	case "http":
+		return insideCluster(rest)
+	}
+	return false
+}
+
+// insideCluster says whether the host of an origin in normal form (host or host:port) is inside the cluster: it has at least one label and ends in .svc
+// or .svc.cluster.local (ADR 0033 Amendment 6, point 3).
+func insideCluster(hostPort string) bool {
+	host := hostPort
+	if i := strings.LastIndexByte(host, ':'); i >= 0 && !strings.HasSuffix(host, "]") {
+		host = host[:i]
+	}
+	for _, suf := range []string{".svc.cluster.local", ".svc"} {
+		if strings.HasSuffix(host, suf) && len(host) > len(suf) {
+			return true
+		}
+	}
+	return false
+}
+
+// BlockedByAllowList is the value of VersionResult.BlockedBy for a remote server version whose origin the allow-list does not admit.
+const BlockedByAllowList = "origin allow-list"
 
 // normalizeDigest reads the digest of an image reference or a bare digest, in lower case.
 func normalizeDigest(s string) string {
@@ -83,14 +121,26 @@ func normalizeDigest(s string) string {
 	return strings.ToLower(s)
 }
 
-// InvalidDenyEntries returns the entries of the deny lists that have no normal form, each with a reason. Such an entry can never
-// match anything, so it must be refused when the policy is loaded, not ignored. That is a duty of the controller work and the chart; until then the evaluation reports the entries and keeps working with the valid ones.
+// InvalidDenyEntries returns the entries of the origin lists (the deny list, and the origin allow-list of ADR 0033 Amendment 6) that cannot work, each
+// with a reason. A deny entry that has no normal form can never match anything. An allow entry that has none, or that is http for a host outside the
+// cluster, can never let anything count. Such an entry must be refused when the policy is loaded, not ignored: the loaders do that; the evaluation also
+// reports the entries and keeps working with the valid ones. The two lists use the one normal form.
 func InvalidDenyEntries(p Policy) []PolicyProblem {
 	var out []PolicyProblem
+	const form = "it is not an origin in normal form: write scheme://host[:port], with an ASCII host (an international name as punycode), an IPv4 address as four plain decimal parts, and no wildcard"
 	for _, o := range p.DenyOrigins {
 		if _, ok := normalOrigin(o); !ok {
-			out = append(out, PolicyProblem{List: "denyOrigins", Entry: o,
-				Reason: "it is not an origin in normal form: write scheme://host[:port], with an ASCII host (an international name as punycode), an IPv4 address as four plain decimal parts, and no wildcard"})
+			out = append(out, PolicyProblem{List: "denyOrigins", Entry: o, Reason: form})
+		}
+	}
+	for _, o := range p.AllowOrigins {
+		n, ok := normalOrigin(o)
+		switch {
+		case !ok:
+			out = append(out, PolicyProblem{List: "allowOrigins", Entry: o, Reason: form})
+		case !originUsable(n):
+			out = append(out, PolicyProblem{List: "allowOrigins", Entry: o,
+				Reason: "only an https origin, or an http origin whose host is inside the cluster (it ends in .svc or .svc.cluster.local), can ever count, so this entry would allow nothing"})
 		}
 	}
 	return out
@@ -401,7 +451,11 @@ func (e *engine) evalVersion(v Version, itemExists bool, approvals []Approval) V
 		res.Blocked, res.BlockedBy = true, "digest"
 	case p.origin != "" && e.denyOrigins[p.origin]:
 		res.Blocked, res.BlockedBy = true, "origin"
+	case p.origin != "" && !e.allowOrigins[p.origin]:
+		// a remote origin that the allow-list does not name (and an http origin outside the cluster, which no entry can admit) never counts
+		res.Blocked, res.BlockedBy = true, BlockedByAllowList
 	}
+	res.Origin = p.origin
 
 	e.decideState(&res, approvals, versionInfo{hash: res.Hash, publishedBy: p.publishedBy, created: v.Created})
 	if res.Kind == api.ToolProfileVersionKind {
@@ -500,6 +554,15 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 
 	isSeed := e.platform && strings.HasPrefix(res.Version, seedPrefix)
 	seedRetired := isSeed && len(e.seeds) > 0 && res.Hash != "" && !e.seeds[res.Hash]
+	// The memory of stops (ItemInput.Stopped) only ever says no. A remembered Retired holds while the namespace is terminating or its phase is unknown.
+	// A remembered Deprecated holds only a version that the approvals alone would make Approved, and then it is Deprecated again: in every other case the
+	// decision without the memory stands, which is never more permissive.
+	held := ""
+	if (e.ns.Terminating || e.ns.TerminatingUnknown) && res.Hash != "" {
+		held = e.stopped[KnownKey{res.Kind, res.Name, res.Hash}]
+	}
+	heldStop := retired == nil && held == api.StateRetired
+	heldDeprecated := held == api.StateDeprecated && approved != nil && deprecated == nil
 	switch {
 	case seedRetired:
 		res.State, res.StateCode = api.StateRetired, CodeRetired
@@ -508,6 +571,22 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 		retired.Decisive = true
 		res.State, res.StateCode, res.DecidedBy = api.StateRetired, CodeRetired, retired.Name
 		res.StateMessage = "a Retired approval applies; it is final"
+	case heldStop:
+		// the caller saw this content retired in this run, its Retired approval is gone, and the namespace is being deleted or its phase is not known: a
+		// deletion that goes with the namespace must never bring a stopped tool back (ADR 0033 Amendment 6, point 6)
+		res.State, res.StateCode = api.StateRetired, CodeRetired
+		res.StateMessage = "a Retired approval of this content was seen and is gone while the namespace is being deleted or its phase is not known: it stays stopped"
+	case e.ns.Terminating:
+		// The phase is known: the namespace is being deleted. Its objects are going away and what is left of its approvals is not a full record, and the
+		// deletion of a namespace cannot be undone, so no version in it is served, gets new use or is kept running (ADR 0033 Amendment 6, point 8).
+		// A Retired version stays Retired (the cases above).
+		res.State, res.StateCode = api.StateDraft, CodeNamespaceTerminating
+		res.StateMessage = "the namespace is being deleted, so no version in it is served, gets new use or is kept running"
+	case heldDeprecated:
+		// the caller saw this content deprecated in this run, and no Deprecated decision with a counting Approved one applies now, while the namespace is
+		// being deleted or its phase is not known: the approvals going away must not give back a new use (ADR 0033 Amendment 6, point 6)
+		res.State, res.StateCode = api.StateDeprecated, CodeDeprecated
+		res.StateMessage = "a Deprecated approval of this content was seen and is gone while the namespace is being deleted or its phase is not known: it stays deprecated"
 	case deprecated != nil && approved != nil:
 		deprecated.Decisive = true
 		res.State, res.StateCode, res.DecidedBy = api.StateDeprecated, CodeDeprecated, deprecated.Name
@@ -516,9 +595,6 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 		approved.Decisive = true
 		res.State, res.StateCode, res.DecidedBy = api.StateApproved, CodeAccepted, approved.Name
 		res.StateMessage = "an Approved approval of the exact content counts"
-	case e.isKnown(res) && e.ns.Terminating:
-		res.State, res.StateCode = api.StateDraft, CodeNamespaceTerminating
-		res.StateMessage = "the namespace is being deleted, so a version without an approval is not reported as lapsed"
 	case e.isKnown(res):
 		res.State, res.StateCode = api.StateLapsed, CodeLapsed
 		res.StateMessage = "it was approved and no approval of this content counts now: what runs keeps it, a new reference is refused. " + e.guidance()
@@ -569,9 +645,18 @@ func (e *engine) checkPins(res *VersionResult, p parsed) {
 		case !sv.Accepted:
 			pr.Stop, pr.Code, pr.Message = true, sv.AcceptedCode, "the server version "+ref.Name+" is not accepted: "+sv.AcceptedMessage
 		case sv.Blocked:
-			pr.Stop, pr.Code, pr.Message = true, CodeBlocked, "the server version "+ref.Name+" is on the platform deny list"
+			pr.Stop, pr.Code, pr.Message = true, CodeBlocked, "the server version "+ref.Name+" is blocked by the platform policy: "+blockedWhy(sv)
 		case sv.State == api.StateRetired:
 			pr.Stop, pr.Code, pr.Message = true, CodeServerRetired, "the server version "+ref.Name+" is retired"
+		case !sv.KeepRunning.Allowed:
+			// A profile version never permits more than a server version it pins: what the server version's own result does not let keep running, the
+			// profile version does not keep running either, with the reason of the server version (ADR 0033 Amendment 6, point 8). A server version that
+			// only waits (a draft, a lapsed one) has keep running true and is not a stop.
+			pr.Stop, pr.Code, pr.Message = true, sv.KeepRunning.Code, "the server version "+ref.Name+" must stop: "+sv.KeepRunning.Message
+		case !e.platform && strings.HasPrefix(sv.Version, seedPrefix):
+			// a profile in a team namespace that pins a chart-managed server version: not available yet (ADR 0033 Amendment 1 point 5, Amendment 6 point 4).
+			// It refuses a new use only. Every stop above (retired, blocked, a wrong hash) was decided first, so this never hides one.
+			pr.Code, pr.Message = CodePolicyViolation, "the server version "+ref.Name+" is managed by the chart, and a profile in a team namespace that pins one (a profile that mixes seeded and team servers) is not available yet: pin only server versions of the namespace "+e.ns.Name
 		case sv.State == api.StateLapsed:
 			pr.Code, pr.Message = CodeLapsed, "the server version "+ref.Name+" has no approval that counts now, so a new use of the profile waits. "+e.guidanceIn(ref.Namespace)
 		case sv.State == api.StateDraft:
@@ -583,6 +668,22 @@ func (e *engine) checkPins(res *VersionResult, p parsed) {
 		}
 		res.Pins = append(res.Pins, pr)
 	}
+}
+
+// originNotAllowedMessage names the origin and the value to set.
+func originNotAllowedMessage(origin string) string {
+	return "the origin " + origin + " is not in controlPlane.policy.registry.allowedRemoteOrigins (https anywhere; http only for a host inside the cluster): add the origin there to let this server version count"
+}
+
+// blockedWhy says in a few words which rule of the platform policy blocks a version.
+func blockedWhy(v *VersionResult) string {
+	switch v.BlockedBy {
+	case BlockedByAllowList:
+		return originNotAllowedMessage(v.Origin)
+	case "spec":
+		return "its spec cannot be read"
+	}
+	return "it is on the deny list (" + v.BlockedBy + ")"
 }
 
 // subset reports whether every wanted tool is offered by the server version. The tool set of a version is built once.
@@ -628,12 +729,16 @@ func pinsStop(r *VersionResult) *PinResult {
 func (e *engine) decideUse(res *VersionResult) {
 	stop := pinsStop(res)
 	switch {
+	case res.Blocked && res.BlockedBy == BlockedByAllowList:
+		res.KeepRunning = Decision{false, CodeOriginNotAllowed, originNotAllowedMessage(res.Origin)}
 	case res.Blocked:
 		res.KeepRunning = Decision{false, CodeBlocked, "the platform deny list stops it (" + res.BlockedBy + ")"}
 	case !res.Accepted && res.AcceptedCode != CodeReferenceNotFound:
 		res.KeepRunning = Decision{false, res.AcceptedCode, res.AcceptedMessage}
 	case res.State == api.StateRetired:
 		res.KeepRunning = Decision{false, CodeRetired, res.StateMessage}
+	case res.StateCode == CodeNamespaceTerminating:
+		res.KeepRunning = Decision{false, CodeNamespaceTerminating, res.StateMessage}
 	case stop != nil:
 		res.KeepRunning = Decision{false, stop.Code, stop.Message}
 	default:
@@ -642,7 +747,9 @@ func (e *engine) decideUse(res *VersionResult) {
 	switch {
 	case !res.Accepted:
 		code, msg := res.AcceptedCode, res.AcceptedMessage
-		if res.Blocked {
+		if res.Blocked && res.BlockedBy == BlockedByAllowList {
+			code, msg = CodeOriginNotAllowed, originNotAllowedMessage(res.Origin)
+		} else if res.Blocked {
 			code, msg = CodeBlocked, "the platform deny list or an unreadable spec stops it ("+res.BlockedBy+")"
 		}
 		res.NewUse = Decision{false, code, msg}

@@ -124,3 +124,55 @@ func TestPolicyRegistryQuotaDefaultsAreTheTargetsOfTheADR(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+// ---- the origin allow-list (ADR 0033 Amendment 6, point 3) ---------------------------------------------------------------
+
+func withAllow(list string) string {
+	return strings.Replace(registryGood, `"blocked":`, `"allowedRemoteOrigins": `+list+`, "blocked":`, 1)
+}
+
+func TestPolicyRegistryAllowedRemoteOriginsLoadAndReachTheLogic(t *testing.T) {
+	p, err := LoadPolicy(write(t, withAllow(`["https://mcp.vulndb.example", "http://records.team-a.svc:8080", "https://other.example:443"]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Registry.RegistryPolicy().AllowOrigins; len(got) != 3 || got[0] != "https://mcp.vulndb.example" {
+		t.Fatalf("the list reaches the decision logic's policy: %v", got)
+	}
+	// the default is the empty list: no remote server counts
+	p, err = LoadPolicy(write(t, registryGood))
+	if err != nil || len(p.Registry.AllowedRemoteOrigins) != 0 || len(p.Registry.RegistryPolicy().AllowOrigins) != 0 {
+		t.Fatalf("%v %+v", err, p.Registry)
+	}
+}
+
+// The list uses the normal form of the deny list: the same entries are refused, and the message names the list and the entry.
+func TestPolicyRegistryAllowedRemoteOriginsRefusals(t *testing.T) {
+	cases := map[string][2]string{
+		"a wildcard":                         {`["https://*.evil.example"]`, `registry.allowedRemoteOrigins entry "https://*.evil.example"`},
+		"no scheme":                          {`["evil.example"]`, `registry.allowedRemoteOrigins entry "evil.example"`},
+		"a path":                             {`["https://evil.example/mcp"]`, `registry.allowedRemoteOrigins entry "https://evil.example/mcp"`},
+		"user information":                   {`["https://user@evil.example"]`, `registry.allowedRemoteOrigins entry "https://user@evil.example"`},
+		"a non ASCII host":                   {`["https://exämple.test"]`, `registry.allowedRemoteOrigins entry`},
+		"the scheme ftp":                     {`["ftp://evil.example"]`, `registry.allowedRemoteOrigins entry "ftp://evil.example"`},
+		"a leading zero in an address":       {`["https://010.0.0.5"]`, `registry.allowedRemoteOrigins entry "https://010.0.0.5"`},
+		"http for a host outside":            {`["http://mcp.vulndb.example"]`, `registry.allowedRemoteOrigins entry "http://mcp.vulndb.example"`},
+		"http for an address":                {`["http://10.0.0.5:8080"]`, `registry.allowedRemoteOrigins entry "http://10.0.0.5:8080"`},
+		"http for the bare name svc":         {`["http://svc"]`, `registry.allowedRemoteOrigins entry "http://svc"`},
+		"http for a name that ends svc.evil": {`["http://x.svc.evil.example"]`, `registry.allowedRemoteOrigins entry "http://x.svc.evil.example"`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadPolicy(write(t, withAllow(c[0])))
+			if err == nil || !strings.Contains(err.Error(), c[1]) {
+				t.Fatalf("want an error naming %q, got %v", c[1], err)
+			}
+		})
+	}
+	// the three accepted forms of an in-cluster http host, and https anywhere
+	for _, ok := range []string{`["http://records.team-a.svc"]`, `["http://records.team-a.svc.cluster.local:8080"]`, `["https://mcp.example", "https://10.0.0.5:8443", "https://[2001:db8::1]"]`} {
+		if _, err := LoadPolicy(write(t, withAllow(ok))); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+}

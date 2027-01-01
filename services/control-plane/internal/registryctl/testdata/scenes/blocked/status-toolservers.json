@@ -2,7 +2,7 @@
   "conditions": [
     {
       "lastTransitionTime": "2026-12-28T10:00:00Z",
-      "message": "every version is blocked (the deny list, or a spec that cannot be read)",
+      "message": "every version is blocked (the deny list, the origin allow-list, or a spec that cannot be read)",
       "observedGeneration": 1,
       "reason": "Blocked",
       "status": "False",

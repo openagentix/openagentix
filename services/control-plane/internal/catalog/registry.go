@@ -29,6 +29,9 @@ type PolicyRegistry struct {
 	GitOpsIdentities           []string `json:"gitOpsIdentities"`
 	// Blocked is the platform deny list: an image digest or a remote origin stops a version under any version string and item name.
 	Blocked PolicyRegistryBlocked `json:"blocked"`
+	// AllowedRemoteOrigins is the origin allow-list for remote servers (ADR 0033 Amendment 6, point 3): origins in the normal form of the deny list. A remote
+	// server version counts only when its origin is listed, and is https unless its host is inside the cluster (.svc or .svc.cluster.local). Empty: none counts.
+	AllowedRemoteOrigins []string `json:"allowedRemoteOrigins"`
 	// Quota is the number of objects of each kind the chart lets one served namespace hold (a ResourceQuota). The controller reads no more than this
 	// (plus a margin) in one list, so a namespace that has no more than the quota can always be listed. 0 means the default of the ADR (section 7).
 	Quota PolicyRegistryQuota `json:"quota"`
@@ -119,6 +122,7 @@ func (r *PolicyRegistry) RegistryPolicy() registry.Policy {
 		GitOps:            slices.Clone(r.GitOpsIdentities),
 		DenyDigests:       slices.Clone(r.Blocked.Digests),
 		DenyOrigins:       slices.Clone(r.Blocked.Origins),
+		AllowOrigins:      slices.Clone(r.AllowedRemoteOrigins),
 	}
 }
 
@@ -135,6 +139,14 @@ func (r *PolicyRegistry) NamespaceFor(name string) registry.Namespace {
 }
 
 // Check reports every reason the policy cannot be used, or nil.
+// originListKey is the policy key of a list the logic names in its problems.
+func originListKey(list string) string {
+	if list == "allowOrigins" {
+		return "registry.allowedRemoteOrigins"
+	}
+	return "registry.blocked.origins"
+}
+
 func (r *PolicyRegistry) Check() error { return errors.Join(r.validate()...) }
 
 func (r *PolicyRegistry) validate() []error {
@@ -221,17 +233,20 @@ func (r *PolicyRegistry) validate() []error {
 		}
 	}
 	for _, p := range registry.InvalidDenyEntries(r.RegistryPolicy()) {
-		errs = append(errs, fmt.Errorf("registry.blocked.origins entry %q is refused: %s", p.Entry, p.Reason))
+		errs = append(errs, fmt.Errorf("%s entry %q is refused: %s", originListKey(p.List), p.Entry, p.Reason))
 	}
-	// The logic reads a URL down to its origin, so an entry with a path would block the whole origin without saying so. An entry is an origin, not a URL.
-	for _, o := range r.Blocked.Origins {
-		// A source URL is http or https by the schema of a server version, and an image source has no origin, so an entry with another scheme can never match.
-		if scheme, _, ok := strings.Cut(strings.TrimSpace(o), "://"); ok && scheme != "http" && scheme != "https" {
-			errs = append(errs, fmt.Errorf("registry.blocked.origins entry %q is refused: only http and https origins can match a source, so an entry with the scheme %q would block nothing", o, scheme))
-			continue
-		}
-		if _, rest, ok := strings.Cut(strings.TrimSpace(o), "://"); ok && strings.ContainsAny(rest, "/?#@") {
-			errs = append(errs, fmt.Errorf("registry.blocked.origins entry %q is refused: write the origin only (scheme://host[:port]), with no path, query, fragment or user name", o))
+	for _, l := range []struct {
+		key  string
+		list []string
+	}{{"registry.blocked.origins", r.Blocked.Origins}, {"registry.allowedRemoteOrigins", r.AllowedRemoteOrigins}} {
+		for _, o := range l.list {
+			if scheme, _, ok := strings.Cut(strings.TrimSpace(o), "://"); ok && scheme != "http" && scheme != "https" {
+				errs = append(errs, fmt.Errorf("%s entry %q is refused: only http and https origins can match a source, so an entry with the scheme %q would match nothing", l.key, o, scheme))
+				continue
+			}
+			if _, rest, ok := strings.Cut(strings.TrimSpace(o), "://"); ok && strings.ContainsAny(rest, "/?#@") {
+				errs = append(errs, fmt.Errorf("%s entry %q is refused: write the origin only (scheme://host[:port]), with no path, query, fragment or user name", l.key, o))
+			}
 		}
 	}
 	for _, d := range r.Blocked.Digests {

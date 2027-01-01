@@ -38,7 +38,7 @@ eq "an identity listed twice is refused"                   "$(rgfail "${RGV[@]}"
 RGD=controlPlane.policy.registry.blocked
 RGAAA=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 eq "a valid origin and digest are accepted"                "$(rgfail "${RGV[@]}" --set "$RGD.origins={https://evil.example,http://10.0.0.5:8080,https://[2001:db8::1]:8443}" --set "$RGD.digests={$RGAAA}")" rendered
-for e in 'https://*.evil.example' 'evil.example' 'https://evil.example/mcp' 'https://user@evil.example' 'https://exämple.test' 'ftp://' 'https://evil.example:99999x'; do
+for e in 'https://*.evil.example' 'evil.example' 'https://evil.example/mcp' 'https://user@evil.example' 'https://exämple.test' 'ftp://' 'https://evil.example:99999x' 'https://a..b.example' 'https://.evil.example' 'https://example.0x10' 'https://0x7f.1' 'https://example.123' 'https://example.0x10.'; do
   eq "an origin that has no normal form is refused at render ($e)" "$(rgfail "${RGV[@]}" --set-string "$RGD.origins[0]=$e")" failed
 done
 eq "the refusal names the list and the entry"              "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string "$RGD.origins[0]=https://*.evil.example" | /usr/bin/grep -cF 'controlPlane.policy.registry.blocked.origins entry https://*.evil.example')" 1
@@ -95,8 +95,14 @@ eq "viewer: ten resources (five kinds and their status)"   "$(q "$D" "$VIEW|.[0]
 eq "three people Roles in every served namespace"          "$(count "$D" '.kind=="Role" and (.metadata.name|test("^openagentix-registry-(publisher|approver|viewer)$"))')" 6
 eq "the people Roles are NOT bound by the chart"           "$(q "$D" '[.[]|select(.kind=="RoleBinding" or .kind=="ClusterRoleBinding")|select(.roleRef.name|test("openagentix-registry-(publisher|approver|viewer)"))]|length')" 0
 eq "the people Roles carry no aggregation label"           "$(q "$D" '[.[]|select(.kind=="Role" and (.metadata.name|test("^openagentix-registry-(publisher|approver|viewer)$")))|(.metadata.labels//{})|keys[]|select(test("aggregate-to"))]|length')" 0
-eq "no ClusterRole is added for the registry"              "$(count "$D" '.kind=="ClusterRole" and (.metadata.name|tostring|test("registry"))')" 0
-eq "no ClusterRoleBinding is added for the registry"       "$(count "$D" '.kind=="ClusterRoleBinding" and (.metadata.name|tostring|test("registry"))')" 0
+eq "the registry adds one ClusterRole, to read a Namespace by name"  "$(count "$D" '.kind=="ClusterRole" and (.metadata.name|tostring|test("registry"))')" 1
+eq "the registry adds one ClusterRoleBinding, to the controller"      "$(count "$D" '.kind=="ClusterRoleBinding" and (.metadata.name|tostring|test("registry"))')" 1
+RGCR='.[]|select(.kind=="ClusterRole" and .metadata.name=="openagentix-registry-namespaces")'
+eq "the ClusterRole has one rule: get on namespaces, by name"        "$(q "$D" "$RGCR|.rules|map([.apiGroups,.resources,.verbs,.resourceNames])|tojson")" '[[[""],["namespaces"],["get"],["openagentix-system","security-tools"]]]'
+eq "the ClusterRole has no list, no watch and no Secret"             "$(q "$D" "[$RGCR|.rules[]|(.verbs[],.resources[])|select(.==\"list\" or .==\"watch\" or .==\"secrets\" or .==\"*\")]|length")" 0
+eq "the ClusterRoleBinding names the controller's ServiceAccount only" "$(q "$D" '.[]|select(.kind=="ClusterRoleBinding" and .metadata.name=="openagentix-registry-namespaces")|[.roleRef.name,(.subjects|map(.kind+"/"+.namespace+"/"+.name))]|tojson')" '["openagentix-registry-namespaces",["ServiceAccount/openagentix-system/openagentix-control-plane"]]'
+eq "the ClusterRole names every served namespace"                   "$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set 'controlPlane.registry.namespaces={team-a,team-b}')" '.[]|select(.kind=="ClusterRole" and .metadata.name=="openagentix-registry-namespaces")|.rules[0].resourceNames|sort|join(",")')" "openagentix-system,team-a,team-b"
+eq "registry off: no ClusterRole and no ClusterRoleBinding of the registry" "$(count "$(docs "${CP9[@]}")" '(.kind=="ClusterRole" or .kind=="ClusterRoleBinding") and (.metadata.name|tostring|test("registry"))')" 0
 eq "no Secret object is rendered by the registry"          "$(count "$D" '.kind=="Secret" and (.metadata.name|tostring|test("registry|toolserver|toolprofile"))')" 0
 DD=$(docs "${CP9[@]}" "${RGV[@]}")
 eq "no served namespace set: the controller's namespace only" "$(q "$DD" '[.[]|select(.kind=="Role" and (.metadata.name|test("^openagentix-registry-")))|.metadata.namespace]|unique|join(",")')" "openagentix-system"
@@ -115,9 +121,28 @@ eq "the identity lists default to none (nobody is a platform approver)" "$(q "$D
 eq "the registry on adds no NetworkPolicy and no Deployment" "$(q "$D" '[.[]|select((.kind=="NetworkPolicy" or .kind=="Deployment") and (.metadata.name|test("registry|toolserver|toolprofile")))]|length')" 0
 eq "the registry on adds one ResourceQuota per served namespace and no other" "$(q "$D" '[.[]|select(.kind=="ResourceQuota" and (.metadata.name|test("registry")))|.metadata.namespace]|sort|join(",")')" "openagentix-system,security-tools"
 RGPOLD=$(q "$D" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson')
-eq "registry on: the policy file has the registry block"   "$(jq -c '.registry|keys' <<<"$RGPOLD")" '["approval","blocked","breakGlassIdentities","gitOpsIdentities","namespaces","platformApproverIdentities","platformNamespace","quota"]'
+eq "registry on: the policy file has the registry block"   "$(jq -c '.registry|keys' <<<"$RGPOLD")" '["allowedRemoteOrigins","approval","blocked","breakGlassIdentities","gitOpsIdentities","namespaces","platformApproverIdentities","platformNamespace","quota"]'
 eq "registry on: the platform namespace is the controller's and is served" "$(jq -c '.registry|[.platformNamespace,.namespaces]' <<<"$RGPOLD")" '["openagentix-system",["openagentix-system","security-tools"]]'
 eq "registry on: the default mode and no per namespace entry" "$(jq -c '.registry.approval' <<<"$RGPOLD")" '{"defaultMode":"self","namespaces":{}}'
+eq "registry on: the origin allow-list is empty by default, as a list not null" "$(jq -c '.registry.allowedRemoteOrigins' <<<"$RGPOLD")" '[]'
+eq "the allow-list default is the empty list"              "$(yq -c '.controlPlane.policy.registry.allowedRemoteOrigins' "$CHART/values.yaml")" '[]'
+RGA=controlPlane.policy.registry.allowedRemoteOrigins
+RGAV="$RGA={https://mcp.example,http://records.team-a.svc:8080}" # in a variable: bash 3.2 splits a brace list inside nested command substitutions
+RGPOLA=$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set "$RGAV")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson')
+eq "registry on: the allow-list reaches the policy file"   "$(jq -c '.registry.allowedRemoteOrigins' <<<"$RGPOLA")" '["https://mcp.example","http://records.team-a.svc:8080"]'
+eq "registry on: the policy checksum follows the allow-list" "$([ "$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set "$RGA={https://mcp.example}")" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-control-plane")|.spec.template.metadata.annotations["checksum/policy"]')" != "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-control-plane")|.spec.template.metadata.annotations["checksum/policy"]')" ] && echo differs || echo same)" differs
+eq "registry off: an allow-list changes nothing (byte-identical render)" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set "$RGA={https://mcp.example}" 2>&1 | shasum -a 256)" "$RG_H0"
+eq "registry off: an allow-list leaves the default render alone" "$(helm template openagentix "$CHART" -n openagentix-system --set "$RGA={https://mcp.example}" 2>&1 | shasum -a 256)" "$RG_PLAIN"
+RGAOK="$RGA={https://mcp.example,https://10.0.0.5:8443,http://records.team-a.svc,http://records.team-a.svc.cluster.local:8080}"
+eq "an allow-list with in-cluster http and https is accepted" "$(rgfail "${RGV[@]}" --set "$RGAOK")" rendered
+for e in 'https://*.evil.example' 'evil.example' 'https://evil.example/mcp' 'https://user@evil.example' 'https://exämple.test' 'ftp://x.example' 'https://010.0.0.5' 'http://mcp.example' 'http://10.0.0.5:8080' 'http://svc' 'http://x.svc.evil.example' 'https://a..b.example' 'https://example.0x10' 'http://a..b.svc'; do
+  eq "an allow-list entry that cannot count is refused at render ($e)" "$(rgfail "${RGV[@]}" --set-string "$RGA[0]=$e")" failed
+done
+eq "the allow-list refusal names the value and the entry"  "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string "$RGA[0]=https://*.evil.example" | /usr/bin/grep -cF 'controlPlane.policy.registry.allowedRemoteOrigins entry https://*.evil.example')" 1
+eq "the http refusal says why"                             "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string "$RGA[0]=http://mcp.example" | /usr/bin/grep -cF 'http for a host outside the cluster')" 1
+RGADUP="$RGA={https://a.example,https://a.example}"
+eq "an allow-list entry listed twice is refused"           "$(rgfail "${RGV[@]}" --set "$RGADUP")" failed
+eq "an allow-list that is not a list is refused"           "$(rgfail "${RGV[@]}" --set "$RGA=https://a.example")" failed
 eq "registry on: the deny list is empty by default, as lists not null" "$(jq -c '.registry.blocked' <<<"$RGPOLD")" '{"digests":[],"origins":[]}'
 RGPOL2=$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set 'controlPlane.registry.namespaces={team-a}' --set controlPlane.policy.registry.approval.defaultMode=two-person --set-string controlPlane.policy.registry.approval.namespaces.team-a.mode=self --set-string controlPlane.policy.registry.approval.namespaces.team-a.approverContact=payments --set-string controlPlane.policy.registry.approval.namespaces.team-a.strictFrom=2027-01-15 --set 'controlPlane.policy.registry.gitOpsIdentities={argo}' --set "$RGD.origins={https://evil.example}" --set "$RGD.digests={$RGAAA}")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson|.registry')
 eq "registry on: every new value reaches the policy file"  "$(jq -c '[.approval,.gitOpsIdentities,.blocked,.namespaces]' <<<"$RGPOL2")" '[{"defaultMode":"two-person","namespaces":{"team-a":{"approverContact":"payments","mode":"self","strictFrom":"2027-01-15"}}},["argo"],{"digests":["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"origins":["https://evil.example"]},["openagentix-system","team-a"]]'
@@ -125,7 +150,7 @@ eq "registry on, only team-a listed: the platform namespace still has the contro
 eq "registry on: the policy checksum of the Deployment follows the registry values" "$([ "$(q "$(docs "${CP9[@]}" "${RGV[@]}" --set "$RGD.origins={https://evil.example}")" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-control-plane")|.spec.template.metadata.annotations["checksum/policy"]')" != "$(q "$D" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-control-plane")|.spec.template.metadata.annotations["checksum/policy"]')" ] && echo differs || echo same)" differs
 eq "registry off: the policy file has no registry block"    "$(q "$(docs "${CP9[@]}")" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson|has("registry")')" false
 eq "registry on: the controller has no right on a Secret in any served namespace" "$(q "$D" '[.[]|select(.kind=="Role" and .metadata.name=="openagentix-control-plane-registry")|.rules[]|select(.resources|index("secrets"))]|length')" 0
-eq "registry on: the controller's registry Roles are namespaced only (no ClusterRole names it)" "$(count "$D" '.kind=="ClusterRoleBinding" and ((.subjects//[])|map(.name)|index("openagentix-control-plane")) and (.roleRef.name|test("registry"))')" 0
+eq "registry on: the only ClusterRoleBinding of the controller for the registry reads a Namespace" "$(q "$D" '[.[]|select(.kind=="ClusterRoleBinding" and ((.subjects//[])|map(.name)|index("openagentix-control-plane")) and (.roleRef.name|test("registry")))|.roleRef.name]|join(",")')" "openagentix-registry-namespaces"
 
 echo "# registry (ADR 0033 Amendment 4): the quota, the modes and the shape of an origin"
 RGQ=$(q "$D" '[.[]|select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry" and .metadata.namespace=="security-tools")|.spec.hard][0]')
@@ -152,3 +177,14 @@ for e in 'http://evil.example' 'https://evil.example:65535' 'https://evil.exampl
   eq "an origin of the allowed shape is accepted ($e)" "$(rgfail "${RGV[@]}" --set-string "$RGD.origins[0]=$e")" rendered
 done
 eq "the scheme refusal says that only http and https can match" "$(render_err "${CP9[@]}" "${RGV[@]}" --set-string "$RGD.origins[0]=ftp://evil.example" | /usr/bin/grep -cF 'Only http and https origins can match')" 1
+
+echo "# registry (ADR 0033 Amendment 6): allowedProfiles takes namespace/name and namespace/*"
+RGAP=controlPlane.policy.allowedProfiles
+RGAPOK="$RGAP={team-a/lookup,team-a/*,security-tools/vulndb,*}"
+eq "registry on: allowedProfiles takes namespace/name and namespace/* of a served namespace" "$(rgfail "${RGV[@]}" --set 'controlPlane.registry.namespaces={team-a,security-tools}' --set "$RGAPOK")" rendered
+for e in 'team-b/lookup' 'team-a/' 'team-a/Lookup' 'team-a/a/b' '/lookup' 'team-a/-x' 'team-a/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' 'team-a/x_y'; do
+  eq "registry on: an allowedProfiles entry that is not a served namespace/name is refused ($e)" "$(rgfail "${RGV[@]}" --set 'controlPlane.registry.namespaces={team-a}' --set-string "$RGAP[0]=$e")" failed
+done
+eq "registry on: a bare name must still be an mcp.profiles name" "$(rgfail "${RGV[@]}" --set "$RGAP={nope}")" failed
+eq "registry off: namespace/name is refused as before"       "$(rgfail --set 'controlPlane.registry.namespaces={team-a}' --set "$RGAP={team-a/lookup}")" failed
+eq "registry off: namespace/* is refused as before"          "$(rgfail --set "$RGAP={team-a/*}")" failed

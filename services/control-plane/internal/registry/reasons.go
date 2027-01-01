@@ -13,6 +13,7 @@ const (
 	CodePolicyViolation            = "PolicyViolation"
 	CodeReferenceNotFound          = "ReferenceNotFound"
 	CodeBlocked                    = "Blocked"
+	CodeOriginNotAllowed           = "OriginNotAllowed"
 	CodeNotConsidered              = "NotConsidered"
 
 	// Why a version is in its state, and why it may not be used.
@@ -56,12 +57,13 @@ var Codes = []CodeDoc{
 	{CodePolicyViolation, "approval,version,resolution", "the object breaks a rule of the policy or of the schema, or the policy does not admit it; the sentence says which", "ToolServerVersion/Accepted"},
 	{CodeReferenceNotFound, "version,resolution", "an object it names does not exist in the namespace (its item, a server version, a profile)", "ToolServerVersion/Accepted"},
 	{CodeBlocked, "version,item", "the platform deny list stops it (an image digest or an origin), whatever its approvals", "ToolServerVersion/Accepted"},
+	{CodeOriginNotAllowed, "version", "a remote server version whose origin is not in the origin allow-list (controlPlane.policy.registry.allowedRemoteOrigins), or is http outside the cluster, whatever its approvals; the deny list wins over it", "ToolServerVersion/Accepted"},
 	{CodeNotConsidered, "approval,version", "it is beyond a cap of this package (approvals per version, versions per item) and is not looked at for new use", ""},
 	{CodeAwaitingApproval, "version,item,resolution", "no approval counts yet; the sentence names the mode, the Role that can approve and the approver contact", "ToolServer/Ready"},
 	{CodeRetired, "version", "a Retired approval applies (or a chart-seeded version is no longer in the seed list): it stays stopped", ""},
 	{CodeDeprecated, "version,resolution", "a Deprecated approval applies: what runs keeps it, a new reference is refused", ""},
 	{CodeLapsed, "version,resolution", "it was approved and no approval counts now: what runs keeps it, a new reference is refused", ""},
-	{CodeNamespaceTerminating, "version", "the namespace is being deleted, so a version without an approval is not reported as lapsed", ""},
+	{CodeNamespaceTerminating, "version,item,resolution", "the namespace is being deleted, so no version in it is served, gets new use or is kept running (a profile version that pins a server version of such a namespace is stopped with this reason)", "ToolServer/Ready"},
 	{CodeReady, "item", "at least one version can be served", "ToolServer/Ready"},
 	{CodeAllRetired, "item", "every version is retired or blocked", "ToolServer/Ready"},
 	{CodeServerRetired, "item,version", "a server version the profile version pins is retired", "ToolProfile/Ready"},

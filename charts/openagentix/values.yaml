@@ -795,7 +795,7 @@ controlPlane:
     maxAgents: 5                      # definitions in total; the oldest keep their place
     allowedModels: []                 # gateway.models names
     requireToolProfile: true          # every definition names a tool profile (the shared vMCP filters on the client side only, ADR 0006)
-    allowedProfiles: []               # mcp.profiles names
+    allowedProfiles: []               # mcp.profiles names. With controlPlane.registry.enabled it also takes namespace/name and namespace/* of a served registry namespace (ADR 0033 Amendment 6); no agent uses that form yet
     allowKnowledge: true              # an AgentDefinition may set `spec.knowledge.enabled: true` (it still needs knowledge.enabled and a profile that offers the tools)
     allowNotify: false                # an AgentDefinition may set `spec.notify.enabled: true`; needs notify.enabled. Creating a way to message a person stays an opt-in
     allowedSkills: []                 # names of the top-level `skills`
@@ -858,12 +858,19 @@ controlPlane:
       gitOpsIdentities: []
       # The platform deny list (ADR 0033 section 3 and Amendment 3, point 5). A version whose image digest or remote origin is listed is Blocked, whatever its
       # approvals, under any version string and item name. An entry the lists cannot match is refused, never a warning. The render refuses an origin that is not
-      # http:// or https:// with a plain ASCII host (no wildcard, path or user name), a port above 65535, an IPv4 host with a leading zero or a short form, and a
+      # http:// or https:// with a plain ASCII host (no wildcard, path or user name), a port above 65535, an IPv4 host with a leading zero or a short form, an empty label, a last label that is a number or starts with 0x, and a
       # digest that is not sha256: and 64 lower case hex characters. The controller refuses to start on those and on the rest that has no normal form (an
       # international name that is not punycode, a name with a bad label). http://host does not block https://host: list both.
       blocked:
         digests: []                     # sha256:<64 lower case hex>
         origins: []                     # http:// or https://, host, optional :port; ASCII, no wildcard, no path
+      # The origin allow-list for remote servers (ADR 0033 Amendment 6, point 3). A remote server version counts as approved only when its origin is listed here, and
+      # the default is empty, so no remote server counts until the platform team lists it. An unlisted origin gets the reason OriginNotAllowed, whatever the
+      # approvals; the message names the origin and this value. The deny list wins over this list. Same form as blocked.origins (an origin in normal form: scheme,
+      # plain ASCII host, optional port, no wildcard, path or user name), and http:// is accepted only for a host inside the cluster (ending in .svc or
+      # .svc.cluster.local). The render refuses the entries that a shape rule can check, as for the deny list; the controller is the authority and refuses to start on any other
+      # entry that has no normal form. A server that comes from an image is not touched by this list. Only with controlPlane.registry.enabled.
+      allowedRemoteOrigins: []
     reservedNames: []                 # more names a definition may not use: "name" in every namespace, "namespace/name" in one (the chart agents and kb, kb-extract, memory are always reserved in the agents namespace)
     suspendAll: false                 # the operator's stop switch: every definition is STOPPED: its agent object is removed (conversations end) and its gateway key is cut (resume: the same key, a fresh start), see the README
 

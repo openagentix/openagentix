@@ -21,6 +21,10 @@ const (
 	other      = "user:other"
 )
 
+// testAllow is the origin allow-list the tests give to the logic: the origins of the servers they publish (ADR 0033 Amendment 6, point 3).
+var testAllow = []string{"https://mcp.vulndb.example", "https://mcp.vuln.example", "https://mcp.shared.example", "https://mcp.oldsrv.example", "https://mcp.other.example",
+	"https://mcp.badsrv.example", "https://good.example", "https://other.example", "https://ok.example"}
+
 func ns(mode string) Namespace {
 	return Namespace{Name: teamNS, Mode: mode, ApproverContact: "payments platform team"}
 }
