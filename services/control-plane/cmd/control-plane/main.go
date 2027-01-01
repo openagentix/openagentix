@@ -29,6 +29,7 @@ import (
 	"github.com/openagentix/openagentix/services/control-plane/internal/keys"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registryctl"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
 	"github.com/openagentix/openagentix/services/control-plane/internal/routes"
 )
 
@@ -113,17 +114,30 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 
 	// The governed registry (ADR 0033): only when the policy has a registry block, which the chart renders only for controlPlane.registry.enabled. With
 	// it absent no registry watch is started. The policy was checked when it was loaded; New checks it again, so a bad deny list entry never gets here.
+	// The tool gateways of the registry (ADR 0033 Amendment 7): only when the registry is on and the catalog has the gateway settings, which the chart renders
+	// only for the same value. The gateway controller reads the registry controller and never a Secret.
 	var regCtrl *registryctl.Controller
+	var gwCtrl *registrygw.Reconciler
 	if pol.Registry != nil {
-		if regCtrl, err = registryctl.New(registryctl.Config{Kube: cl, Policy: pol.Registry, Log: d.Log, StatusRate: 50, Backoff: cfg.Backoff}); err != nil {
+		gateways := cat.Tools.Toolhive != nil && cat.Tools.Toolhive.RegistryGateways != nil
+		if regCtrl, err = registryctl.New(registryctl.Config{Kube: cl, Policy: pol.Registry, Log: d.Log, StatusRate: 50, Backoff: cfg.Backoff, GatewayGate: gateways}); err != nil {
 			return fmt.Errorf("policy: %w", err)
+		}
+		if gateways {
+			adapter := toolhive.New(cat)
+			gk, err := registrygw.NewKube(cl, cat.Namespaces.Tools, adapter.GatewayResources(), adapter.GatewaySelector())
+			if err != nil {
+				return fmt.Errorf("registry gateways: %w", err)
+			}
+			gwCtrl = registrygw.New(registrygw.Config{Reg: regCtrl, Tools: adapter, Kube: gk, Log: d.Log, Backoff: cfg.Backoff, AllowedOrigins: pol.Registry.AllowedRemoteOrigins,
+				Caps: registrygw.Caps{PerNamespace: pol.Registry.Gateways.PerNamespace(), Total: pol.Registry.Gateways.Total()}})
 		}
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !ctrl.Ready() || (accessCtrl != nil && !accessCtrl.Ready()) || (regCtrl != nil && !regCtrl.Ready()) {
+		if !ctrl.Ready() || (accessCtrl != nil && !accessCtrl.Ready()) || (regCtrl != nil && !regCtrl.Ready()) || (gwCtrl != nil && !gwCtrl.Ready()) {
 			http.Error(w, "first pass not finished", http.StatusServiceUnavailable)
 			return
 		}
@@ -162,6 +176,10 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		d.Log.Info("the registry is on", "platformNamespace", pol.Registry.PlatformNamespace, "namespaces", pol.Registry.Namespaces, "defaultMode", pol.Registry.Approval.DefaultMode,
 			"deniedDigests", len(pol.Registry.Blocked.Digests), "deniedOrigins", len(pol.Registry.Blocked.Origins), "allowedRemoteOrigins", len(pol.Registry.AllowedRemoteOrigins))
 		go func() { _ = regCtrl.Run(actx) }()
+	}
+	if gwCtrl != nil {
+		d.Log.Info("the registry tool gateways are on", "toolsNamespace", cat.Namespaces.Tools, "maxGatewaysPerNamespace", pol.Registry.Gateways.PerNamespace(), "maxGateways", pol.Registry.Gateways.Total())
+		go func() { _ = gwCtrl.Run(actx) }()
 	}
 	err = ctrl.Run(ctx)
 	stopAccess()

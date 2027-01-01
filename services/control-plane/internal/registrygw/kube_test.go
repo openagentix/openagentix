@@ -1,0 +1,104 @@
+package registrygw_test
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
+)
+
+// The controller must have no way to read or write a Secret through this package (ADR 0033 Amendment 7, point 6).
+
+func TestTheGatewayKubeHasNoMethodThatCouldTouchASecret(t *testing.T) {
+	typ := reflect.TypeOf((*registrygw.Kube)(nil)).Elem()
+	var names []string
+	for i := 0; i < typ.NumMethod(); i++ {
+		names = append(names, typ.Method(i).Name)
+	}
+	want := map[string]bool{"ListGateways": true, "WatchGateways": true, "GetGateway": true, "Apply": true, "DeleteGateway": true}
+	for _, n := range names {
+		if !want[n] {
+			t.Errorf("method %s is not one of the five the gateway controller is allowed: a new one needs the ADR and a review", n)
+		}
+		if strings.Contains(strings.ToLower(n), "secret") {
+			t.Errorf("method %s", n)
+		}
+	}
+	if len(names) != len(want) {
+		t.Errorf("methods %v", names)
+	}
+	// and none takes a resource: the kind is fixed by the list the adapter gave
+	for i := 0; i < typ.NumMethod(); i++ {
+		m := typ.Method(i)
+		for j := 0; j < m.Type.NumIn(); j++ {
+			if m.Type.In(j) == reflect.TypeOf(kube.Resource{}) {
+				t.Errorf("method %s takes a kube.Resource: the caller could name Secrets", m.Name)
+			}
+		}
+	}
+}
+
+type rec struct{ calls []string }
+
+func (r *rec) ListAll(_ context.Context, res kube.Resource, _, _ string, _, _ int) ([]kube.Object, string, error) {
+	r.calls = append(r.calls, "list "+res.Plural)
+	return nil, "1", nil
+}
+func (r *rec) Watch(_ context.Context, res kube.Resource, _, _ string) (*kube.Stream, error) {
+	r.calls = append(r.calls, "watch "+res.Plural)
+	return nil, errors.New("x")
+}
+func (r *rec) Get(_ context.Context, res kube.Resource, _, _ string) (kube.Object, error) {
+	r.calls = append(r.calls, "get "+res.Plural)
+	return nil, nil
+}
+func (r *rec) Apply(_ context.Context, res kube.Resource, _, _ string, _ kube.Object) error {
+	r.calls = append(r.calls, "apply "+res.Plural)
+	return nil
+}
+func (r *rec) Delete(_ context.Context, res kube.Resource, _, _ string) error {
+	r.calls = append(r.calls, "delete "+res.Plural)
+	return nil
+}
+
+func TestNewKubeRefusesSecretsAndClusterKinds(t *testing.T) {
+	gw := kube.Resource{Group: "g", Version: "v1", Plural: "gws", Kind: "Gw", Namespaced: true}
+	for name, rs := range map[string][]kube.Resource{
+		"a Secret":          {gw, {Version: "v1", Plural: "secrets", Kind: "Secret", Namespaced: true}},
+		"a cluster kind":    {gw, {Group: "rbac.authorization.k8s.io", Version: "v1", Plural: "clusterroles", Kind: "ClusterRole"}},
+		"secrets, any case": {gw, {Version: "v1", Plural: "Secrets", Kind: "x", Namespaced: true}},
+	} {
+		if _, err := registrygw.NewKube(&rec{}, "tools", rs, "a=b"); err == nil {
+			t.Errorf("%s must be refused", name)
+		}
+	}
+	if _, err := registrygw.NewKube(&rec{}, "tools", []kube.Resource{gw}, "a=b"); err != nil {
+		t.Fatalf("the control: %v", err)
+	}
+}
+
+func TestApplyRefusesWhatTheAdapterDidNotListAndOtherNamespaces(t *testing.T) {
+	gw := kube.Resource{Group: "g", Version: "v1", Plural: "gws", Kind: "Gw", Namespaced: true}
+	r := &rec{}
+	k, _ := registrygw.NewKube(r, "tools", []kube.Resource{gw}, "a=b")
+	obj := kube.Object{"metadata": map[string]any{"name": "x"}}
+	for name, m := range map[string]kube.Manifest{
+		"a Secret":     {Resource: kube.Resource{Version: "v1", Plural: "secrets", Kind: "Secret", Namespaced: true}, Object: obj, Namespace: "tools"},
+		"another kind": {Resource: kube.Resource{Group: "g", Version: "v1", Plural: "others", Kind: "O", Namespaced: true}, Object: obj, Namespace: "tools"},
+		"another ns":   {Resource: gw, Object: obj, Namespace: "team"},
+	} {
+		if err := k.Apply(context.Background(), m); !errors.Is(err, registrygw.ErrNotAllowed) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("a refused object reached the client: %v", r.calls)
+	}
+	if err := k.Apply(context.Background(), kube.Manifest{Resource: gw, Object: obj, Namespace: "tools"}); err != nil || len(r.calls) != 1 {
+		t.Fatalf("control: %v %v", err, r.calls)
+	}
+}

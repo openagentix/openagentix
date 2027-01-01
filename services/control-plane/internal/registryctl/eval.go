@@ -289,6 +289,24 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 			}
 		}
 		s.facts = c.facts[k]
+		if c.cfg.GatewayGate {
+			last := c.lastServed[k]
+			for name := range c.versionsByItem[k] {
+				if name == last || (last == "" && s.facts == nil) {
+					continue
+				}
+				if g, ok := s.facts.version(name); ok && g.Ready == "True" {
+					continue
+				}
+				if s.held == nil {
+					s.held = registry.Held{}
+				}
+				vk := registry.VersionKey{Kind: api.ToolProfileVersionKind, Name: name}
+				if _, set := s.held[vk]; !set {
+					s.held[vk] = "the tool gateway of the version " + versionOf(name, k.Name) + " is not ready yet, and the profile keeps serving the version it serves now until it is"
+				}
+			}
+		}
 	}
 	return s
 }

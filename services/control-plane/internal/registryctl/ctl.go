@@ -57,6 +57,9 @@ type Config struct {
 	WatchMax time.Duration
 	// StatusRate is the most status patches per second (the controller's main sets 50). It bounds the load on the API server after a restart or a large change. 0 means no limit.
 	StatusRate float64
+	// GatewayGate makes a profile version that is not the one served now wait until the tool gateway controller says its gateway is ready (ADR 0033
+	// Amendment 7, point 4): the served version moves only after the new gateway works. Off, the version is served as soon as it counts.
+	GatewayGate bool
 	// Trace, when set, is called with the key of every item evaluation, before it runs. It is for tests.
 	Trace func(Key)
 	// AfterFunc starts a timer (time.AfterFunc). A test replaces it. It returns a function that stops the timer.
@@ -199,6 +202,7 @@ type Controller struct {
 	onChange    []func(Key)
 	profHash    map[Key][32]byte
 	held        map[Key]registry.Held // set by the gateway controller (gateway.go)
+	lastServed  map[Key]string        // the version object each profile served when it was last evaluated
 	facts       map[Key]*GatewayFacts
 
 	q         *queue
@@ -244,7 +248,7 @@ func New(cfg Config) (*Controller, error) {
 		q: newQueue(), retries: map[Key]func(){}, refused: map[okey]bool{},
 		memo: map[Key]memoEntry{}, retiredSeen: map[okey]map[string]string{}, dels: map[string]uint64{}, phaseRead: map[string]bool{}, phaseKick: map[string]chan struct{}{},
 		phases: map[string]*phaseEntry{}, phaseLock: map[string]*sync.Mutex{}, profHash: map[Key][32]byte{},
-		held: map[Key]registry.Held{}, facts: map[Key]*GatewayFacts{},
+		lastServed: map[Key]string{}, held: map[Key]registry.Held{}, facts: map[Key]*GatewayFacts{},
 	}
 	for _, ns := range c.served {
 		c.phaseLock[ns] = &sync.Mutex{}

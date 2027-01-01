@@ -231,7 +231,13 @@ func matches(o Object, selector string) bool {
 	}
 	labels, _ := meta(o)["labels"].(Object)
 	for _, part := range strings.Split(selector, ",") {
-		k, v, _ := strings.Cut(part, "=")
+		k, v, eq := strings.Cut(part, "=")
+		if !eq { // "key" alone selects every object that has the label
+			if _, ok := labels[k]; !ok {
+				return false
+			}
+			continue
+		}
 		if labels[k] != v {
 			return false
 		}

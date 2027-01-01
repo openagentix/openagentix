@@ -3,6 +3,7 @@ package registryctl
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registry"
@@ -128,3 +129,14 @@ func (c *Controller) reachOf(sk registry.ServerKey) string {
 	}
 	return "true"
 }
+
+func (f *GatewayFacts) version(name string) (VersionGateway, bool) {
+	if f == nil {
+		return VersionGateway{}, false
+	}
+	g, ok := f.Versions[name]
+	return g, ok
+}
+
+// versionOf is the version string of a version object name: the name is <item>.<version>.
+func versionOf(object, item string) string { return strings.TrimPrefix(object, item+".") }

@@ -194,3 +194,31 @@ func anyStrings(v any) []string {
 	}
 	return out
 }
+
+func TestWithTheGateAVersionIsServedOnlyAfterItsGatewayReportsReady(t *testing.T) {
+	e := newEnv(t, policy(), func(c *Config) { c.GatewayGate = true })
+	server, h, v1 := profileScene(e)
+	approveProfileVersion(e, team, v1, "ap1")
+	e.start()
+	// the first version: nothing else is served, so nothing waits
+	e.waitStatus("toolprofiles", team, "lookup", func(s map[string]any) bool { return s["servedVersion"] == "1" })
+
+	v2 := e.profileVersion(team, "lookup", "2", "alice", [3]string{team, server, h})
+	approveProfileVersion(e, team, v2, "ap2")
+	e.quiet()
+	if got := e.status("toolprofiles", team, "lookup")["servedVersion"]; got != "1" {
+		t.Fatalf("version 2 has no ready gateway: servedVersion %v, want 1", got)
+	}
+	res, _ := e.ctl.Profile(team, "lookup")
+	if v := res.Version(v2); v == nil || v.NewUse.Allowed || v.NewUse.Code != registry.CodeNotRendered || !strings.Contains(v.NewUse.Message, "not ready") {
+		t.Fatalf("a version that waits for its gateway is refused for new use, and says why: %+v", v)
+	}
+	k := Key{team, api.ToolProfileKind, "lookup"}
+	e.ctl.SetGatewayFacts(k, GatewayFacts{Versions: map[string]VersionGateway{v2: {Name: "tp-lookup-2", Ready: "False", Message: "not ready"}}})
+	e.quiet()
+	if got := e.status("toolprofiles", team, "lookup")["servedVersion"]; got != "1" {
+		t.Fatalf("a gateway that is not ready does not move the served version: %v", got)
+	}
+	e.ctl.SetGatewayFacts(k, GatewayFacts{Versions: map[string]VersionGateway{v2: {Name: "tp-lookup-2", Ready: "True", Message: "ready"}}})
+	e.waitStatus("toolprofiles", team, "lookup", func(s map[string]any) bool { return s["servedVersion"] == "2" })
+}
