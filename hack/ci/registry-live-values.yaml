@@ -8,6 +8,14 @@ mcp:
   serversNamespace: openagentix-mcp-servers
   virtual:
     ownServiceAccounts: true
+    incomingAuth:
+      # Only for this job: the tool gateways trust the API server's own ServiceAccount tokens, so that hack/ci/registry-live.sh can make a token whose audience is a gateway's
+      # name and call it. The workflow puts the cluster CA into the ConfigMap below and binds the key discovery before the install (as hack/ci/tool-accounts-live.sh prepare
+      # does). Agents' tool calls do not work in a cluster installed with these values.
+      oidc:
+        issuer: https://kubernetes.default.svc.cluster.local
+        jwksUrl: https://kubernetes.default.svc/openid/v1/jwks
+        caBundle: {configMap: ci-apiserver-ca, key: ca.crt}
 controlPlane:
   registry:
     enabled: true

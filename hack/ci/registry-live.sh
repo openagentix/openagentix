@@ -2,6 +2,7 @@
 # Live proof of the registry's tool gateways (ADR 0033 Amendment 7) on a cluster that ./install.sh set up with hack/ci/registry-live-values.yaml (quick start, stub
 # model, registry on, the namespace registry-ci made before the install):
 #   kind create cluster --name openagentix --config hack/kind-config.yaml ; kubectl create namespace registry-ci
+#   (and, as the e2e job does before the install, the CA ConfigMap ci-apiserver-ca in mcp-tools and the key discovery binding: the gateways trust the API server's tokens)
 #   PROFILE=quickstart VALUES_FILE=hack/ci/registry-live-values.yaml ./install.sh
 #   REGISTRY_LIVE=1 hack/ci/registry-live.sh
 # Opt-in: it does nothing without REGISTRY_LIVE=1. It refuses a context that is not a named throwaway cluster (hack/ci/lib/require-ci-context.sh, CI variable

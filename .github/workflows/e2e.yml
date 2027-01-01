@@ -1342,6 +1342,10 @@ jobs:
         run: |
           kind create cluster --name openagentix --config hack/kind-config.yaml
           kubectl create namespace registry-ci
+          # the tool gateways of this job trust the API server's own ServiceAccount tokens (hack/ci/registry-live-values.yaml): the CA and the key discovery first
+          kubectl create namespace mcp-tools
+          kubectl get configmap kube-root-ca.crt -n mcp-tools -o json | jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"ci-apiserver-ca",namespace:.metadata.namespace},data:{"ca.crt":.data["ca.crt"]}}' | kubectl apply -f -
+          kubectl create clusterrolebinding ci-jwks-anonymous --clusterrole=system:service-account-issuer-discovery --group=system:unauthenticated
       - name: install (PROFILE=quickstart plus the registry values, no key, no token)
         env:
           PROFILE: quickstart
