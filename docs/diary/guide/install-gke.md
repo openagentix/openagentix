@@ -219,7 +219,7 @@ SKIP_A2A_GATE_IMAGE=1 SKIP_STUB_MODEL_IMAGE=1 SKIP_CONTROL_PLANE_IMAGE=1 SKIP_CO
 VALUES_FILE=gke-images.yaml ./install.sh 2>&1 | tee gke-install.log
 ```
 
-- `NODE_SETTINGS=daemonset` applies the DaemonSet that sets `proxy_arp` and `proxy_ndp` on the node. It rolled out on GKE. In this run it was not compared with a run without it; the 2027-01-01 run did that once, see [Node settings](#node-settings-observed-on-2027-01-01).
+- `NODE_SETTINGS=daemonset` applies the DaemonSet that sets `proxy_arp` and `proxy_ndp` on the node. It rolled out on GKE. This run did not compare it with a run without it; the 2027-01-01 run did that once, and the wrapper now defaults to no DaemonSet, see [Node settings](#node-settings-observed-on-2027-01-01).
 - `SKIP_SKILL=1`: the example skill needs a local registry; the quick start does not use it.
 - Result: exit 0 after 625 s; `AgentDefinition quickstart` Ready at +625 s; 49 pods Running; the four images were pulled from Artifact Registry.
 
@@ -296,7 +296,7 @@ One run by hand with the helper scripts, in a new project that was deleted at th
 
 ```sh
 gcloud auth configure-docker us-central1-docker.pkg.dev
-GKE_IMAGES=installer NODE_SETTINGS=none VALUES_FILE=<your values files> hack/gke/install.sh ~/.openagentix/gke/<project>/state.env
+GKE_IMAGES=installer VALUES_FILE=<your values files> hack/gke/install.sh ~/.openagentix/gke/<project>/state.env
 ```
 
 On the first attempt the installer built and pushed `a2a-gate`, `stub-model`, `control-plane` and `console` for `linux/amd64` to Artifact Registry and used them by digest. No fallback to Cloud Build was needed. The preflight gave 10 pass, 1 warn, 0 fail. The cluster had no default StorageClass, and the installer marked `standard-rwo` itself (no hand patch). No Service of type `LoadBalancer` existed after the install; the only NodePort was `kube-system/default-http-backend`, a GKE system Service that the installer warned about. 68 pods were Running and `quickstart` was Ready. The install took 6 min 54 s the first time (it includes the image build and the prerequisites) and 2 min 15 s after `./uninstall.sh`, when the images and prerequisites were already there. The two times are not comparable. The build alone was not timed; the installer waited for the images from about 199 s to 357 s into the run.
@@ -320,7 +320,7 @@ Pass the same list of values files on every run. A run with fewer values than th
 
 The quick start was installed twice on the same cluster, `NODE_SETTINGS=none` first, then `NODE_SETTINGS=daemonset` after `./uninstall.sh`. Both times `quickstart` became Ready and the smoke test gave the same result. A host network pod that only read `/proc/sys` showed `proxy_arp` and `proxy_ndp` as 0 and 0 without the DaemonSet and 1 and 1 with it. The answer through the gate and a tool call worked in both cases.
 
-So on this cluster type (GKE Standard, Dataplane V2, COS nodes, gVisor through Agent Substrate) the quick start worked without the DaemonSet. This is one observation. It was one cluster, one order, not repeated, and only the quick start path was checked. Whether an agent that uses the network from its sandbox in other ways needs the sysctls is not known. The installer's default for a remote cluster is already "no node settings", and the `hack/gke/install.sh` wrapper still defaults to `daemonset`. Neither default was changed. If you want to try without the DaemonSet on GKE, pass `NODE_SETTINGS=none` to the wrapper, and keep the DaemonSet if anything in the agent's network path fails.
+So on this cluster type (GKE Standard, Dataplane V2, COS nodes, gVisor through Agent Substrate) the quick start worked without the DaemonSet. This is one observation. It was one cluster, one order, not repeated, and only the quick start path was checked. Whether an agent that uses the network from its sandbox in other ways needs the sysctls is not known. **Does GKE need the DaemonSet? Not for the quick start on this cluster type.** The DaemonSet is a privileged pod on every node, so the `hack/gke/install.sh` wrapper no longer asks for it by default (issue #184): `NODE_SETTINGS` defaults to `none`. The installer's own default for a remote cluster was already "no node settings". To opt in, pass `NODE_SETTINGS=daemonset` to the wrapper, and do so if anything in an agent's network path fails. The limits are those above: one cluster, one order, the quick start path only. Other cluster types and agents that use the network from their sandbox in other ways were not checked.
 
 ### NodeLocal DNSCache: known problem (issue #387)
 

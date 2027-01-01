@@ -242,7 +242,7 @@ OUT=$(inst FAKE_SC="$D/sc-none.json")
 t "exit 0" "$(grep -c '^exit=0$' <<<"$OUT")" 1
 t "no default StorageClass: asks the installer to mark standard-rwo (SET_DEFAULT_STORAGECLASS), no patch of its own" "$(grep -cx SET_DEFAULT_STORAGECLASS=standard-rwo "$D/install-env")/$(calls | grep -c ' patch ')" 1/0
 CTX="gke_${P}_us-central1-a_oa-gke"
-for kv in CLUSTER_TYPE=remote PROFILE=quickstart "KUBE_CONTEXT=$CTX" NODE_SETTINGS=daemonset SKIP_SKILL=1 SKIP_A2A_GATE_IMAGE=1 SKIP_STUB_MODEL_IMAGE=1 \
+for kv in CLUSTER_TYPE=remote PROFILE=quickstart "KUBE_CONTEXT=$CTX" NODE_SETTINGS= SKIP_SKILL=1 SKIP_A2A_GATE_IMAGE=1 SKIP_STUB_MODEL_IMAGE=1 \
           SKIP_CONTROL_PLANE_IMAGE=1 SKIP_CONSOLE_IMAGE=1 "VALUES_FILE=$V" "KUBECONFIG=$(dirname "$STATE")/kubeconfig"; do
   t "install env $kv" "$(grep -cx -- "$kv" "$D/install-env")" 1
 done
@@ -257,6 +257,11 @@ inst FAKE_SC="$D/sc-none.json" GKE_KEEP_STORAGECLASS=1 >/dev/null
 t "GKE_KEEP_STORAGECLASS=1: SET_DEFAULT_STORAGECLASS not set" "$(grep -c '^SET_DEFAULT_STORAGECLASS=' "$D/install-env")" 0
 inst FAKE_SC="$D/sc-ok.json" NODE_SETTINGS=none >/dev/null
 t "NODE_SETTINGS=none reaches install.sh as empty (the installer skips the DaemonSet; for the A/B run)" "$(grep -cx NODE_SETTINGS= "$D/install-env")" 1
+inst FAKE_SC="$D/sc-ok.json" >/dev/null
+t "default: NODE_SETTINGS reaches install.sh empty, so no privileged DaemonSet is asked for (issue #184)" "$(grep -cx NODE_SETTINGS= "$D/install-env")/$(grep -c daemonset "$D/install-env")" 1/0
+OUT=$(inst FAKE_SC="$D/sc-ok.json"); t "default: the banner says NODE_SETTINGS=none" "$(grep -c 'NODE_SETTINGS=none' <<<"$OUT")" 1
+OUT=$(inst FAKE_SC="$D/sc-ok.json" NODE_SETTINGS=daemonset); t "NODE_SETTINGS=daemonset is passed through to install.sh (opt in)" "$(grep -cx NODE_SETTINGS=daemonset "$D/install-env")/$(grep -c 'NODE_SETTINGS=daemonset' <<<"$OUT")" 1/1
+OUT=$(inst FAKE_SC="$D/sc-ok.json" NODE_SETTINGS=bogus); t "an unknown NODE_SETTINGS is left to install.sh (passed as given)" "$(grep -cx NODE_SETTINGS=bogus "$D/install-env")" 1
 echo "# install.sh: profile, values files, the model key file, image modes"
 KEY=sk-ant-TESTKEY-0123456789abcdefXYZ
 OUT=$(inst FAKE_SC="$D/sc-ok.json")

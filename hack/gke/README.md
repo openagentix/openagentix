@@ -74,7 +74,7 @@ Run `hack/ci/smoke.sh`, `hack/ci/netpol-test.sh` and `hack/demo.sh` with the sam
 
 ## Optional settings
 
-`REGION=us-central1`, `ZONE=us-central1-a`, `CLUSTER=oa-gke`, `MACHINE_TYPE=c3-standard-4`, `SPOT=1` (`0` for on-demand), `DISK_GB=60`, `BUDGET_USD=10`, `IMAGE_TAG=gke1`, `NODES=1`, `NODE_LOCAL_DNS=0`, `IMAGES=quickstart`, `RELEASE_VERSION` (empty), `CLUSTER_VERSION` (empty: the rapid channel default), `STATE_ROOT=$HOME/.openagentix/gke`. For `install.sh`: `NODE_SETTINGS=none` skips the node settings DaemonSet (for the A/B run), `GKE_KEEP_STORAGECLASS=1` does not set `SET_DEFAULT_STORAGECLASS`, `PROFILE=quickstart`, `ANTHROPIC_API_KEY_FILE`, `VALUES_FILE` (a list) is added after the image values, `GKE_IMAGES=installer` lets `./install.sh` build and push the images (default `cloudbuild`: the images `up.sh` built).
+`REGION=us-central1`, `ZONE=us-central1-a`, `CLUSTER=oa-gke`, `MACHINE_TYPE=c3-standard-4`, `SPOT=1` (`0` for on-demand), `DISK_GB=60`, `BUDGET_USD=10`, `IMAGE_TAG=gke1`, `NODES=1`, `NODE_LOCAL_DNS=0`, `IMAGES=quickstart`, `RELEASE_VERSION` (empty), `CLUSTER_VERSION` (empty: the rapid channel default), `STATE_ROOT=$HOME/.openagentix/gke`. For `install.sh`: `NODE_SETTINGS` defaults to `none` (issue #184): no privileged node settings DaemonSet; `NODE_SETTINGS=daemonset` asks for it (it sets `proxy_arp` and `proxy_ndp` on every node), `GKE_KEEP_STORAGECLASS=1` does not set `SET_DEFAULT_STORAGECLASS`, `PROFILE=quickstart`, `ANTHROPIC_API_KEY_FILE`, `VALUES_FILE` (a list) is added after the image values, `GKE_IMAGES=installer` lets `./install.sh` build and push the images (default `cloudbuild`: the images `up.sh` built).
 
 ## Test
 
