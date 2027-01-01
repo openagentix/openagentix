@@ -120,7 +120,8 @@ func TestResolveWithTheMemoryNeverUsesWhatItWouldNotWithout(t *testing.T) {
 		var specs []vspec
 		for k, ver := range []string{"1", "2", "3", "4", "5"} {
 			if rnd.Intn(4) != 0 {
-				specs = append(specs, vspec{ver: ver, created: 10 + k*5, state: states[rnd.Intn(len(states))], pin: "team"})
+				pins := []string{"team", "team", "platRetired", "platDenied", "platTerminating", "teamUnlisted", "retiredServer", "deniedServer", "far"}
+				specs = append(specs, vspec{ver: ver, created: 10 + k*5, state: states[rnd.Intn(len(states))], pin: pins[rnd.Intn(len(pins))]})
 			}
 		}
 		if len(specs) == 0 {
@@ -132,9 +133,10 @@ func TestResolveWithTheMemoryNeverUsesWhatItWouldNotWithout(t *testing.T) {
 		}
 		known := rnd.Intn(2) == 0
 		opt := sceneOpt{unknown: rnd.Intn(3) != 0, terminating: rnd.Intn(3) == 0}
-		without := buildSceneOpt(t, specs, nil, api.ModeSelf, known, 0, opt)
+		loaded := [][]string{nil, {platformNS}}[rnd.Intn(2)]
+		without := buildSceneOpt(t, specs, loaded, api.ModeSelf, known, 0, opt)
 		opt.stopped = stopped
-		with := buildSceneOpt(t, specs, nil, api.ModeSelf, known, 0, opt)
+		with := buildSceneOpt(t, specs, loaded, api.ModeSelf, known, 0, opt)
 		plain := Reference{Namespace: teamNS, Name: "lookup"}
 		runVer := specs[rnd.Intn(len(specs))].ver
 		mk := func(sc *scene) Resolution {
@@ -142,17 +144,22 @@ func TestResolveWithTheMemoryNeverUsesWhatItWouldNotWithout(t *testing.T) {
 				Running: &Running{Ref: plain, Profile: "lookup", Version: runVer, Hash: sc.hash(runVer)}})
 		}
 		a, b := mk(with), mk(without)
-		// a stopped agent may move to another version, but only to one that counts without the memory too
-		if a.Outcome == OutcomeUse {
+		// a stopped agent may move to another version, but only to one that counts without the memory too; what it keeps must be kept without the memory
+		switch a.Outcome {
+		case OutcomeUse:
 			if v := without.item.Version("lookup." + a.Version); v == nil || !counts(v) || !v.KeepRunning.Allowed {
 				t.Fatalf("case %d: with the memory Use %s, which does not count without it (%s %s) (specs %+v)", i, a.Version, b.Outcome, b.Version, specs)
 			}
+		case OutcomeKeep:
+			if v := without.item.Version("lookup." + a.Version); v == nil || !v.KeepRunning.Allowed {
+				t.Fatalf("case %d: with the memory Keep %s, which must stop without it (%s %s) (specs %+v)", i, a.Version, b.Outcome, b.Version, specs)
+			}
 		}
+		// a new agent: a refusal or a wait, or the exact version that a new use is allowed for without the memory
 		na := Resolve(ResolveInput{New: true, Ref: plain, PlatformNamespace: platformNS, ServedNamespaces: []string{teamNS}, Allow: []string{"*"}, Profile: &with.item})
-		nb := Resolve(ResolveInput{New: true, Ref: plain, PlatformNamespace: platformNS, ServedNamespaces: []string{teamNS}, Allow: []string{"*"}, Profile: &without.item})
 		if na.Outcome == OutcomeUse {
-			if v := without.item.Version("lookup." + na.Version); v == nil || !counts(v) || !v.NewUse.Allowed && v.State != api.StateDeprecated {
-				t.Fatalf("case %d: a new agent gets %s with the memory, which does not count without it (%s %s) (specs %+v)", i, na.Version, nb.Outcome, nb.Version, specs)
+			if v := without.item.Version("lookup." + na.Version); v == nil || !counts(v) || !v.NewUse.Allowed {
+				t.Fatalf("case %d: a new agent gets %s with the memory, and a new use is not allowed for it without it (specs %+v)", i, na.Version, specs)
 			}
 		}
 	}

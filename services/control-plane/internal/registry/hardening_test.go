@@ -501,7 +501,7 @@ func TestAProfileWithANewDraftServerNamesTheWayForwardInTheItemMessage(t *testin
 	// a platform server version: the way forward names the platform namespace
 	plat := serverVersion("shared", "1", "system:serviceaccount:platform:helm", 0)
 	p2 := profileVersion("lookup", "1", author, 10, pin(platformNS, plat))
-	it2 := profileOf(ns(api.ModeSelf), nil, map[ServerKey]VersionResult{{platformNS, plat.Name}: {Name: plat.Name, Hash: hashOf(plat), Accepted: true, State: api.StateDraft, Tools: []string{"query"}}},
+	it2 := profileOf(ns(api.ModeSelf), nil, map[ServerKey]VersionResult{{platformNS, plat.Name}: {Name: plat.Name, Hash: hashOf(plat), Accepted: true, State: api.StateDraft, KeepRunning: Decision{Allowed: true, Code: CodeAccepted}, Tools: []string{"query"}}},
 		[]Version{p2}, []Approval{approval("ok", 11, p2, api.StateApproved, other)})
 	if !strings.Contains(it2.Message, "platform namespace "+platformNS) {
 		t.Fatal(it2.Message)

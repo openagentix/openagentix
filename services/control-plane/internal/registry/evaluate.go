@@ -648,6 +648,11 @@ func (e *engine) checkPins(res *VersionResult, p parsed) {
 			pr.Stop, pr.Code, pr.Message = true, CodeBlocked, "the server version "+ref.Name+" is blocked by the platform policy: "+blockedWhy(sv)
 		case sv.State == api.StateRetired:
 			pr.Stop, pr.Code, pr.Message = true, CodeServerRetired, "the server version "+ref.Name+" is retired"
+		case !sv.KeepRunning.Allowed:
+			// A profile version never permits more than a server version it pins: what the server version's own result does not let keep running, the
+			// profile version does not keep running either, with the reason of the server version (ADR 0033 Amendment 6, point 8). A server version that
+			// only waits (a draft, a lapsed one) has keep running true and is not a stop.
+			pr.Stop, pr.Code, pr.Message = true, sv.KeepRunning.Code, "the server version "+ref.Name+" must stop: "+sv.KeepRunning.Message
 		case !e.platform && strings.HasPrefix(sv.Version, seedPrefix):
 			// a profile in a team namespace that pins a chart-managed server version: not available yet (ADR 0033 Amendment 1 point 5, Amendment 6 point 4).
 			// It refuses a new use only. Every stop above (retired, blocked, a wrong hash) was decided first, so this never hides one.

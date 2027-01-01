@@ -68,7 +68,33 @@ func buildSceneOpt(t *testing.T, specs []vspec, loaded []string, mode string, kn
 		r := EvaluateItem(ItemInput{Namespace: n, PlatformNamespace: platformNS, Policy: pol, Kind: api.ToolServerKind, Name: item, Exists: true, Versions: []Version{sv.v}, Approvals: sv.aps})
 		servers[ServerKey{teamNS, sv.v.Name}] = r.Versions[0]
 	}
-	pins := map[string]Version{"team": team, "retiredServer": retiredSrv, "deniedServer": denied}
+	// server versions that must stop, in the platform namespace and by other causes (ADR 0033 Amendment 6, point 8): the pin rule carries the reason
+	platOld := serverVersion("platold", "1", "system:serviceaccount:platform:helm", 0)
+	platTerm := serverVersion("platterm", "1", "system:serviceaccount:platform:helm", 0)
+	platDeny := serverVersion("platdeny", "1", "system:serviceaccount:platform:helm", 0)
+	teamUnlisted := serverVersion("unlisted", "1", author, 0)
+	pn := ns(mode)
+	pn.Name = platformNS
+	allow := append([]string{"https://mcp.platold.example", "https://mcp.platterm.example", "https://mcp.platdeny.example"}, testAllow...)
+	polPlat := Policy{AllowOrigins: allow}
+	for _, sv := range []struct {
+		v   Version
+		n   Namespace
+		ns  string
+		pol Policy
+		aps []Approval
+	}{
+		{platOld, pn, platformNS, polPlat, []Approval{approval("o", 1, platOld, api.StateApproved, other), approval("or", 2, platOld, api.StateRetired, other)}},
+		{platTerm, func() Namespace { x := pn; x.Terminating = true; return x }(), platformNS, polPlat, []Approval{approval("t", 1, platTerm, api.StateApproved, other)}},
+		{platDeny, pn, platformNS, Policy{AllowOrigins: allow, DenyOrigins: []string{"https://mcp.platdeny.example"}}, []Approval{approval("d", 1, platDeny, api.StateApproved, other)}},
+		{teamUnlisted, n, teamNS, Policy{AllowOrigins: testAllow}, []Approval{approval("u", 1, teamUnlisted, api.StateApproved, other)}},
+	} {
+		item, _ := splitObjectName(sv.v.Name)
+		r := EvaluateItem(ItemInput{Namespace: sv.n, PlatformNamespace: platformNS, Policy: sv.pol, Kind: api.ToolServerKind, Name: item, Exists: true, Versions: []Version{sv.v}, Approvals: sv.aps})
+		servers[ServerKey{sv.ns, sv.v.Name}] = r.Versions[0]
+	}
+	pins := map[string]Version{"team": team, "retiredServer": retiredSrv, "deniedServer": denied, "platRetired": platOld, "platTerminating": platTerm, "platDenied": platDeny, "teamUnlisted": teamUnlisted}
+	pinNS := map[string]string{"platRetired": platformNS, "platTerminating": platformNS, "platDenied": platformNS}
 	sc := &scene{policy: pol, versions: map[string]Version{}}
 	var vs []Version
 	var aps []Approval
@@ -81,6 +107,9 @@ func buildSceneOpt(t *testing.T, specs []vspec, loaded []string, mode string, kn
 			}
 			if kind == "" {
 				return pin(teamNS, team)
+			}
+			if ns, ok := pinNS[kind]; ok {
+				return pin(ns, pins[kind])
 			}
 			return pin(teamNS, pins[kind])
 		}
@@ -127,7 +156,7 @@ func TestAStopIsNeverHidden(t *testing.T) {
 	others := []string{"approved", "draft", "lapsed", "deprecated", "retired"}
 	seen := map[string]int{}
 	for i := 0; i < cases; i++ {
-		// the running version R is stopped by construction, in one of seven ways; the sixth is that its object is gone (ADR 0033 Amendment 6, point 2) and the seventh that its namespace is being deleted
+		// the running version R is stopped by construction, in one of eleven ways; the sixth is that its object is gone (ADR 0033 Amendment 6, point 2) and the seventh that its namespace is being deleted
 		cause := []struct {
 			state, pin, pin2, code string
 			gone                   bool
@@ -136,7 +165,10 @@ func TestAStopIsNeverHidden(t *testing.T) {
 			{"retired", "team", "", CodeToolRetired, false, false}, {"approved", "deniedServer", "", CodeToolBlocked, false, false}, {"approved", "retiredServer", "", CodeToolRetired, false, false},
 			{"retired", "team", "far", CodeToolRetired, false, false}, {"approved", "retiredServer", "far", CodeToolRetired, false, false}, {"", "", "", CodeReferenceNotFound, true, false},
 			{"approved", "team", "", CodeNamespaceTerminating, false, true}, // the namespace is being deleted (ADR 0033 Amendment 6, point 8)
-		}[rnd.Intn(7)]
+			// a pinned server version that must stop, in the platform namespace and by each cause
+			{"approved", "platRetired", "", CodeToolRetired, false, false}, {"approved", "platTerminating", "", CodeNamespaceTerminating, false, false},
+			{"approved", "platDenied", "", CodeToolBlocked, false, false}, {"approved", "teamUnlisted", "", CodeToolBlocked, false, false},
+		}[rnd.Intn(11)]
 		var specs []vspec
 		if !cause.gone {
 			specs = []vspec{{ver: "5", created: 50, state: cause.state, pin: cause.pin, pin2: cause.pin2}}
@@ -219,7 +251,7 @@ func TestAStopIsNeverHidden(t *testing.T) {
 		if allow[0] != "*" {
 			seen["narrowed or gated"]++
 		}
-		if cause.pin == "retiredServer" || cause.pin == "deniedServer" {
+		if cause.pin == "retiredServer" || cause.pin == "deniedServer" || strings.HasPrefix(cause.pin, "plat") || cause.pin == "teamUnlisted" {
 			seen["server-pin stop"]++
 		}
 		if cause.gone {

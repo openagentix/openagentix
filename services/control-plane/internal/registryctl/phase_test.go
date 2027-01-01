@@ -691,3 +691,33 @@ func TestTheCutListOfApprovalsIsTheSameForTheSameInput(t *testing.T) {
 		}
 	}
 }
+
+// A team profile that pins a server version of the platform namespace, while the platform namespace is being deleted: the profile version does not keep
+// running and is not served, in the status and through Profile (ADR 0033 Amendment 6, point 8).
+func TestATeamProfileThatPinsAServerOfATerminatingPlatformNamespaceMustStop(t *testing.T) {
+	e := newEnv(t, policy())
+	e.srv.SeedNamespace(plat, "Terminating")
+	e.item("toolservers", plat, "shared")
+	e.item("toolprofiles", team, "lookup")
+	sv, sh := e.serverVersion(plat, "shared", "1", "alice")
+	e.approve(plat, "ok", api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice")
+	pv := e.profileVersion(team, "lookup", "1", "alice", [3]string{plat, sv, sh})
+	o, _ := e.srv.Get("toolprofileversions", team, pv)
+	e.approve(team, "pok", api.ToolProfileVersionKind, pv, hashOfSpec(o["spec"].(map[string]any)), api.StateApproved, "alice")
+	e.start()
+	e.waitStatus("toolserverversions", plat, sv, stateIs("Draft"))
+	e.waitStatus("toolprofileversions", team, pv, func(m map[string]any) bool {
+		c, _ := m["controller"].(map[string]any)
+		return c != nil && c["stateCode"] != nil && m["state"] != nil
+	})
+	e.quiet()
+	until(t, "loaded", func() bool { _, got := e.ctl.Profile(team, "lookup"); return got == Present })
+	r, _ := e.ctl.Profile(team, "lookup")
+	v := r.Versions[0]
+	if v.KeepRunning.Allowed || v.NewUse.Allowed || r.Served != "" {
+		t.Fatalf("a profile version over a server version that must stop: keep=%v new=%v served=%q (%s)", v.KeepRunning.Allowed, v.NewUse.Allowed, r.Served, v.KeepRunning.Code)
+	}
+	if v.KeepRunning.Code != "NamespaceTerminating" {
+		t.Fatalf("the reason of the server version comes through: %s", v.KeepRunning.Code)
+	}
+}

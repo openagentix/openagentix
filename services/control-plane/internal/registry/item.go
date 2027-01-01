@@ -172,6 +172,13 @@ func (e *engine) itemReason(res *ItemResult) {
 			}
 			return
 		}
+		// the namespace is being deleted: nothing is served from it, and that is the reason (ADR 0033 Amendment 6, point 8)
+		for i := range res.Versions {
+			if r := &res.Versions[i]; r.StateCode == CodeNamespaceTerminating {
+				res.Code, res.Message = CodeNamespaceTerminating, r.StateMessage
+				return
+			}
+		}
 		// something has a counting approval and still is not served: say what holds the newest one back
 		for i := range res.Versions {
 			r := &res.Versions[i]
