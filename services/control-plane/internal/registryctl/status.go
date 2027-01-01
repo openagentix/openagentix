@@ -70,7 +70,7 @@ func (c *Controller) itemStatus(k Key, res registry.ItemResult, snap snapshot, s
 	if o == nil {
 		o = &obj{}
 	}
-	status, reason, msg := readyOf(k.Kind, res)
+	status, reason, msg := readyOf(k.Kind, res, snap.facts)
 	conds := c.conditions(k.Kind, o, stamp, api.Condition{Type: "Ready", Status: status, Reason: reason, Message: msg})
 	base := api.RegistryStatusBase{ObservedGeneration: o.Gen, Conditions: conds}
 	if k.Kind == api.ToolServerKind {
@@ -81,22 +81,53 @@ func (c *Controller) itemStatus(k Key, res registry.ItemResult, snap snapshot, s
 }
 
 // readyOf is the Ready condition of an item. A ToolServer is Ready when a version is served: its promise asks for a gateway report only "where the
-// tool gateway can report on it", and in this release it cannot (the versions say reachable: unknown). A ToolProfile's promise needs a rendered and
-// ready gateway, which this release does not make, so a profile that has a version to serve is Unknown, never True.
-func readyOf(kind string, res registry.ItemResult) (status, reason, msg string) {
+// tool gateway can report on it", and the gateways report per profile, not per server (the versions say reachable). A ToolProfile's promise needs a rendered
+// tool gateway that reports ready: with no facts from the gateway controller it is Unknown, never True; with them it is True when the served version's gateway
+// is ready, and False with NotRendered or GatewayNotReady otherwise.
+func readyOf(kind string, res registry.ItemResult, facts *GatewayFacts) (status, reason, msg string) {
 	switch {
 	case res.Code == registry.CodeReady && kind == api.ToolServerKind:
 		return "True", "Ready", res.Message
 	case res.Code == registry.CodeReady:
-		return "Unknown", "GatewayUnknown", "the version " + res.Served + " is the one the profile would serve. This release renders no tool gateway for a registry profile, so nothing reports it ready"
+		return profileReady(res, facts)
 	case res.Code == registry.CodeUnknown:
 		return "Unknown", "Unknown", res.Message
 	}
 	return "False", res.Code, res.Message
 }
 
+func profileReady(res registry.ItemResult, facts *GatewayFacts) (status, reason, msg string) {
+	noReport := "no tool gateway has reported on the version " + res.Served + ", the one the profile serves"
+	if facts == nil {
+		return "Unknown", "GatewayUnknown", noReport
+	}
+	g, ok := facts.Versions[res.ServedObject]
+	switch {
+	case !ok:
+		return "Unknown", "GatewayUnknown", noReport
+	case g.Name == "":
+		m := g.NotRendered
+		if m == "" {
+			m = "the version " + res.Served + " is not on a tool gateway yet"
+		}
+		return "False", "NotRendered", m
+	}
+	m := g.Message
+	if m == "" {
+		m = "the tool gateway of the version " + res.Served + " reports " + g.Ready
+	}
+	switch g.Ready {
+	case "True":
+		return "True", "Ready", "the version " + res.Served + " is served and its tool gateway reports ready"
+	case "False":
+		return "False", "GatewayNotReady", m
+	}
+	return "Unknown", "GatewayUnknown", m
+}
+
 // versionStatus is the status of a ToolServerVersion or a ToolProfileVersion.
-func (c *Controller) versionStatus(kind string, v registry.VersionResult, o *obj, aobj map[string]*obj, stamp string) map[string]any {
+func (c *Controller) versionStatus(kind, ns string, v registry.VersionResult, o *obj, snap snapshot, stamp string) map[string]any {
+	aobj := snap.aobj
 	st, reason, msg := "True", v.AcceptedCode, v.AcceptedMessage
 	if !v.Accepted {
 		st = "False"
@@ -119,10 +150,31 @@ func (c *Controller) versionStatus(kind string, v registry.VersionResult, o *obj
 		private["approvalsLeftOut"] = leftOut
 	}
 	if kind == api.ToolServerVersionKind {
-		// reachable is unknown: nothing in this release asks a tool gateway. credentialSecret is not set: the tools adapter derives it (part 2b).
-		return api.ToolServerVersionStatus{RegistryStatusBase: base, Hash: v.Hash, State: v.State, Approvals: approvals, Reachable: "unknown", Controller: private}.Patch()["status"].(map[string]any)
+		// reachable is what the gateways that hold this version report about its entry (gateway.go), "unknown" when none does. credentialSecret is derived
+		// from the spec alone: the controller cannot tell whether the Secret exists, and reads no Secret.
+		reach := snap.reach[v.Name]
+		if reach == "" {
+			reach = "unknown"
+		}
+		return api.ToolServerVersionStatus{RegistryStatusBase: base, Hash: v.Hash, State: v.State, Approvals: approvals, CredentialSecret: credentialSecretOf(ns, o), Reachable: reach, Controller: private}.Patch()["status"].(map[string]any)
 	}
-	return api.ToolProfileVersionStatus{RegistryStatusBase: base, Hash: v.Hash, State: v.State, Approvals: approvals, Controller: private}.Patch()["status"].(map[string]any)
+	ps := api.ToolProfileVersionStatus{RegistryStatusBase: base, Hash: v.Hash, State: v.State, Approvals: approvals, Controller: private}
+	if snap.facts != nil {
+		if g, ok := snap.facts.Versions[v.Name]; ok && g.Name != "" {
+			ps.Gateway, ps.Tools = g.Name, g.Tools
+		}
+	}
+	return ps.Patch()["status"].(map[string]any)
+}
+
+// credentialSecretOf is the derived name of the credential Secret of a remote server version that declares one, "" for any other version.
+func credentialSecretOf(ns string, o *obj) string {
+	var s api.ToolServerVersionSpec
+	if json.Unmarshal(o.Spec, &s) != nil || s.Source.Remote == nil || s.Source.Remote.Credential == nil {
+		return ""
+	}
+	name, _ := registry.CredentialSecretName(ns, s.ToolServer, s.Source.Remote.URL)
+	return name
 }
 
 // approvalStatus is the status of a RegistryApproval that names a version of the namespace.

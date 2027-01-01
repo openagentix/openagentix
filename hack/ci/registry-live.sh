@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# Live proof of the registry's tool gateways (ADR 0033 Amendment 7) on a cluster that ./install.sh set up with hack/ci/registry-live-values.yaml (quick start, stub
+# model, registry on, the namespace registry-ci made before the install):
+#   kind create cluster --name openagentix --config hack/kind-config.yaml ; kubectl create namespace registry-ci
+#   (and, as the e2e job does before the install, the key discovery binding: the gateways trust the API server's tokens, see hack/ci/registry-live-values.yaml)
+#   PROFILE=quickstart VALUES_FILE=hack/ci/registry-live-values.yaml ./install.sh
+#   REGISTRY_LIVE=1 hack/ci/registry-live.sh
+# Opt-in: it does nothing without REGISTRY_LIVE=1. It refuses a context that is not a named throwaway cluster (hack/ci/lib/require-ci-context.sh, CI variable
+# REGISTRY_LIVE_CI_CONTEXT). It changes the cluster (objects in registry-ci, a Secret in the tools namespace) and removes them on every way out.
+# What it checks (no paid model, no token printed; the credential value is a canary that is searched for by value, from a file):
+#   1. a tool server version (the quick start's osv proxy as a remote server, with a credential) and a tool profile version are published by one user and approved by
+#      another (mode self), and the controller reports both Approved;
+#   2. the controller renders the gateway named in the status of the profile version; it becomes Ready; the ToolProfile says Ready and serves that version;
+#   3. tools/list through the gateway, with a token whose audience is the gateway name, returns exactly the one tool of the profile version; a token of another audience
+#      and no token are refused; a tool of the same server that the version does not list is refused;
+#   4. all seven objects of the gateway exist, each with the labels and an owner reference to the gateway; the gateway account has no right on a Secret;
+#   5. the control: a gateway that is deleted by hand while its version is served comes back (new uid);
+#   6. the version is retired: the gateway is gone within GONE_BOUND seconds (the time is printed), and it does not come back during a further quiet period;
+#   7. the canary credential value is in no object, event or log that the script can read (the control: the dump holds the Secret's name).
+# Exit 1 when a check fails. Env: KUBECTL, REGISTRY_LIVE_WAIT (seconds to wait for a state, default 300), GONE_BOUND (default 120), QUIET (seconds of the quiet period, default 45).
+set -u
+[ "${REGISTRY_LIVE:-0}" = 1 ] || { echo "registry-live: set REGISTRY_LIVE=1 to run this against the current cluster (it is opt-in)"; exit 0; }
+KBASE=${KUBECTL:-kubectl}
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/lib/require-ci-context.sh"
+KUBECTL=$KBASE; export KUBECTL
+require_ci_context registry-live REGISTRY_LIVE_CI_CONTEXT
+CTX_NOW=$($KBASE config current-context 2>/dev/null || true)
+K="$KBASE --context=$CTX_NOW"
+RNS=registry-ci; TNS=mcp-tools; CPNS=openagentix-system
+WAIT=${REGISTRY_LIVE_WAIT:-300}; GONE_BOUND=${GONE_BOUND:-120}; QUIET=${QUIET:-45}; NAP=${REGISTRY_LIVE_NAP:-3}
+PUB=ci-publisher; APP=ci-approver
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n       %s\n' "$1" "${2:-}"; }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "got '$2', want '$3'"; fi; }
+obs() { printf '  observed: %s\n' "$1"; }
+PRIV=$(mktemp -d); PF=""
+now() { date +%s; }
+cleanup() {
+  [ -z "$PF" ] || kill "$PF" 2>/dev/null
+  $K delete toolprofileversions.openagentix.io,toolprofiles.openagentix.io,toolserverversions.openagentix.io,toolservers.openagentix.io,registryapprovals.openagentix.io -n "$RNS" --all --ignore-not-found --wait=false --as=break-glass-ci >/dev/null 2>&1 || true
+  $K delete secret -n "$TNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
+  [ -z "${OSVNS:-}" ] || $K delete networkpolicy -n "$OSVNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
+  $K delete rolebinding ci-publisher ci-approver -n "$RNS" --ignore-not-found >/dev/null 2>&1
+  rm -rf "$PRIV"
+}
+trap cleanup EXIT
+# wait_for <seconds> <description (for the reader of the script)> <command...>: polls the command until it succeeds
+wait_for() { local t=$1; shift; shift; local end=$(( $(now) + t )); while [ "$(now)" -lt "$end" ]; do "$@" >/dev/null 2>&1 && return 0; sleep "$NAP"; done; return 1; }
+jget() { $K get "$@" -o json 2>/dev/null; }
+# count <kubectl get args...>: the number of objects, or "error" when kubectl itself fails. A failed command is never read as "none": a check of "gone" or "nothing left"
+# that counted the output of a broken kubectl would pass on any failure.
+count() { local out; out=$($K get "$@" -o name 2>/dev/null) || { echo error; return; }; if [ -z "$out" ]; then echo 0; else printf '%s\n' "$out" | wc -l | tr -d ' '; fi; }
+
+echo "# 0 the cluster is as the proof needs it"
+check "the controller runs" "$($K get deploy openagentix-control-plane -n "$CPNS" -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" 1
+check "the registry CRDs are installed" "$($K get crd toolprofileversions.openagentix.io -o name 2>/dev/null | wc -l | tr -d ' ')" 1
+check "the served namespace exists" "$($K get ns "$RNS" -o name 2>/dev/null | wc -l | tr -d ' ')" 1
+check "the chart's gateway tools-lookup exists (the control for the counts below: kubectl answers, and there is an object that the controller must leave alone)" "$(count virtualmcpserver tools-lookup -n "$TNS")" 1
+CHUID=$($K get virtualmcpserver tools-lookup -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null); CHGEN=$($K get virtualmcpserver tools-lookup -n "$TNS" -o jsonpath='{.metadata.generation}' 2>/dev/null)
+check "no gateway of the registry exists yet (the control for the later checks)" "$(count virtualmcpserver -n "$TNS" -l openagentix.io/registry-gateway)" 0
+OSVNS=$($K get service -A --field-selector metadata.name=mcp-osv-proxy -o jsonpath='{.items[0].metadata.namespace}' 2>/dev/null)
+check "the quick start's osv proxy Service exists (the remote server of the proof)" "$([ -n "$OSVNS" ] && echo yes || echo no)" yes
+REMOTE="http://mcp-osv-proxy.$OSVNS.svc.cluster.local:8080/mcp"
+if [ "$FAIL" -gt 0 ]; then echo; echo "registry-live: passed=$PASS failed=$FAIL (the cluster is not as the proof needs it)"; exit 1; fi
+
+# The installer wrote the IdP's CA into the ConfigMap that the identity settings name (ci-apiserver-ca); the gateways of this job must verify the API server's keys, so the
+# API server's CA goes in its place (the same step as hack/ci/tool-accounts-live.sh). Before any gateway exists, so that no pod has read the other CA.
+$K get configmap kube-root-ca.crt -n "$TNS" -o json | jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"ci-apiserver-ca",namespace:.metadata.namespace},data:{"ca.crt":.data["ca.crt"]}}' | $K apply -f - >/dev/null 2>&1 || bad "the CA of the API server is put in ci-apiserver-ca" "apply failed"
+check "the CA ConfigMap holds the API server's CA" "$([ "$($K get configmap ci-apiserver-ca -n "$TNS" -o jsonpath='{.data.ca\.crt}' 2>/dev/null)" = "$($K get configmap kube-root-ca.crt -n "$TNS" -o jsonpath='{.data.ca\.crt}' 2>/dev/null)" ] && echo same || echo different)" same
+echo "# 1 publish and approve (mode self: a second person approves)"
+$K create rolebinding ci-publisher -n "$RNS" --role=openagentix-registry-publisher --user="$PUB" >/dev/null 2>&1 || bad "the publisher is bound" "create rolebinding failed"
+$K create rolebinding ci-approver -n "$RNS" --role=openagentix-registry-approver --user="$APP" >/dev/null 2>&1 || bad "the approver is bound" "create rolebinding failed"
+printf 'Bearer canary-%s' "$(head -c 33 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')" > "$PRIV/val"
+[ -s "$PRIV/val" ] || { echo "registry-live: could not make a credential value"; exit 1; }
+# the forms the value could show up in: the whole value, the bare token (without "Bearer "), and the base64 of each (what a Secret, or an encoded log line, holds)
+BARE=$(sed 's/^Bearer //' "$PRIV/val")
+{ cat "$PRIV/val"; echo; printf '%s\n' "$BARE"; base64 < "$PRIV/val" | tr -d '\n'; echo; printf '%s' "$BARE" | base64 | tr -d '\n'; echo; } | /usr/bin/grep -v '^$' > "$PRIV/vals"
+[ "$(wc -l < "$PRIV/vals" | tr -d ' ')" = 4 ] || { echo "registry-live: could not make the search patterns"; exit 1; }
+KP="$K --as=$PUB"; KA="$K --as=$APP"
+item() { jq -nc --arg k "$1" --arg n "$2" --arg ns "$RNS" '{apiVersion:"openagentix.io/v1alpha1",kind:$k,metadata:{name:$n,namespace:$ns},spec:{description:"live proof",owner:{team:"registry-ci"}}}'; }
+# mustapply <description> <kubectl prefix>: reads an object on standard input (call it with a redirect, not a pipe, so that its exit stops the run). The first object of a
+# kind right after the install can meet "status unknown for quota" (the quota controller has not counted the new kind yet: the installer retries it too), so that answer,
+# and only that one, is retried for up to 150 s. Any other refusal stops the run, because nothing below can mean anything without the object.
+# apply_retry <kubectl prefix>: reads an object on standard input, prints the answer of the API server, returns its status (retrying only the quota answer)
+apply_retry() { local out obj; obj=$(cat)
+  for _ in $(seq 1 50); do
+    if out=$(printf '%s' "$obj" | $1 apply --validate=false -f - 2>&1); then printf '%s' "$out"; return 0; fi
+    printf '%s' "$out" | /usr/bin/grep -q 'status unknown for quota' || break
+    sleep 3
+  done
+  printf '%s' "$out"; return 1; }
+mustapply() { local out; if out=$(apply_retry "$2"); then ok "$1"; return 0; fi
+  bad "$1" "$(printf '%s' "$out" | head -c 600)"; echo "registry-live: passed=$PASS failed=$FAIL (stopped: the objects below need this one)"; exit 1; }
+mustapply "the publisher makes the tool server item" "$KP" < <(item ToolServer osv)
+mustapply "the publisher makes the tool profile item" "$KP" < <(item ToolProfile lookup)
+mustapply "the publisher makes the tool server version" "$KP" < <(jq -nc --arg ns "$RNS" --arg u "$PUB" --arg url "$REMOTE" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolServerVersion",metadata:{name:"osv.1.0.0",namespace:$ns},spec:{toolServer:"osv",version:"1.0.0",publishedBy:$u,source:{remote:{url:$url,transport:"streamable-http",credential:{header:"Authorization",key:"value"}}},tools:[{name:"query_vulnerability",effect:"read"}]}}')
+have_hash() { [ -n "$($K get "$1" -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)" ]; }
+wait_for 120 "hash" have_hash toolserverversion.openagentix.io/osv.1.0.0; SVHASH=$($K get toolserverversion.openagentix.io/osv.1.0.0 -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)
+check "the controller computed the hash of the server version" "$(printf '%s' "$SVHASH" | /usr/bin/grep -cE '^sha256:[0-9a-f]{64}$')" 1
+SEC=$($K get toolserverversion.openagentix.io/osv.1.0.0 -n "$RNS" -o jsonpath='{.status.credentialSecret}' 2>/dev/null)
+check "the status names the derived credential Secret" "$(printf '%s' "$SEC" | /usr/bin/grep -cE '^toolserver\.registry-ci\.osv\.[0-9a-f]{16}$')" 1
+# the credential Secret is made by the operator of the cluster, never by the controller; the value never goes into argv or output
+$K create secret generic "$SEC" -n "$TNS" --from-file=value="$PRIV/val" >/dev/null 2>&1 || bad "the operator makes the credential Secret" "create secret failed"
+$K label secret "$SEC" -n "$TNS" openagentix.io/registry-live=1 >/dev/null 2>&1
+approve() { # approve <kind> <version object> <hash> <name> [state]
+  jq -nc --arg ns "$RNS" --arg k "$1" --arg n "$2" --arg h "$3" --arg an "$4" --arg s "${5:-Approved}" --arg u "$APP" \
+    '{apiVersion:"openagentix.io/v1alpha1",kind:"RegistryApproval",metadata:{name:$an,namespace:$ns},spec:({subject:{kind:$k,name:$n},state:$s,approver:{user:$u},reason:"live proof"}|if $s=="Approved" then .subject.hash=$h else . end)}' | apply_retry "$KA"
+}
+approve ToolServerVersion osv.1.0.0 "$SVHASH" osv-1-0-0-ok >/dev/null || bad "the approver approves the server version" "apply failed"
+is_approved() { [ "$($K get "$1" -n "$RNS" -o jsonpath='{.status.state}' 2>/dev/null)" = Approved ]; }
+wait_for 120 approved is_approved toolserverversion.openagentix.io/osv.1.0.0 && ok "the server version is Approved" || bad "the server version is Approved" "state: $($K get toolserverversion.openagentix.io/osv.1.0.0 -n "$RNS" -o jsonpath='{.status.state}{" "}{.status.conditions}' 2>&1 | cut -c1-400)"
+jq -nc --arg ns "$RNS" --arg u "$PUB" --arg h "$SVHASH" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolProfileVersion",metadata:{name:"lookup.1",namespace:$ns},spec:{toolProfile:"lookup",version:"1",publishedBy:$u,codeMode:false,servers:[{toolServerVersion:{namespace:$ns,name:"osv.1.0.0",hash:$h},tools:["query_vulnerability"]}]}}' | apply_retry "$KP" >/dev/null || bad "the publisher makes the profile version" "apply failed"
+wait_for 120 "hash" have_hash toolprofileversion.openagentix.io/lookup.1; PVHASH=$($K get toolprofileversion.openagentix.io/lookup.1 -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)
+approve ToolProfileVersion lookup.1 "$PVHASH" lookup-1-ok >/dev/null || bad "the approver approves the profile version" "apply failed"
+
+echo "# 2 the gateway is rendered, and becomes Ready"
+have_gw() { [ -n "$($K get toolprofileversion.openagentix.io/lookup.1 -n "$RNS" -o jsonpath='{.status.gateway}' 2>/dev/null)" ]; }
+wait_for "$WAIT" gateway have_gw; GW=$($K get toolprofileversion.openagentix.io/lookup.1 -n "$RNS" -o jsonpath='{.status.gateway}' 2>/dev/null)
+check "the status names a gateway of the derived form" "$(printf '%s' "$GW" | /usr/bin/grep -cE '^tp-lookup-[0-9a-f]{16}$')" 1
+# The quick start's osv proxy sits in the servers namespace behind a default-deny ingress policy that names only the chart's own gateways (ADR 0031 Amendment 1). The
+# registry adds no allowance (a team's gateway must not reach a platform server by accident), so the operator of the proof opens the proxy to this one gateway, and the
+# script removes the policy on every way out. Without it the gateway reports its only backend unhealthy (the first live run showed this).
+$K apply -f - >/dev/null <<YAML || bad "the proxy of osv admits the gateway (a policy of this proof)" "kubectl apply failed"
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: registry-live-$GW, namespace: $OSVNS, labels: {openagentix.io/registry-live: "1"}}
+spec:
+  podSelector: {matchLabels: {app: mcpserver, toolhive-name: osv}}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{protocol: TCP, port: 8080}]
+      from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: $TNS}}
+          podSelector: {matchLabels: {app: virtualmcpserver, toolhive-name: $GW}}
+YAML
+gw_ready() { [ "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
+T0=$(now)
+if wait_for "$WAIT" ready gw_ready; then ok "the gateway $GW is Ready"; else
+  bad "the gateway $GW is Ready" "not within $WAIT s"
+  # what a reader needs to find the cause: every condition, every backend, the gateway's pod and its log (tokens cut)
+  $K get virtualmcpserver "$GW" -n "$TNS" -o json 2>&1 | jq -r '.status|("       phase: "+(.phase//"-")+"  message: "+((.message//"")|.[0:200])), (.conditions[]?|"       condition "+.type+"="+.status+" "+(.reason//"")+": "+((.message//"")|.[0:200])), (.discoveredBackends[]?|"       backend "+(.name//"")+" status="+(.status//"")+" "+((.message//"")|.[0:200]))' 2>&1 | head -30
+  $K get pods -n "$TNS" -l "toolhive-name=$GW" -o wide 2>&1 | sed 's/^/       /' | head -5
+  $K describe pod -n "$TNS" -l "toolhive-name=$GW" 2>&1 | sed -n '/^Events:/,$p' | tail -15 | sed 's/^/       /'
+  $K logs -n "$TNS" -l "toolhive-name=$GW" --all-containers --tail=30 2>&1 | sed -E 's/eyJ[A-Za-z0-9._-]+/<jwt>/g' | cut -c1-240 | sed 's/^/       log: /'
+fi
+obs "the gateway became Ready $(( $(now) - T0 )) s after its name appeared in the status"
+pv_ready() { [ "$($K get toolprofile.openagentix.io/lookup -n "$RNS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}{.status.servedVersion}' 2>/dev/null)" = "True1" ]; }
+wait_for 180 served pv_ready && ok "the profile lookup is Ready and serves version 1" || bad "the profile lookup is Ready and serves version 1" "$($K get toolprofile.openagentix.io/lookup -n "$RNS" -o jsonpath='{.status}' 2>&1 | cut -c1-600)"
+
+echo "# 3 the seven objects, their labels and owners, and what the gateway account may do"
+ENT=$($K get mcpserverentry.toolhive.stacklok.dev -n "$TNS" -l "openagentix.io/registry-gateway=$GW" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+check "the server entry has the derived form" "$(printf '%s' "$ENT" | /usr/bin/grep -cE '^ts-osv-[0-9a-f]{16}$')" 1
+GWUID=$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)
+for r in "virtualmcpserver $GW" "mcpgroup.toolhive.stacklok.dev $GW" "mcpserverentry.toolhive.stacklok.dev $ENT" "mcpexternalauthconfig.toolhive.stacklok.dev $ENT-noauth" "serviceaccount $GW" "rolebinding.rbac.authorization.k8s.io $GW" "networkpolicy.networking.k8s.io $GW"; do
+  set -- $r
+  J=$(jget "$1" "$2" -n "$TNS")
+  check "$1 $2: managed-by and gateway labels" "$(jq -r '[.metadata.labels["app.kubernetes.io/managed-by"],.metadata.labels["openagentix.io/registry-gateway"]]|join(" ")' <<<"$J")" "openagentix-control-plane $GW"
+  if [ "$1" != virtualmcpserver ]; then check "$1 $2: owned by the gateway" "$(jq -r '.metadata.ownerReferences[0]|[.kind,.name,.uid]|join(" ")' <<<"$J")" "VirtualMCPServer $GW $GWUID"; fi
+done
+check "the gateway carries the registry annotations" "$($K get virtualmcpserver "$GW" -n "$TNS" -o json | jq -r '[.metadata.annotations["openagentix.io/registry-namespace"],.metadata.annotations["openagentix.io/registry-profile"],.metadata.annotations["openagentix.io/registry-version"]]|join(" ")')" "$RNS lookup 1"
+check "the RoleBinding names the one shared gateway Role" "$($K get rolebinding "$GW" -n "$TNS" -o jsonpath='{.roleRef.name}' 2>/dev/null)" openagentix-registry-gateway
+GWSA="system:serviceaccount:$TNS:$GW"
+check "the control: the gateway account can get virtualmcpservers" "$($K auth can-i get virtualmcpservers.toolhive.stacklok.dev --as="$GWSA" -n "$TNS" 2>/dev/null)" yes
+check "the gateway account cannot get, list or watch Secrets" "$($K auth can-i get secrets --as="$GWSA" -n "$TNS" 2>/dev/null) $($K auth can-i list secrets --as="$GWSA" -n "$TNS" 2>/dev/null) $($K auth can-i watch secrets --as="$GWSA" -n "$TNS" 2>/dev/null)" "no no no"
+check "the controller's account cannot read the credential Secret" "$($K auth can-i get secrets --as="system:serviceaccount:$CPNS:openagentix-control-plane" -n "$TNS" 2>/dev/null)" no
+
+echo "# 4 tools through the gateway, with a token whose audience is the gateway name"
+free_port() { python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
+PORT=$(free_port)
+$K port-forward -n "$TNS" "svc/vmcp-$GW" "$PORT:4483" >/dev/null 2>&1 & PF=$!
+tok() { $K create token default -n "$TNS" --audience "$1" --duration 10m 2>/dev/null; }
+mcp_post() { # <token file or -> <session id or -> <json>: the JSON-RPC answer
+  local tf=$1 sid=$2 body=$3 out hdr=() auth=()
+  [ "$sid" = - ] || hdr=(-H "Mcp-Session-Id: $sid")
+  [ "$tf" = - ] || { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$tf")" > "$PRIV/cfg"; auth=(-K "$PRIV/cfg"); }
+  out=$(curl -s -m 30 -D "$PRIV/h" ${auth[@]+"${auth[@]}"} -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' ${hdr[@]+"${hdr[@]}"} -d "$body" "http://127.0.0.1:$PORT/mcp" 2>/dev/null)
+  if printf '%s' "$out" | /usr/bin/grep -q '^data:'; then printf '%s' "$out" | sed -n 's/^data: *//p' | tail -1; else printf '%s' "$out"; fi
+}
+INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"registry-live","version":"0"}}}'
+mcp_code() { local auth=(); [ "$1" = - ] || { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$1")" > "$PRIV/cfg"; auth=(-K "$PRIV/cfg"); }
+  curl -s -o /dev/null -w '%{http_code}' -m 20 ${auth[@]+"${auth[@]}"} -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$INIT" "http://127.0.0.1:$PORT/mcp" 2>/dev/null; }
+mcp_open() { mcp_post "$1" - "$INIT" >/dev/null; local sid; sid=$(/usr/bin/grep -i '^mcp-session-id:' "$PRIV/h" | tr -d '\r' | awk '{print $2}'); [ -z "$sid" ] || mcp_post "$1" "$sid" '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null; printf '%s' "${sid:--}"; }
+mcp_call() { mcp_post "$1" "$2" "{\"jsonrpc\":\"2.0\",\"id\":$3,\"method\":\"$4\",\"params\":$5}"; }
+tok "$GW" > "$PRIV/tg"; tok "registry-live-another" > "$PRIV/tw"
+check "the tokens were made" "$([ -s "$PRIV/tg" ] && [ -s "$PRIV/tw" ] && echo yes || echo no)" yes
+SID=-; for _ in $(seq 1 15); do SID=$(mcp_open "$PRIV/tg"); [ "$SID" != - ] && break; sleep "$NAP"; done
+check "a session opens with the token of the gateway's audience (the control for the refusals below)" "$([ "$SID" != - ] && echo yes || echo no)" yes
+if [ "$SID" = - ]; then
+  # why no session opened: the status and the start of the answer to initialize, the gateway's log (tokens cut), and what the gateway reports
+  printf 'header = "Authorization: Bearer %s"\n' "$(cat "$PRIV/tg")" > "$PRIV/cfg"
+  echo "       initialize answered: $(curl -s -m 20 -K "$PRIV/cfg" -o "$PRIV/body" -w '%{http_code}' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$INIT" "http://127.0.0.1:$PORT/mcp" 2>&1) $(head -c 400 "$PRIV/body" | tr '\n' ' ')"
+  $K logs -n "$TNS" -l "toolhive-name=$GW" --all-containers --tail=25 2>&1 | /usr/bin/grep -v "Kubernetes cache sync\|cache synced" | sed -E 's/eyJ[A-Za-z0-9._-]+/<jwt>/g' | cut -c1-300 | sed 's/^/       log: /'
+  $K get virtualmcpserver "$GW" -n "$TNS" -o json | jq -r '.status|(.phase//"-"), (.conditions[]?|select(.status!="True")|.type+"="+.status+" "+((.message//"")|.[0:200]))' | sed 's/^/       /'
+fi
+check "a token of another audience is refused (HTTP 401)" "$(mcp_code "$PRIV/tw")" 401
+check "no token is refused (HTTP 401)" "$(mcp_code -)" 401
+LIST=$(mcp_call "$PRIV/tg" "$SID" 2 tools/list '{}')
+check "tools/list returns exactly the one tool of the profile version, prefixed with the entry name" "$(jq -r '[.result.tools[]?.name]|join(" ")' <<<"$LIST" 2>/dev/null)" "${ENT}_query_vulnerability"
+check "the status of the profile version lists the same agent-side name" "$($K get toolprofileversion.openagentix.io/lookup.1 -n "$RNS" -o jsonpath='{.status.tools[*]}' 2>/dev/null)" "${ENT}_query_vulnerability"
+OKC=false; for _ in 1 2 3; do
+  CALL=$(mcp_call "$PRIV/tg" "$SID" 3 tools/call '{"name":"'"$ENT"'_query_vulnerability","arguments":{"package_name":"lodash","ecosystem":"npm","version":"4.17.15"}}')
+  [ "$(jq -r '(.error==null and .result!=null and ((.result.isError//false)==false))|tostring' <<<"$CALL" 2>/dev/null)" = true ] && { OKC=true; break; }; sleep "$NAP"
+done
+check "a call of the listed tool answers (the gateway reached the remote server through its entry)" "$OKC" true
+HID=$(mcp_call "$PRIV/tg" "$SID" 4 tools/call '{"name":"'"$ENT"'_get_vulnerability","arguments":{"id":"GHSA-jf85-cpcp-j695"}}')
+check "a tool of the same server that the version does not list is refused" "$(jq -r '((.error!=null) or (.result.isError==true))|tostring' <<<"$HID" 2>/dev/null)" true
+kill "$PF" 2>/dev/null; PF=""
+
+echo "# 5 the control: a gateway deleted by hand while its version is served comes back"
+$K delete virtualmcpserver "$GW" -n "$TNS" --wait=true >/dev/null 2>&1
+back() { [ -n "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)" ]; }
+wait_for "$WAIT" back && check "the served gateway is made again (a new uid)" "$([ "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}')" != "$GWUID" ] && echo new || echo same)" new || bad "the served gateway is made again" "not within ${WAIT} s"
+wait_for "$WAIT" ready gw_ready || bad "the made-again gateway is Ready" "not within ${WAIT} s"
+
+echo "# 6 retire: the gateway goes, and stays gone"
+# the credential value is searched for before the retirement, while the gateway exists
+{ $K get virtualmcpserver,mcpserverentry,mcpgroup,mcpexternalauthconfig,deployment,configmap,service,serviceaccount,rolebinding,role,networkpolicy,event -n "$TNS" -o json
+  $K get toolservers.openagentix.io,toolserverversions.openagentix.io,toolprofiles.openagentix.io,toolprofileversions.openagentix.io,registryapprovals.openagentix.io -n "$RNS" -o json
+  $K logs -n "$CPNS" deploy/openagentix-control-plane --tail=2000 2>&1
+  for p in $($K get pods -n "$TNS" -l "toolhive-name=$GW" -o name 2>/dev/null); do $K logs -n "$TNS" "$p" --all-containers --tail=500 2>&1; done
+  $K get events -n "$RNS" -o json
+  $K get events -n "$CPNS" -o json; } > "$PRIV/dump" 2>&1
+check "the control for the search: the dump holds the Secret's name" "$(/usr/bin/grep -c -F "$SEC" "$PRIV/dump" | awk '{print ($1>0)?"yes":"no"}')" yes
+check "the control for the patterns: each form of the value is found in a file that holds it" "$(for i in 1 2 3 4; do sed -n "${i}p" "$PRIV/vals" | sed 's/^/x/;s/$/y/' | /usr/bin/grep -c -F -f "$PRIV/vals"; done | tr -d ' \n')" 1111
+check "the canary credential value (whole, bare token, and the base64 of each) is in no object, event or log (searched by value, from a file)" "$(/usr/bin/grep -c -F -f "$PRIV/vals" "$PRIV/dump" | tr -d ' ')" 0
+approve ToolProfileVersion lookup.1 "" lookup-1-retired Retired >/dev/null || bad "the approver retires the profile version" "apply failed"
+R0=$(now)
+gone() { [ "$(count virtualmcpserver -n "$TNS" -l "openagentix.io/registry-gateway=$GW")" = 0 ]; }
+if wait_for $((GONE_BOUND * 2)) gone; then
+  T=$(( $(now) - R0 )); obs "the gateway was gone $T s after the retirement was applied (bound: $GONE_BOUND s)"
+  check "the gateway is gone within the stated bound" "$([ "$T" -le "$GONE_BOUND" ] && echo within || echo "over ($T s)")" within
+else bad "the gateway is gone" "still there after $((GONE_BOUND * 2)) s"; fi
+owned() { count mcpserverentry.toolhive.stacklok.dev,mcpexternalauthconfig.toolhive.stacklok.dev,mcpgroup.toolhive.stacklok.dev,serviceaccount,rolebinding.rbac.authorization.k8s.io,networkpolicy.networking.k8s.io -n "$TNS" -l "openagentix.io/registry-gateway=$GW"; }
+none_owned() { [ "$(owned)" = 0 ]; }
+wait_for 120 "nothing owned" none_owned
+check "no object of that gateway is left in the tools namespace" "$(owned)" 0
+sleep "$QUIET"
+check "the retired gateway does not come back during the quiet period ($QUIET s)" "$(count virtualmcpserver -n "$TNS" -l "openagentix.io/registry-gateway=$GW")" 0
+check "the profile does not say Ready once nothing is served" "$($K get toolprofile.openagentix.io/lookup -n "$RNS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" False
+# The chart's gateway is not the controller's: the same object (uid), never written by the controller (it is not among the field managers of the object), and the
+# controller never sent a delete or a write for it (its log). Each of the three fails if the controller touches the object.
+check "the chart's gateway tools-lookup is still there, the same object (uid)" "$($K get virtualmcpserver tools-lookup -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)" "$CHUID"
+check "the chart's gateway tools-lookup has the same generation (its spec was not written)" "$($K get virtualmcpserver tools-lookup -n "$TNS" -o jsonpath='{.metadata.generation}' 2>/dev/null)" "$CHGEN"
+CHMGR=$($K get virtualmcpserver tools-lookup -n "$TNS" -o jsonpath='{range .metadata.managedFields[*]}{.manager}{"\n"}{end}' 2>/dev/null)
+check "the control for the field managers: the list is not empty" "$([ -n "$CHMGR" ] && echo yes || echo no)" yes
+check "the controller is not a field manager of the chart's gateway" "$(printf '%s\n' "$CHMGR" | /usr/bin/grep -c -x 'openagentix-control-plane' | tr -d ' ')" 0
+CPLOG=$($K logs -n "$CPNS" deploy/openagentix-control-plane --tail=5000 2>&1)
+check "the control for the controller's log: it says the gateways it rendered" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep -c 'gateway_rendered' | awk '{print ($1>0)?"yes":"no"}')" yes
+check "the controller's log has no removal, refused delete or write that names tools-lookup" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep 'tools-lookup' | /usr/bin/grep -c -E 'gateway_removed|delete_refused|gateway_updated|gateway_rendered|gateway_repaired' | tr -d ' ')" 0
+# a write that the output guard or the API server refused logs pass_failed with the status (422 or 403): the run has none, and the log is read like the rest
+check "the controller's log has no refused write (pass_failed with 422 or 403)" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep 'pass_failed' | /usr/bin/grep -c -E '422|403|Forbidden' | tr -d ' ')" 0
+check "the controller's log has no name collision in this run (the control: the log is not empty of the registry)" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep -c 'gateway_name_collision' | tr -d ' ')" 0
+echo
+echo "registry-live: passed=$PASS failed=$FAIL"
+[ "$FAIL" = 0 ]

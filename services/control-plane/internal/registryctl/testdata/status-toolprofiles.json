@@ -2,7 +2,7 @@
   "conditions": [
     {
       "lastTransitionTime": "2026-12-28T10:00:00Z",
-      "message": "the version 1 is the one the profile would serve. This release renders no tool gateway for a registry profile, so nothing reports it ready",
+      "message": "no tool gateway has reported on the version 1, the one the profile serves",
       "observedGeneration": 1,
       "reason": "GatewayUnknown",
       "status": "Unknown",

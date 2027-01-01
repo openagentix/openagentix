@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -326,5 +327,94 @@ func TestListAllTakesItsOwnPageSizeAndBound(t *testing.T) {
 	}
 	if _, _, err := c.ListAll(context.Background(), defs, "kagent", "", 2, 4); err == nil {
 		t.Fatal("a list over the bound must fail, never be cut short")
+	}
+}
+
+// A refusal by one of the chart's own admission policies names the policy's sentence, and nothing else of the API's message: the sentence is static text of the
+// chart (internal/kube/denials.txt, the same set as the chart, checked in hack/ci/guardtest), so it holds no object data. Any other text, of another policy,
+// a webhook, a schema error or a quoted field value, is never repeated, even when it carries the same words.
+func TestAnAdmissionRefusalNamesOnlyASentenceOfTheChartsOwnPolicies(t *testing.T) {
+	msg := func(m string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "reason": "Invalid", "code": 422, "message": m})
+		}
+	}
+	apply := func(m string) string {
+		srv := httptest.NewServer(msg(m))
+		defer srv.Close()
+		c := kube.New(srv.URL, srv.Client(), func() (string, error) { return "tok", nil })
+		_, err := c.Get(context.Background(), defs, "kagent", "a")
+		return err.Error()
+	}
+	sentences := kube.ChartDenials()
+	if len(sentences) < 15 {
+		t.Fatalf("the chart's sentences are not loaded: %d", len(sentences))
+	}
+	first := sentences[0]
+	if got := apply(`virtualmcpservers.toolhive.stacklok.dev "x" is invalid: : ValidatingAdmissionPolicy 'openagentix-control-plane-guard-registry-gateway' with binding 'openagentix-control-plane-guard-registry-gateway' denied request: ` + first); !strings.HasSuffix(got, "422 Invalid: "+first) {
+		t.Fatalf("a sentence of the chart is repeated: %q", got)
+	}
+	for _, m := range []string{
+		`secrets "k" is forbidden: ValidatingAdmissionPolicy 'vendor-policy' with binding 'vb' denied request: value was CANARY-re461b`,
+		`agents.kagent.dev "a" is invalid: spec.description: Invalid value: "ValidatingAdmissionPolicy 'x' denied request: CANARY-re461b": too long`,
+		`admission webhook "w.example.invalid" denied the request: ValidatingAdmissionPolicy 'y' denied request: CANARY-re461b`,
+		`x is invalid: : ValidatingAdmissionPolicy 'openagentix-control-plane-guard-registry-gateway' with binding 'b' denied request: ` + first + ` CANARY-re461b`,
+		`x is invalid: : ValidatingAdmissionPolicy 'openagentix-control-plane-guard-registry-gateway' with binding 'b' denied request: CANARY-re461b ` + first,
+		`the object "secret-value-xyz" is invalid`,
+		// a policy that is not the chart's whose message ends with a sentence of the chart: only the policy name tells them apart
+		`secrets "k" is forbidden: ValidatingAdmissionPolicy 'vendor-policy' with binding 'vb' denied request: ` + first,
+	} {
+		if got := apply(m); strings.Contains(got, "CANARY") || strings.Contains(got, "secret-value-xyz") || strings.HasSuffix(got, first) || !strings.HasSuffix(got, "422 Invalid") {
+			t.Errorf("foreign text is not repeated: %q", got)
+		}
+	}
+}
+
+// ListNamed asks the API server for one name with a field selector and no label selector, so that an object of anyone is seen; it needs the list right only.
+func TestListNamedSendsAFieldSelectorAndNoLabelSelector(t *testing.T) {
+	s := kubetest.New()
+	defer s.Close()
+	c := newClient(t, s)
+	res := kube.Resource{Version: "v1", Plural: "serviceaccounts", Kind: "ServiceAccount", Namespaced: true}
+	s.Seed("serviceaccounts", kubetest.Object{"metadata": kubetest.Object{"namespace": "t", "name": "a"}})
+	s.Seed("serviceaccounts", kubetest.Object{"metadata": kubetest.Object{"namespace": "t", "name": "b", "labels": kubetest.Object{"x": "y"}}})
+	got, err := c.ListNamed(context.Background(), res, "t", "b")
+	if err != nil || len(got) != 1 || kube.Meta(got[0]).String("name") != "b" {
+		t.Fatalf("%v %v", got, err)
+	}
+	if none, err := c.ListNamed(context.Background(), res, "t", "zz"); err != nil || len(none) != 0 {
+		t.Fatalf("%v %v", none, err)
+	}
+	for _, r := range s.Matching("GET", "/api/v1/namespaces/t/serviceaccounts") {
+		if !strings.Contains(r.Query, "fieldSelector=metadata.name%3D") || strings.Contains(r.Query, "labelSelector") {
+			t.Errorf("%s", r.Query)
+		}
+	}
+}
+
+// ApplyObject gives back the object the API server kept, and DeleteUID removes an object only while it has the uid.
+func TestApplyObjectReturnsTheUidAndDeleteUIDChecksIt(t *testing.T) {
+	s := kubetest.New()
+	defer s.Close()
+	c := newClient(t, s)
+	res := kube.Resource{Version: "v1", Plural: "serviceaccounts", Kind: "ServiceAccount", Namespaced: true}
+	obj := kubetest.Object{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": kubetest.Object{"name": "a", "namespace": "t"}}
+	o, err := c.ApplyObject(context.Background(), res, "t", "a", obj)
+	uid := kube.Meta(o).String("uid")
+	if err != nil || uid == "" {
+		t.Fatalf("%v %v", o, err)
+	}
+	if err := c.DeleteUID(context.Background(), res, "t", "a", "not-the-uid"); !kube.IsConflict(err) {
+		t.Fatalf("a wrong uid: %v", err)
+	}
+	if _, ok := s.Get("serviceaccounts", "t", "a"); !ok {
+		t.Fatal("deleted with a wrong uid")
+	}
+	if err := c.DeleteUID(context.Background(), res, "t", "a", uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Get("serviceaccounts", "t", "a"); ok {
+		t.Fatal("not deleted with the uid")
 	}
 }

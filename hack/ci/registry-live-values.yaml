@@ -1,0 +1,30 @@
+# CI ONLY. Values of the live proof of the registry's tool gateways (ADR 0033 Amendment 7, hack/ci/registry-live.sh), on top of the quick start.
+# The registry is on, one served namespace (registry-ci, made before the install), the mode self, and the in-cluster proxy of the quick start's osv server is the one
+# listed remote origin (in either tools namespace, since mcp.serversNamespace decides where the proxy runs). The stub model answers (no paid call, no key, no token).
+#   kind create cluster --name openagentix --config hack/kind-config.yaml ; kubectl create namespace registry-ci
+#   PROFILE=quickstart VALUES_FILE=hack/ci/registry-live-values.yaml ./install.sh      then   REGISTRY_LIVE=1 hack/ci/registry-live.sh
+# The e2e workflow runs it on request (workflow_dispatch, input `registry_live`).
+mcp:
+  serversNamespace: openagentix-mcp-servers
+  virtual:
+    ownServiceAccounts: true
+    incomingAuth:
+      # Only for this job: the tool gateways trust the API server's own ServiceAccount tokens, so that hack/ci/registry-live.sh can make a token whose audience is a gateway's
+      # name and call it. The workflow puts the cluster CA into the ConfigMap below and binds the key discovery before the install (as hack/ci/tool-accounts-live.sh prepare
+      # does). Agents' tool calls do not work in a cluster installed with these values.
+      oidc:
+        issuer: https://kubernetes.default.svc.cluster.local
+        jwksUrl: https://kubernetes.default.svc/openid/v1/jwks
+        caBundle: {configMap: ci-apiserver-ca, key: ca.crt}
+controlPlane:
+  registry:
+    enabled: true
+    namespaces: [registry-ci]
+  policy:
+    registry:
+      approval:
+        defaultMode: self
+      breakGlassIdentities: [break-glass-ci]   # the proof's own clean-up deletes registry objects as this user (each use is a logged API request)
+      allowedRemoteOrigins:
+        - http://mcp-osv-proxy.openagentix-mcp-servers.svc.cluster.local:8080
+        - http://mcp-osv-proxy.mcp-tools.svc.cluster.local:8080

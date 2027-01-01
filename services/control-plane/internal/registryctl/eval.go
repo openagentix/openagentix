@@ -29,6 +29,9 @@ type snapshot struct {
 	stopped   map[registry.KnownKey]string // the versions of this item this run saw Retired or Deprecated, with the state (memory that only says no)
 	dels      uint64                       // the deletion counter of the namespace when the caches were copied
 	usedBy    int32                        // servers: the profiles that pin a version of it
+	held      registry.Held                // profiles: what the gateway controller holds back
+	facts     *GatewayFacts                // profiles: what the gateway controller knows of the gateways (immutable once stored)
+	reach     map[string]string            // servers: status.reachable of each version object
 }
 
 type orphan struct {
@@ -97,7 +100,7 @@ func (c *Controller) evaluate(ctx context.Context, k Key) {
 			continue
 		}
 		c.noteState(k.NS, vk, v, ns.Mode)
-		write(vk, v.Name, c.versionStatus(vk, v, o, snap.aobj, stamp))
+		write(vk, v.Name, c.versionStatus(vk, k.NS, v, o, snap, stamp))
 		for _, a := range v.Approvals {
 			if ao := snap.aobj[a.Name]; ao != nil {
 				write(api.RegistryApprovalKind, a.Name, c.approvalStatus(a, ao, stamp))
@@ -120,7 +123,7 @@ func (c *Controller) itemInput(k Key, snap snapshot, ns registry.Namespace) regi
 	return registry.ItemInput{
 		Namespace: ns, PlatformNamespace: c.platform, Policy: c.pol, Now: c.cfg.Now(),
 		Kind: k.Kind, Name: k.Name, Exists: snap.exists, Versions: snap.versions, Approvals: snap.approvals,
-		Known: snap.known, Stopped: snap.stopped, Servers: snap.servers, LoadedNamespaces: snap.loaded,
+		Known: snap.known, Stopped: snap.stopped, Servers: snap.servers, LoadedNamespaces: snap.loaded, Held: snap.held,
 	}
 }
 
@@ -273,8 +276,63 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 			}
 		}
 		s.usedBy = int32(len(profiles))
+		s.reach = map[string]string{}
+		for name := range c.versionsByItem[k] {
+			s.reach[name] = c.reachOf(registry.ServerKey{Namespace: k.NS, Name: name})
+		}
+	}
+	if k.Kind == api.ToolProfileKind {
+		if h := c.held[k]; len(h) > 0 {
+			s.held = make(registry.Held, len(h))
+			for vk, m := range h {
+				s.held[vk] = m
+			}
+		}
+		s.facts = c.facts[k]
+		if c.cfg.GatewayGate {
+			last := c.servedNow(k)
+			for name := range c.versionsByItem[k] {
+				if name == last {
+					continue
+				}
+				if g, ok := s.facts.version(name); ok && g.Ready == "True" {
+					continue
+				}
+				if s.held == nil {
+					s.held = registry.Held{}
+				}
+				vk := registry.VersionKey{Kind: api.ToolProfileVersionKind, Name: name}
+				if _, set := s.held[vk]; !set {
+					if last == "" {
+						s.held[vk] = "the tool gateway of the version " + versionOf(name, k.Name) + " is not ready yet, and the profile serves the version once it is"
+					} else {
+						s.held[vk] = "the tool gateway of the version " + versionOf(name, k.Name) + " is not ready yet, and the profile keeps serving the version it serves now until it is"
+					}
+				}
+			}
+		}
 	}
 	return s
+}
+
+// servedNow is the version object a profile item serves now: the one it served when it was last evaluated, and, in a process that has not evaluated it yet
+// (a restart), the one its stored status says. A version other than this one is not served until the tool gateway controller says its gateway is ready, so a
+// restart with no facts in memory holds every other version back instead of letting it through (ADR 0033 Amendment 7). Callers hold c.mu.
+func (c *Controller) servedNow(k Key) string {
+	if last := c.lastServed[k]; last != "" {
+		return last
+	}
+	it := c.stores[skey{k.NS, k.Kind}].objs[k.Name]
+	if it == nil || len(it.Status) == 0 {
+		return ""
+	}
+	var st struct {
+		ServedVersion string `json:"servedVersion"`
+	}
+	if json.Unmarshal(it.Status, &st) != nil || st.ServedVersion == "" {
+		return ""
+	}
+	return k.Name + "." + st.ServedVersion
 }
 
 // storeServerResults keeps the evaluated server versions for the profiles that pin them, and queues the profiles of every version whose result changed.

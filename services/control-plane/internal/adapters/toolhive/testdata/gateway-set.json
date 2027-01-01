@@ -1,0 +1,462 @@
+{
+  "children": [
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "annotations": {
+          "openagentix.io/registry-namespace": "team-a",
+          "openagentix.io/registry-profile": "lookup",
+          "openagentix.io/registry-version": "3"
+        },
+        "labels": {
+          "app.kubernetes.io/managed-by": "openagentix-control-plane",
+          "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+        },
+        "name": "tp-lookup-e151b19124b7efa0",
+        "namespace": "mcp-tools",
+        "ownerReferences": [
+          {
+            "apiVersion": "toolhive.stacklok.dev/v1beta1",
+            "blockOwnerDeletion": false,
+            "kind": "VirtualMCPServer",
+            "name": "tp-lookup-e151b19124b7efa0",
+            "uid": "uid-1"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "annotations": {
+          "openagentix.io/registry-namespace": "team-a",
+          "openagentix.io/registry-profile": "lookup",
+          "openagentix.io/registry-version": "3"
+        },
+        "labels": {
+          "app.kubernetes.io/managed-by": "openagentix-control-plane",
+          "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+        },
+        "name": "tp-lookup-e151b19124b7efa0",
+        "namespace": "mcp-tools",
+        "ownerReferences": [
+          {
+            "apiVersion": "toolhive.stacklok.dev/v1beta1",
+            "blockOwnerDeletion": false,
+            "kind": "VirtualMCPServer",
+            "name": "tp-lookup-e151b19124b7efa0",
+            "uid": "uid-1"
+          }
+        ]
+      },
+      "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "openagentix-registry-gateway"
+      },
+      "subjects": [
+        {
+          "kind": "ServiceAccount",
+          "name": "tp-lookup-e151b19124b7efa0",
+          "namespace": "mcp-tools"
+        }
+      ]
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {
+          "openagentix.io/registry-namespace": "team-a",
+          "openagentix.io/registry-profile": "lookup",
+          "openagentix.io/registry-version": "3"
+        },
+        "labels": {
+          "app.kubernetes.io/managed-by": "openagentix-control-plane",
+          "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+        },
+        "name": "tp-lookup-e151b19124b7efa0",
+        "namespace": "mcp-tools",
+        "ownerReferences": [
+          {
+            "apiVersion": "toolhive.stacklok.dev/v1beta1",
+            "blockOwnerDeletion": false,
+            "kind": "VirtualMCPServer",
+            "name": "tp-lookup-e151b19124b7efa0",
+            "uid": "uid-1"
+          }
+        ]
+      },
+      "spec": {
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "ate-system"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "app": "atenet-egress"
+                  }
+                }
+              },
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "kagent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/component": "controller",
+                    "app.kubernetes.io/name": "kagent"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 4483,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "app": "virtualmcpserver",
+            "toolhive-name": "tp-lookup-e151b19124b7efa0"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    },
+    {
+      "apiVersion": "toolhive.stacklok.dev/v1beta1",
+      "kind": "MCPGroup",
+      "metadata": {
+        "annotations": {
+          "openagentix.io/registry-namespace": "team-a",
+          "openagentix.io/registry-profile": "lookup",
+          "openagentix.io/registry-version": "3"
+        },
+        "labels": {
+          "app.kubernetes.io/managed-by": "openagentix-control-plane",
+          "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+        },
+        "name": "tp-lookup-e151b19124b7efa0",
+        "namespace": "mcp-tools",
+        "ownerReferences": [
+          {
+            "apiVersion": "toolhive.stacklok.dev/v1beta1",
+            "blockOwnerDeletion": false,
+            "kind": "VirtualMCPServer",
+            "name": "tp-lookup-e151b19124b7efa0",
+            "uid": "uid-1"
+          }
+        ]
+      },
+      "spec": {
+        "description": "Backends of the tool profile version team-a/lookup/3"
+      }
+    },
+    {
+      "apiVersion": "toolhive.stacklok.dev/v1beta1",
+      "kind": "MCPExternalAuthConfig",
+      "metadata": {
+        "annotations": {
+          "openagentix.io/registry-namespace": "team-a",
+          "openagentix.io/registry-profile": "lookup",
+          "openagentix.io/registry-version": "3"
+        },
+        "labels": {
+          "app.kubernetes.io/managed-by": "openagentix-control-plane",
+          "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+        },
+        "name": "ts-vulndb-37f95fe9b12e0b8b-noauth",
+        "namespace": "mcp-tools",
+        "ownerReferences": [
+          {
+            "apiVersion": "toolhive.stacklok.dev/v1beta1",
+            "blockOwnerDeletion": false,
+            "kind": "VirtualMCPServer",
+            "name": "tp-lookup-e151b19124b7efa0",
+            "uid": "uid-1"
+          }
+        ]
+      },
+      "spec": {
+        "type": "unauthenticated"
+      }
+    },
+    {
+      "apiVersion": "toolhive.stacklok.dev/v1beta1",
+      "kind": "MCPServerEntry",
+      "metadata": {
+        "annotations": {
+          "openagentix.io/registry-namespace": "team-a",
+          "openagentix.io/registry-profile": "lookup",
+          "openagentix.io/registry-version": "3"
+        },
+        "labels": {
+          "app.kubernetes.io/managed-by": "openagentix-control-plane",
+          "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+        },
+        "name": "ts-vulndb-37f95fe9b12e0b8b",
+        "namespace": "mcp-tools",
+        "ownerReferences": [
+          {
+            "apiVersion": "toolhive.stacklok.dev/v1beta1",
+            "blockOwnerDeletion": false,
+            "kind": "VirtualMCPServer",
+            "name": "tp-lookup-e151b19124b7efa0",
+            "uid": "uid-1"
+          }
+        ]
+      },
+      "spec": {
+        "allowPrivateEndpoint": true,
+        "externalAuthConfigRef": {
+          "name": "ts-vulndb-37f95fe9b12e0b8b-noauth"
+        },
+        "groupRef": {
+          "name": "tp-lookup-e151b19124b7efa0"
+        },
+        "headerForward": {
+          "addHeadersFromSecret": [
+            {
+              "headerName": "Authorization",
+              "valueSecretRef": {
+                "key": "value",
+                "name": "toolserver.team-a.vulndb.be94f7c5da9ac684"
+              }
+            }
+          ]
+        },
+        "remoteUrl": "http://vulndb.team-a.svc.cluster.local:8080/mcp",
+        "transport": "streamable-http"
+      }
+    },
+    {
+      "apiVersion": "toolhive.stacklok.dev/v1beta1",
+      "kind": "MCPExternalAuthConfig",
+      "metadata": {
+        "annotations": {
+          "openagentix.io/registry-namespace": "team-a",
+          "openagentix.io/registry-profile": "lookup",
+          "openagentix.io/registry-version": "3"
+        },
+        "labels": {
+          "app.kubernetes.io/managed-by": "openagentix-control-plane",
+          "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+        },
+        "name": "ts-docs-560658c69ee79ad7-noauth",
+        "namespace": "mcp-tools",
+        "ownerReferences": [
+          {
+            "apiVersion": "toolhive.stacklok.dev/v1beta1",
+            "blockOwnerDeletion": false,
+            "kind": "VirtualMCPServer",
+            "name": "tp-lookup-e151b19124b7efa0",
+            "uid": "uid-1"
+          }
+        ]
+      },
+      "spec": {
+        "type": "unauthenticated"
+      }
+    },
+    {
+      "apiVersion": "toolhive.stacklok.dev/v1beta1",
+      "kind": "MCPServerEntry",
+      "metadata": {
+        "annotations": {
+          "openagentix.io/registry-namespace": "team-a",
+          "openagentix.io/registry-profile": "lookup",
+          "openagentix.io/registry-version": "3"
+        },
+        "labels": {
+          "app.kubernetes.io/managed-by": "openagentix-control-plane",
+          "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+        },
+        "name": "ts-docs-560658c69ee79ad7",
+        "namespace": "mcp-tools",
+        "ownerReferences": [
+          {
+            "apiVersion": "toolhive.stacklok.dev/v1beta1",
+            "blockOwnerDeletion": false,
+            "kind": "VirtualMCPServer",
+            "name": "tp-lookup-e151b19124b7efa0",
+            "uid": "uid-1"
+          }
+        ]
+      },
+      "spec": {
+        "externalAuthConfigRef": {
+          "name": "ts-docs-560658c69ee79ad7-noauth"
+        },
+        "groupRef": {
+          "name": "tp-lookup-e151b19124b7efa0"
+        },
+        "remoteUrl": "https://docs.example/mcp",
+        "transport": "sse"
+      }
+    }
+  ],
+  "draft": {
+    "apiVersion": "toolhive.stacklok.dev/v1beta1",
+    "kind": "VirtualMCPServer",
+    "metadata": {
+      "annotations": {
+        "openagentix.io/registry-hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "openagentix.io/registry-namespace": "team-a",
+        "openagentix.io/registry-profile": "lookup",
+        "openagentix.io/registry-version": "3"
+      },
+      "labels": {
+        "app.kubernetes.io/managed-by": "openagentix-control-plane",
+        "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+      },
+      "name": "tp-lookup-e151b19124b7efa0",
+      "namespace": "mcp-tools"
+    },
+    "spec": {
+      "config": {
+        "aggregation": {
+          "conflictResolution": "prefix",
+          "conflictResolutionConfig": {
+            "prefixFormat": "{workload}_"
+          },
+          "defaultToolVisibility": "deny",
+          "tools": [
+            {
+              "filter": [
+                "query_vulnerability",
+                "list"
+              ],
+              "workload": "ts-vulndb-37f95fe9b12e0b8b"
+            },
+            {
+              "filter": [
+                "search"
+              ],
+              "workload": "ts-docs-560658c69ee79ad7"
+            }
+          ]
+        },
+        "audit": {
+          "enabled": true,
+          "includeRequestData": false,
+          "includeResponseData": false
+        }
+      },
+      "groupRef": {
+        "name": "tp-lookup-e151b19124b7efa0"
+      },
+      "incomingAuth": {
+        "authzConfig": {
+          "inline": {
+            "policies": [
+              "permit(principal, action == Action::\"call_tool\", resource == Tool::\"ts-docs-560658c69ee79ad7_search\");",
+              "permit(principal, action == Action::\"call_tool\", resource == Tool::\"ts-vulndb-37f95fe9b12e0b8b_list\");",
+              "permit(principal, action == Action::\"call_tool\", resource == Tool::\"ts-vulndb-37f95fe9b12e0b8b_query_vulnerability\");",
+              "permit(principal, action == Action::\"list_tools\", resource);"
+            ]
+          },
+          "type": "inline"
+        },
+        "oidcConfigRef": {
+          "audience": "tp-lookup-e151b19124b7efa0",
+          "name": "substrate-actor-jwt"
+        },
+        "type": "oidc"
+      },
+      "outgoingAuth": {
+        "source": "discovered"
+      },
+      "serviceAccount": "tp-lookup-e151b19124b7efa0"
+    }
+  },
+  "sealed": {
+    "apiVersion": "toolhive.stacklok.dev/v1beta1",
+    "kind": "VirtualMCPServer",
+    "metadata": {
+      "annotations": {
+        "openagentix.io/registry-hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "openagentix.io/registry-namespace": "team-a",
+        "openagentix.io/registry-profile": "lookup",
+        "openagentix.io/registry-render": "ff5f0a39706ae1f5",
+        "openagentix.io/registry-version": "3"
+      },
+      "labels": {
+        "app.kubernetes.io/managed-by": "openagentix-control-plane",
+        "openagentix.io/registry-gateway": "tp-lookup-e151b19124b7efa0"
+      },
+      "name": "tp-lookup-e151b19124b7efa0",
+      "namespace": "mcp-tools"
+    },
+    "spec": {
+      "config": {
+        "aggregation": {
+          "conflictResolution": "prefix",
+          "conflictResolutionConfig": {
+            "prefixFormat": "{workload}_"
+          },
+          "defaultToolVisibility": "deny",
+          "tools": [
+            {
+              "filter": [
+                "query_vulnerability",
+                "list"
+              ],
+              "workload": "ts-vulndb-37f95fe9b12e0b8b"
+            },
+            {
+              "filter": [
+                "search"
+              ],
+              "workload": "ts-docs-560658c69ee79ad7"
+            }
+          ]
+        },
+        "audit": {
+          "enabled": true,
+          "includeRequestData": false,
+          "includeResponseData": false
+        }
+      },
+      "groupRef": {
+        "name": "tp-lookup-e151b19124b7efa0"
+      },
+      "incomingAuth": {
+        "authzConfig": {
+          "inline": {
+            "policies": [
+              "permit(principal, action == Action::\"call_tool\", resource == Tool::\"ts-docs-560658c69ee79ad7_search\");",
+              "permit(principal, action == Action::\"call_tool\", resource == Tool::\"ts-vulndb-37f95fe9b12e0b8b_list\");",
+              "permit(principal, action == Action::\"call_tool\", resource == Tool::\"ts-vulndb-37f95fe9b12e0b8b_query_vulnerability\");",
+              "permit(principal, action == Action::\"list_tools\", resource);"
+            ]
+          },
+          "type": "inline"
+        },
+        "oidcConfigRef": {
+          "audience": "tp-lookup-e151b19124b7efa0",
+          "name": "substrate-actor-jwt"
+        },
+        "type": "oidc"
+      },
+      "outgoingAuth": {
+        "source": "discovered"
+      },
+      "serviceAccount": "tp-lookup-e151b19124b7efa0"
+    }
+  }
+}

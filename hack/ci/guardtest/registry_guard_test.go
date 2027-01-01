@@ -710,6 +710,9 @@ func TestRegistryPoliciesAreWiredSafely(t *testing.T) {
 			}
 		}
 		everyone := p.Name == "openagentix-registry-guard"
+		if p.Name == gwStatusGuard {
+			continue // it judges the gateways' own accounts, not the controller: see registry_gateway_status_test.go
+		}
 		if everyone && len(p.Spec.MatchConditions) != 0 {
 			t.Errorf("%s is for every user: no match condition", p.Name)
 		}
@@ -717,8 +720,9 @@ func TestRegistryPoliciesAreWiredSafely(t *testing.T) {
 			t.Errorf("%s must be limited to the controller's ServiceAccount", p.Name)
 		}
 	}
-	if len(found) != 2 {
-		t.Fatalf("want the two registry policies, got %v", found)
+	// the two of slice 1 and the output guard of the tool gateways (ADR 0033 Amendment 7)
+	if len(found) != 4 || !found["openagentix-control-plane-guard-registry-gateway"] || !found[gwStatusGuard] {
+		t.Fatalf("want the two registry policies, the gateway policy and the gateway status policy, got %v", found)
 	}
 	// the registry kinds are left to the policies above: the controller's catch-all policy excludes them
 	for _, p := range r.Policies {
@@ -758,7 +762,7 @@ func TestRegistryOffRendersNoRegistryPolicy(t *testing.T) {
 func TestRegistryOnGuardOtherStillRefusesAnythingElse(t *testing.T) {
 	e := regEngine(t)
 	runReg(t, e, []regCase{
-		{allow: deny, msg: "the control plane may only write", req: request{Name: "deny: the controller creates a ToolHive object", User: controller, Op: "CREATE", Group: "toolhive.stacklok.dev", Resource: "virtualmcpservers", Namespace: "mcp-tools", ObjName: "x", Object: m{"metadata": m{"name": "x"}}}},
+		{allow: deny, msg: "the control plane may only write", req: request{Name: "deny: the controller creates a ToolHive object", User: controller, Op: "CREATE", Group: "toolhive.stacklok.dev", Resource: "virtualmcpservers", Namespace: "other-team", ObjName: "x", Object: m{"metadata": m{"name": "x"}}}},
 		{allow: deny, msg: "the control plane may only write", req: request{Name: "deny: the controller creates a toolservers object of ANOTHER group", User: controller, Op: "CREATE", Group: "example.com", Resource: "toolservers", Namespace: "kagent", ObjName: "x", Object: m{"metadata": m{"name": "x"}}}},
 	})
 }

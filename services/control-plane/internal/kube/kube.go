@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,10 +73,56 @@ type Error struct {
 	Op     string
 	Code   int
 	Reason string
+	// Denial is the sentence of an admission policy that refused the request, and nothing else of the API's message (see denial).
+	Denial string
 }
 
 func (e *Error) Error() string {
+	if e.Denial != "" {
+		return fmt.Sprintf("kubernetes API: %s: %d %s: %s", e.Op, e.Code, e.Reason, e.Denial)
+	}
 	return fmt.Sprintf("kubernetes API: %s: %d %s", e.Op, e.Code, e.Reason)
+}
+
+// denialMark is what the API server writes before the sentence of a policy that refused a request.
+const denialMark = "denied request: "
+
+// denials are the sentences of the chart's own admission policies for the tool gateways (denials.txt, one for each line). The guard test in hack/ci/guardtest
+// checks that the file and the chart are the same set.
+//
+//go:embed denials.txt
+var denialsText string
+
+var denials = func() []string {
+	var out []string
+	for _, l := range strings.Split(strings.TrimRight(denialsText, "\n"), "\n") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}()
+
+// ChartDenials returns the sentences that an error may repeat.
+func ChartDenials() []string { return append([]string(nil), denials...) }
+
+// denial returns the sentence of a chart policy that refused the request, and "" for everything else. It repeats a sentence only when the API's message names a
+// chart policy (openagentix-...) and ends with exactly one of the chart's sentences, so no other text is ever copied: the message of a vendor policy, of a webhook
+// or of a schema error may quote what was sent, and this error reaches the status that teams read.
+func denial(b []byte) string {
+	var s struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(b, &s)
+	if !strings.Contains(s.Message, "ValidatingAdmissionPolicy 'openagentix-") {
+		return ""
+	}
+	for _, d := range denials {
+		if strings.HasSuffix(s.Message, denialMark+d) {
+			return d
+		}
+	}
+	return ""
 }
 
 // ErrGone means the resourceVersion is too old: list again.
@@ -193,7 +240,7 @@ func (c *Client) do(ctx context.Context, op, method, path string, q url.Values, 
 		return nil, fmt.Errorf("kubernetes API: %s: read response: %w", op, err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, &Error{Op: op, Code: resp.StatusCode, Reason: reason(raw)}
+		return nil, &Error{Op: op, Code: resp.StatusCode, Reason: reason(raw), Denial: denial(raw)}
 	}
 	var out Object
 	if len(bytes.TrimSpace(raw)) > 0 {
@@ -261,13 +308,37 @@ func (c *Client) ListAll(ctx context.Context, r Resource, ns, selector string, p
 
 // Apply writes obj with server-side apply, forcing conflicts: the controller owns the fields it sends.
 func (c *Client) Apply(ctx context.Context, r Resource, ns, name string, obj Object) error {
+	_, err := c.ApplyObject(ctx, r, ns, name, obj)
+	return err
+}
+
+// ApplyObject is Apply that returns the object the API server kept (its uid says which object was written).
+func (c *Client) ApplyObject(ctx context.Context, r Resource, ns, name string, obj Object) (Object, error) {
 	b, err := json.Marshal(obj)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	q := url.Values{"fieldManager": {FieldManager}, "force": {"true"}}
-	_, err = c.do(ctx, opName("apply", r, name), http.MethodPatch, r.path(ns, name, ""), q, "application/apply-patch+yaml", b)
-	return err
+	return c.do(ctx, opName("apply", r, name), http.MethodPatch, r.path(ns, name, ""), q, "application/apply-patch+yaml", b)
+}
+
+// ListNamed reads the objects of one kind that have one name, with a field selector on metadata.name and no label selector: it answers whether an object is
+// at the name at all, whoever made it. At most one object has a name, so the answer is one small page. The RBAC of a list covers it (no get is needed).
+func (c *Client) ListNamed(ctx context.Context, r Resource, ns, name string) ([]Object, error) {
+	q := url.Values{"fieldSelector": {"metadata.name=" + name}, "limit": {"2"}}
+	out, err := c.do(ctx, opName("list", r, ""), http.MethodGet, r.path(ns, "", ""), q, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var items []Object
+	if l, ok := out["items"].([]any); ok {
+		for _, it := range l {
+			if m, ok := it.(map[string]any); ok && Meta(m).String("name") == name {
+				items = append(items, m)
+			}
+		}
+	}
+	return items, nil
 }
 
 // PatchMerge sends a JSON merge patch, to the subresource when sub is not empty.
@@ -296,6 +367,16 @@ func (c *Client) Update(ctx context.Context, r Resource, ns, name string, obj Ob
 		return nil, err
 	}
 	return c.do(ctx, opName("update", r, name), http.MethodPut, r.path(ns, name, ""), nil, "application/json", b)
+}
+
+// DeleteUID removes an object only when it still has the uid: a different object that was made at the same name in the meantime is left alone.
+func (c *Client) DeleteUID(ctx context.Context, r Resource, ns, name, uid string) error {
+	b, err := json.Marshal(Object{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": Object{"uid": uid}})
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, opName("delete", r, name), http.MethodDelete, r.path(ns, name, ""), nil, "application/json", b)
+	return err
 }
 
 // Delete removes an object.
@@ -351,22 +432,31 @@ func (s *Stream) Next() (Event, error) {
 
 // Watch opens a watch from resourceVersion rv. The stream ends when ctx is done or the server closes it.
 func (c *Client) Watch(ctx context.Context, r Resource, ns, rv string) (*Stream, error) {
-	return c.watch(ctx, r, ns, "", rv)
+	return c.watch(ctx, r, ns, "", "", rv)
+}
+
+// WatchSelected opens a watch from resourceVersion rv on the objects that a label selector picks: the same selector a list of them uses, so that the list and
+// the watch show one set of objects.
+func (c *Client) WatchSelected(ctx context.Context, r Resource, ns, selector, rv string) (*Stream, error) {
+	return c.watch(ctx, r, ns, "", selector, rv)
 }
 
 // WatchNamed opens a watch on one object by name (a field selector on metadata.name). A Role that names the object with
 // resourceNames allows exactly this request and no wider one.
 func (c *Client) WatchNamed(ctx context.Context, r Resource, ns, name, rv string) (*Stream, error) {
-	return c.watch(ctx, r, ns, name, rv)
+	return c.watch(ctx, r, ns, name, "", rv)
 }
 
-func (c *Client) watch(ctx context.Context, r Resource, ns, name, rv string) (*Stream, error) {
+func (c *Client) watch(ctx context.Context, r Resource, ns, name, selector, rv string) (*Stream, error) {
 	q := url.Values{"watch": {"true"}, "allowWatchBookmarks": {"true"}}
 	if rv != "" {
 		q.Set("resourceVersion", rv)
 	}
 	if name != "" {
 		q.Set("fieldSelector", "metadata.name="+name)
+	}
+	if selector != "" {
+		q.Set("labelSelector", selector)
 	}
 	req, err := c.newRequest(ctx, http.MethodGet, r.path(ns, "", ""), q, "", nil)
 	if err != nil {

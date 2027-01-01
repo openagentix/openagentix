@@ -8,7 +8,7 @@ description: Reference for the registry kinds ToolServer, ToolServerVersion, Too
 
 The registry is a governed list of tool servers and tool profiles. A team publishes a version, a person approves it, and agents may use only what is approved. The design is [ADR 0033](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0033-governed-tool-registry.md), with Amendment 1.
 
-Status of this API: **available but off by default. The controller writes status; it does not act on agents.** The five kinds, their admission guard and their Roles exist behind the chart value `controlPlane.registry.enabled`. With the registry on, the controller watches the five kinds and writes their status: the state of every version, which approvals count, the Accepted and Ready conditions. **That is all it does.** It does not render a tool gateway object from a version, it does not resolve a reference, and an agent cannot refer to a registry profile: `spec.toolProfileRef` is refused with "not available yet". So an approval or a retirement changes what status says and nothing that runs. Nothing is proven on a cluster beyond the API server tests of the CRDs and the guard and the offline tests listed in [what works](../what-works.md). The version is `v1alpha1`, so fields may change. Read the [API conventions](./api-conventions.md).
+Status of this API: **available but off by default. The controller writes status and renders a tool gateway for each served team profile version (ADR 0033 Amendment 7); no agent uses those gateways yet.** The five kinds, their admission guard and their Roles exist behind the chart value `controlPlane.registry.enabled`. With the registry on, the controller watches the five kinds and writes their status: the state of every version, which approvals count, the Accepted and Ready conditions. **That is all it does.** It does not render a tool gateway object from a version, it does not resolve a reference, and an agent cannot refer to a registry profile: `spec.toolProfileRef` is refused with "not available yet". So an approval or a retirement changes what status says and nothing that runs. Nothing is proven on a cluster beyond the API server tests of the CRDs and the guard and the offline tests listed in [what works](../what-works.md). The version is `v1alpha1`, so fields may change. Read the [API conventions](./api-conventions.md).
 
 Parts of this page are generated from the code, between `generated:begin` and `generated:end` comments. Do not edit them by hand: run `hack/docs/gen-reference.sh`. A test fails when a page and the code differ.
 
@@ -21,6 +21,8 @@ It needs `controlPlane.enabled: true`, `mcp.virtual.ownServiceAccounts: true` an
 |---|---|
 | `controlPlane.registry.enabled` | `false` |
 | `controlPlane.registry.namespaces` | `[]` |
+| `controlPlane.registry.maxGatewaysPerNamespace` | `20` |
+| `controlPlane.registry.maxGateways` | `200` |
 | `controlPlane.registry.quota` | `{"toolServers":1000,"toolServerVersions":10000,"toolProfiles":2000,"toolProfileVersions":10000,"registryApprovals":50000}` |
 <!-- generated:end rg-switch-defaults -->
 
@@ -500,9 +502,9 @@ These are the reasons the controller writes. It checks each reason against this 
 | `ToolProfile` | `Ready` | `PolicyViolation` | False | a version of the profile names a server version the policy does not admit, or a tool that server version does not offer; the message says which |
 | `ToolProfile` | `Ready` | `Lapsed` | False | a server version a version of the profile names has no approval that counts now, so a new use waits |
 | `ToolProfile` | `Ready` | `Unknown` | Unknown | a server version the profile names is in a namespace the controller has not loaded: nothing was decided, it tries again. Also used when the API server refused the full status (see the same reason of the other kinds) |
-| `ToolProfile` | `Ready` | `NotRendered` | False | the served version is not on the tool gateway yet, or a gateway cap held it back; the message names the cap |
+| `ToolProfile` | `Ready` | `NotRendered` | False | the version is not on a ready tool gateway yet, a gateway cap held it back, or its gateway name is in use by another profile version (the message starts with NameCollision); the message says which |
 | `ToolProfile` | `Ready` | `GatewayNotReady` | False | the tool gateway reports it not ready |
-| `ToolProfile` | `Ready` | `GatewayUnknown` | Unknown | no report from the tool gateway. In this release the controller renders no tool gateway for a registry profile, so a profile that has a version to serve is always Unknown here |
+| `ToolProfile` | `Ready` | `GatewayUnknown` | Unknown | no report from the tool gateway yet: the controller has not read the gateway of the served version, or the gateway does not report a state. Without the gateway settings in the catalog (the registry on but no gateways) a profile that has a version to serve stays Unknown |
 | `ToolProfile` | `Synced` | `Synced` | True | the last pass could read everything it needed |
 | `ToolProfile` | `Synced` | `TransientError` | False | a read failed; the other conditions are the last known state |
 | `ToolProfileVersion` | `Accepted` | `Accepted` | True | the version passes the schema, the policy and its reference checks |
@@ -635,7 +637,7 @@ These are the reasons the logic returns. When the controller writes them to stat
 | `Ready` | item | at least one version can be served |
 | `AllRetired` | item | every version is retired or blocked |
 | `ServerRetired` | item, version | a server version the profile version pins is retired |
-| `NotRendered` | item, version | a cap of the tool gateways holds the version back |
+| `NotRendered` | item, version | a cap of the tool gateways, a name collision, or a gateway that is not ready yet holds the version back |
 | `ToolRetired` | resolution | the version the agent uses is retired: its tools stop |
 | `ToolBlocked` | resolution | the version the agent uses is on the deny list: its tools stop |
 | `PreviousGenerationRunning` | resolution | the changed definition is refused and the previous one keeps running |

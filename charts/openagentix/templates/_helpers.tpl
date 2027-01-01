@@ -628,7 +628,22 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- $r := ((.Values.controlPlane | default dict).policy | default dict).registry | default dict -}}
 {{- $a := $r.approval | default dict -}}
 {{- $b := $r.blocked | default dict -}}
-{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) "allowedRemoteOrigins" ($r.allowedRemoteOrigins | default list) "quota" (include "oa.regQuota" . | fromJson) | toJson -}}
+{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) "allowedRemoteOrigins" ($r.allowedRemoteOrigins | default list) "quota" (include "oa.regQuota" . | fromJson) "gateways" (include "oa.regGatewayCaps" . | fromJson) | toJson -}}
+{{- end -}}
+
+{{/* The caps of the tool gateways the controller renders (ADR 0033 Amendment 7, point 4), as JSON {maxPerNamespace, max}. The defaults are the design targets of section 7. */}}
+{{- define "oa.regGatewayCaps" -}}
+{{- $r := (((.Values.controlPlane | default dict).registry) | default dict) -}}
+{{- dict "maxPerNamespace" (int64 (default 20 $r.maxGatewaysPerNamespace)) "max" (int64 (default 200 $r.maxGateways)) | toJson -}}
+{{- end -}}
+
+{{/* The settings of the tool gateways of the registry for the catalog (tools.toolhive.registryGateways, ADR 0033 Amendment 7), as JSON: the one Role of every gateway, the
+chart's shared identity settings, the port, the prefix and the two callers a gateway admits (the same two peers as openagentix-vmcp-ingress in networkpolicy.yaml). */}}
+{{- define "oa.regGatewaySettings" -}}
+{{- $n := .Values.networkPolicy -}}
+{{- $peers := list (dict "namespace" $n.substrate.namespace "podLabels" $n.substrate.egressPodLabels) -}}
+{{- if .Values.kagent.enabled }}{{ $peers = append $peers (dict "namespace" .Values.kagent.namespace "podLabels" $n.controllerPodLabels) }}{{ end -}}
+{{- dict "role" "openagentix-registry-gateway" "identityConfig" .Values.mcp.virtual.incomingAuth.oidc.name "port" (int .Values.mcp.virtual.port) "prefixFormat" .Values.mcp.virtual.prefixFormat "peers" $peers | toJson -}}
 {{- end -}}
 
 {{/* The object counts of the ResourceQuota of a served namespace (controlPlane.registry.quota), as JSON {toolServers, toolServerVersions, toolProfiles, toolProfileVersions, registryApprovals}. The defaults are the design targets of ADR 0033 section 7. */}}
@@ -651,6 +666,15 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- /* ADR 0033, section 4: without both switches of ADR 0031 every tool gateway pod can read every team's credential Secret, and a derived Secret name would isolate nothing */ -}}
 {{- if not (and .Values.mcp.enabled .Values.mcp.virtual.ownServiceAccounts) }}{{ fail "controlPlane.registry.enabled needs mcp.enabled=true and mcp.virtual.ownServiceAccounts=true (ADR 0033, section 4: otherwise every tool gateway pod could read every team's credential Secret)" }}{{ end -}}
 {{- if not .Values.mcp.serversNamespace }}{{ fail "controlPlane.registry.enabled needs mcp.serversNamespace to be set (ADR 0033, section 4; ADR 0031 Amendment 1): image servers and their runners must live apart from the tool gateways' Secrets" }}{{ end -}}
+{{- /* ADR 0033 Amendment 7: the audience of a registry gateway is its own name, so the shared identity settings must be oidc */ -}}
+{{- if ne (toString .Values.mcp.virtual.incomingAuth.type) "oidc" }}{{ fail "controlPlane.registry.enabled needs mcp.virtual.incomingAuth.type=oidc (ADR 0033 Amendment 7: each registry tool gateway takes calls only with its own audience)" }}{{ end -}}
+{{- range $k := list "maxGatewaysPerNamespace" "maxGateways" -}}
+{{- if hasKey $r $k -}}
+{{- $v := get $r $k -}}
+{{- if not (and (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) (eq (float64 (int64 $v)) (float64 $v)) (ge (int64 $v) 1) (le (int64 $v) 100000)) }}{{ fail (printf "controlPlane.registry.%s must be a whole number from 1 to 100000, got %v" $k $v) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- if gt (int64 (index (include "oa.regGatewayCaps" . | fromJson) "maxPerNamespace")) (int64 (index (include "oa.regGatewayCaps" . | fromJson) "max")) }}{{ fail "controlPlane.registry.maxGatewaysPerNamespace must not be more than controlPlane.registry.maxGateways" }}{{ end -}}
 {{- $qt := $r.quota | default dict -}}
 {{- if not (kindIs "map" $qt) }}{{ fail "controlPlane.registry.quota must be a map of the five counts: toolServers, toolServerVersions, toolProfiles, toolProfileVersions, registryApprovals" }}{{ end -}}
 {{- range $k, $v := $qt -}}
@@ -925,6 +949,7 @@ the users from the render and fails if one is missing. */ -}}
     "reservedNames" $reserved -}}
 {{- if include "oa.epOn" . }}{{ $_ := set $cat.namespaces "endpoints" (include "oa.epNamespaces" . | fromJsonArray) }}{{ end -}}
 {{- if $chartProfiles }}{{ $_ := set $cat.tools.toolhive "chartProfiles" $chartProfiles }}{{ end -}}
+{{- if include "oa.regOn" . }}{{ $_ := set $cat.tools.toolhive "registryGateways" (include "oa.regGatewaySettings" . | fromJson) }}{{ end -}}
 {{- if include "oa.serversNs" . }}{{ $_ := set $cat.namespaces "servers" (include "oa.serversNs" .) }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $ca := .Values.controlPlane.containerAgents -}}
@@ -1457,4 +1482,32 @@ roleRef:
 {{- else if regexMatch "^[1-9][0-9]*Gi$" $q -}}{{ mul (int (trimSuffix "Gi" $q)) 1024 }}
 {{- else -}}0
 {{- end -}}
+{{- end -}}
+
+{{- /* The step-aside of the other guards (ADR 0033 Amendment 7): true for a request that the registry gateway guard judges, and for no other. It names the exact kind
+(no subresource), the tools namespace, and an object that carries the controller's two labels; every other request stays under the other guards, whatever its
+kind or subresource (serviceaccounts/token and virtualmcpservers/status, for one, are still judged there). The expression is a CEL text that is true when the
+other guard must look at the request. */ -}}
+{{- /* The seven kinds of a registry tool gateway, each paired with its API group: ONE list. The gateway guard's resourceRules and the step-aside of the other
+guards are both made from it, so a kind cannot be released by the step-aside and be missing from the guard that judges it (a same-named resource of another
+group was, in the first version). It is a JSON list of {group, resources}. */ -}}
+{{- define "oa.regGatewayKinds" -}}
+{{- toJson (list (dict "group" "toolhive.stacklok.dev" "resources" (list "virtualmcpservers" "mcpgroups" "mcpserverentries" "mcpexternalauthconfigs")) (dict "group" "" "resources" (list "serviceaccounts")) (dict "group" "rbac.authorization.k8s.io" "resources" (list "rolebindings")) (dict "group" "networking.k8s.io" "resources" (list "networkpolicies"))) -}}
+{{- end -}}
+
+{{- /* The operations the gateway guard matches, as a JSON list: ONE list. The guard's resourceRules and the step-aside are both made from it, so an operation that the
+gateway guard does not judge (a CONNECT) is never released from the other guards. */ -}}
+{{- define "oa.regGatewayOperations" -}}
+{{- toJson (list "CREATE" "UPDATE" "DELETE") -}}
+{{- end -}}
+
+{{- define "oa.regGatewayMine" -}}
+{{- $o := "dyn(request.operation == 'DELETE' ? oldObject : object)" -}}
+{{- $pairs := list -}}
+{{- range $k := (include "oa.regGatewayKinds" . | fromJsonArray) -}}
+{{- $rs := list -}}{{- range $r := $k.resources -}}{{- $rs = append $rs (printf "'%s'" $r) -}}{{- end -}}
+{{- $pairs = append $pairs (printf "(request.resource.group == '%s' && request.resource.resource in [%s])" $k.group (join ", " $rs)) -}}
+{{- end -}}
+{{- $ops := list -}}{{- range $op := (include "oa.regGatewayOperations" . | fromJsonArray) -}}{{- $ops = append $ops (printf "'%s'" $op) -}}{{- end -}}
+{{- printf "!((!has(request.subResource) || request.subResource == '') && request.operation in [%s] && request.namespace == %s && (%s) && has(%s.metadata.labels) && 'openagentix.io/registry-gateway' in %s.metadata.labels && 'app.kubernetes.io/managed-by' in %s.metadata.labels && %s.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane')" (join ", " $ops) (.Values.mcp.namespace | toJson) (join " || " $pairs) $o $o $o $o -}}
 {{- end -}}

@@ -67,7 +67,7 @@ var Codes = []CodeDoc{
 	{CodeReady, "item", "at least one version can be served", "ToolServer/Ready"},
 	{CodeAllRetired, "item", "every version is retired or blocked", "ToolServer/Ready"},
 	{CodeServerRetired, "item,version", "a server version the profile version pins is retired", "ToolProfile/Ready"},
-	{CodeNotRendered, "item,version", "a cap of the tool gateways holds the version back", "ToolProfile/Ready"},
+	{CodeNotRendered, "item,version", "a cap of the tool gateways, a name collision, or a gateway that is not ready yet holds the version back", "ToolProfile/Ready"},
 	{CodeToolRetired, "resolution", "the version the agent uses is retired: its tools stop", ""},
 	{CodeToolBlocked, "resolution", "the version the agent uses is on the deny list: its tools stop", ""},
 	{CodeUnknown, "resolution", "an object that is needed is not in the cache: nothing is changed, try again (this is not a refusal)", ""},

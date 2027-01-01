@@ -140,6 +140,10 @@ func (c *Controller) profileEvaluated(k Key, res registry.ItemResult) {
 	b, err := json.Marshal(res)
 	sum := sha256.Sum256(b)
 	c.mu.Lock()
+	if c.lastServed[k] != res.ServedObject {
+		c.lastServed[k] = res.ServedObject
+		c.gen++
+	}
 	prev, had := c.profHash[k]
 	changed := err != nil || !had || prev != sum
 	if err == nil {

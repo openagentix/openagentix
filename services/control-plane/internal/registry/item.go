@@ -69,7 +69,7 @@ func counts(r *VersionResult) bool {
 // servable: the version has a counting approval now (Approved, or Deprecated on top of one), and nothing stops or holds it. A lapsed
 // or draft version is never served: all it can get is to be kept by an agent that already runs it.
 func servable(r *VersionResult) bool {
-	return counts(r) && r.Accepted && !r.Blocked && !r.seedUnknown && r.KeepRunning.Allowed && pinsOK(r) && r.Held == "" && !r.BeyondCap
+	return r.CouldServe() && r.Held == ""
 }
 
 // evalItem evaluates one item and its versions. byVersion holds the approvals that name each version.

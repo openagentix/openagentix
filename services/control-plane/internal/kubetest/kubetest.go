@@ -231,7 +231,13 @@ func matches(o Object, selector string) bool {
 	}
 	labels, _ := meta(o)["labels"].(Object)
 	for _, part := range strings.Split(selector, ",") {
-		k, v, _ := strings.Cut(part, "=")
+		k, v, eq := strings.Cut(part, "=")
+		if !eq { // "key" alone selects every object that has the label
+			if _, ok := labels[k]; !ok {
+				return false
+			}
+			continue
+		}
 		if labels[k] != v {
 			return false
 		}
@@ -319,10 +325,25 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch {
 	case r.Method == http.MethodGet && name == "" && q.Get("watch") == "true":
-		s.watch(w, r, plural, ns, q.Get("resourceVersion"))
+		s.watch(w, r, plural, ns, q.Get("resourceVersion"), q.Get("labelSelector"))
 	case r.Method == http.MethodGet && name == "":
 		s.mu.Lock()
 		items := s.list(plural, ns, q.Get("labelSelector"))
+		if fs := q.Get("fieldSelector"); fs != "" {
+			want, ok := strings.CutPrefix(fs, "metadata.name=")
+			if !ok {
+				s.mu.Unlock()
+				status(w, 400, "BadRequest")
+				return
+			}
+			kept := items[:0]
+			for _, o := range items {
+				if meta(o)["name"] == want {
+					kept = append(kept, o)
+				}
+			}
+			items = kept
+		}
 		rv := strconv.Itoa(s.rv)
 		s.mu.Unlock()
 		md := Object{"resourceVersion": rv}
@@ -354,7 +375,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPut:
 		s.update(w, plural, ns, name, body)
 	case r.Method == http.MethodDelete:
-		s.delete(w, plural, ns, name)
+		s.delete(w, plural, ns, name, body)
 	default:
 		status(w, 405, "MethodNotAllowed")
 	}
@@ -394,9 +415,10 @@ func (s *Server) patch(w http.ResponseWriter, plural, ns, name, sub, ct string, 
 	switch {
 	case !exists && apply:
 		meta(p)["namespace"] = ns
+		sent := leafPaths(p) // what the applier sent, before the server adds its own fields
 		s.stampNew(p)
 		s.objs[k] = p
-		s.owned[k] = leafPaths(p)
+		s.owned[k] = sent
 		s.emit(plural, ns, "ADDED", p)
 		writeJSON(w, 201, deepCopy(p))
 		return
@@ -520,13 +542,22 @@ func (s *Server) update(w http.ResponseWriter, plural, ns, name string, body []b
 	writeJSON(w, 200, deepCopy(o))
 }
 
-func (s *Server) delete(w http.ResponseWriter, plural, ns, name string) {
+func (s *Server) delete(w http.ResponseWriter, plural, ns, name string, body []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := key(plural, ns, name)
 	o, ok := s.objs[k]
 	if !ok {
 		status(w, 404, "NotFound")
+		return
+	}
+	var opts struct {
+		Preconditions struct {
+			UID string `json:"uid"`
+		} `json:"preconditions"`
+	}
+	if len(body) > 0 && json.Unmarshal(body, &opts) == nil && opts.Preconditions.UID != "" && meta(o)["uid"] != opts.Preconditions.UID {
+		status(w, 409, "Conflict")
 		return
 	}
 	if fin, _ := meta(o)["finalizers"].([]any); len(fin) > 0 {
@@ -544,7 +575,7 @@ func (s *Server) delete(w http.ResponseWriter, plural, ns, name string) {
 	writeJSON(w, 200, Object{"kind": "Status", "status": "Success"})
 }
 
-func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since string) {
+func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since, selector string) {
 	k := plural + "/" + ns
 	s.mu.Lock()
 	mode := s.gone[k]
@@ -583,9 +614,26 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since
 	for {
 		s.mu.Lock()
 		var batch []event
+		// like the real watch cache: an object that stops matching the selector is sent as DELETED (the watcher must forget it), and an object that was never
+		// shown is not. The whole history is walked, so that what matched before the watch began is known to have been shown.
+		shown := map[string]bool{}
 		for _, e := range s.events[k] {
-			if e.rv > from {
-				batch = append(batch, e)
+			name, _ := meta(e.obj)["name"].(string)
+			switch {
+			case matches(e.obj, selector):
+				shown[name] = e.typ != "DELETED"
+				if e.rv > from {
+					batch = append(batch, e)
+				}
+			case shown[name] && e.typ != "DELETED":
+				shown[name] = false
+				if e.rv > from {
+					gone := e
+					gone.typ = "DELETED"
+					batch = append(batch, gone)
+				}
+			default:
+				shown[name] = false
 			}
 		}
 		s.mu.Unlock()

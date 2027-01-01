@@ -472,6 +472,12 @@ spec:
         resources: [toolservers, toolservers/status, toolserverversions, toolserverversions/status, toolprofiles, toolprofiles/status, toolprofileversions, toolprofileversions/status, registryapprovals, registryapprovals/status]
   {{- end }}
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
+  {{- if include "oa.regOn" . }}
+    # the tool gateways of the registry (ADR 0033 Amendment 7): an object of the seven kinds of a gateway in the tools namespace that carries the controller's two labels
+    # is judged by control-plane-guard-registry-gateway.yaml (the exact kind, never a subresource); everything else stays here
+    - name: not-a-registry-gateway-object
+      expression: {{ include "oa.regGatewayMine" . | toJson }}
+  {{- end }}
   validations:
     # The controller's ServiceAccount writes Secrets, one ConfigMap, the five kagent kinds and its own definitions, and nothing else.
     - message: "the control plane may only write Secrets, its key ConfigMap, the kagent kinds it owns and the status and finalizer of its AgentDefinitions; this write is refused"
