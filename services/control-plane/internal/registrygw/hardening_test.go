@@ -11,6 +11,7 @@ import (
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/adapters/toolhive"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
+	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
 )
 
@@ -409,5 +410,83 @@ func TestAnObjectOfAnotherOwnerAtADerivedNameReceivesNoWriteForAnyOfTheSevenKind
 				t.Errorf("a version was served: %q", e.served("lookup"))
 			}
 		})
+	}
+}
+
+// ---- round 2: a stale stored servedVersion is only a hint ----
+
+// v2 is served and ready and the gateway of v1 is gone. The stored status says v1 again (a status write was lost before a crash), and the controller restarts. The
+// gateway of v1 is not made again, and no status says that v1 is served and ready while it has no gateway.
+func TestAStaleStoredServedVersionMakesNoGatewayAndIsNotReportedReady(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	g1 := e.gateway("lookup", "1")
+	until(t, "g1", func() bool { return e.has(g1) })
+	e.report(g1, true)
+	until(t, "v1 served", func() bool { s, _, _ := e.ready("lookup"); return s == "True" && e.served("lookup") == "1" })
+	e.publishApproved("lookup", "2", server, h)
+	g2 := e.gateway("lookup", "2")
+	until(t, "g2", func() bool { return e.has(g2) })
+	e.report(g2, true)
+	until(t, "v2 served and g1 gone", func() bool { return e.served("lookup") == "2" && !e.has(g1) })
+	e.stop()
+	e.srv.Modify("toolprofiles", team, "lookup", func(o kubetest.Object) { o["status"].(map[string]any)["servedVersion"] = "1" })
+	mark := len(e.srv.Requests())
+	e.restart(e.cl, nil)
+	e.start()
+	var trace []string
+	first, end := "", time.Now().Add(1500*time.Millisecond)
+	for time.Now().Before(end) {
+		s, _, _ := e.ready("lookup")
+		cur := e.served("lookup") + "/" + s
+		if first == "" {
+			first = cur
+		} else if cur != first && e.served("lookup") == "1" && s == "True" {
+			t.Errorf("version 1 is reported served and ready after the restart, with no gateway: %s", cur)
+		}
+		if len(trace) == 0 || trace[len(trace)-1] != cur {
+			trace = append(trace, cur)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, r := range e.srv.Requests()[mark:] {
+		if r.Method != "GET" && strings.Contains(r.Path, g1) {
+			t.Errorf("a retired version's gateway is written again: %s %s", r.Method, r.Path)
+		}
+	}
+	if e.served("lookup") != "2" {
+		t.Errorf("version 2 is served in the end: %q (%v)", e.served("lookup"), trace)
+	}
+}
+
+// The controller's own gateway is relabelled by hand (one label removed). The watch shows it as deleted, the controller drops it, and the object is then an object
+// of someone else at the derived name: nothing is written to it, and the profile says that the name is taken.
+func TestARelabelledGatewayIsLeftAloneAndTheNameIsReportedTaken(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "sealed", func() bool { o, _ := e.srv.Get("virtualmcpservers", tools, gw); return sealed(o) })
+	e.srv.Modify("virtualmcpservers", tools, gw, func(o kubetest.Object) {
+		delete(o["metadata"].(map[string]any)["labels"].(map[string]any), "openagentix.io/registry-gateway")
+	})
+	mark := len(e.srv.Requests())
+	until(t, "the profile says the name is taken", func() bool {
+		c := cond(e.status("toolprofiles", team, "lookup"), "Ready")
+		msg, _ := c["message"].(string)
+		return c != nil && strings.HasPrefix(msg, "NameCollision")
+	})
+	time.Sleep(300 * time.Millisecond)
+	for _, r := range e.srv.Requests()[mark:] {
+		if (r.Method == "PATCH" || r.Method == "PUT" || r.Method == "DELETE") && strings.HasSuffix(r.Path, "/virtualmcpservers/"+gw) {
+			t.Errorf("the relabelled gateway is written: %s %s", r.Method, r.Path)
+		}
+	}
+	o, _ := e.srv.Get("virtualmcpservers", tools, gw)
+	if lb := o["metadata"].(map[string]any)["labels"].(map[string]any); lb["openagentix.io/registry-gateway"] != nil {
+		t.Errorf("labels were put back: %v", lb)
 	}
 }

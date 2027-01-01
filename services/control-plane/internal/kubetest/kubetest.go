@@ -590,9 +590,26 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since
 	for {
 		s.mu.Lock()
 		var batch []event
+		// like the real watch cache: an object that stops matching the selector is sent as DELETED (the watcher must forget it), and an object that was never
+		// shown is not. The whole history is walked, so that what matched before the watch began is known to have been shown.
+		shown := map[string]bool{}
 		for _, e := range s.events[k] {
-			if e.rv > from && matches(e.obj, selector) {
-				batch = append(batch, e)
+			name, _ := meta(e.obj)["name"].(string)
+			switch {
+			case matches(e.obj, selector):
+				shown[name] = e.typ != "DELETED"
+				if e.rv > from {
+					batch = append(batch, e)
+				}
+			case shown[name] && e.typ != "DELETED":
+				shown[name] = false
+				if e.rv > from {
+					gone := e
+					gone.typ = "DELETED"
+					batch = append(batch, gone)
+				}
+			default:
+				shown[name] = false
 			}
 		}
 		s.mu.Unlock()

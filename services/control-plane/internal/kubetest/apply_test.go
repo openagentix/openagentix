@@ -3,6 +3,7 @@ package kubetest
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -79,5 +80,44 @@ func TestAWatchHonoursTheLabelSelector(t *testing.T) {
 	}
 	if len(seen) == 0 || !strings.Contains(seen[0], `"mine"`) {
 		t.Fatalf("the watch did not deliver the labelled object: %v", seen)
+	}
+}
+
+// An object that stops matching the label selector reaches the watcher as DELETED, as it does on a real API server, so that a cache drops it.
+func TestAnObjectThatLeavesTheSelectorIsSentAsDeleted(t *testing.T) {
+	s := New()
+	defer s.Close()
+	s.Seed("networkpolicies", Object{"metadata": Object{"namespace": "ns", "name": "a", "labels": Object{"mine": "yes"}}})
+	s.Seed("networkpolicies", Object{"metadata": Object{"namespace": "ns", "name": "b", "labels": Object{"other": "yes"}}})
+	req, _ := http.NewRequest("GET", s.URL+"/apis/networking.k8s.io/v1/namespaces/ns/networkpolicies?watch=true&labelSelector=mine%3Dyes&resourceVersion=0", nil)
+	resp, err := s.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	s.Modify("networkpolicies", "ns", "a", func(o Object) { delete(o["metadata"].(map[string]any)["labels"].(map[string]any), "mine") })
+	s.Modify("networkpolicies", "ns", "b", func(o Object) { o["metadata"].(map[string]any)["labels"].(map[string]any)["x"] = "y" })
+	dec := json.NewDecoder(resp.Body)
+	var got []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 2; i++ {
+			var e struct {
+				Type   string
+				Object map[string]any
+			}
+			if dec.Decode(&e) != nil {
+				return
+			}
+			got = append(got, e.Type+" "+e.Object["metadata"].(map[string]any)["name"].(string))
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
+	if len(got) != 2 || got[0] != "ADDED a" || got[1] != "DELETED a" {
+		t.Fatalf("a is added and then deleted, and b (never shown) is not mentioned: %v", got)
 	}
 }

@@ -479,7 +479,7 @@ type unrenderable string
 
 // wantedVersions picks the versions of an item that get a gateway, from the decision logic: the newest that could be served if nothing held it back, and the
 // one it serves now. Versions that cannot be rendered in this release are skipped and held (their sentence is returned).
-func (r *Reconciler) wantedVersions(ns string, res *registry.ItemResult) (want []*registry.VersionResult, skipped map[string]unrenderable, err error) {
+func (r *Reconciler) wantedVersions(ns string, res *registry.ItemResult, have map[string]*ownGW) (want []*registry.VersionResult, skipped map[string]unrenderable, err error) {
 	skipped = map[string]unrenderable{}
 	var target *registry.VersionResult
 	for i := range res.Versions {
@@ -507,7 +507,9 @@ func (r *Reconciler) wantedVersions(ns string, res *registry.ItemResult) (want [
 		want = append(want, target)
 	}
 	if res.ServedObject != "" && (target == nil || target.Name != res.ServedObject) {
-		if v := res.Version(res.ServedObject); v != nil && !strings.HasPrefix(v.Version, "chart-") {
+		// the version that is served now keeps its gateway only when the gateway exists: the served version comes from the stored status, which can lag after a
+		// lost write, and a gateway of a version that was retired or replaced is never made again on that word
+		if v := res.Version(res.ServedObject); v != nil && !strings.HasPrefix(v.Version, "chart-") && have[v.Version] != nil {
 			want = append(want, v)
 		}
 	}
@@ -534,7 +536,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 			return nil
 		}
 		var err error
-		if want, skipped, err = r.wantedVersions(k.NS, res); err != nil {
+		if want, skipped, err = r.wantedVersions(k.NS, res, have); err != nil {
 			return err
 		}
 	}
