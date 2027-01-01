@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"context"
 	"io"
 	"log/slog"
@@ -27,7 +28,7 @@ func TestRunServesBothPortsAndStops(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("did not start")
 	}
-	for _, u := range []string{"http://" + a[0] + "/readyz", "http://" + a[1] + "/readyz", "http://" + a[1] + "/cases/DSP-2026-0001"} {
+	for _, u := range []string{"http://" + a[0] + "/readyz", "http://" + a[1] + "/readyz", "http://" + a[1] + "/cases/" + firstSeededCase()} {
 		resp, err := http.Get(u)
 		if err != nil || resp.StatusCode != 200 {
 			t.Fatalf("%s: %v %v", u, resp, err)
@@ -96,3 +97,7 @@ func TestRunRefusesBadConfig(t *testing.T) {
 		}
 	}
 }
+
+// firstSeededCase is the id of the first seeded dispute. The id carries the year of the day the process seeded its store (the real clock here), so a
+// test that names a fixed year fails on the first of January.
+func firstSeededCase() string { return fmt.Sprintf("DSP-%04d-0001", time.Now().UTC().Year()) }
