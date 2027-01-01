@@ -1,16 +1,13 @@
-# For a GKE cluster that runs NodeLocal DNSCache (issue #387, ADR 0006 Amendment 4). NOT PROVEN ON GKE YET: which destination a policy has to name was not measured.
-# The chart's DNS rules admit the cluster DNS pods only. This value adds one more rule to every DNS rule of the chart: UDP and TCP port 53, and nothing else, to the
-# addresses you list. Port 53 to an address is a network path to whatever listens there, so list only the DNS address of your cluster, never a range.
-#
-# Find the address a pod really asks, in a pod of the cluster:
-#   kubectl run dns-probe --rm -it --restart=Never --image=busybox:1.36 -- cat /etc/resolv.conf     # the "nameserver" line
-# and the address of the kube-dns Service:
-#   kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}'
-# Candidates, from Google's page on NodeLocal DNSCache: with Cloud DNS the pods ask 169.254.20.10 (and the kube-dns Service address can differ);
-# Google's example policy for the cache names the kube-dns Service address. Keep the one the cluster needs, or both. Then:
+# For a GKE cluster that runs NodeLocal DNSCache (issue #387, ADR 0006 Amendment 7). hack/gke/install.sh adds this file by itself when the state file says
+# the addon is on (hack/gke/up.sh with NODE_LOCAL_DNS=1). If you turned the addon on by hand, pass it yourself:
 #   VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>
 # Helm replaces release values on every run: pass the same VALUES_FILE each time.
+#
+# Why a selector and not an address: on GKE with Dataplane V2 the lookups go to the node-local-dns pods in kube-system, and an ipBlock rule does NOT match traffic
+# to those pods (tried: the kube-dns Service address, 169.254.20.10/32 and the pod range). A rule with a namespace selector and a pod selector does. This value adds
+# that rule to every DNS rule of the chart: UDP and TCP port 53, and nothing else, to the pods of kube-system that carry the label k8s-app=node-local-dns.
+# Proven by a hand-applied policy of the same shape; the chart rule itself awaits a live run.
+# Not covered: the per-agent policy of container agents, which the controller writes.
 networkPolicy:
-  dnsExtraCIDRs:
-    - 169.254.20.10/32      # the name server address with Cloud DNS (delete this line if /etc/resolv.conf shows another address)
-    # - 10.0.0.10/32        # the kube-dns Service address of your cluster (remove the # and write the address from the command above)
+  dnsExtraPodLabels:
+    - k8s-app: node-local-dns

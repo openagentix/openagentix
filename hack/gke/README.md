@@ -28,6 +28,7 @@ hack/gke/down.sh ~/.openagentix/gke/<project>/state.env
 | Input to `up.sh` | Meaning |
 |---|---|
 | `NODES=1` (default, 1 to 5) | Node count of the cluster. Spot stays the default (`SPOT=0` for on-demand). Cost rises with the count; `up.sh` prints no price. |
+| `NODE_LOCAL_DNS=1` (default `0`) | Turns on the NodeLocal DNSCache addon of the cluster (`--addons=NodeLocalDNS`). The state file records `NODE_LOCAL_DNS=1`, and `install.sh` then adds `hack/gke/values-nodelocal-dns.yaml` by itself (the chart's DNS rules do not admit the cache pods without it; issue #387). Offline tests only: not run on GKE with the chart rule yet. |
 | (default) | Cloud Build builds the four quick start images from the current commit. State: `IMAGE_MODE=cloudbuild`. |
 | `IMAGES=all` | Cloud Build builds all nine images the installer can build (`cloudbuild-all.yaml`), also from the current commit; the values file names each. Use it when `PROFILE` or `VALUES_FILE` turns on the bridge, schedules, the knowledge base, notify or diagnostics. Only committed files travel. State: `IMAGE_MODE=cloudbuild-all`. |
 | `RELEASE_VERSION=vX.Y.Z` | No build, no Artifact Registry repository, no Cloud Build API. `install.sh` runs the installer with `RELEASE_VERSION`, so the nodes pull the public, signed `ghcr.io/openagentix/<name>:X.Y.Z` images. The chart is the one in this checkout. State: `IMAGE_MODE=release` and the version. Does not go with `IMAGES=all` or `GKE_IMAGES=installer`. |
@@ -73,7 +74,7 @@ Run `hack/ci/smoke.sh`, `hack/ci/netpol-test.sh` and `hack/demo.sh` with the sam
 
 ## Optional settings
 
-`REGION=us-central1`, `ZONE=us-central1-a`, `CLUSTER=oa-gke`, `MACHINE_TYPE=c3-standard-4`, `SPOT=1` (`0` for on-demand), `DISK_GB=60`, `BUDGET_USD=10`, `IMAGE_TAG=gke1`, `NODES=1`, `IMAGES=quickstart`, `RELEASE_VERSION` (empty), `CLUSTER_VERSION` (empty: the rapid channel default), `STATE_ROOT=$HOME/.openagentix/gke`. For `install.sh`: `NODE_SETTINGS=none` skips the node settings DaemonSet (for the A/B run), `GKE_KEEP_STORAGECLASS=1` does not set `SET_DEFAULT_STORAGECLASS`, `PROFILE=quickstart`, `ANTHROPIC_API_KEY_FILE`, `VALUES_FILE` (a list) is added after the image values, `GKE_IMAGES=installer` lets `./install.sh` build and push the images (default `cloudbuild`: the images `up.sh` built).
+`REGION=us-central1`, `ZONE=us-central1-a`, `CLUSTER=oa-gke`, `MACHINE_TYPE=c3-standard-4`, `SPOT=1` (`0` for on-demand), `DISK_GB=60`, `BUDGET_USD=10`, `IMAGE_TAG=gke1`, `NODES=1`, `NODE_LOCAL_DNS=0`, `IMAGES=quickstart`, `RELEASE_VERSION` (empty), `CLUSTER_VERSION` (empty: the rapid channel default), `STATE_ROOT=$HOME/.openagentix/gke`. For `install.sh`: `NODE_SETTINGS=none` skips the node settings DaemonSet (for the A/B run), `GKE_KEEP_STORAGECLASS=1` does not set `SET_DEFAULT_STORAGECLASS`, `PROFILE=quickstart`, `ANTHROPIC_API_KEY_FILE`, `VALUES_FILE` (a list) is added after the image values, `GKE_IMAGES=installer` lets `./install.sh` build and push the images (default `cloudbuild`: the images `up.sh` built).
 
 ## Test
 

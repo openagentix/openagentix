@@ -241,24 +241,32 @@ Do not run the installer from a laptop on a slow link. On 2026-12-19, 16 install
 
 ### DNS with NodeLocal DNSCache (issue #387)
 
-On 2026-12-19 the cluster ran Dataplane V2 with NodeLocal DNSCache. The DNS rules of the chart's egress NetworkPolicies admit the cluster DNS pods only, so the console could not resolve names, its route to the gate answered 502, and 3 of 27 smoke checks failed. A hand-made policy for each restricted workload that selected the `node-local-dns` pods made the run pass. kind does not enforce egress, so CI did not see it.
+On 2026-12-19 the cluster ran Dataplane V2 with NodeLocal DNSCache. The DNS rules of the chart's egress NetworkPolicies admit the cluster DNS pods only (`k8s-app=kube-dns`), so the console could not resolve names, its route to the gate answered 502, and 3 of 27 smoke checks failed. A hand-made policy for each restricted workload that selected the `node-local-dns` pods made the run pass. kind does not enforce egress, so CI did not see it.
 
-The chart has one value for a destination it does not know, `networkPolicy.dnsExtraCIDRs` (a list of CIDRs, empty by default). When it is set, every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs, Agent Kourier's broker and the per-agent policy of container agents) also allows UDP and TCP port 53, and only port 53, to those CIDRs. The list is narrow on purpose: at most 8 entries, an IPv4 prefix of /24 or longer, an IPv6 prefix of /120 or longer. **Port 53 to an address is a network path to whatever listens there, not only DNS: list only the DNS address of your cluster, never a range.**
+On 2027-01-01 a second run tried the first fix, `networkPolicy.dnsExtraCIDRs`, with the kube-dns Service address, `169.254.20.10/32` and the pod range. **None of them worked.** On Dataplane V2 an `ipBlock` rule did not match traffic to the cache pods (24 smoke checks passed, 3 failed). One policy with a namespace selector and a pod selector for `k8s-app=node-local-dns` made the smoke run pass 32 of 32. So `dnsExtraCIDRs` is not the value for NodeLocal DNSCache on Dataplane V2. Keep it for a dataplane that needs an address rule.
 
-**This is not proven on GKE yet, and issue #387 stays open until a live run.** From Google's page on NodeLocal DNSCache: the cache pods do not use host networking on Dataplane V2 without Cloud DNS; the name server address in a pod's `/etc/resolv.conf` is `169.254.20.10` when the cluster uses Cloud DNS, and then the kube-dns Service address can differ; Google's example policy names the kube-dns Service address. So there are two candidates, and the right one for your cluster is not known in advance. Find it in a pod:
+**What to set.** The chart value is `networkPolicy.dnsExtraPodLabels`, a list of label maps, empty by default (ADR 0006 Amendment 7). For NodeLocal DNSCache:
 
-```sh
-kubectl run dns-probe --rm -it --restart=Never --image=busybox:1.36 -- cat /etc/resolv.conf   # the nameserver line
-kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}'                          # the kube-dns Service address
+```yaml
+networkPolicy:
+  dnsExtraPodLabels:
+    - k8s-app: node-local-dns
 ```
 
-Write the address from `/etc/resolv.conf` (or the Service address, or both) into `hack/gke/values-nodelocal-dns.yaml`, then:
+Every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs and Agent Kourier's broker) then also allows UDP and TCP port 53, and only port 53, to the pods of `kube-system` that carry those labels. The list is narrow on purpose: at most 4 entries, 1 to 3 labels each, and an empty entry is refused (it would select every pod of `kube-system`).
+
+With the scripts of this directory you set one input and nothing else:
 
 ```sh
-VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>
+NODE_LOCAL_DNS=1 hack/gke/up.sh      # creates the cluster with the NodeLocal DNSCache addon, and writes NODE_LOCAL_DNS=1 to the state file
+hack/gke/install.sh <state file>     # adds hack/gke/values-nodelocal-dns.yaml by itself because of that line
 ```
 
-Pass the same list of values files on every run. This is checked by render, Go and guard tests only. The next live run must show which destination works and that `hack/ci/smoke.sh` passes with it and without the hand-made rule.
+If you turned the addon on by hand, pass the values file yourself: `VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>`. Pass the same list of values files on every run.
+
+**What is proven and what is not.** The rule is proven by a hand-applied policy of the same shape; the chart rule itself awaits a live run. The chart and script changes are checked by render and offline tests only. **Not covered:** the per-agent policy of container agents (the controller writes it, and it still takes only `dnsExtraCIDRs`), so a container agent still cannot reach the cache on Dataplane V2. Issue #387 stays open until a live run shows that `hack/ci/smoke.sh` passes with the chart's rule.
+
+The smoke summary now says how many checks were skipped and why (`smoke: passed=27 failed=5 skipped=5`, then one line per reason). Compare two runs only when their skipped counts match.
 
 ### What the plan said
 

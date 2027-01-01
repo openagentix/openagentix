@@ -9,11 +9,13 @@
 #   5b. the Playground: the console sends a message through the gate as caller console and returns the answer; the gate and the console log it without the text
 # SMOKE_CONSOLE=0 skips check 5 (PROFILE=minimal has no console). SMOKE_PLAYGROUND=0 skips 5b (console.playground is off).
 # SMOKE_STUB=1 (default) expects the stub model's scripted answers; SMOKE_STUB=0 (a real model) only checks that an answer arrives.
-# Prints one line per check; exit 1 on the first failure. Never prints the console token.
+# Prints one line per check and a last line "smoke: passed=P failed=F skipped=S" with one line per reason a check was left out. Exit 1 if any check failed. Never prints the console token.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 K=${KUBECTL:-kubectl}; NS=${SMOKE_NAMESPACE:-kagent}; STUB=${SMOKE_STUB:-1}
 pass=0; fail=0
+# shellcheck source=hack/ci/lib/smoke-summary.sh
+. hack/ci/lib/smoke-summary.sh   # smoke_skip and smoke_summary: the summary says how many checks were left out and why (issue #387)
 ok(){ pass=$((pass+1)); printf 'ok    %s\n' "$1"; }
 bad(){ fail=$((fail+1)); printf 'FAIL  %s\n' "$1" >&2; [ -z "${2:-}" ] || printf '      %s\n' "$2" >&2; }
 check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected '$3', got '$2'"; fi; }
@@ -68,6 +70,7 @@ if [ "$STUB" = 1 ]; then
   grep -qi 'Example Domain' <<<"$ANS" && bad "the page was fetched: the profile did not stop the fetch tool" || ok "no page content came back: the agent has no fetch tool"
 else
   echo "      (skipped with a real model: the prompt is scripted for the stub)"
+  smoke_skip ? "SMOKE_STUB=0: the checks that expect the stub model's scripted answers"
 fi
 
 echo "# 4. a forbidden definition is refused"
@@ -138,6 +141,9 @@ if [ "${SMOKE_CONSOLE:-1}" = 1 ]; then
         check "the tool the agent used is listed with its outcome" "$(jq -r '[.tools[]|select(.name=="osv_query_vulnerability")|.outcome]|join(",")' <<<"$MR")" ok
       fi
       check "the response carries a duration and no tool arguments or results" "$(jq -r '[(.durationMs>0),(tostring|contains("lodash 4.17.20 (npm)")|not)]|map(tostring)|join(" ")' <<<"$MR")" "true true"
+    else
+      PGN=5; [ "$STUB" = 1 ] || PGN=4   # the checks inside the 200 branch above: five with the stub (it adds the tool outcome), four with a real model
+      smoke_skip "$PGN" "the Playground answer was not 200 (HTTP $MCODE): task state, user id, answer text, tool outcome and response shape were not checked"   # the five checks inside the 200 branch above
     fi
     # the gate wrote its audit line for the caller console (a line is written when the handler returns, so wait for it)
     GL=""
@@ -152,9 +158,11 @@ if [ "${SMOKE_CONSOLE:-1}" = 1 ]; then
     check "the console log holds no message text and no answer text" "$(grep -c -i 'lodash\|stub model' <<<"$CL")" 0
   else
     echo "# 5b. the Playground route (skipped: SMOKE_PLAYGROUND=0)"
+    smoke_skip ? "SMOKE_PLAYGROUND=0: the Playground route checks (console.playground is off)"
   fi
 else
   echo "# 5. console API (skipped: SMOKE_CONSOLE=0, the profile has no console)"
+  smoke_skip ? "SMOKE_CONSOLE=0: the console API and Playground checks (the profile has no console)"
 fi
 
 # 6. bring your own agent (ADR 0015), only when the quick start was installed with QUICKSTART_BYO=1 (SMOKE_BYO=1)
@@ -304,7 +312,10 @@ if [ "${SMOKE_BYO:-0}" = 1 ]; then
   refuse_def byo-bad-tag "must be pinned by digest" "registry.local/oa/echo-a2a:latest"
   refuse_def byo-bad-tools "tools cannot be listed" "$GOODREF" '{"tools":["osv_query_vulnerability"]}'
   refuse_def byo-bad-profile "is not defined" "$GOODREF" '{"toolProfile":"nope"}'
+else
+  smoke_skip ? "SMOKE_BYO is not 1: the container agent checks (the quick start was not installed with QUICKSTART_BYO=1)"
 fi
 
-echo; echo "smoke: passed=$pass failed=$fail"
+echo
+smoke_summary
 [ "$fail" -eq 0 ]

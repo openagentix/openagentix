@@ -1114,15 +1114,47 @@ CIDR parser; it is stricter than Go's (no embedded IPv4 form), so an entry that 
 {{- toJson $v -}}
 {{- end -}}
 
-{{/* One egress rule for networkPolicy.dnsExtraCIDRs: UDP and TCP port 53 and nothing else, to those CIDRs. Empty when the list is empty, so a render without the value does not change.
+{{/* networkPolicy.dnsExtraPodLabels (ADR 0006 Amendment 7, issue #387): extra DNS pods in kube-system, chosen by label (NodeLocal DNSCache: k8s-app=node-local-dns).
+On GKE Dataplane V2 an ipBlock rule did not match traffic to the cache pods, a namespace and pod selector did. Returns the list of label maps as JSON ("[]" when empty).
+The list is narrow: at most 4 entries, no duplicate, each a non-empty map of at most 3 labels with string keys and non-empty string values. An empty map would select every pod of kube-system. */}}
+{{- define "oa.dnsExtraPodLabels" -}}
+{{- $v := .Values.networkPolicy.dnsExtraPodLabels | default list -}}
+{{- if not (kindIs "slice" $v) }}{{ fail (printf "networkPolicy.dnsExtraPodLabels must be a list of label maps, got %v" $v) }}{{ end -}}
+{{- if gt (len $v) 4 }}{{ fail (printf "networkPolicy.dnsExtraPodLabels has %d entries, at most 4 are allowed" (len $v)) }}{{ end -}}
+{{- if ne (len $v) (len (uniq $v)) }}{{ fail "networkPolicy.dnsExtraPodLabels lists an entry twice" }}{{ end -}}
+{{- range $v }}
+{{- if not (kindIs "map" .) }}{{ fail (printf "networkPolicy.dnsExtraPodLabels entry %v is not a map: write the labels of the DNS pods, for example {k8s-app: node-local-dns}" .) }}{{ end -}}
+{{- if eq (len .) 0 }}{{ fail "networkPolicy.dnsExtraPodLabels entry is empty: it would select every pod of kube-system" }}{{ end -}}
+{{- if gt (len .) 3 }}{{ fail (printf "networkPolicy.dnsExtraPodLabels entry %v has more than 3 labels" .) }}{{ end -}}
+{{- range $k, $l := . }}
+{{- if or (not (kindIs "string" $l)) (eq $l "") }}{{ fail (printf "networkPolicy.dnsExtraPodLabels label %s must have a non-empty string value" $k) }}{{ end -}}
+{{- end }}
+{{- end -}}
+{{- toJson $v -}}
+{{- end -}}
+
+{{/* The peers of the extra DNS rule, as a JSON list: ipBlock peers for networkPolicy.dnsExtraCIDRs, then kube-system pod selector peers for networkPolicy.dnsExtraPodLabels. */}}
+{{- define "oa.dnsExtraPeers" -}}
+{{- $peers := list -}}
+{{- range (include "oa.dnsExtraCIDRs" . | fromJsonArray) }}{{ $peers = append $peers (dict "ipBlock" (dict "cidr" .)) }}{{ end -}}
+{{- range (include "oa.dnsExtraPodLabels" . | fromJsonArray) }}{{ $peers = append $peers (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" "kube-system")) "podSelector" (dict "matchLabels" .)) }}{{ end -}}
+{{- toJson $peers -}}
+{{- end -}}
+
+{{/* One egress rule for networkPolicy.dnsExtraCIDRs and networkPolicy.dnsExtraPodLabels: UDP and TCP port 53 and nothing else, to those peers. Empty when both lists are empty, so a render without the values does not change.
 Call it as: with (include "oa.dnsExtraRule" $) then nindent the result into the egress list. */}}
 {{- define "oa.dnsExtraRule" -}}
 {{- $c := include "oa.dnsExtraCIDRs" . | fromJsonArray -}}
-{{- if $c -}}
-# DNS to the extra destinations of networkPolicy.dnsExtraCIDRs (for example the node-local cache): port 53 only
+{{- $l := include "oa.dnsExtraPodLabels" . | fromJsonArray -}}
+{{- if or $c $l -}}
+# DNS to the extra destinations of networkPolicy.dnsExtraCIDRs and networkPolicy.dnsExtraPodLabels (for example the node-local cache): port 53 only
 - to:
 {{- range $c }}
     - ipBlock: {cidr: {{ . | quote }}}
+{{- end }}
+{{- range $l }}
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {{ toJson . }}}
 {{- end }}
   ports:
     - {protocol: UDP, port: 53}
