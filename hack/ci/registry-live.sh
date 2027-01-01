@@ -174,6 +174,13 @@ tok "$GW" > "$PRIV/tg"; tok "registry-live-another" > "$PRIV/tw"
 check "the tokens were made" "$([ -s "$PRIV/tg" ] && [ -s "$PRIV/tw" ] && echo yes || echo no)" yes
 SID=-; for _ in $(seq 1 15); do SID=$(mcp_open "$PRIV/tg"); [ "$SID" != - ] && break; sleep "$NAP"; done
 check "a session opens with the token of the gateway's audience (the control for the refusals below)" "$([ "$SID" != - ] && echo yes || echo no)" yes
+if [ "$SID" = - ]; then
+  # why no session opened: the status and the start of the answer to initialize, the gateway's log (tokens cut), and what the gateway reports
+  printf 'header = "Authorization: Bearer %s"\n' "$(cat "$PRIV/tg")" > "$PRIV/cfg"
+  echo "       initialize answered: $(curl -s -m 20 -K "$PRIV/cfg" -o "$PRIV/body" -w '%{http_code}' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$INIT" "http://127.0.0.1:$PORT/mcp" 2>&1) $(head -c 400 "$PRIV/body" | tr '\n' ' ')"
+  $K logs -n "$TNS" -l "toolhive-name=$GW" --all-containers --tail=25 2>&1 | /usr/bin/grep -v "Kubernetes cache sync\|cache synced" | sed -E 's/eyJ[A-Za-z0-9._-]+/<jwt>/g' | cut -c1-300 | sed 's/^/       log: /'
+  $K get virtualmcpserver "$GW" -n "$TNS" -o json | jq -r '.status|(.phase//"-"), (.conditions[]?|select(.status!="True")|.type+"="+.status+" "+((.message//"")|.[0:200]))' | sed 's/^/       /'
+fi
 check "a token of another audience is refused (HTTP 401)" "$(mcp_code "$PRIV/tw")" 401
 check "no token is refused (HTTP 401)" "$(mcp_code -)" 401
 LIST=$(mcp_call "$PRIV/tg" "$SID" 2 tools/list '{}')
