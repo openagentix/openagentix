@@ -1137,7 +1137,7 @@ refused "a network policy with no peer list that matches the catalog is refused 
 refused "a write of any other kind in the tools namespace is refused (no right)" "forbidden" kubectl --as="$SA" -n "$TNS" create configmap rg-x --from-literal=a=b
 # a delete is judged by the labels
 kubectl -n "$TNS" create serviceaccount rg-not-ours >/dev/null
-refused "a delete of an account that the controller did not make (no labels) is judged by the workload guard, not stepped aside for" "openagentix-control-plane-guard-workload-serviceaccounts" kubectl --as="$SA" -n "$TNS" delete serviceaccount rg-not-ours
+refused "a delete of an account that the controller did not make (no labels) is judged by the other guard, not stepped aside for" "openagentix-control-plane-guard-other" kubectl --as="$SA" -n "$TNS" delete serviceaccount rg-not-ours
 allowed "a delete of the group that the controller made is allowed" kubectl --as="$SA" -n "$TNS" delete mcpgroup.toolhive.stacklok.dev "$GW"
 # garbage collection follows the owner reference: the controller deletes the gateway and the API server removes the entry, the auth config, the account and the binding
 allowed "the controller deletes the gateway" kubectl --as="$SA" -n "$TNS" delete virtualmcpserver "$GW"
