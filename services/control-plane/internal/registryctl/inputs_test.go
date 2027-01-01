@@ -235,7 +235,7 @@ func TestOnChangeCallsOnTheFirstEvaluationAndOnlyWhenTheResultChanges(t *testing
 	}
 }
 
-// A held stop is not remembered across a restart (the memory is of this run only), and a status value is never read back as the memory.
+// The memory of stops is of this run only, and a status value is never read back as the memory.
 func TestTheStopMemoryIsNotReadFromAStatus(t *testing.T) {
 	e := newEnv(t, policy())
 	e.srv.SeedNamespace(team, "Terminating")
@@ -247,5 +247,9 @@ func TestTheStopMemoryIsNotReadFromAStatus(t *testing.T) {
 		o["status"] = map[string]any{"state": "Retired", "controller": map[string]any{"stateCode": "Retired"}}
 	})
 	e.start()
-	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	// the status of the earlier run is not the memory: the version is not Retired, it is a version of a namespace that is being deleted
+	st := e.waitStatus("toolserverversions", team, n, stateIs("Draft"))
+	if c, _ := st["controller"].(map[string]any); c["stateCode"] != "NamespaceTerminating" {
+		t.Fatalf("%v", st)
+	}
 }

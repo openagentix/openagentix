@@ -63,7 +63,7 @@ var Codes = []CodeDoc{
 	{CodeRetired, "version", "a Retired approval applies (or a chart-seeded version is no longer in the seed list): it stays stopped", ""},
 	{CodeDeprecated, "version,resolution", "a Deprecated approval applies: what runs keeps it, a new reference is refused", ""},
 	{CodeLapsed, "version,resolution", "it was approved and no approval counts now: what runs keeps it, a new reference is refused", ""},
-	{CodeNamespaceTerminating, "version", "the namespace is being deleted, so a version without an approval is not reported as lapsed", ""},
+	{CodeNamespaceTerminating, "version", "the namespace is being deleted, so no version in it is served, gets new use or is kept running", ""},
 	{CodeReady, "item", "at least one version can be served", "ToolServer/Ready"},
 	{CodeAllRetired, "item", "every version is retired or blocked", "ToolServer/Ready"},
 	{CodeServerRetired, "item,version", "a server version the profile version pins is retired", "ToolProfile/Ready"},

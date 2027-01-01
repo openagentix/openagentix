@@ -395,11 +395,11 @@ func TestARunningVersionWhoseApprovalIsGoneKeepsRunningAndTerminatingIsNotLapsed
 	if got.Current {
 		t.Fatal("RegistryCurrent must be false")
 	}
-	// the namespace is being deleted: not lapsed-and-running
+	// the namespace is being deleted: what runs stops (ADR 0033 Amendment 6, point 8), it is not kept as lapsed
 	item = profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, true, pv{"1", 10, "lapsed"})
 	in.Profile, in.RunningProfile = item, item
 	got = resolve(in)
-	if got.Outcome != OutcomeKeep || got.Code != CodeNamespaceTerminating || !got.Current || got.CurrentCode == CodeLapsed {
+	if got.Outcome != OutcomeRefused || got.Code != CodeNamespaceTerminating {
 		t.Fatalf("%+v", got)
 	}
 }

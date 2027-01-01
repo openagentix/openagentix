@@ -554,12 +554,15 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 
 	isSeed := e.platform && strings.HasPrefix(res.Version, seedPrefix)
 	seedRetired := isSeed && len(e.seeds) > 0 && res.Hash != "" && !e.seeds[res.Hash]
+	// The memory of stops (ItemInput.Stopped) only ever says no. A remembered Retired holds while the namespace is terminating or its phase is unknown.
+	// A remembered Deprecated holds only a version that the approvals alone would make Approved, and then it is Deprecated again: in every other case the
+	// decision without the memory stands, which is never more permissive.
 	held := ""
 	if (e.ns.Terminating || e.ns.TerminatingUnknown) && res.Hash != "" {
 		held = e.stopped[KnownKey{res.Kind, res.Name, res.Hash}]
 	}
 	heldStop := retired == nil && held == api.StateRetired
-	heldDeprecated := held == api.StateDeprecated && !(deprecated != nil && approved != nil)
+	heldDeprecated := held == api.StateDeprecated && approved != nil && deprecated == nil
 	switch {
 	case seedRetired:
 		res.State, res.StateCode = api.StateRetired, CodeRetired
@@ -573,6 +576,12 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 		// deletion that goes with the namespace must never bring a stopped tool back (ADR 0033 Amendment 6, point 6)
 		res.State, res.StateCode = api.StateRetired, CodeRetired
 		res.StateMessage = "a Retired approval of this content was seen and is gone while the namespace is being deleted or its phase is not known: it stays stopped"
+	case e.ns.Terminating:
+		// The phase is known: the namespace is being deleted. Its objects are going away and what is left of its approvals is not a full record, and the
+		// deletion of a namespace cannot be undone, so no version in it is served, gets new use or is kept running (ADR 0033 Amendment 6, point 8).
+		// A Retired version stays Retired (the cases above).
+		res.State, res.StateCode = api.StateDraft, CodeNamespaceTerminating
+		res.StateMessage = "the namespace is being deleted, so no version in it is served, gets new use or is kept running"
 	case heldDeprecated:
 		// the caller saw this content deprecated in this run, and no Deprecated decision with a counting Approved one applies now, while the namespace is
 		// being deleted or its phase is not known: the approvals going away must not give back a new use (ADR 0033 Amendment 6, point 6)
@@ -586,9 +595,6 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 		approved.Decisive = true
 		res.State, res.StateCode, res.DecidedBy = api.StateApproved, CodeAccepted, approved.Name
 		res.StateMessage = "an Approved approval of the exact content counts"
-	case e.isKnown(res) && e.ns.Terminating:
-		res.State, res.StateCode = api.StateDraft, CodeNamespaceTerminating
-		res.StateMessage = "the namespace is being deleted, so a version without an approval is not reported as lapsed"
 	case e.isKnown(res):
 		res.State, res.StateCode = api.StateLapsed, CodeLapsed
 		res.StateMessage = "it was approved and no approval of this content counts now: what runs keeps it, a new reference is refused. " + e.guidance()
@@ -726,6 +732,8 @@ func (e *engine) decideUse(res *VersionResult) {
 		res.KeepRunning = Decision{false, res.AcceptedCode, res.AcceptedMessage}
 	case res.State == api.StateRetired:
 		res.KeepRunning = Decision{false, CodeRetired, res.StateMessage}
+	case res.StateCode == CodeNamespaceTerminating:
+		res.KeepRunning = Decision{false, CodeNamespaceTerminating, res.StateMessage}
 	case stop != nil:
 		res.KeepRunning = Decision{false, stop.Code, stop.Message}
 	default:

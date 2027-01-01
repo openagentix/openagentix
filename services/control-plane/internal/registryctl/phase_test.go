@@ -105,21 +105,186 @@ func TestAStopIsNotLiftedByAnAnswerThatWasReadBeforeTheDeletion(t *testing.T) {
 	}
 }
 
-func TestADeprecatedVersionIsNotGivenBackItsNewUseByTheDeletionOfANamespace(t *testing.T) {
-	e := newEnv(t, policy())
+func TestADeprecatedVersionIsNotGivenBackItsNewUseWhileThePhaseIsUnknown(t *testing.T) {
+	clk := newClock()
+	e := newEnv(t, policy(), func(c *Config) { c.Now = clk.Now })
 	n := laterScene(e, api.StateDeprecated)
+	var deny atomic.Bool
+	failNamespaceGets(e, team, 500, &deny)
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Deprecated"))
-	e.deleteObj(api.RegistryApprovalKind, team, "ook")
-	e.waitStatus("toolserverversions", team, "other.1", stateIs("Lapsed"))
 	e.quiet()
-	e.srv.SeedNamespace(team, "Terminating")
+	deny.Store(true) // the phase can no longer be read
+	clk.Add(11 * time.Second)
 	e.deleteObj(api.RegistryApprovalKind, team, "stop")
 	e.quiet()
 	holds(t, e, n, "Deprecated")
-	e.deleteObj(api.RegistryApprovalKind, team, "ok")
+}
+
+// With the phase known to be terminating no version is served, gets new use or is kept running, and a Retired version stays Retired.
+func TestWithATerminatingNamespaceNoVersionIsServedAndARetiredOneStaysRetired(t *testing.T) {
+	e := newEnv(t, policy())
+	n := laterScene(e, api.StateRetired)
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	e.quiet()
-	holds(t, e, n, "Deprecated")
+	e.srv.SeedNamespace(team, "Terminating")
+	e.deleteObj(api.RegistryApprovalKind, team, "stop") // a deletion: the next evaluation reads the phase
+	e.deleteObj(api.RegistryApprovalKind, team, "ook")
+	st := e.waitStatus("toolserverversions", team, "other.1", stateIs("Draft"))
+	if c, _ := st["controller"].(map[string]any); c["stateCode"] != "NamespaceTerminating" {
+		t.Fatalf("%v", st)
+	}
+	holds(t, e, n, "Retired")
+	it := e.status("toolservers", team, "other")
+	if cond(it, "Ready")["status"] == "True" {
+		t.Fatalf("nothing is served from a namespace that is being deleted: %v", it)
+	}
+}
+
+// A restart on a namespace that is being deleted, whose Retired approval is already gone: the phase is read first, and nothing is Approved or served.
+func TestARestartOnATerminatingNamespaceShowsNoApprovedVersion(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(e *env, deny *atomic.Bool)
+	}{
+		{"terminating", func(e *env, deny *atomic.Bool) { e.srv.SeedNamespace(team, "Terminating") }},
+		{"404", func(e *env, deny *atomic.Bool) { e.srv.DeleteNamespaceObject(team) }},
+		{"403 then ok", func(e *env, deny *atomic.Bool) { e.srv.SeedNamespace(team, "Terminating"); deny.Store(true) }},
+		{"500 then ok", func(e *env, deny *atomic.Bool) { e.srv.SeedNamespace(team, "Terminating"); deny.Store(true) }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, policy())
+			server, _, pv := profileScene(e)
+			o, _ := e.srv.Get("toolprofileversions", team, pv)
+			e.approve(team, "pok", api.ToolProfileVersionKind, pv, hashOfSpec(o["spec"].(map[string]any)), api.StateApproved, "alice")
+			var deny atomic.Bool
+			code := 403
+			if c.name == "500 then ok" {
+				code = 500
+			}
+			failNamespaceGets(e, team, code, &deny)
+			c.setup(e, &deny)
+			e.start()
+			if deny.Load() {
+				time.Sleep(200 * time.Millisecond)
+				if len(e.srv.Matching("PATCH", "/namespaces/"+team+"/")) != 0 {
+					t.Fatal("a status was written before the phase was read")
+				}
+				deny.Store(false)
+			}
+			st := e.waitStatus("toolserverversions", team, server, stateIs("Draft"))
+			if c, _ := st["controller"].(map[string]any); c["stateCode"] != "NamespaceTerminating" {
+				t.Fatalf("%v", st)
+			}
+			e.quiet()
+			until(t, "loaded", func() bool { _, got := e.ctl.Profile(team, "lookup"); return got == Present })
+			if r, _ := e.ctl.Profile(team, "lookup"); r.Served != "" {
+				t.Fatalf("Profile served %q", r.Served)
+			}
+			e.waitStatus("toolprofileversions", team, pv, stateIs("Draft"))
+		})
+	}
+}
+
+// A namespace that is not terminating is unchanged, and one that was deleted and made again is evaluated normally after the kept answer expires.
+func TestANamespaceThatIsMadeAgainIsEvaluatedNormally(t *testing.T) {
+	clk := newClock()
+	e := newEnv(t, policy(), func(c *Config) { c.Now = clk.Now })
+	e.srv.SeedNamespace(team, "Terminating")
+	e.item("toolservers", team, "vuln")
+	n, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Draft"))
+	e.quiet()
+	e.srv.SeedNamespace(team, "Active") // made again
+	clk.Add(11 * time.Second)
+	e.serverVersion(team, "vuln", "2", "alice") // an evaluation
+	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+}
+
+// The platform namespace being deleted: the same rule, in that namespace only (the install is being removed).
+func TestAPlatformNamespaceThatIsBeingDeletedServesNothing(t *testing.T) {
+	e := newEnv(t, policy())
+	e.srv.SeedNamespace(plat, "Terminating")
+	e.item("toolservers", plat, "shared")
+	n, h := e.serverVersion(plat, "shared", "1", "alice")
+	e.approve(plat, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
+	tn := laterScene(e, api.StateRetired)
+	e.start()
+	st := e.waitStatus("toolserverversions", plat, n, stateIs("Draft"))
+	if c, _ := st["controller"].(map[string]any); c["stateCode"] != "NamespaceTerminating" {
+		t.Fatalf("%v", st)
+	}
+	e.waitStatus("toolserverversions", team, tn, stateIs("Retired"))
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved")) // the team namespace has its own phase
+}
+
+// A read of the Namespace that was made before a deletion was applied does not count for a copy of the caches that holds the deletion.
+func TestAnAnswerReadBeforeADeletionDoesNotCountForACopyThatHoldsIt(t *testing.T) {
+	e := newEnv(t, policy())
+	n := laterScene(e, api.StateRetired)
+	gate := make(chan struct{})
+	var armed, blocked atomic.Bool
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if armed.Load() && r.Method == "GET" && r.Path == "/api/v1/namespaces/"+team && blocked.CompareAndSwap(false, true) {
+			<-gate
+			// the answer of a read that was made before the namespace began to be deleted
+			return 200, map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": team}, "status": map[string]any{"phase": "Active"}}, true
+		}
+		return 0, nil, false
+	}
+	e.start()
+	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	e.quiet()
+	armed.Store(true)
+	e.deleteObj(api.RegistryApprovalKind, team, "ook") // the evaluation that follows reads the phase, and the read waits
+	until(t, "a read waits", func() bool { return blocked.Load() })
+	e.ctl.mu.Lock()
+	before := e.ctl.dels[team]
+	e.ctl.mu.Unlock()
+	e.srv.SeedNamespace(team, "Terminating")
+	e.deleteObj(api.RegistryApprovalKind, team, "stop") // applied to the cache while the read waits
+	until(t, "the deletion is in the cache", func() bool {
+		e.ctl.mu.Lock()
+		defer e.ctl.mu.Unlock()
+		return e.ctl.dels[team] > before
+	})
+	close(gate)
+	e.quiet()
+	holds(t, e, n, "Retired")
+	if got := getsOf(e, team); got < 2 {
+		t.Fatalf("the late answer was used for a copy that holds the deletion: %d reads", got)
+	}
+}
+
+// The first read of the phase of a namespace comes after the lists of that namespace.
+func TestTheFirstPhaseReadComesAfterTheListsOfTheNamespace(t *testing.T) {
+	e := newEnv(t, policy())
+	laterScene(e, api.StateRetired)
+	e.start()
+	e.waitReady()
+	until(t, "read", func() bool { return getsOf(e, team) > 0 })
+	for _, ns := range []string{plat, team, team2} {
+		firstGet, lastList := -1, -1
+		for i, r := range e.srv.Requests() {
+			if r.Method != "GET" {
+				continue
+			}
+			if firstGet < 0 && r.Path == "/api/v1/namespaces/"+ns {
+				firstGet = i
+			}
+			if strings.Contains(r.Path, "/namespaces/"+ns+"/") && !strings.Contains(r.Query, "watch=true") {
+				lastList = i
+			}
+		}
+		if firstGet >= 0 && firstGet < lastList {
+			t.Fatalf("%s: the phase was read (request %d) before the last list (request %d)", ns, firstGet, lastList)
+		}
+	}
 }
 
 // A break-glass deletion of a Retired approval in a namespace that is not terminating lifts the stop, with one read of the namespace after it.
@@ -424,12 +589,12 @@ func TestAPanicInAnOnChangeCallbackIsRecoveredAndLoggedOnce(t *testing.T) {
 // A namespace that is terminating: a version that has lost its approval is reported as NamespaceTerminating, not Lapsed.
 func TestATerminatingNamespaceIsNotLapsed(t *testing.T) {
 	e := newEnv(t, policy())
-	e.srv.SeedNamespace(team, "Terminating")
 	e.item("toolservers", team, "vuln")
 	n, h := e.serverVersion(team, "vuln", "1", "alice")
 	e.approve(team, "ok", api.ToolServerVersionKind, n, h, api.StateApproved, "alice")
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Approved"))
+	e.srv.SeedNamespace(team, "Terminating")
 	e.deleteObj(api.RegistryApprovalKind, team, "ok")
 	st := e.waitStatus("toolserverversions", team, n, func(s map[string]any) bool {
 		p, _ := s["controller"].(map[string]any)
