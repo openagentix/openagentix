@@ -40,6 +40,7 @@ cleanup() {
   [ -z "$PF" ] || kill "$PF" 2>/dev/null
   $K delete toolprofileversions.openagentix.io,toolprofiles.openagentix.io,toolserverversions.openagentix.io,toolservers.openagentix.io,registryapprovals.openagentix.io -n "$RNS" --all --ignore-not-found --wait=false --as=break-glass-ci >/dev/null 2>&1 || true
   $K delete secret -n "$TNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
+  [ -z "${OSVNS:-}" ] || $K delete networkpolicy -n "$OSVNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
   $K delete rolebinding ci-publisher ci-approver -n "$RNS" --ignore-not-found >/dev/null 2>&1
   rm -rf "$PRIV"
 }
@@ -104,6 +105,22 @@ echo "# 2 the gateway is rendered, and becomes Ready"
 have_gw() { [ -n "$($K get toolprofileversion.openagentix.io/lookup.1 -n "$RNS" -o jsonpath='{.status.gateway}' 2>/dev/null)" ]; }
 wait_for "$WAIT" gateway have_gw; GW=$($K get toolprofileversion.openagentix.io/lookup.1 -n "$RNS" -o jsonpath='{.status.gateway}' 2>/dev/null)
 check "the status names a gateway of the derived form" "$(printf '%s' "$GW" | /usr/bin/grep -cE '^tp-lookup-[0-9a-f]{8}$')" 1
+# The quick start's osv proxy sits in the servers namespace behind a default-deny ingress policy that names only the chart's own gateways (ADR 0031 Amendment 1). The
+# registry adds no allowance (a team's gateway must not reach a platform server by accident), so the operator of the proof opens the proxy to this one gateway, and the
+# script removes the policy on every way out. Without it the gateway reports its only backend unhealthy (the first live run showed this).
+$K apply -f - >/dev/null <<YAML || bad "the proxy of osv admits the gateway (a policy of this proof)" "kubectl apply failed"
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: registry-live-$GW, namespace: $OSVNS, labels: {openagentix.io/registry-live: "1"}}
+spec:
+  podSelector: {matchLabels: {app: mcpserver, toolhive-name: osv}}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{protocol: TCP, port: 8080}]
+      from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: $TNS}}
+          podSelector: {matchLabels: {app: virtualmcpserver, toolhive-name: $GW}}
+YAML
 gw_ready() { [ "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
 T0=$(now)
 if wait_for "$WAIT" ready gw_ready; then ok "the gateway $GW is Ready"; else
