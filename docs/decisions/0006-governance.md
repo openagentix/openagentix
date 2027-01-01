@@ -920,6 +920,7 @@ On 2027-01-01, on a GKE cluster (version 1.37.3, Dataplane V2, NodeLocal DNSCach
 - **Golden comparison.** The byte-for-byte comparison against a render of `main` runs only when `OA_BASELINE_CHART` is set. Without it the tests check that the render with the value empty equals the render without it, and the NetworkPolicy golden of Amendment 4 still runs.
 - **Kourier broker.** "The broker gets the same peers" is shown in the render only (the `brokerEgress` of the channels ConfigMap). Whether Agent Kourier applies it was not checked on a cluster.
 - **Proof.** The chart tests render the rule and check its shape in every policy. They do not show that a dataplane lets the traffic through. The live evidence is a hand-applied policy of the same shape.
+- **Live run of the chart rule (2027-01-01, second run of the day).** On GKE `1.37.3-gke.1094000` with Dataplane V2, three Spot nodes, `main` at `3027e197`, the chart rule ran once with no hand-made policy: the console and control plane policies carried the peer and `hack/ci/smoke.sh` printed `passed=32 failed=0` (container agent checks skipped). One run, one cluster. The per-agent policy of container agents was not covered. Details: `docs/diary/what-works.md`.
 - **Other clusters.** A cluster whose cache pods carry other labels, or whose cache pods use host networking (no pod to select), needs another value. Nothing here claims those.
 
 ### Review

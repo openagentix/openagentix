@@ -6,7 +6,8 @@
 # Why a selector and not an address: on GKE with Dataplane V2 the lookups go to the node-local-dns pods in kube-system, and an ipBlock rule does NOT match traffic
 # to those pods (tried: the kube-dns Service address, 169.254.20.10/32 and the pod range). A rule with a namespace selector and a pod selector does. This value adds
 # that rule to every DNS rule of the chart: UDP and TCP port 53, and nothing else, to the pods of kube-system that carry the label k8s-app=node-local-dns.
-# Proven by a hand-applied policy of the same shape; the chart rule itself awaits a live run.
+# Proven live once: on 2027-01-01 (second run) hack/gke/up.sh with NODE_LOCAL_DNS=1 and hack/gke/install.sh added this file by themselves on a real project, with
+# no policy made by hand, and the smoke test passed 32 of 32. One run, one cluster.
 # Not covered: the per-agent policy of container agents, which the controller writes.
 networkPolicy:
   dnsExtraPodLabels:
