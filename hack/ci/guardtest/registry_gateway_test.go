@@ -391,3 +391,68 @@ func TestRegistryGatewayGuardCostOfTheLargestObjects(t *testing.T) {
 }
 
 func name0(s string) string { return "cost " + s }
+
+// costBoundGatewayAdmitted is the bound on the largest object that the guard ADMITS (300 statements of 130 characters, 16 servers of 256 filters of 64 characters,
+// annotations at their longest). It is larger than the largest object the renderer makes (costBoundGatewayStatements above): a hand-made object may use every
+// limit of the guard at once. It is measured at about 457,000 units, and it must stay under the limit of one expression (1,000,000) with a margin of half.
+const costBoundGatewayAdmitted = 550_000
+
+func TestRegistryGatewayGuardCostOfTheLargestObjectItAdmitsIsUnderTheExpressionLimitWithAMargin(t *testing.T) {
+	e, tns := gwEngine(t)
+	gw := "tp-" + strings.Repeat("a", 20) + "-1a2b3c4d5e6f7a8b"
+	ent := "ts-" + strings.Repeat("b", 20) + "-5e6f7a8b9c0d1e2f"
+	labels := m{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": gw}
+	long := func(n int) string { return strings.Repeat("a", n) }
+	build := func(statements, filters int) request {
+		var stmts []any
+		for i := 0; i < statements; i++ {
+			stmts = append(stmts, fmt.Sprintf(`permit(principal, action == Action::"call_tool", resource == Tool::"%s%03d");`, long(127), i))
+		}
+		var aggTools []any
+		for i := 0; i < 16; i++ {
+			var filter []any
+			for j := 0; j < filters; j++ {
+				filter = append(filter, fmt.Sprintf("%s%06d", long(58), 100000+i*1000+j))
+			}
+			aggTools = append(aggTools, m{"workload": ent, "filter": filter})
+		}
+		vmcp := m{"metadata": m{"name": gw, "namespace": tns, "labels": labels, "annotations": m{
+			"openagentix.io/registry-namespace": long(253), "openagentix.io/registry-profile": long(253), "openagentix.io/registry-version": long(128), "openagentix.io/registry-hash": "sha256:" + long(64)}},
+			"spec": m{"groupRef": m{"name": gw}, "serviceAccount": gw,
+				"config": m{"aggregation": m{"conflictResolution": "prefix", "conflictResolutionConfig": m{"prefixFormat": "{workload}_"}, "defaultToolVisibility": "deny", "tools": aggTools},
+					"audit": m{"enabled": true, "includeRequestData": false, "includeResponseData": false}},
+				"incomingAuth": m{"type": "oidc", "oidcConfigRef": m{"name": gwIdentity, "audience": gw}, "authzConfig": m{"type": "inline", "inline": m{"policies": stmts}}},
+				"outgoingAuth": m{"source": "discovered"}}}
+		return request{Name: "max", User: gwController, Op: "CREATE", Group: "toolhive.stacklok.dev", Resource: "virtualmcpservers", Namespace: tns, ObjName: gw, Object: vmcp}
+	}
+	r := build(300, 256)
+	if v := e.eval(r); !v.Allowed {
+		t.Fatalf("the largest object that the limits allow is refused: %v", v.Why)
+	}
+	// the numbers above are the limits of the guard: one more of either is refused, so this is the largest object and not just a large one
+	if v := e.eval(build(301, 256)); v.Allowed {
+		t.Errorf("301 statements are allowed: the test no longer measures the largest object")
+	}
+	if v := e.eval(build(300, 257)); v.Allowed {
+		t.Errorf("257 filters are allowed: the test no longer measures the largest object")
+	}
+	saved := costBudget
+	defer func() { costBudget = saved }()
+	lo, hi := int64(0), saved
+	for hi-lo > 500 {
+		mid := (lo + hi) / 2
+		costBudget = mid
+		if e.eval(r).Allowed {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	t.Logf("the largest object the guard admits first passes at a budget of about %d units (bound %d, expression limit 1,000,000, whole-policy budget %d)", hi, costBoundGatewayAdmitted, saved)
+	if hi > costBoundGatewayAdmitted {
+		t.Errorf("cost %d is above the bound of %d", hi, costBoundGatewayAdmitted)
+	}
+	if costBoundGatewayAdmitted*2 > 1_100_000 {
+		t.Errorf("the bound %d leaves less than a margin of about half under the expression limit of 1,000,000", costBoundGatewayAdmitted)
+	}
+}

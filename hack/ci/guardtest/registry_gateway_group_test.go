@@ -72,3 +72,22 @@ func TestEveryRequestTheOtherGuardsReleaseIsMatchedByTheGatewayGuard(t *testing.
 		}
 	}
 }
+
+// Round 3: the step-aside is paired with the operations the gateway guard matches. An operation that the gateway guard does not match (a CONNECT, or any name
+// that is not CREATE, UPDATE or DELETE) on a labelled object of the seven kinds is judged by another guard, never released by both.
+func TestAnOperationTheGatewayGuardDoesNotMatchIsJudgedByAnotherGuardOnALabelledObject(t *testing.T) {
+	e, tns := gwEngine(t)
+	for _, res := range sevenResources {
+		for _, op := range []string{"CONNECT", "PATCH", "GET", "LIST", "WATCH"} {
+			o := gwSet(tns)[res]
+			req := request{Name: "r", User: gwController, Op: op, Group: groupOf(res), Resource: res, Namespace: tns, ObjName: cgw, Object: o}
+			v := e.eval(req)
+			if contains(v.Matched, gwGuardName) {
+				t.Errorf("%s %s: matched by the gateway guard, so the test does not test what it says: %v", res, op, v.Matched)
+			}
+			if len(v.Matched) == 0 {
+				t.Errorf("%s %s on a labelled object: judged by no guard at all (allowed=%v)", res, op, v.Allowed)
+			}
+		}
+	}
+}

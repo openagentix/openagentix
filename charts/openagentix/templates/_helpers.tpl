@@ -1495,6 +1495,12 @@ group was, in the first version). It is a JSON list of {group, resources}. */ -}
 {{- toJson (list (dict "group" "toolhive.stacklok.dev" "resources" (list "virtualmcpservers" "mcpgroups" "mcpserverentries" "mcpexternalauthconfigs")) (dict "group" "" "resources" (list "serviceaccounts")) (dict "group" "rbac.authorization.k8s.io" "resources" (list "rolebindings")) (dict "group" "networking.k8s.io" "resources" (list "networkpolicies"))) -}}
 {{- end -}}
 
+{{- /* The operations the gateway guard matches, as a JSON list: ONE list. The guard's resourceRules and the step-aside are both made from it, so an operation that the
+gateway guard does not judge (a CONNECT) is never released from the other guards. */ -}}
+{{- define "oa.regGatewayOperations" -}}
+{{- toJson (list "CREATE" "UPDATE" "DELETE") -}}
+{{- end -}}
+
 {{- define "oa.regGatewayMine" -}}
 {{- $o := "dyn(request.operation == 'DELETE' ? oldObject : object)" -}}
 {{- $pairs := list -}}
@@ -1502,5 +1508,6 @@ group was, in the first version). It is a JSON list of {group, resources}. */ -}
 {{- $rs := list -}}{{- range $r := $k.resources -}}{{- $rs = append $rs (printf "'%s'" $r) -}}{{- end -}}
 {{- $pairs = append $pairs (printf "(request.resource.group == '%s' && request.resource.resource in [%s])" $k.group (join ", " $rs)) -}}
 {{- end -}}
-{{- printf "!((!has(request.subResource) || request.subResource == '') && request.namespace == %s && (%s) && has(%s.metadata.labels) && 'openagentix.io/registry-gateway' in %s.metadata.labels && 'app.kubernetes.io/managed-by' in %s.metadata.labels && %s.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane')" (.Values.mcp.namespace | toJson) (join " || " $pairs) $o $o $o $o -}}
+{{- $ops := list -}}{{- range $op := (include "oa.regGatewayOperations" . | fromJsonArray) -}}{{- $ops = append $ops (printf "'%s'" $op) -}}{{- end -}}
+{{- printf "!((!has(request.subResource) || request.subResource == '') && request.operation in [%s] && request.namespace == %s && (%s) && has(%s.metadata.labels) && 'openagentix.io/registry-gateway' in %s.metadata.labels && 'app.kubernetes.io/managed-by' in %s.metadata.labels && %s.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane')" (join ", " $ops) (.Values.mcp.namespace | toJson) (join " || " $pairs) $o $o $o $o -}}
 {{- end -}}

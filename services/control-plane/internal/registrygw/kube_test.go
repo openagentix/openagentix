@@ -19,10 +19,10 @@ func TestTheGatewayKubeHasNoMethodThatCouldTouchASecret(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		names = append(names, typ.Method(i).Name)
 	}
-	want := map[string]bool{"Kinds": true, "List": true, "Watch": true, "GetGateway": true, "Create": true, "Apply": true, "DeleteGateway": true}
+	want := map[string]bool{"Kinds": true, "List": true, "Watch": true, "GetGateway": true, "Lookup": true, "Apply": true, "DeleteIfUID": true, "DeleteGateway": true}
 	for _, n := range names {
 		if !want[n] {
-			t.Errorf("method %s is not one of the five the gateway controller is allowed: a new one needs the ADR and a review", n)
+			t.Errorf("method %s is not one of the eight the gateway controller is allowed: a new one needs the ADR and a review", n)
 		}
 		if strings.Contains(strings.ToLower(n), "secret") {
 			t.Errorf("method %s", n)
@@ -61,13 +61,17 @@ func (r *rec) Get(_ context.Context, res kube.Resource, _, _ string) (kube.Objec
 	r.calls = append(r.calls, "get "+res.Plural)
 	return nil, nil
 }
-func (r *rec) Apply(_ context.Context, res kube.Resource, _, _ string, _ kube.Object) error {
+func (r *rec) ApplyObject(_ context.Context, res kube.Resource, _, _ string, _ kube.Object) (kube.Object, error) {
 	r.calls = append(r.calls, "apply "+res.Plural)
-	return nil
+	return kube.Object{"metadata": map[string]any{"uid": "u"}}, nil
 }
-func (r *rec) Create(_ context.Context, res kube.Resource, _ string, _ kube.Object) (kube.Object, error) {
-	r.calls = append(r.calls, "create "+res.Plural)
+func (r *rec) ListNamed(_ context.Context, res kube.Resource, _, _ string) ([]kube.Object, error) {
+	r.calls = append(r.calls, "named "+res.Plural)
 	return nil, nil
+}
+func (r *rec) DeleteUID(_ context.Context, res kube.Resource, _, _, _ string) error {
+	r.calls = append(r.calls, "deleteuid "+res.Plural)
+	return nil
 }
 func (r *rec) Delete(_ context.Context, res kube.Resource, _, _ string) error {
 	r.calls = append(r.calls, "delete "+res.Plural)
@@ -100,14 +104,14 @@ func TestApplyRefusesWhatTheAdapterDidNotListAndOtherNamespaces(t *testing.T) {
 		"another kind": {Resource: kube.Resource{Group: "g", Version: "v1", Plural: "others", Kind: "O", Namespaced: true}, Object: obj, Namespace: "tools"},
 		"another ns":   {Resource: gw, Object: obj, Namespace: "team"},
 	} {
-		if err := k.Apply(context.Background(), m); !errors.Is(err, registrygw.ErrNotAllowed) {
+		if _, err := k.Apply(context.Background(), m); !errors.Is(err, registrygw.ErrNotAllowed) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	if len(r.calls) != 0 {
 		t.Fatalf("a refused object reached the client: %v", r.calls)
 	}
-	if err := k.Apply(context.Background(), kube.Manifest{Resource: gw, Object: obj, Namespace: "tools"}); err != nil || len(r.calls) != 1 {
+	if _, err := k.Apply(context.Background(), kube.Manifest{Resource: gw, Object: obj, Namespace: "tools"}); err != nil || len(r.calls) != 1 {
 		t.Fatalf("control: %v %v", err, r.calls)
 	}
 }
@@ -136,5 +140,34 @@ func TestListAndWatchOfEveryKindUseTheSameSelector(t *testing.T) {
 		if s != "owner=me" {
 			t.Errorf("call %d (%s) had the selector %q", i, r.calls[i], s)
 		}
+	}
+}
+
+// Lookup and DeleteIfUID are held to the same list of kinds and the same namespace as Apply: a Secret can be neither read nor removed through them.
+func TestLookupAndDeleteIfUIDRefuseWhatTheAdapterDidNotList(t *testing.T) {
+	gw := kube.Resource{Group: "g", Version: "v1", Plural: "gws", Kind: "Gw", Namespaced: true}
+	r := &rec{}
+	k, _ := registrygw.NewKube(r, "tools", []kube.Resource{gw}, "a=b")
+	obj := kube.Object{"metadata": map[string]any{"name": "x"}}
+	for name, m := range map[string]kube.Manifest{
+		"a Secret":     {Resource: kube.Resource{Version: "v1", Plural: "secrets", Kind: "Secret", Namespaced: true}, Object: obj, Namespace: "tools"},
+		"another kind": {Resource: kube.Resource{Group: "g", Version: "v1", Plural: "others", Kind: "O", Namespaced: true}, Object: obj, Namespace: "tools"},
+		"another ns":   {Resource: gw, Object: obj, Namespace: "team"},
+	} {
+		if _, err := k.Lookup(context.Background(), m); !errors.Is(err, registrygw.ErrNotAllowed) {
+			t.Errorf("lookup of %s: %v", name, err)
+		}
+		if err := k.DeleteIfUID(context.Background(), m, "u"); !errors.Is(err, registrygw.ErrNotAllowed) {
+			t.Errorf("delete of %s: %v", name, err)
+		}
+	}
+	if err := k.DeleteIfUID(context.Background(), kube.Manifest{Resource: gw, Object: obj, Namespace: "tools"}, ""); !errors.Is(err, registrygw.ErrNotAllowed) {
+		t.Errorf("a delete without a uid: %v", err)
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("a refused object reached the client: %v", r.calls)
+	}
+	if o, err := k.Lookup(context.Background(), kube.Manifest{Resource: gw, Object: obj, Namespace: "tools"}); err != nil || o != nil || len(r.calls) != 1 {
+		t.Fatalf("control: %v %v %v", o, err, r.calls)
 	}
 }

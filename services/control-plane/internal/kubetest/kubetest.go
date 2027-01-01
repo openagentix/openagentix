@@ -329,6 +329,21 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && name == "":
 		s.mu.Lock()
 		items := s.list(plural, ns, q.Get("labelSelector"))
+		if fs := q.Get("fieldSelector"); fs != "" {
+			want, ok := strings.CutPrefix(fs, "metadata.name=")
+			if !ok {
+				s.mu.Unlock()
+				status(w, 400, "BadRequest")
+				return
+			}
+			kept := items[:0]
+			for _, o := range items {
+				if meta(o)["name"] == want {
+					kept = append(kept, o)
+				}
+			}
+			items = kept
+		}
 		rv := strconv.Itoa(s.rv)
 		s.mu.Unlock()
 		md := Object{"resourceVersion": rv}
@@ -360,7 +375,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPut:
 		s.update(w, plural, ns, name, body)
 	case r.Method == http.MethodDelete:
-		s.delete(w, plural, ns, name)
+		s.delete(w, plural, ns, name, body)
 	default:
 		status(w, 405, "MethodNotAllowed")
 	}
@@ -527,13 +542,22 @@ func (s *Server) update(w http.ResponseWriter, plural, ns, name string, body []b
 	writeJSON(w, 200, deepCopy(o))
 }
 
-func (s *Server) delete(w http.ResponseWriter, plural, ns, name string) {
+func (s *Server) delete(w http.ResponseWriter, plural, ns, name string, body []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := key(plural, ns, name)
 	o, ok := s.objs[k]
 	if !ok {
 		status(w, 404, "NotFound")
+		return
+	}
+	var opts struct {
+		Preconditions struct {
+			UID string `json:"uid"`
+		} `json:"preconditions"`
+	}
+	if len(body) > 0 && json.Unmarshal(body, &opts) == nil && opts.Preconditions.UID != "" && meta(o)["uid"] != opts.Preconditions.UID {
+		status(w, 409, "Conflict")
 		return
 	}
 	if fin, _ := meta(o)["finalizers"].([]any); len(fin) > 0 {

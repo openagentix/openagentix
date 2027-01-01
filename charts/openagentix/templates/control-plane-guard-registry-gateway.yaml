@@ -52,7 +52,7 @@ spec:
       {{- range $k := (include "oa.regGatewayKinds" . | fromJsonArray) }}
       - apiGroups: [{{ $k.group | quote }}]
         apiVersions: ["*"]
-        operations: [CREATE, UPDATE, DELETE]
+        operations: {{ include "oa.regGatewayOperations" . }}
         resources: {{ $k.resources | toJson }}
       {{- end }}
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
@@ -154,7 +154,7 @@ spec:
     - message: "VirtualMCPServer: backends are discovered (no outgoing auth of its own), and the config holds only the aggregation (prefixed names, a tool that no filter lists is denied, plain filters) and an audit that never copies request or response data (with the three values that the upstream CRD defaults, and only those values)"
       expression: >-
         variables.del || variables.res != 'virtualmcpservers' || (
-          (!has(variables.cur.spec.outgoingAuth) || (variables.cur.spec.outgoingAuth.all(k, k == 'source') && variables.cur.spec.outgoingAuth.source == 'discovered'))
+          (has(variables.cur.spec.outgoingAuth) && variables.cur.spec.outgoingAuth.all(k, k == 'source') && variables.cur.spec.outgoingAuth.source == 'discovered')
           && has(variables.cur.spec.config) && variables.cur.spec.config.all(k, k in ['aggregation', 'audit'])
           && has(variables.cur.spec.config.aggregation) && has(variables.cur.spec.config.audit)
           && has(variables.cur.spec.config.aggregation.conflictResolutionConfig)

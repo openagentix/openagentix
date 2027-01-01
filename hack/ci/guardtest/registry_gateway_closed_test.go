@@ -348,3 +348,46 @@ func TestTheDefaultsTheUpstreamCRDAddsToTheAuditBlockAreAllowedAndNoOtherValue(t
 		}
 	}
 }
+
+// Round 3 (ADR 0033 Amendment 7, point 10): the controller reads every name before it writes, and writes by server-side apply. A name that was taken between
+// the read and the write is closed by this rule: an apply over an object that does not carry the identity of the version is an UPDATE that the guard refuses.
+// For each of the seven kinds, the controller's apply over an existing object of somebody else is refused, whatever that object carries.
+func TestAnApplyOverAnObjectThatIsNotTheControllersIsRefusedForEachOfTheSevenKinds(t *testing.T) {
+	e, tns := gwEngine(t)
+	for res := range gwSet(tns) {
+		res := res
+		t.Run(res, func(t *testing.T) {
+			obj := gwSet(tns)[res]
+			name := obj["metadata"].(m)["name"]
+			bare := func() m {
+				return m{"apiVersion": obj["apiVersion"], "kind": obj["kind"], "metadata": m{"name": name, "namespace": tns}}
+			}
+			for what, old := range map[string]m{
+				"an object with no labels and no annotations": bare(),
+				"an object with the managed-by label only": func() m {
+					o := bare()
+					o["metadata"].(m)["labels"] = m{"app.kubernetes.io/managed-by": "openagentix-control-plane"}
+					return o
+				}(),
+				"an object with the labels and no identity annotations": func() m {
+					o := bare()
+					o["metadata"].(m)["labels"] = gwSet(tns)[res]["metadata"].(m)["labels"]
+					return o
+				}(),
+				"an object of another profile version": func() m {
+					o := gwSet(tns)[res]
+					o["metadata"].(m)["annotations"].(m)["openagentix.io/registry-version"] = "9"
+					return o
+				}(),
+			} {
+				if v := judge(e, tns, res, "UPDATE", gwSet(tns)[res], old); v.Allowed {
+					t.Errorf("an apply over %s was allowed", what)
+				}
+			}
+			// the control: the same apply over the controller's own object is allowed
+			if v := judge(e, tns, res, "UPDATE", gwSet(tns)[res], gwSet(tns)[res]); !v.Allowed {
+				t.Errorf("control: an apply over the controller's own object was refused: %v", v.Why)
+			}
+		})
+	}
+}

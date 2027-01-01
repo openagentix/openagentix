@@ -184,18 +184,11 @@ type flaky struct {
 	fail atomic.Int32 // the number of NetworkPolicy writes that fail
 }
 
-func (f *flaky) Apply(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) error {
-	if r.Plural == "networkpolicies" && f.fail.Add(-1) >= 0 {
-		return errors.New("a failure on purpose")
-	}
-	return f.Client.Apply(ctx, r, ns, name, obj)
-}
-
-func (f *flaky) Create(ctx context.Context, r kube.Resource, ns string, obj kube.Object) (kube.Object, error) {
+func (f *flaky) ApplyObject(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) (kube.Object, error) {
 	if r.Plural == "networkpolicies" && f.fail.Add(-1) >= 0 {
 		return nil, errors.New("a failure on purpose")
 	}
-	return f.Client.Create(ctx, r, ns, obj)
+	return f.Client.ApplyObject(ctx, r, ns, name, obj)
 }
 
 func sealed(o kube.Object) bool {
@@ -488,5 +481,30 @@ func TestARelabelledGatewayIsLeftAloneAndTheNameIsReportedTaken(t *testing.T) {
 	o, _ := e.srv.Get("virtualmcpservers", tools, gw)
 	if lb := o["metadata"].(map[string]any)["labels"].(map[string]any); lb["openagentix.io/registry-gateway"] != nil {
 		t.Errorf("labels were put back: %v", lb)
+	}
+}
+
+// The served version's gateway is deleted by hand while a newer version is published and never gets ready. The served version is a fact of this process, not a
+// stored hint, so its gateway is made again (round 3). The version is not given up for the one that does not work.
+func TestTheGatewayOfTheServedVersionIsMadeAgainWhenANewerVersionIsNotReady(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	g1 := e.gateway("lookup", "1")
+	until(t, "g1", func() bool { return e.has(g1) })
+	e.report(g1, true)
+	until(t, "v1 served", func() bool { s, _, _ := e.ready("lookup"); return s == "True" && e.served("lookup") == "1" })
+	e.publishApproved("lookup", "2", server, h)
+	g2 := e.gateway("lookup", "2")
+	until(t, "g2", func() bool { return e.has(g2) })
+	e.report(g2, false) // version 2 never works
+	time.Sleep(300 * time.Millisecond)
+	if err := e.cl.Delete(context.Background(), e.ad.GatewayResources()[0], tools, g1); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the gateway of the served version is made again", func() bool { return e.has(g1) })
+	if e.served("lookup") == "2" {
+		t.Errorf("version 2 is served with a gateway that is not ready")
 	}
 }

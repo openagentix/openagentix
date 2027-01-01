@@ -44,7 +44,9 @@ metadata:
     {{- include "oa.labels" . | nindent 4 }}
 rules:
   # the gateway is read by name (its uid) and all seven kinds are listed and watched by the controller's own label selector (so that a child that was deleted by hand is
-  # written again, and no object that is not the controller's is seen); there is no get of the six others and no Secret
+  # written again, and no object that is not the controller's is seen). Before a first write the controller also lists each derived name of the seven kinds with a
+  # metadata.name field selector and no label selector (the right of a list covers it), to see whether an object of someone else is there. There is no get of the six
+  # others and no Secret
   - apiGroups: [toolhive.stacklok.dev]
     resources: [virtualmcpservers]
     verbs: [get, list, watch, create, patch, delete]

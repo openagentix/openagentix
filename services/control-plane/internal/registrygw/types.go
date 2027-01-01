@@ -102,11 +102,13 @@ type Kube interface {
 	Watch(ctx context.Context, kind int, rv string) (*kube.Stream, error)
 	// GetGateway reads one gateway: the reconciler needs its uid to name it as the owner of the rest.
 	GetGateway(ctx context.Context, name string) (kube.Object, error)
-	// Create writes one object that is not known to be the controller's: a create, so that a name that is taken gives kube.IsConflict and nothing is
-	// written over the object there. The namespace is the tools namespace.
-	Create(ctx context.Context, m kube.Manifest) error
-	// Apply writes one object that the cache knows to be the controller's (server-side apply). The namespace is the tools namespace.
-	Apply(ctx context.Context, m kube.Manifest) error
+	// Lookup reads what is at the name of an object of the render, whoever made it: the live state from the API server (a list by metadata.name with no label
+	// selector), never the label-selected cache. nil means that nothing is there.
+	Lookup(ctx context.Context, m kube.Manifest) (kube.Object, error)
+	// Apply writes one object with server-side apply and returns what the API server kept. The namespace is the tools namespace.
+	Apply(ctx context.Context, m kube.Manifest) (kube.Object, error)
+	// DeleteIfUID removes the object at the name of m only while it still has the uid: the rollback of what one attempt made.
+	DeleteIfUID(ctx context.Context, m kube.Manifest, uid string) error
 	// DeleteGateway deletes one gateway. Its owned objects go with it.
 	DeleteGateway(ctx context.Context, name string) error
 }
@@ -119,8 +121,9 @@ type KubeClient interface {
 	ListAll(ctx context.Context, r kube.Resource, ns, selector string, pageSize, maxItems int) ([]kube.Object, string, error)
 	WatchSelected(ctx context.Context, r kube.Resource, ns, selector, rv string) (*kube.Stream, error)
 	Get(ctx context.Context, r kube.Resource, ns, name string) (kube.Object, error)
-	Apply(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) error
-	Create(ctx context.Context, r kube.Resource, ns string, obj kube.Object) (kube.Object, error)
+	ApplyObject(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) (kube.Object, error)
+	ListNamed(ctx context.Context, r kube.Resource, ns, name string) ([]kube.Object, error)
+	DeleteUID(ctx context.Context, r kube.Resource, ns, name, uid string) error
 	Delete(ctx context.Context, r kube.Resource, ns, name string) error
 }
 
@@ -168,19 +171,39 @@ func (k *clusterKube) GetGateway(ctx context.Context, name string) (kube.Object,
 	return k.c.Get(ctx, k.res[0], k.ns, name)
 }
 
-func (k *clusterKube) Apply(ctx context.Context, m kube.Manifest) error {
-	if !k.allowed[m.Resource.Group+"/"+m.Resource.Plural] || (m.Namespace != "" && m.Namespace != k.ns) {
-		return ErrNotAllowed
-	}
-	return k.c.Apply(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), m.Object)
+func (k *clusterKube) ok(m kube.Manifest) bool {
+	return k.allowed[m.Resource.Group+"/"+m.Resource.Plural] && (m.Namespace == "" || m.Namespace == k.ns)
 }
 
-func (k *clusterKube) Create(ctx context.Context, m kube.Manifest) error {
-	if !k.allowed[m.Resource.Group+"/"+m.Resource.Plural] || (m.Namespace != "" && m.Namespace != k.ns) {
+func (k *clusterKube) Apply(ctx context.Context, m kube.Manifest) (kube.Object, error) {
+	if !k.ok(m) {
+		return nil, ErrNotAllowed
+	}
+	return k.c.ApplyObject(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), m.Object)
+}
+
+func (k *clusterKube) Lookup(ctx context.Context, m kube.Manifest) (kube.Object, error) {
+	if !k.ok(m) {
+		return nil, ErrNotAllowed
+	}
+	name := kube.Meta(m.Object).String("name")
+	items, err := k.c.ListNamed(ctx, m.Resource, k.ns, name)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range items {
+		if kube.Meta(o).String("name") == name {
+			return o, nil
+		}
+	}
+	return nil, nil
+}
+
+func (k *clusterKube) DeleteIfUID(ctx context.Context, m kube.Manifest, uid string) error {
+	if !k.ok(m) || uid == "" {
 		return ErrNotAllowed
 	}
-	_, err := k.c.Create(ctx, m.Resource, k.ns, m.Object)
-	return err
+	return k.c.DeleteUID(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), uid)
 }
 
 func (k *clusterKube) DeleteGateway(ctx context.Context, name string) error {

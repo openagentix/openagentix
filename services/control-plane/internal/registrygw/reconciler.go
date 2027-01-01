@@ -58,6 +58,7 @@ type Reconciler struct {
 	waiting  map[registryctl.Key]struct{} // profile items that wait for a free place under a cap
 	kids     map[string]*ownKid           // the controller's own children (by kind plural and name), so that a missing one is seen without a request
 	kindOK   []bool                       // for each kind, whether its first list was read and its watch is running
+	settled  map[registryctl.Key]bool     // profiles that had a full pass in this process: their served version is a fact, not a hint from the stored status
 	collided map[string]time.Time         // gateway name -> when a create found the name taken (bounded at 1000)
 	warned   map[string]bool              // what was already logged once (a name that is not ours, a collision); bounded
 
@@ -93,7 +94,7 @@ func New(cfg Config) *Reconciler {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	r := &Reconciler{cfg: cfg, allowed: map[string]bool{}, gws: map[string]*ownGW{}, byProf: map[registryctl.Key]map[string]*ownGW{}, perNS: map[string]int{}, waiting: map[registryctl.Key]struct{}{},
-		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, collided: map[string]time.Time{}, q: newQueue(), syncCh: make(chan struct{})}
+		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, collided: map[string]time.Time{}, settled: map[registryctl.Key]bool{}, q: newQueue(), syncCh: make(chan struct{})}
 	for _, o := range cfg.AllowedOrigins {
 		if n, ok := registry.NormalOrigin(o); ok {
 			r.allowed[n] = true
@@ -479,7 +480,8 @@ type unrenderable string
 
 // wantedVersions picks the versions of an item that get a gateway, from the decision logic: the newest that could be served if nothing held it back, and the
 // one it serves now. Versions that cannot be rendered in this release are skipped and held (their sentence is returned).
-func (r *Reconciler) wantedVersions(ns string, res *registry.ItemResult, have map[string]*ownGW) (want []*registry.VersionResult, skipped map[string]unrenderable, err error) {
+func (r *Reconciler) wantedVersions(k registryctl.Key, res *registry.ItemResult, have map[string]*ownGW) (want []*registry.VersionResult, skipped map[string]unrenderable, err error) {
+	ns := k.NS
 	skipped = map[string]unrenderable{}
 	var target *registry.VersionResult
 	for i := range res.Versions {
@@ -507,13 +509,20 @@ func (r *Reconciler) wantedVersions(ns string, res *registry.ItemResult, have ma
 		want = append(want, target)
 	}
 	if res.ServedObject != "" && (target == nil || target.Name != res.ServedObject) {
-		// the version that is served now keeps its gateway only when the gateway exists: the served version comes from the stored status, which can lag after a
-		// lost write, and a gateway of a version that was retired or replaced is never made again on that word
-		if v := res.Version(res.ServedObject); v != nil && !strings.HasPrefix(v.Version, "chart-") && have[v.Version] != nil {
+		// The version that is served now keeps its gateway, and gets it made again when it is gone, once this process has made a full pass over the profile: from
+		// then on the served version is a fact the status controller evaluated. Before that pass it can be a stale hint from the stored status (after a restart),
+		// and a gateway of a version that was retired or replaced is never made again on that word: it is wanted only when it exists.
+		if v := res.Version(res.ServedObject); v != nil && !strings.HasPrefix(v.Version, "chart-") && (have[v.Version] != nil || r.isSettled(k)) {
 			want = append(want, v)
 		}
 	}
 	return want, skipped, nil
+}
+
+func (r *Reconciler) isSettled(k registryctl.Key) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.settled[k]
 }
 
 func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
@@ -536,7 +545,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 			return nil
 		}
 		var err error
-		if want, skipped, err = r.wantedVersions(k.NS, res, have); err != nil {
+		if want, skipped, err = r.wantedVersions(k, res, have); err != nil {
 			return err
 		}
 	}
@@ -560,6 +569,9 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 	if len(want) == 0 && len(skipped) == 0 {
 		r.cfg.Reg.SetHeld(k, nil)
 		r.cfg.Reg.SetGatewayFacts(k, registryctl.GatewayFacts{})
+		r.mu.Lock()
+		delete(r.settled, k)
+		r.mu.Unlock()
 		return nil
 	}
 
@@ -707,6 +719,9 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 	}
 	r.cfg.Reg.SetHeld(k, held)
 	r.cfg.Reg.SetGatewayFacts(k, facts)
+	r.mu.Lock()
+	r.settled[k] = true
+	r.mu.Unlock()
 	return nil
 }
 
@@ -810,8 +825,9 @@ func kidKey(m kube.Manifest) string {
 	return m.Resource.Plural + "/" + kube.Meta(m.Object).String("name")
 }
 
-// errNameTaken says that a create found an object at the name, and the labelled cache did not show it: it is not the controller's.
-var errNameTaken = errors.New("the name is taken by an object that the controller did not make")
+// errNameTaken says that an object at a name of the gateway does not carry the identity of this profile version: the name is read before every first write,
+// and a write that the API server refuses for the same reason (the name was taken after the read) gives the same error.
+var errNameTaken = errors.New("a name of the gateway is in use by an object that the controller did not make")
 
 // collision is the sentence of a profile version that cannot be rendered because a name is in use. It does not name the other owner.
 func collision(g Gateway) string {
@@ -851,34 +867,140 @@ func (r *Reconciler) missing(out Rendered) []kube.Manifest {
 	return m
 }
 
-// create writes the gateway (without its seal), reads the uid the API server gave it, writes the other six objects with the gateway as their owner, and then
-// writes the seal: the render annotation says that all seven were written. A gateway without it is written again by the next pass.
-func (r *Reconciler) create(ctx context.Context, g Gateway, out Rendered) error {
-	// a create, not an apply: the name may hold an object that the controller did not make and that the labelled cache cannot show
-	if err := r.cfg.Kube.Create(ctx, out.Draft); err != nil {
-		if kube.IsConflict(err) {
-			return errNameTaken
+// attempt is what one write of a profile version did: which names the preflight found free (so that the objects written there are new), and which objects
+// this attempt made, with the uid the API server gave each. Only those are deleted when a write is refused half way.
+type attempt struct {
+	free map[string]bool
+	made []made
+}
+
+type made struct {
+	m   kube.Manifest
+	uid string
+}
+
+// preflight reads, from the API server, what is at the name of each manifest that the label-selected cache does not know as the controller's. Nothing is written
+// before all of them are known to be free or the controller's own for this profile version (ADR 0033 Amendment 7, point 10). errNameTaken says that a name
+// holds an object that does not carry the full identity of this version. A read that fails is returned as it is: nothing was written, and the pass tries again.
+func (r *Reconciler) preflight(ctx context.Context, g Gateway, need []kube.Manifest) (*attempt, error) {
+	at := &attempt{free: map[string]bool{}}
+	for _, m := range need {
+		k := kidKey(m)
+		r.mu.Lock()
+		var known bool
+		if m.Resource.Plural == r.plural(0) {
+			known = r.gws[g.Name] != nil
+		} else {
+			known = r.kids[k] != nil
 		}
-		return err
+		r.mu.Unlock()
+		if known {
+			continue
+		}
+		o, err := r.cfg.Kube.Lookup(ctx, m)
+		if err != nil {
+			return nil, err
+		}
+		if o == nil {
+			at.free[k] = true
+			continue
+		}
+		id, gw, ok := r.cfg.Tools.OwnedIdentity(o)
+		if !ok || gw != g.Name || id.Namespace != g.Namespace || id.Profile != g.Profile || id.Version != g.Version {
+			return nil, errNameTaken
+		}
 	}
-	// the cache learns of it at once, so that the count of a cap and a second pass see it before the watch does
-	r.mu.Lock()
-	r.set(&ownGW{name: g.Name, id: identityOf(g, Rendered{}), obj: out.Draft.Object})
-	r.mu.Unlock()
-	o, err := r.cfg.Kube.GetGateway(ctx, g.Name)
+	return at, nil
+}
+
+// refused says that the API server refused a write because of what is at the name (a conflict) or because an admission guard refused it: an apply over an
+// object that the controller did not make is an update that changes its identity, which the guard refuses.
+func refused(err error) bool {
+	var e *kube.Error
+	return errors.As(err, &e) && (e.Code == 409 || e.Code == 403 || e.Code == 422)
+}
+
+// write applies one manifest. A refusal is errNameTaken. An object written at a name that the preflight found free is recorded as made by this attempt.
+func (r *Reconciler) write(ctx context.Context, at *attempt, m kube.Manifest) (kube.Object, error) {
+	o, err := r.cfg.Kube.Apply(ctx, m)
+	if err != nil {
+		if refused(err) {
+			return nil, fmt.Errorf("%w (%d)", errNameTaken, code(err))
+		}
+		return nil, err
+	}
+	if at != nil && at.free[kidKey(m)] {
+		at.made = append(at.made, made{m: m, uid: kube.Meta(o).String("uid")})
+	}
+	return o, nil
+}
+
+func code(err error) int {
+	var e *kube.Error
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return 0
+}
+
+// rollback deletes what this attempt made, newest first, each by its uid: an object that somebody else made at the name in the meantime has another uid and is
+// left as it is. Nothing of the controller's stays that refers to an object it did not make.
+func (r *Reconciler) rollback(ctx context.Context, g Gateway, at *attempt) {
+	if at == nil {
+		return
+	}
+	for i := len(at.made) - 1; i >= 0; i-- {
+		x := at.made[i]
+		if x.uid == "" {
+			continue
+		}
+		err := r.cfg.Kube.DeleteIfUID(ctx, x.m, x.uid)
+		if err != nil && !kube.IsNotFound(err) {
+			r.cfg.Log.Warn("an object of a tool gateway that was refused could not be removed: the next pass does it", "outcome", "rollback_failed", "namespace", g.Namespace, "profile", g.Profile, "version", g.Version, "kind", x.m.Resource.Plural, "err", err)
+			continue
+		}
+		r.mu.Lock()
+		if x.m.Resource.Plural == r.plural(0) {
+			r.unset(g.Name)
+		} else {
+			delete(r.kids, kidKey(x.m))
+		}
+		r.mu.Unlock()
+	}
+	at.made = nil
+}
+
+// create makes a gateway that the controller does not have: all seven names are read first, then the gateway is applied (without its seal), the other six are
+// applied with the gateway as their owner, and the seal is written last. A gateway without the seal is written again by the next pass. A write that the API
+// server refuses (the name was taken after the read) removes what this attempt made and reports errNameTaken.
+func (r *Reconciler) create(ctx context.Context, g Gateway, out Rendered) error {
+	need := append([]kube.Manifest{out.Draft}, out.Children...)
+	at, err := r.preflight(ctx, g, need)
 	if err != nil {
 		return err
 	}
-	uid := kube.Meta(o).String("uid")
-	r.mu.Lock()
-	if c := r.gws[g.Name]; c != nil {
-		c.uid = uid
+	o, err := r.write(ctx, at, out.Draft)
+	if err != nil {
+		r.rollback(ctx, g, at)
+		return err
 	}
+	uid := kube.Meta(o).String("uid")
+	if uid == "" {
+		if o, err = r.cfg.Kube.GetGateway(ctx, g.Name); err != nil {
+			r.rollback(ctx, g, at)
+			return err
+		}
+		uid = kube.Meta(o).String("uid")
+	}
+	// the cache learns of it at once, so that the count of a cap and a second pass see it before the watch does
+	r.mu.Lock()
+	r.set(&ownGW{name: g.Name, id: identityOf(g, Rendered{}), obj: out.Draft.Object, uid: uid})
 	r.mu.Unlock()
-	return r.finish(ctx, g, out, uid, out.Children)
+	return r.finish(ctx, g, out, uid, at)
 }
 
-// update writes the children first and the gateway (with its seal) last, so that a failure half way leaves the old seal, and the next pass does it again.
+// update writes the children first and the gateway (with its seal) last, so that a failure half way leaves the old seal, and the next pass does it again. A
+// child that the cache does not have is read by name first, like a new one.
 func (r *Reconciler) update(ctx context.Context, g Gateway, out Rendered, cur *ownGW) error {
 	uid := cur.uid
 	if uid == "" {
@@ -888,10 +1010,15 @@ func (r *Reconciler) update(ctx context.Context, g Gateway, out Rendered, cur *o
 		}
 		uid = kube.Meta(o).String("uid")
 	}
-	return r.finish(ctx, g, out, uid, out.Children)
+	at, err := r.preflight(ctx, g, out.Children)
+	if err != nil {
+		return err
+	}
+	return r.finish(ctx, g, out, uid, at)
 }
 
-// writeMissing writes the children that the cache does not have, and leaves the gateway as it is.
+// writeMissing writes the children that the cache does not have, and leaves the gateway as it is. Each name is read before it is written again: the child was
+// deleted, and what is there now may be somebody else's.
 func (r *Reconciler) writeMissing(ctx context.Context, g Gateway, out Rendered, cur *ownGW, missing []kube.Manifest) error {
 	if cur.uid == "" {
 		return errors.New("the tool gateway has no uid yet")
@@ -910,22 +1037,40 @@ func (r *Reconciler) writeMissing(ctx context.Context, g Gateway, out Rendered, 
 			some = append(some, c)
 		}
 	}
-	return r.writeChildren(ctx, g, some)
+	at, err := r.preflight(ctx, g, some)
+	if err != nil {
+		return err
+	}
+	if err := r.writeChildren(ctx, g, some, at); err != nil {
+		if errors.Is(err, errNameTaken) {
+			r.rollback(ctx, g, at)
+		}
+		return err
+	}
+	return nil
 }
 
 // finish writes the children of a render (with the owner uid) and then the seal.
-func (r *Reconciler) finish(ctx context.Context, g Gateway, out Rendered, uid string, _ []kube.Manifest) error {
+func (r *Reconciler) finish(ctx context.Context, g Gateway, out Rendered, uid string, at *attempt) error {
 	if uid == "" {
+		r.rollback(ctx, g, at)
 		return errors.New("the tool gateway has no uid yet")
 	}
 	owned, err := r.cfg.Tools.GatewayObjects(g, uid)
 	if err != nil {
+		r.rollback(ctx, g, at)
 		return err
 	}
-	if err := r.writeChildren(ctx, g, owned.Children); err != nil {
+	if err := r.writeChildren(ctx, g, owned.Children, at); err != nil {
+		if errors.Is(err, errNameTaken) {
+			r.rollback(ctx, g, at)
+		}
 		return err // no seal: the gateway is not complete, and the next pass writes it again
 	}
-	if err := r.cfg.Kube.Apply(ctx, out.Primary); err != nil {
+	if _, err := r.write(ctx, nil, out.Primary); err != nil {
+		if errors.Is(err, errNameTaken) {
+			r.rollback(ctx, g, at)
+		}
 		return err
 	}
 	r.mu.Lock()
@@ -937,25 +1082,17 @@ func (r *Reconciler) finish(ctx context.Context, g Gateway, out Rendered, uid st
 	return nil
 }
 
-// writeChildren writes every child it is given, and goes on after one that fails, so that one bad write does not hold back the others. It returns the first
-// error. A child that was written is in the cache at once, and is not written again by the pass that follows.
-func (r *Reconciler) writeChildren(ctx context.Context, g Gateway, children []kube.Manifest) error {
+// writeChildren applies every child it is given and goes on after one that fails, so that one bad write does not hold back the others. A refusal stops it at
+// once (errNameTaken): nothing more is written that could refer to the object at that name. It returns the first error. A child that was written is in the
+// cache at once, and is not written again by the pass that follows.
+func (r *Reconciler) writeChildren(ctx context.Context, g Gateway, children []kube.Manifest, at *attempt) error {
 	var first error
 	for _, m := range children {
-		r.mu.Lock()
-		known := r.kids[kidKey(m)] != nil
-		r.mu.Unlock()
-		var err error
-		if known {
-			err = r.cfg.Kube.Apply(ctx, m) // the cache knows it as the controller's
-		} else {
-			err = r.cfg.Kube.Create(ctx, m) // a create: a name that is taken is not written over
-			if kube.IsConflict(err) {
-				err = errNameTaken
+		if _, err := r.write(ctx, at, m); err != nil {
+			if errors.Is(err, errNameTaken) {
+				return err
 			}
-		}
-		if err != nil {
-			if first == nil || (errors.Is(err, errNameTaken) && !errors.Is(first, errNameTaken)) {
+			if first == nil {
 				first = err
 			}
 			continue

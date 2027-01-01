@@ -308,13 +308,37 @@ func (c *Client) ListAll(ctx context.Context, r Resource, ns, selector string, p
 
 // Apply writes obj with server-side apply, forcing conflicts: the controller owns the fields it sends.
 func (c *Client) Apply(ctx context.Context, r Resource, ns, name string, obj Object) error {
+	_, err := c.ApplyObject(ctx, r, ns, name, obj)
+	return err
+}
+
+// ApplyObject is Apply that returns the object the API server kept (its uid says which object was written).
+func (c *Client) ApplyObject(ctx context.Context, r Resource, ns, name string, obj Object) (Object, error) {
 	b, err := json.Marshal(obj)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	q := url.Values{"fieldManager": {FieldManager}, "force": {"true"}}
-	_, err = c.do(ctx, opName("apply", r, name), http.MethodPatch, r.path(ns, name, ""), q, "application/apply-patch+yaml", b)
-	return err
+	return c.do(ctx, opName("apply", r, name), http.MethodPatch, r.path(ns, name, ""), q, "application/apply-patch+yaml", b)
+}
+
+// ListNamed reads the objects of one kind that have one name, with a field selector on metadata.name and no label selector: it answers whether an object is
+// at the name at all, whoever made it. At most one object has a name, so the answer is one small page. The RBAC of a list covers it (no get is needed).
+func (c *Client) ListNamed(ctx context.Context, r Resource, ns, name string) ([]Object, error) {
+	q := url.Values{"fieldSelector": {"metadata.name=" + name}, "limit": {"2"}}
+	out, err := c.do(ctx, opName("list", r, ""), http.MethodGet, r.path(ns, "", ""), q, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var items []Object
+	if l, ok := out["items"].([]any); ok {
+		for _, it := range l {
+			if m, ok := it.(map[string]any); ok && Meta(m).String("name") == name {
+				items = append(items, m)
+			}
+		}
+	}
+	return items, nil
 }
 
 // PatchMerge sends a JSON merge patch, to the subresource when sub is not empty.
@@ -343,6 +367,16 @@ func (c *Client) Update(ctx context.Context, r Resource, ns, name string, obj Ob
 		return nil, err
 	}
 	return c.do(ctx, opName("update", r, name), http.MethodPut, r.path(ns, name, ""), nil, "application/json", b)
+}
+
+// DeleteUID removes an object only when it still has the uid: a different object that was made at the same name in the meantime is left alone.
+func (c *Client) DeleteUID(ctx context.Context, r Resource, ns, name, uid string) error {
+	b, err := json.Marshal(Object{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": Object{"uid": uid}})
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, opName("delete", r, name), http.MethodDelete, r.path(ns, name, ""), nil, "application/json", b)
+	return err
 }
 
 // Delete removes an object.

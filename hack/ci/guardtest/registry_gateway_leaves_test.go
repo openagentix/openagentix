@@ -230,3 +230,104 @@ func TestEveryLeafOfWhatTheRendererMakesIsPinnedByTheGuard(t *testing.T) {
 	}
 	t.Logf("%d leaves of %d objects checked, %d allowed changes", checked, len(objs), len(bad))
 }
+
+// Parent nodes (round 3): a map or a list that holds other things is removed whole, and emptied, and the guard must refuse both unless the node is declared here.
+// The first version of the leaves walk never removed a parent map, so `spec.outgoingAuth` could be left out: the guard now requires it.
+// optionalLeaves above also declares the nodes that may be absent. emptiedOK nodes may be empty because an empty one is the safe direction (it adds nothing).
+var emptiedOK = []string{
+	"MCPServerEntry:spec.headerForward.addHeadersFromSecret",
+	"VirtualMCPServer:spec.incomingAuth.authzConfig.inline.policies", // no policy permits nothing: every call is denied
+}
+
+type node struct {
+	path  []any
+	gen   string
+	isMap bool
+}
+
+func walkNodes(n any, path []any, out *[]node) {
+	switch v := n.(type) {
+	case map[string]any:
+		if len(path) > 0 && len(v) > 0 {
+			*out = append(*out, node{append([]any{}, path...), genericPath(path), true})
+		}
+		for k, c := range v {
+			walkNodes(c, append(append([]any{}, path...), k), out)
+		}
+	case []any:
+		if len(path) > 0 && len(v) > 0 {
+			*out = append(*out, node{append([]any{}, path...), genericPath(path), false})
+		}
+		for i, c := range v {
+			walkNodes(c, append(append([]any{}, path...), i), out)
+		}
+	}
+}
+
+func genericPath(path []any) string {
+	gp := ""
+	for i, p := range path {
+		switch k := p.(type) {
+		case string:
+			if i > 0 {
+				gp += "."
+			}
+			gp += k
+		case int:
+			gp += "[]"
+		}
+	}
+	return gp
+}
+
+func TestEveryParentNodeOfWhatTheRendererMakesIsRequiredOrDeclaredAndNeverEmptied(t *testing.T) {
+	raw, err := os.ReadFile("../../../services/control-plane/internal/adapters/toolhive/testdata/gateway-set.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Draft    m   `json:"draft"`
+		Children []m `json:"children"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	e, tns := gwEngine(t)
+	plural := map[string]string{"VirtualMCPServer": "virtualmcpservers", "MCPGroup": "mcpgroups", "MCPServerEntry": "mcpserverentries",
+		"MCPExternalAuthConfig": "mcpexternalauthconfigs", "ServiceAccount": "serviceaccounts", "RoleBinding": "rolebindings", "NetworkPolicy": "networkpolicies"}
+	allowed := func(o m, kind string) bool {
+		c := deepCopyJSON(o)
+		if md, ok := c["metadata"].(map[string]any); ok {
+			md["namespace"] = tns
+		}
+		return judge(e, tns, plural[kind], "CREATE", c, nil).Allowed
+	}
+	var bad []string
+	checked := 0
+	for _, o := range append([]m{doc.Draft}, doc.Children...) {
+		kind := o["kind"].(string)
+		var ns []node
+		walkNodes(map[string]any(o), nil, &ns)
+		for _, n := range ns {
+			checked++
+			id := kind + ":" + n.gen
+			if _, inList := n.path[len(n.path)-1].(int); !inList && !matchLeaf(optionalLeaves, kind, n.gen) && allowed(setAt(o, n.path, nil, true), kind) {
+				bad = append(bad, "remove "+id)
+			}
+			var empty any = []any{}
+			if n.isMap {
+				empty = map[string]any{}
+			}
+			if !matchLeaf(optionalLeaves, kind, n.gen) && !matchLeaf(emptiedOK, kind, n.gen) && allowed(setAt(o, n.path, empty, false), kind) {
+				bad = append(bad, "empty "+id)
+			}
+		}
+	}
+	sort.Strings(bad)
+	for i, b := range bad {
+		if i == 0 || b != bad[i-1] {
+			t.Errorf("the guard allows: %s", b)
+		}
+	}
+	t.Logf("%d parent nodes checked", checked)
+}

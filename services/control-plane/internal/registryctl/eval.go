@@ -290,17 +290,10 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 		}
 		s.facts = c.facts[k]
 		if c.cfg.GatewayGate {
-			last, hint := c.servedNow(k)
+			last := c.servedNow(k)
 			for name := range c.versionsByItem[k] {
 				if name == last {
-					// the version served now stays served without a ready report only while nothing is known about the gateways (a restart, before the first pass).
-					// Once they are known, it needs a ready gateway like any other: a stored servedVersion is a hint, not a fact
-					if !hint || s.facts == nil {
-						continue
-					}
-					if g, ok := s.facts.version(name); ok && g.Ready == "True" {
-						continue
-					}
+					continue
 				}
 				if g, ok := s.facts.version(name); ok && g.Ready == "True" {
 					continue
@@ -325,21 +318,21 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 // servedNow is the version object a profile item serves now: the one it served when it was last evaluated, and, in a process that has not evaluated it yet
 // (a restart), the one its stored status says. A version other than this one is not served until the tool gateway controller says its gateway is ready, so a
 // restart with no facts in memory holds every other version back instead of letting it through (ADR 0033 Amendment 7). Callers hold c.mu.
-func (c *Controller) servedNow(k Key) (name string, hint bool) {
+func (c *Controller) servedNow(k Key) string {
 	if last := c.lastServed[k]; last != "" {
-		return last, false
+		return last
 	}
 	it := c.stores[skey{k.NS, k.Kind}].objs[k.Name]
 	if it == nil || len(it.Status) == 0 {
-		return "", false
+		return ""
 	}
 	var st struct {
 		ServedVersion string `json:"servedVersion"`
 	}
 	if json.Unmarshal(it.Status, &st) != nil || st.ServedVersion == "" {
-		return "", false
+		return ""
 	}
-	return k.Name + "." + st.ServedVersion, true
+	return k.Name + "." + st.ServedVersion
 }
 
 // storeServerResults keeps the evaluated server versions for the profiles that pin them, and queues the profiles of every version whose result changed.
