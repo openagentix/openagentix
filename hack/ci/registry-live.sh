@@ -352,6 +352,7 @@ cp_up() { [ "$($K -n "$CPNS" get deploy openagentix-control-plane -o jsonpath='{
 CP_STOPPED=1; cp_scale 0 && wait_for 120 "the controller is stopped" cp_down && ok "the controller is stopped (the admin can take the name without a race)" || bad "the controller is stopped" "still running after 120 s"
 $K delete serviceaccount "$CGW" -n "$TNS" --wait=true >/dev/null 2>&1 || bad "the admin removes the account of the gateway" "delete failed"
 check "the account of the gateway is gone while the controller is stopped (it was not made again)" "$(count serviceaccount -n "$TNS" --field-selector "metadata.name=$CGW")" 0
+check "the control: while the controller is stopped nothing else was removed (six objects of the controller are left)" "$(mine)" 6
 TAKEN=no
 jq -nc --arg n "$CGW" --arg tns "$TNS" '{apiVersion:"v1",kind:"ServiceAccount",metadata:{name:$n,namespace:$tns,labels:{"live.example.invalid/collide":"1"}}}' | $K create -f - >"$PRIV/take" 2>&1 && TAKEN=yes
 [ "$TAKEN" = yes ] || obs "the create of the foreign account answered: $(head -c 300 "$PRIV/take")"
@@ -368,7 +369,7 @@ else bad "the gateway and all its children are gone within the bound" "still the
 sleep "$QUIET"
 check "they stay gone while the name is taken (nothing is made again in $QUIET s)" "$(mine)" 0
 check "the foreign account is unchanged (uid, generation, labels, owners)" "$($K get serviceaccount "$CGW" -n "$TNS" -o json 2>/dev/null | jq -c '[.metadata.uid,.metadata.generation,.metadata.labels,.metadata.ownerReferences]')" "$(printf '%s' "$FB2" | jq -c '[.[0],.[1],.[3],.[4]]')"
-check "the foreign account has the uid and generation it had when the admin made it" "$($K get serviceaccount "$CGW" -n "$TNS" -o jsonpath='{.metadata.uid} {.metadata.generation}' 2>/dev/null)" "$F2UID $F2GEN"
+check "the foreign account is byte for byte as the admin made it (uid, generation, resource version, managed fields)" "$(snap_foreign)" "$FB2"
 check "the profile shows the collision again" "$(ps_json | jq -r '[.status.conditions[]?|select(.type=="Ready")|.message]|join(" ")|startswith("NameCollision")')" true
 $K delete serviceaccount "$CGW" -n "$TNS" --wait=true >/dev/null 2>&1 || bad "the admin removes the foreign account" "delete failed"
 wait_for "$WAIT" "seven objects again" seven && ok "the seven objects of the gateway are made again once the name is free" || bad "the seven objects of the gateway are made again once the name is free" "count: $(mine)"
