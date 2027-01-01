@@ -137,7 +137,7 @@ spec:
           && variables.cur.spec.groupRef.all(k, k == 'name') && variables.cur.spec.groupRef.name == variables.nm
           && (!has(variables.cur.spec.serviceType) || variables.cur.spec.serviceType == 'ClusterIP')
           && (!has(variables.cur.spec.sessionAffinity) || variables.cur.spec.sessionAffinity in ['ClientIP', 'None']))
-    - message: "VirtualMCPServer: calls need the shared identity settings {{ $rg.identityConfig }} with the gateway's own name as audience, and the allow list must be inline call_tool and list_tools statements only"
+    - message: "VirtualMCPServer: calls need the shared identity settings of the chart with the gateway's own name as audience, and the allow list must be inline call_tool and list_tools statements only"
       expression: >-
         variables.del || variables.res != 'virtualmcpservers' || (
           variables.cur.spec.incomingAuth.all(k, k in ['type', 'oidcConfigRef', 'authzConfig'])
@@ -204,7 +204,7 @@ spec:
           && has(variables.cur.spec.description)
           && variables.cur.spec.description == 'Backends of the tool profile version ' + variables.cur.metadata.annotations['openagentix.io/registry-namespace'] + '/'
                + variables.cur.metadata.annotations['openagentix.io/registry-profile'] + '/' + variables.cur.metadata.annotations['openagentix.io/registry-version'])
-    - message: "RoleBinding: one subject, the account of the same name in the tools namespace, and the one Role {{ $rg.role }}"
+    - message: "RoleBinding: one subject, the account of the same name in the tools namespace, and the one gateway Role of the chart"
       expression: >-
         variables.del || variables.res != 'rolebindings' || (
           has(variables.cur.subjects) && variables.cur.subjects.size() == 1

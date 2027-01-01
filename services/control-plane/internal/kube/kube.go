@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,30 +87,42 @@ func (e *Error) Error() string {
 // denialMark is what the API server writes before the sentence of a policy that refused a request.
 const denialMark = "denied request: "
 
-// denial returns the sentence of a ValidatingAdmissionPolicy from the API's message. That sentence is static text of the chart, it holds no object data, and
-// it is the only way to know which rule refused (the reason is just "Invalid"). Any other message is not repeated: it may quote what was sent. At most 300 bytes.
+// denials are the sentences of the chart's own admission policies for the tool gateways (denials.txt, one for each line). The guard test in hack/ci/guardtest
+// checks that the file and the chart are the same set.
+//
+//go:embed denials.txt
+var denialsText string
+
+var denials = func() []string {
+	var out []string
+	for _, l := range strings.Split(strings.TrimRight(denialsText, "\n"), "\n") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}()
+
+// ChartDenials returns the sentences that an error may repeat.
+func ChartDenials() []string { return append([]string(nil), denials...) }
+
+// denial returns the sentence of a chart policy that refused the request, and "" for everything else. It repeats a sentence only when the API's message names a
+// chart policy (openagentix-...) and ends with exactly one of the chart's sentences, so no other text is ever copied: the message of a vendor policy, of a webhook
+// or of a schema error may quote what was sent, and this error reaches the status that teams read.
 func denial(b []byte) string {
 	var s struct {
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(b, &s)
-	if !strings.Contains(s.Message, "ValidatingAdmissionPolicy '") {
+	if !strings.Contains(s.Message, "ValidatingAdmissionPolicy 'openagentix-") {
 		return ""
 	}
-	i := strings.Index(s.Message, denialMark)
-	if i < 0 {
-		return ""
-	}
-	d := s.Message[i+len(denialMark):]
-	if len(d) > 300 {
-		d = d[:300]
-	}
-	return strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
-			return ' '
+	for _, d := range denials {
+		if strings.HasSuffix(s.Message, denialMark+d) {
+			return d
 		}
-		return r
-	}, d)
+	}
+	return ""
 }
 
 // ErrGone means the resourceVersion is too old: list again.

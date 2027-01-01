@@ -330,31 +330,43 @@ func TestListAllTakesItsOwnPageSizeAndBound(t *testing.T) {
 	}
 }
 
-// A refusal by an admission policy names the policy's own sentence, and nothing else of the API's message: the sentence is static text of the chart, so it
-// holds no object data, and without it a 422 from a real cluster says only "Invalid" (the first live run of the closed guard did exactly that).
-func TestAnAdmissionRefusalNamesThePolicySentenceAndNoOtherMessage(t *testing.T) {
+// A refusal by one of the chart's own admission policies names the policy's sentence, and nothing else of the API's message: the sentence is static text of the
+// chart (internal/kube/denials.txt, the same set as the chart, checked in hack/ci/guardtest), so it holds no object data. Any other text, of another policy,
+// a webhook, a schema error or a quoted field value, is never repeated, even when it carries the same words.
+func TestAnAdmissionRefusalNamesOnlyASentenceOfTheChartsOwnPolicies(t *testing.T) {
 	msg := func(m string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "reason": "Invalid", "code": 422, "message": m})
 		}
 	}
-	apply := func(h http.HandlerFunc) error {
-		srv := httptest.NewServer(h)
+	apply := func(m string) string {
+		srv := httptest.NewServer(msg(m))
 		defer srv.Close()
 		c := kube.New(srv.URL, srv.Client(), func() (string, error) { return "tok", nil })
 		_, err := c.Get(context.Background(), defs, "kagent", "a")
-		return err
+		return err.Error()
 	}
-	err := apply(msg(`virtualmcpservers.toolhive.stacklok.dev "x" is invalid: ValidatingAdmissionPolicy 'p' with binding 'p-b' denied request: a gateway: the spec holds only the keys of the list`))
-	if err == nil || !strings.Contains(err.Error(), "422 Invalid: a gateway: the spec holds only the keys of the list") || !strings.Contains(err.Error(), "422 Invalid") {
-		t.Fatalf("the policy sentence is in the error: %v", err)
+	const own = "a gateway object: the labels must be exactly the managed-by label of the control plane and openagentix.io/registry-gateway (the name of the gateway, and for the gateway, group, account, binding and network policy, the name of the object)"
+	sentences := kube.ChartDenials()
+	if len(sentences) < 15 {
+		t.Fatalf("the chart's sentences are not loaded: %d", len(sentences))
 	}
-	if err := apply(msg(`the object "secret-value-xyz" is invalid`)); err == nil || strings.Contains(err.Error(), "secret-value-xyz") {
-		t.Fatalf("another message is not repeated: %v", err)
+	first := sentences[0]
+	if got := apply(`virtualmcpservers.toolhive.stacklok.dev "x" is invalid: : ValidatingAdmissionPolicy 'openagentix-control-plane-guard-registry-gateway' with binding 'openagentix-control-plane-guard-registry-gateway' denied request: ` + first); !strings.HasSuffix(got, "422 Invalid: "+first) {
+		t.Fatalf("a sentence of the chart is repeated: %q", got)
 	}
-	long := strings.Repeat("x", 2000)
-	if err := apply(msg("ValidatingAdmissionPolicy 'p' with binding 'b' denied request: " + long)); err == nil || len(err.Error()) > 600 {
-		t.Fatalf("the sentence is cut: %d", len(err.Error()))
+	for _, m := range []string{
+		`secrets "k" is forbidden: ValidatingAdmissionPolicy 'vendor-policy' with binding 'vb' denied request: value was CANARY-re461b`,
+		`agents.kagent.dev "a" is invalid: spec.description: Invalid value: "ValidatingAdmissionPolicy 'x' denied request: CANARY-re461b": too long`,
+		`admission webhook "w.example.invalid" denied the request: ValidatingAdmissionPolicy 'y' denied request: CANARY-re461b`,
+		`x is invalid: : ValidatingAdmissionPolicy 'openagentix-control-plane-guard-registry-gateway' with binding 'b' denied request: ` + first + ` CANARY-re461b`,
+		`x is invalid: : ValidatingAdmissionPolicy 'openagentix-control-plane-guard-registry-gateway' with binding 'b' denied request: CANARY-re461b ` + first,
+		`the object "secret-value-xyz" is invalid`,
+	} {
+		if got := apply(m); strings.Contains(got, "CANARY") || strings.Contains(got, "secret-value-xyz") || strings.HasSuffix(got, first) || !strings.HasSuffix(got, "422 Invalid") {
+			t.Errorf("foreign text is not repeated: %q", got)
+		}
 	}
+	_ = own
 }

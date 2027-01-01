@@ -1,0 +1,18 @@
+MCPExternalAuthConfig: the type must be unauthenticated
+MCPGroup: only a description in the spec
+MCPServerEntry: allowPrivateEndpoint is allowed only for a host inside the cluster (it ends in .svc or .svc.cluster.local)
+MCPServerEntry: only the listed spec keys, in a group of the gateway family, with the unauthenticated config of the same name, no plaintext header, and Secrets only by the derived name
+NetworkPolicy: ingress only, on the pods of its own gateway, from the two peers of the catalog on one port, and nothing else
+RoleBinding: one subject, the account of the same name in the tools namespace, and the one gateway Role of the chart
+VirtualMCPServer: backends are discovered (no outgoing auth of its own), and the config holds only the aggregation (prefixed names, a tool that no filter lists is denied, plain filters) and an audit that never copies request or response data (with the three values that the upstream CRD defaults, and only those values)
+VirtualMCPServer: calls need the shared identity settings of the chart with the gateway's own name as audience, and the allow list must be inline call_tool and list_tools statements only
+VirtualMCPServer: only the listed spec keys, run as the account of the same name on the group of the same name, with no pod template, a cluster-internal service and no telemetry settings
+a gateway object: a finalizer may be one of the upstream's own (a name under toolhive.stacklok.dev/) on its own kinds, and nothing else
+a gateway object: an owner reference is one VirtualMCPServer of the gateway's own name, on the six kinds that the gateway owns; the gateway has none
+a gateway object: an update may not change a label or the registry namespace, profile or version, and may not take an object that does not carry the labels already (no object is adopted or given to another profile version)
+a gateway object: the annotations are the registry namespace, profile and version (every object), and the hash and render annotations (the gateway), and nothing else, apart from the upstream's own (toolhive.stacklok.dev/...)
+a gateway object: the labels must be exactly the managed-by label of the control plane and openagentix.io/registry-gateway (the name of the gateway, and for the gateway, group, account, binding and network policy their own name)
+a gateway object: the metadata must hold only the name, namespace, labels, annotations, owner references and what the API server adds
+a gateway object: the name must be derived (tp-<profile>-<16 hex> for the gateway, group, account, binding and network policy; ts-<server>-<16 hex> for an entry; <entry>-noauth for its auth config)
+a gateway object: the object holds only apiVersion, kind, metadata and the fields of its own kind
+a registry gateway may write the status of its own object only
