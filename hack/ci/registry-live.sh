@@ -65,11 +65,22 @@ printf 'Bearer canary-%s' "$(head -c 33 /dev/urandom | base64 | tr -dc 'A-Za-z0-
 [ -s "$PRIV/val" ] || { echo "registry-live: could not make a credential value"; exit 1; }
 KP="$K --as=$PUB"; KA="$K --as=$APP"
 item() { jq -nc --arg k "$1" --arg n "$2" --arg ns "$RNS" '{apiVersion:"openagentix.io/v1alpha1",kind:$k,metadata:{name:$n,namespace:$ns},spec:{description:"live proof",owner:{team:"registry-ci"}}}'; }
-# mustapply <description> <kubectl prefix>: reads an object on standard input; on a failure it prints the answer of the API server and stops the run (nothing below can mean anything)
-mustapply() { local out; if out=$(cat | $2 apply --validate=false -f - 2>&1); then ok "$1"; else bad "$1" "$(printf '%s' "$out" | head -c 600)"; echo "registry-live: passed=$PASS failed=$FAIL (stopped: the objects below need this one)"; exit 1; fi; }
-item ToolServer osv | mustapply "the publisher makes the tool server item" "$KP"
-item ToolProfile lookup | mustapply "the publisher makes the tool profile item" "$KP"
-jq -nc --arg ns "$RNS" --arg u "$PUB" --arg url "$REMOTE" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolServerVersion",metadata:{name:"osv.1.0.0",namespace:$ns},spec:{toolServer:"osv",version:"1.0.0",publishedBy:$u,source:{remote:{url:$url,transport:"streamable-http",credential:{header:"Authorization",key:"value"}}},tools:[{name:"query_vulnerability",effect:"read"}]}}' | mustapply "the publisher makes the tool server version" "$KP"
+# mustapply <description> <kubectl prefix>: reads an object on standard input (call it with a redirect, not a pipe, so that its exit stops the run). The first object of a
+# kind right after the install can meet "status unknown for quota" (the quota controller has not counted the new kind yet: the installer retries it too), so that answer,
+# and only that one, is retried for up to 150 s. Any other refusal stops the run, because nothing below can mean anything without the object.
+# apply_retry <kubectl prefix>: reads an object on standard input, prints the answer of the API server, returns its status (retrying only the quota answer)
+apply_retry() { local out obj; obj=$(cat)
+  for _ in $(seq 1 50); do
+    if out=$(printf '%s' "$obj" | $1 apply --validate=false -f - 2>&1); then printf '%s' "$out"; return 0; fi
+    printf '%s' "$out" | /usr/bin/grep -q 'status unknown for quota' || break
+    sleep 3
+  done
+  printf '%s' "$out"; return 1; }
+mustapply() { local out; if out=$(apply_retry "$2"); then ok "$1"; return 0; fi
+  bad "$1" "$(printf '%s' "$out" | head -c 600)"; echo "registry-live: passed=$PASS failed=$FAIL (stopped: the objects below need this one)"; exit 1; }
+mustapply "the publisher makes the tool server item" "$KP" < <(item ToolServer osv)
+mustapply "the publisher makes the tool profile item" "$KP" < <(item ToolProfile lookup)
+mustapply "the publisher makes the tool server version" "$KP" < <(jq -nc --arg ns "$RNS" --arg u "$PUB" --arg url "$REMOTE" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolServerVersion",metadata:{name:"osv.1.0.0",namespace:$ns},spec:{toolServer:"osv",version:"1.0.0",publishedBy:$u,source:{remote:{url:$url,transport:"streamable-http",credential:{header:"Authorization",key:"value"}}},tools:[{name:"query_vulnerability",effect:"read"}]}}')
 have_hash() { [ -n "$($K get "$1" -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)" ]; }
 wait_for 120 "hash" have_hash toolserverversion.openagentix.io/osv.1.0.0; SVHASH=$($K get toolserverversion.openagentix.io/osv.1.0.0 -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)
 check "the controller computed the hash of the server version" "$(printf '%s' "$SVHASH" | /usr/bin/grep -cE '^sha256:[0-9a-f]{64}$')" 1
@@ -80,12 +91,12 @@ $K create secret generic "$SEC" -n "$TNS" --from-file=value="$PRIV/val" >/dev/nu
 $K label secret "$SEC" -n "$TNS" openagentix.io/registry-live=1 >/dev/null 2>&1
 approve() { # approve <kind> <version object> <hash> <name> [state]
   jq -nc --arg ns "$RNS" --arg k "$1" --arg n "$2" --arg h "$3" --arg an "$4" --arg s "${5:-Approved}" --arg u "$APP" \
-    '{apiVersion:"openagentix.io/v1alpha1",kind:"RegistryApproval",metadata:{name:$an,namespace:$ns},spec:({subject:{kind:$k,name:$n},state:$s,approver:{user:$u},reason:"live proof"}|if $s=="Approved" then .subject.hash=$h else . end)}' | $KA apply --validate=false -f - 2>&1
+    '{apiVersion:"openagentix.io/v1alpha1",kind:"RegistryApproval",metadata:{name:$an,namespace:$ns},spec:({subject:{kind:$k,name:$n},state:$s,approver:{user:$u},reason:"live proof"}|if $s=="Approved" then .subject.hash=$h else . end)}' | apply_retry "$KA"
 }
 approve ToolServerVersion osv.1.0.0 "$SVHASH" osv-1-0-0-ok >/dev/null || bad "the approver approves the server version" "apply failed"
 is_approved() { [ "$($K get "$1" -n "$RNS" -o jsonpath='{.status.state}' 2>/dev/null)" = Approved ]; }
 wait_for 120 approved is_approved toolserverversion.openagentix.io/osv.1.0.0 && ok "the server version is Approved" || bad "the server version is Approved" "state: $($K get toolserverversion.openagentix.io/osv.1.0.0 -n "$RNS" -o jsonpath='{.status.state}{" "}{.status.conditions}' 2>&1 | cut -c1-400)"
-jq -nc --arg ns "$RNS" --arg u "$PUB" --arg h "$SVHASH" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolProfileVersion",metadata:{name:"lookup.1",namespace:$ns},spec:{toolProfile:"lookup",version:"1",publishedBy:$u,codeMode:false,servers:[{toolServerVersion:{namespace:$ns,name:"osv.1.0.0",hash:$h},tools:["query_vulnerability"]}]}}' | $KP apply --validate=false -f - >/dev/null 2>&1 || bad "the publisher makes the profile version" "apply failed"
+jq -nc --arg ns "$RNS" --arg u "$PUB" --arg h "$SVHASH" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolProfileVersion",metadata:{name:"lookup.1",namespace:$ns},spec:{toolProfile:"lookup",version:"1",publishedBy:$u,codeMode:false,servers:[{toolServerVersion:{namespace:$ns,name:"osv.1.0.0",hash:$h},tools:["query_vulnerability"]}]}}' | apply_retry "$KP" >/dev/null || bad "the publisher makes the profile version" "apply failed"
 wait_for 120 "hash" have_hash toolprofileversion.openagentix.io/lookup.1; PVHASH=$($K get toolprofileversion.openagentix.io/lookup.1 -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)
 approve ToolProfileVersion lookup.1 "$PVHASH" lookup-1-ok >/dev/null || bad "the approver approves the profile version" "apply failed"
 
