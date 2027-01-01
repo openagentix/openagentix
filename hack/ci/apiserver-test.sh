@@ -929,7 +929,7 @@ for qns in openagentix-system "$RGT"; do
 done
 jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding")' "$TMP/rg.jsonl" > "$TMP/rg-policies.jsonl"
 allowed "the policies of the guard with the registry on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-policies.jsonl'"
-for p in openagentix-registry-guard openagentix-control-plane-guard-registry openagentix-control-plane-guard-registry-gateway; do
+for p in openagentix-registry-guard openagentix-control-plane-guard-registry openagentix-control-plane-guard-registry-gateway openagentix-registry-gateway-status; do
   j=""
   for _ in $(seq 1 90); do
     j=$(kubectl get validatingadmissionpolicy "$p" -o json)
@@ -1095,18 +1095,21 @@ GW=tp-lookup-1a2b3c4d5e6f7a8b
 ENT=ts-osv-5e6f7a8b9c0d1e2f
 LBL='"labels":{"app.kubernetes.io/managed-by":"openagentix-control-plane","openagentix.io/registry-gateway":"'$GW'"}'
 AS_CTL() { kubectl --as="$SA" -n "$TNS" "$@"; }
-VM=$(jq -nc --arg gw "$GW" --arg tns "$TNS" --argjson l "{$LBL}" '{apiVersion:"toolhive.stacklok.dev/v1beta1",kind:"VirtualMCPServer",metadata:({name:$gw,namespace:$tns,annotations:{"openagentix.io/registry-namespace":"team-a","openagentix.io/registry-profile":"lookup","openagentix.io/registry-version":"3","openagentix.io/registry-hash":"sha256:abc"}}+$l),spec:{groupRef:{name:$gw},serviceAccount:$gw,config:{aggregation:{conflictResolution:"prefix",conflictResolutionConfig:{prefixFormat:"{workload}_"},defaultToolVisibility:"deny"},audit:{enabled:true,includeRequestData:false,includeResponseData:false}},incomingAuth:{type:"oidc",oidcConfigRef:{name:"substrate-actor-jwt",audience:$gw},authzConfig:{type:"inline",inline:{policies:["permit(principal, action == Action::\"list_tools\", resource);"]}}},outgoingAuth:{source:"discovered"}}}')
+VM=$(jq -nc --arg gw "$GW" --arg tns "$TNS" --argjson l "{$LBL}" '{apiVersion:"toolhive.stacklok.dev/v1beta1",kind:"VirtualMCPServer",metadata:({name:$gw,namespace:$tns,annotations:{"openagentix.io/registry-namespace":"team-a","openagentix.io/registry-profile":"lookup","openagentix.io/registry-version":"3","openagentix.io/registry-hash":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}+$l),spec:{groupRef:{name:$gw},serviceAccount:$gw,config:{aggregation:{conflictResolution:"prefix",conflictResolutionConfig:{prefixFormat:"{workload}_"},defaultToolVisibility:"deny",tools:[{workload:"ts-osv-5e6f7a8b9c0d1e2f",filter:["query"]}]},audit:{enabled:true,includeRequestData:false,includeResponseData:false}},incomingAuth:{type:"oidc",oidcConfigRef:{name:"substrate-actor-jwt",audience:$gw},authzConfig:{type:"inline",inline:{policies:["permit(principal, action == Action::\"list_tools\", resource);"]}}},outgoingAuth:{source:"discovered"}}}')
 refused "a gateway with a pod template is refused by the guard" "only the listed spec keys" bash -c "jq '.spec.podTemplateSpec={spec:{}}' <<<'$VM' | kubectl --as='$SA' create -f -"
 refused "a gateway that copies request and response data into the audit is refused by the guard" "audit that never copies request or response data" bash -c "jq '.spec.config.audit={enabled:true,includeRequestData:true,includeResponseData:true}' <<<'$VM' | kubectl --as='$SA' create -f -"
 refused "a gateway with a load balancer service is refused by the guard" "a cluster-internal service" bash -c "jq '.spec.serviceType=\"LoadBalancer\"' <<<'$VM' | kubectl --as='$SA' create -f -"
 refused "a gateway with outgoing auth for a backend is refused by the guard" "backends are discovered" bash -c "jq '.spec.outgoingAuth.backends={x:{type:\"externalAuthConfigRef\"}}' <<<'$VM' | kubectl --as='$SA' create -f -"
 refused "a gateway with a key under the identity settings that is not listed is refused by the guard" "the shared identity settings" bash -c "jq '.spec.incomingAuth.oidcConfigRef.resourceUrl=\"https://x.example.invalid\"' <<<'$VM' | kubectl --as='$SA' create -f -"
+refused "a gateway with a call_tool permit for every tool is refused by the guard" "inline call_tool and list_tools statements only" bash -c "jq '.spec.incomingAuth.authzConfig.inline.policies=[\"permit(principal, action == Action::\\\"call_tool\\\", resource);\"]' <<<'$VM' | kubectl --as='$SA' create -f -"
+refused "a gateway with the audit switched off is refused by the guard" "audit that never copies request or response data" bash -c "jq '.spec.config.audit.enabled=false' <<<'$VM' | kubectl --as='$SA' create -f -"
+refused "a gateway with no tool entry is refused by the guard" "audit that never copies request or response data" bash -c "jq 'del(.spec.config.aggregation.tools)' <<<'$VM' | kubectl --as='$SA' create -f -"
 refused "a gateway with a permit-all statement is refused by the guard" "inline call_tool and list_tools statements only" bash -c "jq '.spec.incomingAuth.authzConfig.inline.policies=[\"permit(principal, action, resource);\"]' <<<'$VM' | kubectl --as='$SA' create -f -"
 refused "a gateway with the shared audience is refused by the guard" "the gateway's own name as audience" bash -c "jq '.spec.incomingAuth.oidcConfigRef.audience=\"openagentix-vmcp\"' <<<'$VM' | kubectl --as='$SA' create -f -"
 refused "a gateway named like a chart gateway is refused by the guard" "the name must be derived" bash -c "jq '.metadata.name=\"tools-lookup\"' <<<'$VM' | kubectl --as='$SA' create -f -"
 allowed "the gateway with the derived names is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$VM'"
 refused "an update that gives the gateway to another profile version is refused by the guard" "may not change a label or the registry namespace, profile or version" bash -c "jq '.metadata.annotations[\"openagentix.io/registry-profile\"]=\"other\"' <<<'$VM' | kubectl --as='$SA' apply --server-side --force-conflicts -f -"
-allowed "the same gateway written again (an update with its identity kept) is accepted" bash -c "jq '.metadata.annotations[\"openagentix.io/registry-hash\"]=\"sha256:def\"' <<<'$VM' | kubectl --as='$SA' apply --server-side --force-conflicts -f -"
+allowed "the same gateway written again (an update with its identity kept) is accepted" bash -c "jq '.metadata.annotations[\"openagentix.io/registry-hash\"]=\"sha256:1111111111111111111111111111111111111111111111111111111111111111\"' <<<'$VM' | kubectl --as='$SA' apply --server-side --force-conflicts -f -"
 GWUID=$(kubectl -n "$TNS" get virtualmcpserver "$GW" -o jsonpath='{.metadata.uid}' 2>/dev/null)
 [ -n "$GWUID" ] && ok "the gateway has a uid for its owner references" || bad "the gateway has a uid for its owner references" "none"
 OWN=$(jq -nc --arg gw "$GW" --arg uid "$GWUID" '[{apiVersion:"toolhive.stacklok.dev/v1beta1",kind:"VirtualMCPServer",name:$gw,uid:$uid,blockOwnerDeletion:false}]')
@@ -1122,7 +1125,7 @@ RBX=$(jq -c '.metadata.name="tp-other-0000000000000000"|.metadata.labels["openag
 refused "a binding to a Role that the controller does not hold is refused (no right to bind it)" "forbidden" bash -c "kubectl --as='$SA' create -f - <<<'$RBX'"
 RBY=$(jq -c '.roleRef.name="openagentix-registry-gateway"|.subjects[0].name="default"' <<<"$RBX")
 refused "a binding of another subject to the gateway Role is refused by the guard" "RoleBinding: one subject" bash -c "kubectl --as='$SA' create -f - <<<'$RBY'"
-GRP=$(child toolhive.stacklok.dev/v1beta1 MCPGroup "$GW" '{"spec":{"description":"x"}}')
+GRP=$(child toolhive.stacklok.dev/v1beta1 MCPGroup "$GW" '{"spec":{"description":"Backends of the tool profile version team-a/lookup/3"}}')
 allowed "the group is created as the controller, owned by the gateway" bash -c "kubectl --as='$SA' create -f - <<<'$GRP'"
 refused "a group of the shared name is refused by the guard" "the name must be derived" bash -c "jq '.metadata.name=\"tools\"' <<<'$GRP' | kubectl --as='$SA' create -f -"
 EO=$(child toolhive.stacklok.dev/v1beta1 MCPServerEntry "$ENT" '{"spec":{"remoteUrl":"http://x.mcp-tools.svc.cluster.local:8080/mcp","transport":"streamable-http","allowPrivateEndpoint":true,"groupRef":{"name":"'$GW'"},"externalAuthConfigRef":{"name":"'$ENT'-noauth"},"headerForward":{"addHeadersFromSecret":[{"headerName":"Authorization","valueSecretRef":{"name":"toolserver.team-a.osv.9c0d1e2f3a4b5c6d","key":"value"}}]}}}')

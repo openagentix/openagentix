@@ -249,6 +249,9 @@ check "the controller is not a field manager of the chart's gateway" "$(printf '
 CPLOG=$($K logs -n "$CPNS" deploy/openagentix-control-plane --tail=5000 2>&1)
 check "the control for the controller's log: it says the gateways it rendered" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep -c 'gateway_rendered' | awk '{print ($1>0)?"yes":"no"}')" yes
 check "the controller's log has no removal, refused delete or write that names tools-lookup" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep 'tools-lookup' | /usr/bin/grep -c -E 'gateway_removed|delete_refused|gateway_updated|gateway_rendered|gateway_repaired' | tr -d ' ')" 0
+# a write that the output guard or the API server refused logs pass_failed with the status (422 or 403): the run has none, and the log is read like the rest
+check "the controller's log has no refused write (pass_failed with 422 or 403)" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep 'pass_failed' | /usr/bin/grep -c -E '422|403|Forbidden' | tr -d ' ')" 0
+check "the controller's log has no name collision in this run (the control: the log is not empty of the registry)" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep -c 'gateway_name_collision' | tr -d ' ')" 0
 echo
 echo "registry-live: passed=$PASS failed=$FAIL"
 [ "$FAIL" = 0 ]
