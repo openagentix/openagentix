@@ -271,11 +271,20 @@ func (e *env) has(name string) bool { _, ok := e.srv.Get("virtualmcpservers", to
 
 // report makes the gateway report itself ready (or not), the way the upstream controller does.
 func (e *env) report(name string, ready bool) {
+	// The gateway object is written first and its children after it (they need its uid), so under a slow run (-race) the entries may not be there yet:
+	// wait for the first one, or the report would list no backend and the gateway could never be ready.
 	var entries []string
-	for _, c := range e.srv.List("mcpserverentries", tools) {
-		if c["metadata"].(map[string]any)["labels"].(map[string]any)["openagentix.io/registry-gateway"] == name {
-			entries = append(entries, c["metadata"].(map[string]any)["name"].(string))
+	for i := 0; i < 200; i++ {
+		entries = entries[:0]
+		for _, c := range e.srv.List("mcpserverentries", tools) {
+			if c["metadata"].(map[string]any)["labels"].(map[string]any)["openagentix.io/registry-gateway"] == name {
+				entries = append(entries, c["metadata"].(map[string]any)["name"].(string))
+			}
 		}
+		if len(entries) > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 	st, status := "True", "ready"
 	if !ready {
