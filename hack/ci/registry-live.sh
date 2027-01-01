@@ -106,7 +106,14 @@ wait_for "$WAIT" gateway have_gw; GW=$($K get toolprofileversion.openagentix.io/
 check "the status names a gateway of the derived form" "$(printf '%s' "$GW" | /usr/bin/grep -cE '^tp-lookup-[0-9a-f]{8}$')" 1
 gw_ready() { [ "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; }
 T0=$(now)
-wait_for "$WAIT" ready gw_ready && ok "the gateway $GW is Ready" || bad "the gateway $GW is Ready" "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.status}' 2>&1 | cut -c1-500)"
+if wait_for "$WAIT" ready gw_ready; then ok "the gateway $GW is Ready"; else
+  bad "the gateway $GW is Ready" "not within $WAIT s"
+  # what a reader needs to find the cause: every condition, every backend, the gateway's pod and its log (tokens cut)
+  $K get virtualmcpserver "$GW" -n "$TNS" -o json 2>&1 | jq -r '.status|("       phase: "+(.phase//"-")+"  message: "+((.message//"")|.[0:200])), (.conditions[]?|"       condition "+.type+"="+.status+" "+(.reason//"")+": "+((.message//"")|.[0:200])), (.discoveredBackends[]?|"       backend "+(.name//"")+" status="+(.status//"")+" "+((.message//"")|.[0:200]))' 2>&1 | head -30
+  $K get pods -n "$TNS" -l "toolhive-name=$GW" -o wide 2>&1 | sed 's/^/       /' | head -5
+  $K describe pod -n "$TNS" -l "toolhive-name=$GW" 2>&1 | sed -n '/^Events:/,$p' | tail -15 | sed 's/^/       /'
+  $K logs -n "$TNS" -l "toolhive-name=$GW" --all-containers --tail=30 2>&1 | sed -E 's/eyJ[A-Za-z0-9._-]+/<jwt>/g' | cut -c1-240 | sed 's/^/       log: /'
+fi
 obs "the gateway became Ready $(( $(now) - T0 )) s after its name appeared in the status"
 pv_ready() { [ "$($K get toolprofile.openagentix.io/lookup -n "$RNS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}{.status.servedVersion}' 2>/dev/null)" = "True1" ]; }
 wait_for 180 served pv_ready && ok "the profile lookup is Ready and serves version 1" || bad "the profile lookup is Ready and serves version 1" "$($K get toolprofile.openagentix.io/lookup -n "$RNS" -o jsonpath='{.status}' 2>&1 | cut -c1-600)"
