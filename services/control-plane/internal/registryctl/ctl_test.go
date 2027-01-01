@@ -55,6 +55,8 @@ func policy() *catalog.PolicyRegistry {
 	return &catalog.PolicyRegistry{
 		PlatformNamespace: plat, Namespaces: []string{plat, team, team2},
 		Approval: catalog.PolicyRegistryApproval{DefaultMode: "self", Namespaces: map[string]catalog.PolicyRegistryNamespace{}},
+		// the origins of the servers the tests publish (ADR 0033 Amendment 6, point 3)
+		AllowedRemoteOrigins: []string{"https://mcp.vuln.example", "https://mcp.shared.example", "https://mcp.s1.example", "https://mcp.s2.example", "https://mcp.s3.example"},
 	}
 }
 
@@ -113,6 +115,9 @@ func newEnv(t *testing.T, pol *catalog.PolicyRegistry, mutate ...func(*Config)) 
 	}
 	cl := kube.New(srv.URL, http.DefaultClient, func() (string, error) { return "", nil })
 	e := &env{t: t, srv: srv, cl: cl, log: &safeBuf{}}
+	for _, ns := range []string{plat, team, team2} {
+		srv.SeedNamespace(ns, "Active") // the controller reads a Namespace only when a decision needs its phase; a namespace that is not there is a 404, which means terminating
+	}
 	cfg := Config{Kube: cl, Policy: pol, Log: slog.New(slog.NewJSONHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Backoff: 20 * time.Millisecond, Trace: func(k Key) { e.mu.Lock(); e.traced = append(e.traced, k); e.mu.Unlock() }}
 	for _, m := range mutate {
@@ -370,6 +375,25 @@ func TestBlockedByTheDenyList(t *testing.T) {
 	st := e.waitStatus("toolserverversions", team, name, has("Accepted", "False", "Blocked"))
 	if st["state"] != "Approved" {
 		t.Errorf("a blocked version keeps the state its approvals give: %v", st["state"])
+	}
+	e.waitStatus("toolservers", team, "vuln", has("Ready", "False", "Blocked"))
+}
+
+// An origin the allow-list does not name: the version has the state its approvals give, is not accepted, says which value to set, and the item is not Ready.
+func TestAnOriginThatIsNotListedIsNotAccepted(t *testing.T) {
+	pol := policy()
+	pol.AllowedRemoteOrigins = nil
+	e := newEnv(t, pol)
+	e.item("toolservers", team, "vuln")
+	name, h := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "a1", api.ToolServerVersionKind, name, h, api.StateApproved, "alice")
+	e.start()
+	st := e.waitStatus("toolserverversions", team, name, has("Accepted", "False", "OriginNotAllowed"))
+	if st["state"] != "Approved" {
+		t.Errorf("the state is the one the approvals give: %v", st["state"])
+	}
+	if m, _ := cond(st, "Accepted")["message"].(string); !strings.Contains(m, "https://mcp.vuln.example") || !strings.Contains(m, "allowedRemoteOrigins") {
+		t.Errorf("the message names the origin and the value to set: %q", m)
 	}
 	e.waitStatus("toolservers", team, "vuln", has("Ready", "False", "Blocked"))
 }
@@ -807,9 +831,10 @@ func TestStatusAsWrittenMatchesTheFilesTheGuardTestReads(t *testing.T) {
 		{"capped", nil, func(e *env, sv, sh string) (string, string) {
 			pv := e.profileVersion(team, "lookup", "1", "alice", [3]string{team, sv, sh})
 			for i := 0; i < 64; i++ {
-				e.approve(team, fmt.Sprintf("ok-%02d", i), api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice")
+				// one fixed creation time for all: the list that is cut must not depend on the second the test ran in
+				e.approveAt(team, fmt.Sprintf("ok-%02d", i), api.ToolServerVersionKind, sv, sh, api.StateApproved, "alice", time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC))
 			}
-			e.approve(team, "stop", api.ToolServerVersionKind, sv, "", api.StateRetired, "alice")
+			e.approveAt(team, "stop", api.ToolServerVersionKind, sv, "", api.StateRetired, "alice", time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC))
 			return pv, "stop"
 		}, func(e *env, sv, pv string) {
 			e.waitStatus("toolserverversions", team, sv, func(m map[string]any) bool {
@@ -1289,6 +1314,7 @@ func TestAKeyQueuedBeforeTheNamespaceLostSyncIsNotEvaluated(t *testing.T) {
 		t.Fatal("evaluated a namespace that was never ready")
 	}
 	c.ready[team] = true
+	c.phases[team] = &phaseEntry{at: time.Now()} // the phase was read: not terminating
 	c.evaluate(context.Background(), k)
 	if n != 1 {
 		t.Fatalf("a ready namespace is evaluated: %d", n)

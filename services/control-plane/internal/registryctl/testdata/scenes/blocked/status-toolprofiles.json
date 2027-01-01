@@ -2,7 +2,7 @@
   "conditions": [
     {
       "lastTransitionTime": "2026-12-28T10:00:00Z",
-      "message": "the server version vuln.1 is on the platform deny list",
+      "message": "the server version vuln.1 is blocked by the platform policy: it is on the deny list (origin)",
       "observedGeneration": 1,
       "reason": "Blocked",
       "status": "False",

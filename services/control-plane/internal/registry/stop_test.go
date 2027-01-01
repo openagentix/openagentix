@@ -29,9 +29,19 @@ type scene struct {
 
 func deniedURL() string { return "https://denied.example/mcp" }
 
+// sceneOpt: the phase of the namespace and the memory of stops (by version string) the scene is evaluated with.
+type sceneOpt struct {
+	terminating, unknown bool
+	stopped              map[string]string
+}
+
 func buildScene(t *testing.T, specs []vspec, loaded []string, mode string, known bool, strictFrom int) *scene {
+	return buildSceneOpt(t, specs, loaded, mode, known, strictFrom, sceneOpt{})
+}
+
+func buildSceneOpt(t *testing.T, specs []vspec, loaded []string, mode string, known bool, strictFrom int, opt sceneOpt) *scene {
 	t.Helper()
-	pol := Policy{DenyOrigins: []string{"https://denied.example"}}
+	pol := Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://denied.example"}}
 	team := serverVersion("vulndb", "1", author, 0)
 	retiredSrv := serverVersion("oldsrv", "1", author, 0)
 	denied := serverVersionSpec(func() api.ToolServerVersionSpec {
@@ -41,6 +51,7 @@ func buildScene(t *testing.T, specs []vspec, loaded []string, mode string, known
 	}(), 0)
 	far := serverVersion("shared", "1", "system:serviceaccount:platform:helm", 0)
 	n := ns(mode)
+	n.Terminating, n.TerminatingUnknown = opt.terminating, opt.unknown
 	if strictFrom > 0 {
 		n.StrictFrom = at(strictFrom)
 	}
@@ -57,11 +68,38 @@ func buildScene(t *testing.T, specs []vspec, loaded []string, mode string, known
 		r := EvaluateItem(ItemInput{Namespace: n, PlatformNamespace: platformNS, Policy: pol, Kind: api.ToolServerKind, Name: item, Exists: true, Versions: []Version{sv.v}, Approvals: sv.aps})
 		servers[ServerKey{teamNS, sv.v.Name}] = r.Versions[0]
 	}
-	pins := map[string]Version{"team": team, "retiredServer": retiredSrv, "deniedServer": denied}
+	// server versions that must stop, in the platform namespace and by other causes (ADR 0033 Amendment 6, point 8): the pin rule carries the reason
+	platOld := serverVersion("platold", "1", "system:serviceaccount:platform:helm", 0)
+	platTerm := serverVersion("platterm", "1", "system:serviceaccount:platform:helm", 0)
+	platDeny := serverVersion("platdeny", "1", "system:serviceaccount:platform:helm", 0)
+	teamUnlisted := serverVersion("unlisted", "1", author, 0)
+	pn := ns(mode)
+	pn.Name = platformNS
+	allow := append([]string{"https://mcp.platold.example", "https://mcp.platterm.example", "https://mcp.platdeny.example"}, testAllow...)
+	polPlat := Policy{AllowOrigins: allow}
+	for _, sv := range []struct {
+		v   Version
+		n   Namespace
+		ns  string
+		pol Policy
+		aps []Approval
+	}{
+		{platOld, pn, platformNS, polPlat, []Approval{approval("o", 1, platOld, api.StateApproved, other), approval("or", 2, platOld, api.StateRetired, other)}},
+		{platTerm, func() Namespace { x := pn; x.Terminating = true; return x }(), platformNS, polPlat, []Approval{approval("t", 1, platTerm, api.StateApproved, other)}},
+		{platDeny, pn, platformNS, Policy{AllowOrigins: allow, DenyOrigins: []string{"https://mcp.platdeny.example"}}, []Approval{approval("d", 1, platDeny, api.StateApproved, other)}},
+		{teamUnlisted, n, teamNS, Policy{AllowOrigins: testAllow}, []Approval{approval("u", 1, teamUnlisted, api.StateApproved, other)}},
+	} {
+		item, _ := splitObjectName(sv.v.Name)
+		r := EvaluateItem(ItemInput{Namespace: sv.n, PlatformNamespace: platformNS, Policy: sv.pol, Kind: api.ToolServerKind, Name: item, Exists: true, Versions: []Version{sv.v}, Approvals: sv.aps})
+		servers[ServerKey{sv.ns, sv.v.Name}] = r.Versions[0]
+	}
+	pins := map[string]Version{"team": team, "retiredServer": retiredSrv, "deniedServer": denied, "platRetired": platOld, "platTerminating": platTerm, "platDenied": platDeny, "teamUnlisted": teamUnlisted}
+	pinNS := map[string]string{"platRetired": platformNS, "platTerminating": platformNS, "platDenied": platformNS}
 	sc := &scene{policy: pol, versions: map[string]Version{}}
 	var vs []Version
 	var aps []Approval
 	known2 := map[KnownKey]bool{}
+	stopped2 := map[KnownKey]string{}
 	for _, s := range specs {
 		mk := func(kind string) api.ProfileServer {
 			if kind == "far" {
@@ -69,6 +107,9 @@ func buildScene(t *testing.T, specs []vspec, loaded []string, mode string, known
 			}
 			if kind == "" {
 				return pin(teamNS, team)
+			}
+			if ns, ok := pinNS[kind]; ok {
+				return pin(ns, pins[kind])
 			}
 			return pin(teamNS, pins[kind])
 		}
@@ -93,9 +134,12 @@ func buildScene(t *testing.T, specs []vspec, loaded []string, mode string, known
 		if known {
 			known2[KnownKey{v.Kind, v.Name, hashOf(v)}] = true
 		}
+		if m := opt.stopped[s.ver]; m != "" {
+			stopped2[KnownKey{v.Kind, v.Name, hashOf(v)}] = m
+		}
 	}
 	sc.item = EvaluateItem(ItemInput{Namespace: n, PlatformNamespace: platformNS, Policy: pol, Now: at(1000), Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
-		Versions: vs, Approvals: aps, Known: known2, Servers: servers, LoadedNamespaces: loaded})
+		Versions: vs, Approvals: aps, Known: known2, Stopped: stopped2, Servers: servers, LoadedNamespaces: loaded})
 	return sc
 }
 
@@ -112,12 +156,23 @@ func TestAStopIsNeverHidden(t *testing.T) {
 	others := []string{"approved", "draft", "lapsed", "deprecated", "retired"}
 	seen := map[string]int{}
 	for i := 0; i < cases; i++ {
-		// the running version R is stopped by construction, in one of five ways
-		cause := []struct{ state, pin, pin2, code string }{
-			{"retired", "team", "", CodeToolRetired}, {"approved", "deniedServer", "", CodeToolBlocked}, {"approved", "retiredServer", "", CodeToolRetired},
-			{"retired", "team", "far", CodeToolRetired}, {"approved", "retiredServer", "far", CodeToolRetired},
-		}[rnd.Intn(5)]
-		specs := []vspec{{ver: "5", created: 50, state: cause.state, pin: cause.pin, pin2: cause.pin2}}
+		// the running version R is stopped by construction, in one of eleven ways; the sixth is that its object is gone (ADR 0033 Amendment 6, point 2) and the seventh that its namespace is being deleted
+		cause := []struct {
+			state, pin, pin2, code string
+			gone                   bool
+			term                   bool
+		}{
+			{"retired", "team", "", CodeToolRetired, false, false}, {"approved", "deniedServer", "", CodeToolBlocked, false, false}, {"approved", "retiredServer", "", CodeToolRetired, false, false},
+			{"retired", "team", "far", CodeToolRetired, false, false}, {"approved", "retiredServer", "far", CodeToolRetired, false, false}, {"", "", "", CodeReferenceNotFound, true, false},
+			{"approved", "team", "", CodeNamespaceTerminating, false, true}, // the namespace is being deleted (ADR 0033 Amendment 6, point 8)
+			// a pinned server version that must stop, in the platform namespace and by each cause
+			{"approved", "platRetired", "", CodeToolRetired, false, false}, {"approved", "platTerminating", "", CodeNamespaceTerminating, false, false},
+			{"approved", "platDenied", "", CodeToolBlocked, false, false}, {"approved", "teamUnlisted", "", CodeToolBlocked, false, false},
+		}[rnd.Intn(11)]
+		var specs []vspec
+		if !cause.gone {
+			specs = []vspec{{ver: "5", created: 50, state: cause.state, pin: cause.pin, pin2: cause.pin2}}
+		}
 		judged := map[string]vspec{} // the versions that are approved or deprecated with every pin fine: the only ones that can be served
 		for k, ver := range []string{"1", "2", "3", "4", "6", "7", "8"} {
 			if rnd.Intn(3) == 0 {
@@ -135,7 +190,7 @@ func TestAStopIsNeverHidden(t *testing.T) {
 				sp.pin2 = []string{"far", "retiredServer"}[rnd.Intn(2)]
 			}
 			specs = append(specs, sp)
-			if (sp.state == "approved" || sp.state == "deprecated") && sp.pin == "team" && sp.pin2 == "" {
+			if !cause.term && (sp.state == "approved" || sp.state == "deprecated") && sp.pin == "team" && sp.pin2 == "" {
 				judged[ver] = sp
 			}
 		}
@@ -152,11 +207,15 @@ func TestAStopIsNeverHidden(t *testing.T) {
 		}
 		mode := []string{api.ModeSelf, api.ModeTwoPerson, "unknown-mode"}[rnd.Intn(3)]
 		strictFrom := []int{0, 5, 100000}[rnd.Intn(3)]
-		sc := buildScene(t, specs, loaded, mode, rnd.Intn(2) == 0, strictFrom)
-		if r := sc.item.Version("lookup.5"); r == nil || r.KeepRunning.Allowed {
-			t.Fatalf("case %d: the scene is wrong, version 5 must be stopped by construction: %+v", i, r)
+		sc := buildSceneOpt(t, specs, loaded, mode, rnd.Intn(2) == 0, strictFrom, sceneOpt{terminating: cause.term})
+		r5 := sc.item.Version("lookup.5")
+		if cause.gone && r5 != nil || !cause.gone && (r5 == nil || r5.KeepRunning.Allowed) {
+			t.Fatalf("case %d: the scene is wrong, version 5 must be stopped (or gone) by construction: %+v", i, r5)
 		}
-		hash := []string{"", "sha256:" + strings.Repeat("e", 64), sc.hash("5")}[rnd.Intn(3)]
+		hash := []string{"", "sha256:" + strings.Repeat("e", 64)}[rnd.Intn(2)]
+		if !cause.gone && rnd.Intn(3) == 0 {
+			hash = sc.hash("5")
+		}
 		plain := Reference{Namespace: teamNS, Name: "lookup"}
 		pinned := func(v string) Reference { return Reference{Namespace: teamNS, Name: "lookup", Version: v} }
 		var ref, runRef Reference
@@ -179,12 +238,12 @@ func TestAStopIsNeverHidden(t *testing.T) {
 		}
 		changed := ref != runRef
 		in := ResolveInput{Ref: ref, PlatformNamespace: platformNS, ServedNamespaces: []string{teamNS}, Allow: allow, Profile: &sc.item, RunningProfile: &sc.item,
-			Running: &Running{Ref: runRef, Profile: "lookup", Version: "5", Hash: hash}}
+			Running: &Running{Ref: runRef, Profile: "lookup", Version: "5", Hash: hash}, RunningGone: cause.gone}
 		got := Resolve(in)
 		newAgent := in
 		newAgent.New, newAgent.Running = true, nil
 		fresh := Resolve(newAgent)
-		desc := fmt.Sprintf("case %d: cause=%s hash=%q ref=%+v run=%+v allow=%v loaded=%v mode=%s specs=%+v -> %s %s %s (%s)", i, cause.pin+"/"+cause.state, hash, ref, runRef, allow, loaded, mode, specs, got.Outcome, got.Version, got.Code, got.Message)
+		desc := fmt.Sprintf("case %d: gone=%v cause=%s hash=%q ref=%+v run=%+v allow=%v loaded=%v mode=%s specs=%+v -> %s %s %s (%s)", i, cause.gone, cause.pin+"/"+cause.state, hash, ref, runRef, allow, loaded, mode, specs, got.Outcome, got.Version, got.Code, got.Message)
 		// classes that must occur
 		if changed {
 			seen["changed"]++
@@ -192,8 +251,14 @@ func TestAStopIsNeverHidden(t *testing.T) {
 		if allow[0] != "*" {
 			seen["narrowed or gated"]++
 		}
-		if cause.pin == "retiredServer" || cause.pin == "deniedServer" {
+		if cause.pin == "retiredServer" || cause.pin == "deniedServer" || strings.HasPrefix(cause.pin, "plat") || cause.pin == "teamUnlisted" {
 			seen["server-pin stop"]++
+		}
+		if cause.gone {
+			seen["gone"]++
+			if changed {
+				seen["gone and changed"]++
+			}
 		}
 		if cause.pin2 == "far" && !contains(loaded, platformNS) {
 			seen["stop plus own unknown pin"]++
@@ -240,7 +305,7 @@ func TestAStopIsNeverHidden(t *testing.T) {
 			t.Fatalf("%s\na stop is never kept, never unknown, never a wait", desc)
 		}
 	}
-	for _, class := range []string{"changed", "narrowed or gated", "server-pin stop", "stop plus own unknown pin", "blind newer", "deprecated served"} {
+	for _, class := range []string{"changed", "narrowed or gated", "server-pin stop", "stop plus own unknown pin", "blind newer", "deprecated served", "gone", "gone and changed"} {
 		if seen[class] == 0 {
 			t.Errorf("the class %q never occurred", class)
 		}
@@ -403,19 +468,19 @@ func TestTheNamespaceUnderEvaluationAlwaysCountsAsLoaded(t *testing.T) {
 		return len(pins) == 1 && pins[0].Stop && pins[0].Code == CodeReferenceNotFound && !pins[0].Unknown
 	}
 	// EvaluateItem, LoadedNamespaces unset: the server is absent from this namespace, which is loaded
-	it := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p}})
+	it := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p}})
 	if !missing(it.Versions[0].Pins) {
 		t.Fatalf("EvaluateItem: %+v", it.Versions[0].Pins)
 	}
 	// EvaluateNamespace, both unset
-	r := EvaluateNamespace(NamespaceInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, ToolProfiles: []Item{{Name: "lookup"}}, Versions: []Version{p}})
+	r := EvaluateNamespace(NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, ToolProfiles: []Item{{Name: "lookup"}}, Versions: []Version{p}})
 	if !missing(r.ToolProfiles[0].Versions[0].Pins) {
 		t.Fatalf("EvaluateNamespace: %+v", r.ToolProfiles[0].Versions[0].Pins)
 	}
 	// the twin: another namespace that is not listed stays unknown
 	far := serverVersion("shared", "1", author, 0)
 	p2 := profileVersion("lookup", "2", author, 10, pin(platformNS, far))
-	it = EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p2}})
+	it = EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p2}})
 	if !it.Versions[0].Pins[0].Unknown {
 		t.Fatalf("%+v", it.Versions[0].Pins)
 	}

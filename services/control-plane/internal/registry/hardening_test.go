@@ -23,7 +23,7 @@ func knownOf(vs ...Version) map[KnownKey]bool {
 
 func serverResults(t *testing.T, n Namespace, known map[KnownKey]bool, sv []Version, aps []Approval) map[ServerKey]VersionResult {
 	t.Helper()
-	r := EvaluateItem(ItemInput{Namespace: n, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true, Versions: sv, Approvals: aps, Known: known})
+	r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: n, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true, Versions: sv, Approvals: aps, Known: known})
 	m := map[ServerKey]VersionResult{}
 	for _, v := range r.Versions {
 		m[ServerKey{teamNS, v.Name}] = v
@@ -32,7 +32,7 @@ func serverResults(t *testing.T, n Namespace, known map[KnownKey]bool, sv []Vers
 }
 
 func profileOf(n Namespace, known map[KnownKey]bool, servers map[ServerKey]VersionResult, vs []Version, aps []Approval) ItemResult {
-	return EvaluateItem(ItemInput{Namespace: n, PlatformNamespace: platformNS, Now: at(1000), Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
+	return EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: n, PlatformNamespace: platformNS, Now: at(1000), Kind: api.ToolProfileKind, Name: "lookup", Exists: true,
 		Versions: vs, Approvals: aps, Known: known, Servers: servers, LoadedNamespaces: []string{teamNS, platformNS}})
 }
 
@@ -108,13 +108,13 @@ func TestD1KnownIsBoundToTheHash(t *testing.T) {
 	spec := serverSpec("vulndb", "2", author)
 	spec.Source.Remote.URL = "https://other.example/mcp"
 	recreated := serverVersionSpec(spec, 50)
-	v := only(t, evalWithKnown(ns(api.ModeSelf), Policy{}, []Version{recreated}, nil, old))
+	v := only(t, evalWithKnown(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{recreated}, nil, old))
 	wantState(t, v, api.StateDraft, "")
 	if v.Served {
 		t.Fatal("served")
 	}
 	// the twin: the same memory about the same content names the state Lapsed
-	wantState(t, only(t, evalWithKnown(ns(api.ModeSelf), Policy{}, []Version{old}, nil, old)), api.StateLapsed, "")
+	wantState(t, only(t, evalWithKnown(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{old}, nil, old)), api.StateLapsed, "")
 }
 
 func TestD1APinToAServerVersionWithoutACountingApprovalIsNotUsableByANewAgent(t *testing.T) {
@@ -146,7 +146,7 @@ func TestD1APinToAServerVersionWithoutACountingApprovalIsNotUsableByANewAgent(t 
 }
 
 func TestD1KeepNeedsTheSameContent(t *testing.T) {
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"})
 	run := runs(item, "1")
 	want(t, Resolve(resolveIn(item, run, false)), OutcomeUse, "1", CodeAccepted)
 	run.Hash = "sha256:" + strings.Repeat("e", 64)
@@ -203,7 +203,7 @@ func TestD2AnUnpinnedAgentNeverMovesOntoALapsedVersion(t *testing.T) {
 }
 
 func TestD2TheChangeOfAPinnedVersionIsAChangedReference(t *testing.T) {
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"}, pv{"2", 20, "draft"})
 	pinned := func(v string) Reference { return Reference{Namespace: teamNS, Name: "lookup", Version: v} }
 	in := resolveIn(item, &Running{Ref: pinned("1"), Profile: "lookup", Version: "1", Hash: item.Version("lookup.1").Hash}, false)
 	in.Ref = pinned("2") // the version in the reference changed: the draft is a new reference, the old one keeps running
@@ -220,7 +220,7 @@ func TestD2TheChangeOfAPinnedVersionIsAChangedReference(t *testing.T) {
 // ---- D3: unknown is not a refusal --------------------------------------------------------------------------------
 
 func TestD3AMissingCacheEntryIsUnknownAndAMissingItemKeepsWhatRuns(t *testing.T) {
-	item := profileItem(t, api.ModeSelf, Policy{}, false, pv{"1", 10, "approved"})
+	item := profileItem(t, api.ModeSelf, Policy{AllowOrigins: testAllow}, false, pv{"1", 10, "approved"})
 	run := runs(item, "1")
 	for _, isNew := range []bool{true, false} {
 		in := resolveIn(nil, run, isNew)
@@ -246,7 +246,7 @@ func TestD3AMissingCacheEntryIsUnknownAndAMissingItemKeepsWhatRuns(t *testing.T)
 
 func TestD3AVersionWhoseItemIsMissingCanBeKeptAndIsNotNew(t *testing.T) {
 	v := serverVersion("vulndb", "1", author, 1)
-	res := EvaluateNamespace(NamespaceInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Versions: []Version{v}, Approvals: []Approval{approval("a", 2, v, api.StateApproved, other)}})
+	res := EvaluateNamespace(NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Versions: []Version{v}, Approvals: []Approval{approval("a", 2, v, api.StateApproved, other)}})
 	got := res.ToolServers[0].Versions[0]
 	if !got.KeepRunning.Allowed || got.NewUse.Allowed || got.NewUse.Code != CodeReferenceNotFound || got.Served {
 		t.Fatalf("%+v", got)
@@ -261,7 +261,7 @@ func TestD4DraftsNeverPushAnApprovedVersionOutOfTheServedPlace(t *testing.T) {
 	for i := 0; i < MaxVersionsPerItem+20; i++ {
 		vs = append(vs, serverVersion("vulndb", fmt.Sprintf("d%d", i), other, 10+i))
 	}
-	r := evalServer(ns(api.ModeSelf), Policy{}, vs, []Approval{approval("ok", 1, good, api.StateApproved, author)})
+	r := evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, vs, []Approval{approval("ok", 1, good, api.StateApproved, author)})
 	g := r.Version(good.Name)
 	if r.Served != "1" || g.BeyondCap || !g.NewUse.Allowed || r.Code != CodeReady {
 		t.Fatalf("served %q beyond=%v code=%s: %s", r.Served, g.BeyondCap, r.Code, r.Message)
@@ -287,7 +287,7 @@ func TestD4AVersionBeyondTheCapOfApprovedVersionsIsNeverServed(t *testing.T) {
 			held[VersionKey{v.Kind, v.Name}] = "held by the cap of gateways"
 		}
 	}
-	r := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true, Versions: vs, Approvals: aps, Held: held})
+	r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true, Versions: vs, Approvals: aps, Held: held})
 	if r.Served != "" {
 		t.Fatalf("a version beyond the cap was served: %q", r.Served)
 	}
@@ -309,7 +309,7 @@ func TestD4ARetirementAndTheDenyListAreFoundWhateverFillsTheApprovals(t *testing
 	}
 	good := approval("zz-valid-approved", 5000, v, api.StateApproved, other)
 	aps = append(aps, good)
-	got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, aps))
+	got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, aps))
 	// 64 judged Approved places go to the first valid-shaped ones; the malformed ones used no place; the retirement search is uncapped
 	over := 0
 	for _, a := range got.Approvals {
@@ -324,11 +324,11 @@ func TestD4ARetirementAndTheDenyListAreFoundWhateverFillsTheApprovals(t *testing
 		t.Fatalf("not considered: %d", over)
 	}
 	aps = append(aps, approval("zz-ret", 9000, v, api.StateRetired, author))
-	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, aps))
+	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, aps))
 	wantState(t, got, api.StateRetired, "")
 	wantApproval(t, got, "zz-ret", true, CodeAccepted)
 	// the twin: without the valid Retired approval, 200 malformed ones hide nothing and nothing is retired
-	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, aps[:len(aps)-1]))
+	got = only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, aps[:len(aps)-1]))
 	if got.State == api.StateRetired {
 		t.Fatal("malformed Retired approvals retire a version")
 	}
@@ -337,7 +337,7 @@ func TestD4ARetirementAndTheDenyListAreFoundWhateverFillsTheApprovals(t *testing
 // ---- D5: origins in normal form ---------------------------------------------------------------------------------
 
 func TestD5DenyListMatchesEveryFormOfAnOrigin(t *testing.T) {
-	pol := Policy{DenyOrigins: []string{"https://evil.example", "https://10.0.0.1:8443", "https://[::1]"}}
+	pol := Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://evil.example", "https://10.0.0.1:8443", "https://[::1]"}}
 	cases := map[string]bool{
 		"https://evil.example./mcp":       true,
 		"https://EVIL.example:443/x":      true,
@@ -353,12 +353,12 @@ func TestD5DenyListMatchesEveryFormOfAnOrigin(t *testing.T) {
 		spec := serverSpec("vulndb", "1", author)
 		spec.Source.Remote.URL = url
 		v := only(t, evalServer(ns(api.ModeSelf), pol, []Version{serverVersionSpec(spec, 0)}, nil))
-		if v.Blocked != blocked {
-			t.Errorf("%s: blocked=%v want %v", url, v.Blocked, blocked)
+		if denied := v.Blocked && v.BlockedBy == "origin"; denied != blocked { // the deny list, not the origin allow-list
+			t.Errorf("%s: denied=%v want %v (blocked=%v by %s)", url, denied, blocked, v.Blocked, v.BlockedBy)
 		}
 	}
 	// the deny entry is written in another form than the source
-	pol2 := Policy{DenyOrigins: []string{"HTTPS://Evil.Example.:443/anything"}}
+	pol2 := Policy{AllowOrigins: testAllow, DenyOrigins: []string{"HTTPS://Evil.Example.:443/anything"}}
 	spec := serverSpec("vulndb", "1", author)
 	spec.Source.Remote.URL = "https://evil.example/mcp"
 	if v := only(t, evalServer(ns(api.ModeSelf), pol2, []Version{serverVersionSpec(spec, 0)}, nil)); !v.Blocked {
@@ -370,7 +370,7 @@ func TestD5ASourceWithoutANormalFormIsBlocked(t *testing.T) {
 	for _, url := range []string{"https://%65vil.example/", "https://b\u00fccher.example/", "https://10.1/", "https://2130706433/", "https://evil.example:0/", "https://[fe80::1%25eth0]/"} {
 		spec := serverSpec("vulndb", "1", author)
 		spec.Source.Remote.URL = url
-		v := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{serverVersionSpec(spec, 0)}, []Approval{approval("a", 1, serverVersionSpec(spec, 0), api.StateApproved, other)}))
+		v := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{serverVersionSpec(spec, 0)}, []Approval{approval("a", 1, serverVersionSpec(spec, 0), api.StateApproved, other)}))
 		if !v.Blocked || v.BlockedBy != "origin" || v.Served || v.KeepRunning.Allowed || v.NewUse.Code != CodeBlocked {
 			t.Errorf("%s: %+v", url, v)
 		}
@@ -384,7 +384,7 @@ func TestD6AnApprovalIsJudgedUnderSelfOnlyWhenItAndItsVersionAreOlderThanTheDate
 	n.StrictFrom = at(100)
 	run := func(versionAt, approvalAt int) *VersionResult {
 		v := serverVersion("vulndb", "1", author, versionAt)
-		return only(t, evalServer(n, Policy{}, []Version{v}, []Approval{approval("own", approvalAt, v, api.StateApproved, author)}))
+		return only(t, evalServer(n, Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("own", approvalAt, v, api.StateApproved, author)}))
 	}
 	if v := run(10, 20); v.State != api.StateApproved || approvalByName(v, "own").Mode != api.ModeSelf {
 		t.Fatalf("both before the date: %s", v.State)
@@ -397,7 +397,7 @@ func TestD6AnApprovalIsJudgedUnderSelfOnlyWhenItAndItsVersionAreOlderThanTheDate
 	// without a date the stricter mode applies to every approval, and the version is lapsed when the caller knew it
 	v := serverVersion("vulndb", "1", author, 1)
 	n2 := ns(api.ModeTwoPerson)
-	got := only(t, evalWithKnown(n2, Policy{}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author)}, v))
+	got := only(t, evalWithKnown(n2, Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("own", 2, v, api.StateApproved, author)}, v))
 	wantState(t, got, api.StateLapsed, CodeLapsed)
 	if !strings.Contains(got.StateMessage, api.RoleApprover) || !got.KeepRunning.Allowed || got.NewUse.Allowed {
 		t.Fatalf("%+v", got)
@@ -410,7 +410,7 @@ func TestD7AnEmptyOrMissingSeedListServesNoChartVersion(t *testing.T) {
 	v := serverVersion("vulndb", "chart-deadbeef", "system:serviceaccount:platform:applier", 0)
 	pn := Namespace{Name: platformNS, Mode: api.ModeSelf}
 	for name, seeds := range map[string]map[string]bool{"missing": nil, "empty": {}} {
-		r := EvaluateItem(ItemInput{Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
+		r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
 			Versions: []Version{v}, Approvals: []Approval{platformApproval("p", 1, v, "")}, Seeds: seeds})
 		got := r.Versions[0]
 		if r.Served != "" || got.NewUse.Allowed || !got.KeepRunning.Allowed {
@@ -418,7 +418,7 @@ func TestD7AnEmptyOrMissingSeedListServesNoChartVersion(t *testing.T) {
 		}
 	}
 	// the twin: with the hash in the list it is served; the suffix is only a name
-	r := EvaluateItem(ItemInput{Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
+	r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
 		Versions: []Version{v}, Approvals: []Approval{platformApproval("p", 1, v, "")}, Seeds: map[string]bool{hashOf(v): true}})
 	if r.Served != "chart-deadbeef" {
 		t.Fatal(r.Served)
@@ -437,26 +437,26 @@ func TestD8AnyNameThatStartsWithSystemIsASharedIdentity(t *testing.T) {
 				appr = name
 			}
 			v := serverVersion("vulndb", "1", pub, 0)
-			got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, appr)}))
+			got := only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, appr)}))
 			wantApproval(t, got, "a", false, CodeSharedIdentity)
 			// the twin: in mode self it counts; and both listed GitOps identities count
-			wantApproval(t, only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, appr)})), "a", true, CodeAccepted)
-			wantApproval(t, only(t, evalServer(ns(api.ModeTwoPerson), Policy{GitOps: []string{pub, appr}}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, appr)})), "a", true, CodeAccepted)
+			wantApproval(t, only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, appr)})), "a", true, CodeAccepted)
+			wantApproval(t, only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow, GitOps: []string{pub, appr}}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, appr)})), "a", true, CodeAccepted)
 		}
 	}
 	// a name that only contains system: is a person
 	v := serverVersion("vulndb", "1", "user:system:x", 0)
-	wantApproval(t, only(t, evalServer(ns(api.ModeTwoPerson), Policy{}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, other)})), "a", true, CodeAccepted)
+	wantApproval(t, only(t, evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, []Version{v}, []Approval{approval("a", 1, v, api.StateApproved, other)})), "a", true, CodeAccepted)
 }
 
 func TestD8AnEmptyPlatformNamespaceNameMatchesNoNamespace(t *testing.T) {
 	v := serverVersion("vulndb", "1", author, 0)
 	a := platformApproval("p", 1, v, "")
-	r := EvaluateItem(ItemInput{Namespace: Namespace{Name: "", Mode: api.ModeTwoPerson}, PlatformNamespace: "", Kind: api.ToolServerKind, Name: "vulndb", Exists: true, Versions: []Version{v}, Approvals: []Approval{a}})
+	r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: Namespace{Name: "", Mode: api.ModeTwoPerson}, PlatformNamespace: "", Kind: api.ToolServerKind, Name: "vulndb", Exists: true, Versions: []Version{v}, Approvals: []Approval{a}})
 	wantApproval(t, only(t, r), "p", false, CodePlatformApprovalNotAllowed)
 	// a profile may not pin a server in the namespace "" either
 	p := profileVersion("lookup", "1", author, 1, pin("", v))
-	r2 := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: "", Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p}})
+	r2 := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: "", Kind: api.ToolProfileKind, Name: "lookup", Exists: true, Versions: []Version{p}})
 	if pn := r2.Versions[0].Pins[0]; pn.Code != CodePolicyViolation {
 		t.Fatalf("%+v", pn)
 	}
@@ -475,13 +475,13 @@ func TestAnUnknownOrDifferentlyCasedFieldBlocksTheVersion(t *testing.T) {
 	}
 	for name, raw := range cases {
 		v := Version{Kind: api.ToolServerVersionKind, Name: "vulndb.1", Created: at(0), Spec: json.RawMessage(raw)}
-		got := only(t, evalServer(ns(api.ModeSelf), Policy{DenyOrigins: []string{"https://evil.example"}}, []Version{v}, nil))
+		got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://evil.example"}}, []Version{v}, nil))
 		if got.Accepted || !got.Blocked || got.BlockedBy != "spec" || got.NewUse.Allowed || got.KeepRunning.Allowed {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
 	v := Version{Kind: api.ToolServerVersionKind, Name: "vulndb.1", Created: at(0), Spec: json.RawMessage(good)}
-	if got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, nil)); !got.Accepted || got.Blocked {
+	if got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, nil)); !got.Accepted || got.Blocked {
 		t.Fatalf("the plain spec: %+v", got)
 	}
 }
@@ -501,7 +501,7 @@ func TestAProfileWithANewDraftServerNamesTheWayForwardInTheItemMessage(t *testin
 	// a platform server version: the way forward names the platform namespace
 	plat := serverVersion("shared", "1", "system:serviceaccount:platform:helm", 0)
 	p2 := profileVersion("lookup", "1", author, 10, pin(platformNS, plat))
-	it2 := profileOf(ns(api.ModeSelf), nil, map[ServerKey]VersionResult{{platformNS, plat.Name}: {Name: plat.Name, Hash: hashOf(plat), Accepted: true, State: api.StateDraft, Tools: []string{"query"}}},
+	it2 := profileOf(ns(api.ModeSelf), nil, map[ServerKey]VersionResult{{platformNS, plat.Name}: {Name: plat.Name, Hash: hashOf(plat), Accepted: true, State: api.StateDraft, KeepRunning: Decision{Allowed: true, Code: CodeAccepted}, Tools: []string{"query"}}},
 		[]Version{p2}, []Approval{approval("ok", 11, p2, api.StateApproved, other)})
 	if !strings.Contains(it2.Message, "platform namespace "+platformNS) {
 		t.Fatal(it2.Message)
@@ -522,7 +522,7 @@ func TestTheOutputIsTheSameForInputsWithDuplicateNames(t *testing.T) {
 		aps := []Approval{a1, a2, a3}
 		r.Shuffle(len(vs), func(i, j int) { vs[i], vs[j] = vs[j], vs[i] })
 		r.Shuffle(len(aps), func(i, j int) { aps[i], aps[j] = aps[j], aps[i] })
-		got := evalServer(ns(api.ModeTwoPerson), Policy{}, vs, aps)
+		got := evalServer(ns(api.ModeTwoPerson), Policy{AllowOrigins: testAllow}, vs, aps)
 		if round == 0 {
 			want = got
 		} else if !reflect.DeepEqual(got, want) {
@@ -545,7 +545,7 @@ func TestAProfileVersionMayOfferAtMost256ToolsInTotal(t *testing.T) {
 		}
 		sv := serverVersionSpec(spec, 0)
 		servers = append(servers, sv)
-		r := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: spec.ToolServer, Exists: true,
+		r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: []string{fmt.Sprintf("https://mcp.s%d.example", i)}}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: spec.ToolServer, Exists: true,
 			Versions: []Version{sv}, Approvals: []Approval{approval("a", 1, sv, api.StateApproved, other)}})
 		results[ServerKey{teamNS, sv.Name}] = r.Versions[0]
 		pins = append(pins, pin(teamNS, sv, names...))
@@ -565,7 +565,7 @@ func TestAProfileVersionMayOfferAtMost256ToolsInTotal(t *testing.T) {
 
 func TestAVersionThatNamesAnotherItemIsNotAccepted(t *testing.T) {
 	other := serverVersion("other", "1", author, 1)
-	r := EvaluateItem(ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
+	r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
 		Versions: []Version{other}, Approvals: []Approval{approval("a", 2, other, api.StateApproved, "user:third")}})
 	got := r.Versions[0]
 	if got.Accepted || got.NewUse.Allowed || got.Served || got.AcceptedCode != CodePolicyViolation {

@@ -159,10 +159,10 @@ func TestRegistryStatusSetConditionKeepsTheTransitionTimeAndPatchHasEveryList(t 
 // The reasons of the ADR (section 2, "Conditions"): the promise of each kind and the table, one condition at a time.
 func TestRegistryReasonTables(t *testing.T) {
 	cases := map[string]map[string][]string{
-		ToolServerKind:         {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "Blocked", "NotReachable", "ReachabilityUnknown", "Unknown"}, CondSynced: {"Synced", "TransientError"}},
-		ToolServerVersionKind:  {CondAccepted: {"Accepted", "PolicyViolation", "ReferenceNotFound", "HashMismatch", "Blocked", "Unknown"}},
+		ToolServerKind:         {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "NamespaceTerminating", "Blocked", "NotReachable", "ReachabilityUnknown", "Unknown"}, CondSynced: {"Synced", "TransientError"}},
+		ToolServerVersionKind:  {CondAccepted: {"Accepted", "PolicyViolation", "OriginNotAllowed", "ReferenceNotFound", "HashMismatch", "Blocked", "Unknown"}},
 		ToolProfileVersionKind: {CondAccepted: {"Accepted", "PolicyViolation", "ReferenceNotFound", "HashMismatch", "Blocked", "Unknown"}},
-		ToolProfileKind:        {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "ServerRetired", "Blocked", "ReferenceNotFound", "HashMismatch", "PolicyViolation", "Lapsed", "Unknown", "NotRendered", "GatewayNotReady", "GatewayUnknown"}, CondSynced: {"Synced", "TransientError"}},
+		ToolProfileKind:        {CondReady: {"Ready", "AwaitingApproval", "AllRetired", "ServerRetired", "NamespaceTerminating", "Blocked", "ReferenceNotFound", "HashMismatch", "PolicyViolation", "Lapsed", "Unknown", "NotRendered", "GatewayNotReady", "GatewayUnknown"}, CondSynced: {"Synced", "TransientError"}},
 		RegistryApprovalKind:   {CondAccepted: {"Accepted", "SubjectNotFound", "HashMismatch", "SelfApproval", "SharedIdentity", "PlatformApprovalNotAllowed", "PolicyViolation", "NotConsidered", "Unknown"}},
 	}
 	for kind, byCond := range cases {

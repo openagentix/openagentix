@@ -160,11 +160,24 @@ func (e *engine) itemReason(res *ItemResult) {
 		}
 		if stopped == len(res.Versions) {
 			if blocked == len(res.Versions) {
-				res.Code, res.Message = CodeBlocked, "every version is blocked (the deny list, or a spec that cannot be read)"
+				res.Code, res.Message = CodeBlocked, "every version is blocked (the deny list, the origin allow-list, or a spec that cannot be read)"
+				for i := range res.Versions {
+					if r := &res.Versions[i]; r.BlockedBy == BlockedByAllowList {
+						res.Message = r.KeepRunning.Message // the way forward: the value to set
+						break
+					}
+				}
 			} else {
 				res.Code, res.Message = CodeAllRetired, "every version is retired or blocked"
 			}
 			return
+		}
+		// the namespace is being deleted: nothing is served from it, and that is the reason (ADR 0033 Amendment 6, point 8)
+		for i := range res.Versions {
+			if r := &res.Versions[i]; r.StateCode == CodeNamespaceTerminating {
+				res.Code, res.Message = CodeNamespaceTerminating, r.StateMessage
+				return
+			}
 		}
 		// something has a counting approval and still is not served: say what holds the newest one back
 		for i := range res.Versions {
@@ -212,6 +225,11 @@ type ItemInput struct {
 	Approvals []Approval
 	// Known holds the versions the caller has itself seen counted as approved (see NamespaceInput.Known).
 	Known map[KnownKey]bool
+	// Stopped holds the versions the caller has itself seen as Retired or Deprecated in this run (the value is the state), by kind, name and content
+	// hash. Like Known it is memory that can only say no: while the namespace is terminating, or its phase is unknown (Namespace.Terminating,
+	// Namespace.TerminatingUnknown), such a version never moves to a more permissive state when the approval that stopped it is gone (ADR 0033
+	// Amendment 6, point 6). It is never filled from a status value.
+	Stopped map[KnownKey]string
 	// Seeds is the current list of seeded hashes; nil means there is no seed list.
 	Seeds map[string]bool
 	Held  Held
@@ -225,6 +243,7 @@ type ItemInput struct {
 // EvaluateItem evaluates one item with its versions and the approvals that name them.
 func EvaluateItem(in ItemInput) ItemResult {
 	e := newEngine(in.Namespace, in.PlatformNamespace, in.Policy, in.Now, in.Known, in.Seeds, in.Held)
+	e.stopped = in.Stopped
 	for k, v := range in.Servers {
 		v := v
 		e.servers[k] = &v
@@ -257,6 +276,8 @@ type NamespaceInput struct {
 	// only memory of the logic: a version in it that has no approval that counts now is Lapsed, not a Draft. It must never
 	// be filled from a status value found on an object.
 	Known map[KnownKey]bool
+	// Stopped is the memory of stops, see ItemInput.
+	Stopped map[KnownKey]string
 	// Seeds is the list of seeded hashes in force; nil means there is none (nothing is retired for leaving it).
 	Seeds map[string]bool
 	Held  Held
@@ -291,6 +312,7 @@ func (r NamespaceResult) Servers(namespace string) map[ServerKey]VersionResult {
 // EvaluateNamespace evaluates every item of a namespace. Its cost is linear in the number of objects.
 func EvaluateNamespace(in NamespaceInput) NamespaceResult {
 	e := newEngine(in.Namespace, in.PlatformNamespace, in.Policy, in.Now, in.Known, in.Seeds, in.Held)
+	e.stopped = in.Stopped
 	for k, v := range in.PlatformServers {
 		v := v
 		e.servers[k] = &v

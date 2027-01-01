@@ -25,7 +25,7 @@ func TestServedVersionIsTheNewestThatApprovedDeprecatedOrLapsedByCreationTime(t 
 	v3 := serverVersion("vulndb", "3", author, 3) // draft: newest, never served
 	v4 := serverVersion("vulndb", "4", author, 4) // retired
 	aps := []Approval{approved(v1, "a1"), approved(v2, "a2"), approved(v4, "a4"), approval("r4", 20, v4, api.StateRetired, other)}
-	r := evalServer(ns(api.ModeSelf), Policy{}, []Version{v1, v2, v3, v4}, aps)
+	r := evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v1, v2, v3, v4}, aps)
 	checkCodes(t, r)
 	if r.Served != "2" || r.ServedObject != "vulndb.2" || r.Code != CodeReady {
 		t.Fatalf("served %q (%s)", r.Served, r.Code)
@@ -43,7 +43,7 @@ func TestServedVersionIsTheNewestThatApprovedDeprecatedOrLapsedByCreationTime(t 
 	}
 	// a draft does not move it; approving it does
 	aps = append(aps, approved(v3, "a3"))
-	if r := evalServer(ns(api.ModeSelf), Policy{}, []Version{v1, v2, v3, v4}, aps); r.Served != "3" {
+	if r := evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v1, v2, v3, v4}, aps); r.Served != "3" {
 		t.Fatalf("after approving 3: %q", r.Served)
 	}
 }
@@ -52,12 +52,12 @@ func TestServedVersionMayBeDeprecatedButNeverLapsed(t *testing.T) {
 	v1 := serverVersion("vulndb", "1", author, 1)
 	v2 := serverVersion("vulndb", "2", author, 2)
 	// a deprecated version (it has a counting approval now) is served; a lapsed newer one never is
-	r := evalWithKnown(ns(api.ModeSelf), Policy{}, []Version{v1, v2}, []Approval{approved(v1, "a1"), approval("d1", 30, v1, api.StateDeprecated, other)}, v2)
+	r := evalWithKnown(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v1, v2}, []Approval{approved(v1, "a1"), approval("d1", 30, v1, api.StateDeprecated, other)}, v2)
 	if r.Served != "1" || r.Versions[0].State != api.StateLapsed || r.Versions[1].State != api.StateDeprecated {
 		t.Fatalf("served %q: %+v", r.Served, r.Counts)
 	}
 	// only a retired newest falls back to the older one
-	r = evalServer(ns(api.ModeSelf), Policy{}, []Version{v1, v2}, []Approval{approved(v1, "a1"), approved(v2, "a2"), approval("r2", 30, v2, api.StateRetired, other)})
+	r = evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v1, v2}, []Approval{approved(v1, "a1"), approved(v2, "a2"), approval("r2", 30, v2, api.StateRetired, other)})
 	if r.Served != "1" {
 		t.Fatal(r.Served)
 	}
@@ -68,7 +68,7 @@ func TestServedTiesAreBrokenByVersionNumbersThenName(t *testing.T) {
 	for _, c := range []struct{ a, b, want string }{{"9", "10", "10"}, {"2.9", "2.10", "2.10"}, {"a", "b", "b"}, {"1.0", "1.0.1", "1.0.1"}, {"01", "1", "1"}} {
 		va, vb := serverVersion("vulndb", c.a, author, 5), serverVersion("vulndb", c.b, author, 5)
 		for _, order := range [][]Version{{va, vb}, {vb, va}} {
-			r := evalServer(ns(api.ModeSelf), Policy{}, order, []Approval{approved(va, "a"), approved(vb, "b")})
+			r := evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, order, []Approval{approved(va, "a"), approved(vb, "b")})
 			if r.Served != c.want {
 				t.Fatalf("%s vs %s: served %s want %s", c.a, c.b, r.Served, c.want)
 			}
@@ -82,7 +82,7 @@ func TestServedTiesAreBrokenByVersionNumbersThenName(t *testing.T) {
 func TestAHeldVersionIsNeverServedAndTheOldOneStays(t *testing.T) {
 	v1 := serverVersion("vulndb", "1", author, 1)
 	v2 := serverVersion("vulndb", "2", author, 2)
-	in := ItemInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
+	in := ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
 		Versions: []Version{v1, v2}, Approvals: []Approval{approved(v1, "a1"), approved(v2, "a2")}}
 	if r := EvaluateItem(in); r.Served != "2" {
 		t.Fatal(r.Served)
@@ -115,12 +115,12 @@ func TestItemReasons(t *testing.T) {
 		code     string
 		contains string
 	}{
-		{"no version", nil, nil, Policy{}, CodeAwaitingApproval, "payments platform team"},
-		{"only a draft", []Version{v1}, nil, Policy{}, CodeAwaitingApproval, api.RoleApprover},
-		{"only a self-approved draft", []Version{v1}, []Approval{approval("a", 2, v1, api.StateApproved, author)}, Policy{}, CodeAwaitingApproval, "not the publisher"},
-		{"all retired", []Version{v1}, []Approval{approval("r", 2, v1, api.StateRetired, other)}, Policy{}, CodeAllRetired, "retired"},
-		{"all blocked", []Version{v1}, []Approval{approval("a", 2, v1, api.StateApproved, other)}, Policy{DenyOrigins: []string{"https://mcp.vulndb.example"}}, CodeBlocked, "deny list"},
-		{"approved", []Version{v1}, []Approval{approval("a", 2, v1, api.StateApproved, other)}, Policy{}, CodeReady, "1"},
+		{"no version", nil, nil, Policy{AllowOrigins: testAllow}, CodeAwaitingApproval, "payments platform team"},
+		{"only a draft", []Version{v1}, nil, Policy{AllowOrigins: testAllow}, CodeAwaitingApproval, api.RoleApprover},
+		{"only a self-approved draft", []Version{v1}, []Approval{approval("a", 2, v1, api.StateApproved, author)}, Policy{AllowOrigins: testAllow}, CodeAwaitingApproval, "not the publisher"},
+		{"all retired", []Version{v1}, []Approval{approval("r", 2, v1, api.StateRetired, other)}, Policy{AllowOrigins: testAllow}, CodeAllRetired, "retired"},
+		{"all blocked", []Version{v1}, []Approval{approval("a", 2, v1, api.StateApproved, other)}, Policy{AllowOrigins: testAllow, DenyOrigins: []string{"https://mcp.vulndb.example"}}, CodeBlocked, "deny list"},
+		{"approved", []Version{v1}, []Approval{approval("a", 2, v1, api.StateApproved, other)}, Policy{AllowOrigins: testAllow}, CodeReady, "1"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -132,7 +132,7 @@ func TestItemReasons(t *testing.T) {
 		})
 	}
 	// an item that does not exist
-	r := EvaluateItem(ItemInput{Namespace: n, Kind: api.ToolServerKind, Name: "ghost"})
+	r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: n, Kind: api.ToolServerKind, Name: "ghost"})
 	if r.Exists || r.Code != CodeReferenceNotFound {
 		t.Fatalf("%+v", r)
 	}
@@ -156,7 +156,7 @@ func newFixture() fixture {
 	f.srvAp = approval("srv-ok", 2, f.srv, api.StateApproved, other)
 	f.prof = profileVersion("lookup", "1", author, 3, pin(teamNS, f.srv))
 	f.profAp = approval("prof-ok", 4, f.prof, api.StateApproved, other)
-	f.in = NamespaceInput{Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(100),
+	f.in = NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: ns(api.ModeSelf), PlatformNamespace: platformNS, Now: at(100),
 		ToolServers: []Item{{Name: "vulndb"}}, ToolProfiles: []Item{{Name: "lookup"}},
 		Versions: []Version{f.srv, f.prof}, Approvals: []Approval{f.srvAp, f.profAp}}
 	return f
@@ -236,7 +236,7 @@ func TestADeprecatedServerVersionDoesNotStopTheProfile(t *testing.T) {
 func TestAProfileMayPinAPlatformServerVersion(t *testing.T) {
 	f := newFixture()
 	plat := serverVersion("shared", "1", "system:serviceaccount:platform:helm", 1)
-	platRes := EvaluateNamespace(NamespaceInput{Namespace: Namespace{Name: platformNS, Mode: api.ModeSelf}, PlatformNamespace: platformNS, Now: at(100),
+	platRes := EvaluateNamespace(NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: Namespace{Name: platformNS, Mode: api.ModeSelf}, PlatformNamespace: platformNS, Now: at(100),
 		ToolServers: []Item{{Name: "shared"}}, Versions: []Version{plat}, Approvals: []Approval{platformApproval("ok", 2, plat, "")}})
 	p := profileVersion("lookup", "1", author, 3, pin(platformNS, plat))
 	f.in.Versions = []Version{p}
@@ -247,7 +247,7 @@ func TestAProfileMayPinAPlatformServerVersion(t *testing.T) {
 		t.Fatalf("%s %s", r.Code, r.Message)
 	}
 	// the twin: the platform's server version is retired there
-	platRes2 := EvaluateNamespace(NamespaceInput{Namespace: Namespace{Name: platformNS, Mode: api.ModeSelf}, PlatformNamespace: platformNS, Now: at(100),
+	platRes2 := EvaluateNamespace(NamespaceInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: Namespace{Name: platformNS, Mode: api.ModeSelf}, PlatformNamespace: platformNS, Now: at(100),
 		ToolServers: []Item{{Name: "shared"}}, Versions: []Version{plat}, Approvals: []Approval{platformApproval("ok", 2, plat, ""), approval("r", 3, plat, api.StateRetired, "user:root")}})
 	f.in.PlatformServers = platRes2.Servers(platformNS)
 	if r := profile(t, f.in); r.Served != "" || r.Code != CodeServerRetired {
@@ -268,7 +268,7 @@ func TestVersionsBeyondTheCapAreEvaluatedButNotServedOrReferenced(t *testing.T) 
 	}
 	// the oldest version is retired: that must still apply beyond the cap
 	aps = append(aps, approval("r0", 5000, versions[0], api.StateRetired, other))
-	r := evalServer(ns(api.ModeSelf), Policy{}, versions, aps)
+	r := evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, versions, aps)
 	if r.Served != fmt.Sprint(n-1) {
 		t.Fatalf("served %s", r.Served)
 	}
@@ -296,7 +296,7 @@ func TestApprovalsBeyondTheCapNeverHideARetirementOrADeprecation(t *testing.T) {
 	for i := 0; i < MaxApprovalsPerVersion+10; i++ {
 		aps = append(aps, approval(fmt.Sprintf("a%03d", i), 10+i, v, api.StateApproved, other))
 	}
-	got := only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, aps))
+	got := only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, aps))
 	if len(got.Approvals) != MaxApprovalsPerVersion+10 {
 		t.Fatal(len(got.Approvals))
 	}
@@ -318,11 +318,11 @@ func TestApprovalsBeyondTheCapNeverHideARetirementOrADeprecation(t *testing.T) {
 	}
 	// a Retired and a Deprecated decision created after the flood are still looked at first
 	aps = append(aps, approval("zz-dep", 5000, v, api.StateDeprecated, other), approval("zz-ret", 6000, v, api.StateRetired, other))
-	got = only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, aps))
+	got = only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, aps))
 	wantState(t, got, api.StateRetired, "")
 	wantApproval(t, got, "zz-ret", true, CodeAccepted)
 	aps = aps[:len(aps)-1]
-	got = only(t, evalServer(ns(api.ModeSelf), Policy{}, []Version{v}, aps))
+	got = only(t, evalServer(ns(api.ModeSelf), Policy{AllowOrigins: testAllow}, []Version{v}, aps))
 	wantState(t, got, api.StateDeprecated, "")
 }
 
@@ -332,7 +332,7 @@ func TestTheSameInputInAnyOrderGivesTheSameOutput(t *testing.T) {
 	r := rand.New(rand.NewSource(3))
 	var in NamespaceInput
 	in.Namespace, in.PlatformNamespace, in.Now = ns(api.ModeTwoPerson), platformNS, at(500)
-	in.Policy = Policy{GitOps: []string{saPublisher, saApprover}, DenyOrigins: []string{"https://mcp.s3.example"}}
+	in.Policy = Policy{AllowOrigins: testAllow, GitOps: []string{saPublisher, saApprover}, DenyOrigins: []string{"https://mcp.s3.example"}}
 	var servers []Version
 	for s := 0; s < 6; s++ {
 		item := fmt.Sprintf("s%d", s)

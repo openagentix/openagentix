@@ -628,7 +628,7 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- $r := ((.Values.controlPlane | default dict).policy | default dict).registry | default dict -}}
 {{- $a := $r.approval | default dict -}}
 {{- $b := $r.blocked | default dict -}}
-{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) "quota" (include "oa.regQuota" . | fromJson) | toJson -}}
+{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) "allowedRemoteOrigins" ($r.allowedRemoteOrigins | default list) "quota" (include "oa.regQuota" . | fromJson) | toJson -}}
 {{- end -}}
 
 {{/* The object counts of the ResourceQuota of a served namespace (controlPlane.registry.quota), as JSON {toolServers, toolServerVersions, toolProfiles, toolProfileVersions, registryApprovals}. The defaults are the design targets of ADR 0033 section 7. */}}
@@ -711,8 +711,20 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- if not (and (kindIs "string" $e) (regexMatch "^https?://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$" $e)) }}{{ fail (printf "controlPlane.policy.registry.blocked.origins entry %v must be an origin: http:// or https://, a host, and a port from 1 to 65535 if any; ASCII only, no wildcard, no path, no user name (an international name as punycode). Only http and https origins can match a source, and an entry in any other form could never match, so it is refused" $e) }}{{ end -}}
 {{- /* a host of digits and dots must be an IPv4 address in its plain form: no leading zero, no short form, no part above 255 */ -}}
 {{- if and (kindIs "string" $e) (regexMatch "^https?://[0-9.]+(:[0-9]+)?$" $e) (not (regexMatch "^https?://((0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])[.]){3}(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])(:[0-9]+)?$" $e)) }}{{ fail (printf "controlPlane.policy.registry.blocked.origins entry %v has an IPv4 host that is not in its plain form (four parts from 0 to 255, no leading zero), so it could never match and is refused" $e) }}{{ end -}}
+{{- if and (kindIs "string" $e) (or (regexMatch "^https?://([^/:\\[]*[.][.]|[.])" $e) (and (regexMatch "^https?://([^/:\\[]*[.])?([0-9]+|0[xX][^.:]*)[.]?(:[0-9]+)?$" $e) (not (regexMatch "^https?://[0-9.]+(:[0-9]+)?$" $e)))) }}{{ fail (printf "controlPlane.policy.registry.blocked.origins entry %v has an empty label (two dots in a row, or a dot first) or a last label that is a number or starts with 0x (a host name that looks like an address), so it could never match and is refused" $e) }}{{ end -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- /* The origin allow-list for remote servers (ADR 0033 Amendment 6, point 3): the shape of the deny list's origins, and http only for a host inside the cluster. */ -}}
+{{- $al := $p.allowedRemoteOrigins | default list -}}
+{{- if not (kindIs "slice" $al) }}{{ fail "controlPlane.policy.registry.allowedRemoteOrigins must be a list of origins" }}{{ end -}}
+{{- if gt (len $al) 1000 }}{{ fail "controlPlane.policy.registry.allowedRemoteOrigins lists more than 1000 entries" }}{{ end -}}
+{{- if ne (len $al) (len (uniq $al)) }}{{ fail "controlPlane.policy.registry.allowedRemoteOrigins lists an entry twice" }}{{ end -}}
+{{- range $e := $al -}}
+{{- if not (and (kindIs "string" $e) (regexMatch "^https?://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$" $e)) }}{{ fail (printf "controlPlane.policy.registry.allowedRemoteOrigins entry %v must be an origin: http:// or https://, a host, and a port from 1 to 65535 if any; ASCII only, no wildcard, no path, no user name (an international name as punycode). An entry in another form could never match, so it is refused" $e) }}{{ end -}}
+{{- if and (kindIs "string" $e) (regexMatch "^https?://[0-9.]+(:[0-9]+)?$" $e) (not (regexMatch "^https?://((0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])[.]){3}(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])(:[0-9]+)?$" $e)) }}{{ fail (printf "controlPlane.policy.registry.allowedRemoteOrigins entry %v has an IPv4 host that is not in its plain form (four parts from 0 to 255, no leading zero), so it is refused" $e) }}{{ end -}}
+{{- if and (kindIs "string" $e) (or (regexMatch "^https?://([^/:\\[]*[.][.]|[.])" $e) (and (regexMatch "^https?://([^/:\\[]*[.])?([0-9]+|0[xX][^.:]*)[.]?(:[0-9]+)?$" $e) (not (regexMatch "^https?://[0-9.]+(:[0-9]+)?$" $e)))) }}{{ fail (printf "controlPlane.policy.registry.allowedRemoteOrigins entry %v has an empty label (two dots in a row, or a dot first) or a last label that is a number or starts with 0x (a host name that looks like an address), so it could never match and is refused" $e) }}{{ end -}}
+{{- if and (kindIs "string" $e) (hasPrefix "http://" $e) (not (regexMatch "^http://[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*[.]svc([.]cluster[.]local)?[.]?(:[0-9]+)?$" $e)) }}{{ fail (printf "controlPlane.policy.registry.allowedRemoteOrigins entry %v is http for a host outside the cluster. http is allowed only for a host that ends in .svc or .svc.cluster.local; use https for any other host" $e) }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -984,7 +996,14 @@ the users from the render and fails if one is missing. */ -}}
 {{- $l := (get $p $f.n) | default list }}
 {{- if not (kindIs "slice" $l) }}{{ fail (printf "controlPlane.policy.%s must be a list (an empty list allows nothing, the single entry \"*\" allows everything)" $f.n) }}{{ end }}
 {{- range $x := $l }}
+{{- /* with the registry on, allowedProfiles also takes namespace/name and namespace/* of a served registry namespace (ADR 0033 Amendment 6, point 7) */ -}}
+{{- $regForm := and (eq $f.n "allowedProfiles") (include "oa.regOn" $) (kindIs "string" $x) (contains "/" $x) -}}
+{{- if $regForm -}}
+{{- $parts := splitList "/" $x -}}
+{{- if or (ne (len $parts) 2) (not (has (index $parts 0) (include "oa.regNamespaces" $ | fromJsonArray))) (not (or (eq (index $parts 1) "*") (and (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (index $parts 1)) (le (len (index $parts 1)) 40)))) }}{{ fail (printf "controlPlane.policy.allowedProfiles lists %v, which is not namespace/name or namespace/* of a served registry namespace (served: %s; a name is a DNS label of at most 40 characters). A typo here would silently allow nothing" $x (join ", " (include "oa.regNamespaces" $ | fromJsonArray))) }}{{ end }}
+{{- else -}}
 {{- if not (and (kindIs "string" $x) (or (eq $x "*") (has $x $f.have))) }}{{ fail (printf "controlPlane.policy.%s lists %v, which is not %s (have: %s). A typo here would silently allow nothing" $f.n $x $f.what (join ", " $f.have)) }}{{ end }}
+{{- end -}}
 {{- end }}
 {{- end }}
 {{- if not (kindIs "slice" ($p.reservedNames | default list)) }}{{ fail "controlPlane.policy.reservedNames must be a list of names" }}{{ end }}

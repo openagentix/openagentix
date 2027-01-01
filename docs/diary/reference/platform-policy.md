@@ -76,18 +76,19 @@ The values below are the defaults from `charts/openagentix/values.yaml`. They ar
 | `controlPlane.policy.registry.gitOpsIdentities` | `[]` |
 | `controlPlane.policy.registry.blocked.digests` | `[]` |
 | `controlPlane.policy.registry.blocked.origins` | `[]` |
+| `controlPlane.policy.registry.allowedRemoteOrigins` | `[]` |
 | `controlPlane.policy.reservedNames` | `[]` |
 | `controlPlane.policy.suspendAll` | `false` |
 <!-- generated:end policy-defaults -->
 
-With `controlPlane.registry.enabled`, the policy file also has a `registry` block (the served namespaces, the modes, the identity lists and the deny list). It is not part of what a definition may use. It is described in the [registry reference](./registry.md#what-the-controller-does). With the registry off the block is absent and the file is what it was.
+With `controlPlane.registry.enabled`, the policy file also has a `registry` block (the served namespaces, the modes, the identity lists, the deny list and the origin allow-list `allowedRemoteOrigins`). It is not part of what a definition may use. It is described in the [registry reference](./registry.md#what-the-controller-does). With the registry off the block is absent and the file is what it was.
 
 | Key | Type | Effect |
 |---|---|---|
 | `maxAgents` | integer, 0 or more | How many accepted definitions may hold a place **per namespace**. Definitions that run keep their place. After them the oldest come first. The rest are refused with a capacity sentence. `0` means no definition is accepted. |
 | `allowedModels` | list of strings | Gateway model names (`gateway.models[].name`) a definition may use in `spec.model`. |
 | `requireToolProfile` | boolean | When true, every definition must name a `spec.toolProfile`. |
-| `allowedProfiles` | list of strings | Tool profiles (`mcp.profiles[].name`) a definition may name. |
+| `allowedProfiles` | list of strings | Tool profiles (`mcp.profiles[].name`) a definition may name. With the registry on (`controlPlane.registry.enabled`) an entry may also be `namespace/name` or `namespace/*`, for a registry profile in a served namespace (the name is a DNS label of at most 40 characters). A bare name must still be an `mcp.profiles` name. No agent uses the registry form yet; the entry is accepted so the list can be set before agents use it. |
 | `allowKnowledge` | boolean | Allows `spec.knowledge.enabled: true`. It also needs the knowledge service and a profile that offers all knowledge tools. |
 | `allowNotify` | boolean | Allows `spec.notify.enabled: true`. It needs `notify.enabled` and `mcp.enabled`; the chart refuses `allowNotify: true` without them. Off by default because it creates a way to message a person. |
 | `allowedSkills` | list of strings | Skills (names of the top-level `skills`) a definition may name. |
