@@ -18,6 +18,8 @@
 #   REGION=us-central1 ZONE=us-central1-a CLUSTER=oa-gke MACHINE_TYPE=c3-standard-4 SPOT=1 DISK_GB=60 BUDGET_USD=10
 #   IMAGE_TAG=gke1 CLUSTER_VERSION=(empty: the rapid channel default) STATE_ROOT=$HOME/.openagentix/gke
 #   NODES=1           the number of nodes, 1 to 5 (Spot unless SPOT=0). Three is what a run with two replicas of the gate and the console needs.
+#   NODE_LOCAL_DNS=0  1 turns on the NodeLocal DNSCache addon of the cluster (--addons=NodeLocalDNS). It is written to the state file and
+#                     hack/gke/install.sh then adds hack/gke/values-nodelocal-dns.yaml by itself (issue #387). Off by default.
 #   IMAGES=quickstart (default) Cloud Build makes the four quick start images from the current commit (hack/gke/cloudbuild.yaml)
 #   IMAGES=all        Cloud Build makes all nine images the installer can build, from the current commit (hack/gke/cloudbuild-all.yaml), for
 #                     a profile or values files that turn on more than the quick start
@@ -60,6 +62,8 @@ IMAGE_TAG=${IMAGE_TAG:-gke1} CLUSTER_VERSION=${CLUSTER_VERSION:-} STATE_ROOT=${S
 [[ "$STATE_ROOT" =~ $RE_PATH ]] || die "STATE_ROOT must be an absolute path of letters, digits and . _ / - (no spaces)"
 [[ "$MACHINE_TYPE" =~ ^[a-z0-9-]+$ ]] || die "MACHINE_TYPE has characters a machine type cannot have"
 [[ "$SPOT" =~ ^[01]$ ]] || die "SPOT must be 0 or 1"
+NODE_LOCAL_DNS=${NODE_LOCAL_DNS-0}
+[[ "$NODE_LOCAL_DNS" =~ ^[01]$ ]] || die "NODE_LOCAL_DNS must be 0 or 1"
 [[ -z "$CLUSTER_VERSION" || "$CLUSTER_VERSION" =~ ^[0-9a-z.-]+$ ]] || die "CLUSTER_VERSION has characters a version cannot have"
 [[ "$BUDGET_USD" =~ ^[0-9]+$ ]] || die "BUDGET_USD must be a whole number"
 BUDGET_TRIES=${BUDGET_TRIES-5} BUDGET_RETRY_DELAY=${BUDGET_RETRY_DELAY-5}
@@ -108,6 +112,7 @@ DEADLINE=$DEADLINE
 NODES=$NODES
 IMAGE_MODE=$IMAGE_MODE
 EOF
+[ "$NODE_LOCAL_DNS" = 1 ] && echo "NODE_LOCAL_DNS=1" >> "$STATE"
 if [ "$IMAGE_MODE" = release ]; then echo "RELEASE_VERSION=$RELEASE_VERSION" >> "$STATE"; else echo "REPO=$REPO" >> "$STATE"; fi
 echo "new project: $PROJECT (state: $STATE)"
 teardown_line "$STATE" "$DEADLINE"
@@ -165,9 +170,10 @@ fi
 
 step "cluster create in the background (log: $STATE_DIR/cluster-create.log)"
 SPOT_FLAG=(); [ "$SPOT" = 1 ] && SPOT_FLAG=(--spot)
+DNS_FLAG=(); [ "$NODE_LOCAL_DNS" = 1 ] && DNS_FLAG=(--addons=NodeLocalDNS)
 VER_FLAG=(); [ -n "$CLUSTER_VERSION" ] && VER_FLAG=(--cluster-version="$CLUSTER_VERSION")
 ( KUBECONFIG="$KCFG" gcloud container clusters create "$CLUSTER" --project="$PROJECT" --zone="$ZONE" --release-channel=rapid ${VER_FLAG[@]+"${VER_FLAG[@]}"} \
-    --machine-type="$MACHINE_TYPE" --num-nodes="$NODES" ${SPOT_FLAG[@]+"${SPOT_FLAG[@]}"} --image-type=COS_CONTAINERD --enable-dataplane-v2 \
+    --machine-type="$MACHINE_TYPE" --num-nodes="$NODES" ${SPOT_FLAG[@]+"${SPOT_FLAG[@]}"} ${DNS_FLAG[@]+"${DNS_FLAG[@]}"} --image-type=COS_CONTAINERD --enable-dataplane-v2 \
     --disk-type=pd-balanced --disk-size="$DISK_GB" --enable-master-authorized-networks --master-authorized-networks="$AUTHORIZED_CIDR" \
     --no-enable-managed-prometheus --labels="created-by=$GKE_LABEL" --quiet > "$STATE_DIR/cluster-create.log" 2>&1 ) &
 CPID=$!

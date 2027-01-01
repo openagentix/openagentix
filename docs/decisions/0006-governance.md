@@ -738,6 +738,8 @@ So the first form (a client id, a dot and a tag) and the gate-made id of its ste
 
 ## Amendment 4 (2026-12-24, issue #387): extra DNS destinations for NodeLocal DNSCache
 
+Note (2027-01-01): a live run showed that `dnsExtraCIDRs` does not work for NodeLocal DNSCache on Dataplane V2. See Amendment 7, which adds `networkPolicy.dnsExtraPodLabels`.
+
 Status: Accepted. Owner delegated the decision, 2026-12-24. An independent review came before merge; its fixes are in this text.
 
 ### Problem
@@ -893,3 +895,38 @@ There is no new component, no extra hop and no state per agent or per replica. T
 - Offline: the gate, bridge and `a2a-call` tests decode what they send with a copy of the runtime's rules (`kagentPrincipal` in `services/a2a-gate/internal/gate/identity_test.go`); the chart tests render the runtime values and the egress refusals; `make test-guard` runs the guard on the Kubernetes CEL code with the shared host table.
 - The real provider code of kagent v1.1.1 (a scratch test in a clone, not in this repository) with our token: no `Authorization` header gives "unauthenticated: missing or invalid Authorization header", also with `X-User-Id` and `?user_id=` set; our token gives the principal `dHJ1c3RlZC1wcm94eTpvcGVuYWdlbnRpeA.dGVsZWdyYW06NDI` for `telegram:42` and ignores `X-User-Id` and `?user_id=`.
 - Live, on k3s in CI, which enforces network policy: `hack/ci/runtime-identity-live.sh`, after an install with the probe scenario (`components/runtime/tests/identity-probe`, a scripted run of the stub model that drives the bash tool from inside the sandbox). The result is in `docs/diary/what-works.md` once the run has passed.
+
+## Amendment 7 (2027-01-01, issue #387): extra DNS pods chosen by label, for NodeLocal DNSCache
+
+Status: Accepted for the chart value and its offline tests. **Not proven live with the chart rule itself.** A rule of the same shape was applied by hand on a live cluster and made the smoke run pass; the next live run has to apply the chart's rule. An independent review is pending (see "Review"). Decided by the maintainer's delegation to the implementing agent, 2027-01-01.
+
+### What the live run showed
+
+On 2027-01-01, on a GKE cluster (version 1.37.3, Dataplane V2, NodeLocal DNSCache addon on), the chart ran with `networkPolicy.dnsExtraCIDRs` set. Three destinations were tried one after the other: the kube-dns Service address, `169.254.20.10/32` and the pod address range. Every one of them failed. The smoke run had 24 checks passed and 3 failed (the console route to the gate answered 502, and two audit checks). With one hand-applied policy that had a namespace selector for `kube-system` and a pod selector for `k8s-app=node-local-dns`, the smoke run had 32 of 32 checks passed. So on Dataplane V2 an `ipBlock` rule did not match traffic to the cache pods, and a selector rule did.
+
+### Decision
+
+1. **A second value, `networkPolicy.dnsExtraPodLabels`.** A list of label maps, default `[]`. Each entry becomes one peer with a namespace selector for `kube-system` and a pod selector with `matchLabels` set to the entry. With the value empty, the default, quick start and full demo renders do not change (the golden of Amendment 4 and a chart test check it). `dnsExtraCIDRs` stays: other dataplanes may need an address rule.
+2. **The same rule, in the same places.** The peers go into the helper `oa.dnsExtraRule`, so every policy that already takes the extra CIDR rule takes the selector peers in the same egress rule: UDP and TCP port 53, nothing else. This covers the console, the control plane, notify, the schedules and the vMCPs of an endpoint group. Agent Kourier's broker gets the same peers in `brokerEgress`. A chart test finds every policy with a DNS rule and fails if one lacks the selector rule.
+3. **Narrow by validation.** The list must be a list of maps. At most 4 entries, no duplicate, 1 to 3 labels in each. Every key and value follows Kubernetes label syntax: a key is an optional DNS-subdomain prefix (lower case, at most 253 characters) and `/` and a name, a name and a value are at most 63 characters of letters, digits, `-`, `_` and `.` that start and end with a letter or digit, and a value is not empty. A key with a space, a quote or two slashes, and a value with a newline, are refused. An empty map is refused, because an empty pod selector selects every pod in `kube-system`, and port 53 to all of them is a path to pods that are not DNS servers. The check runs on every render, also when nothing uses the value.
+4. **The namespace is `kube-system`.** It is not a value: the cache pods live there on GKE, and a value for it would widen the rule.
+5. **GKE.** `hack/gke/values-nodelocal-dns.yaml` now sets `networkPolicy.dnsExtraPodLabels` to `k8s-app: node-local-dns` and no longer sets an address. `hack/gke/up.sh` takes `NODE_LOCAL_DNS=1` (default off), which adds `--addons=NodeLocalDNS` and writes `NODE_LOCAL_DNS=1` to the state file. `hack/gke/install.sh` then adds the values file by itself, so it cannot be forgotten.
+6. **Amendment 4, point 5 and its options table** are changed by this: the by-label rule was kept for later there, and the live run showed it is the one that works on Dataplane V2. The CIDR rule is not shown to work there.
+
+### Limits
+
+- **Container agents are not covered.** The controller writes the per-agent policy and the admission guard pins its DNS peers. Both still know only `dnsExtraCIDRs`. With NodeLocal DNSCache on Dataplane V2 a container agent pod still cannot reach the cache. A later amendment has to change the catalog, the adapter and the guard together.
+- **DNS rules that do not get the new peer.** Besides the per-agent policy of container agents: the egress policies in the standalone manifests `examples/use-cases/bank/manifests/records.yaml` and `examples/use-cases/equipment/manifests/records.yaml`, and the standalone `services/notify/deploy/networkpolicy.yaml`. They are not chart output. Their DNS rule admits the `kube-dns` pods only; a reader who runs NodeLocal DNSCache adds a namespace and pod selector peer for the cache pods by hand (a `/32` ipBlock does not match them on Dataplane V2).
+- **Golden comparison.** The byte-for-byte comparison against a render of `main` runs only when `OA_BASELINE_CHART` is set. Without it the tests check that the render with the value empty equals the render without it, and the NetworkPolicy golden of Amendment 4 still runs.
+- **Kourier broker.** "The broker gets the same peers" is shown in the render only (the `brokerEgress` of the channels ConfigMap). Whether Agent Kourier applies it was not checked on a cluster.
+- **Proof.** The chart tests render the rule and check its shape in every policy. They do not show that a dataplane lets the traffic through. The live evidence is a hand-applied policy of the same shape.
+- **Live run of the chart rule (2027-01-01, second run of the day).** On GKE `1.37.3-gke.1094000` with Dataplane V2, three Spot nodes, `main` at `3027e197`, the chart rule ran once with no hand-made policy: the console and control plane policies carried the peer and `hack/ci/smoke.sh` printed `passed=32 failed=0` (container agent checks skipped). One run, one cluster. The per-agent policy of container agents was not covered. Details: `docs/diary/what-works.md`.
+- **Other clusters.** A cluster whose cache pods carry other labels, or whose cache pods use host networking (no pod to select), needs another value. Nothing here claims those.
+
+### Review
+
+The change touches a network rule, so it needs an independent review before the issue is closed. The properties to try to break: that the selector rule admits only port 53, that no list the chart accepts selects pods outside `kube-system` or every pod of it, and that the default render does not change.
+
+### Enterprise scale
+
+The value is per release, like `dnsExtraCIDRs`. It adds at most 4 peers to each of five policies and to the broker egress, and nothing per agent.

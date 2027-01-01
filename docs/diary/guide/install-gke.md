@@ -23,7 +23,8 @@ The helper scripts in [`hack/gke/`](https://github.com/openagentix/openagentix/t
 |---|---|---|---|---|
 | 2026-11-26 | GKE Standard `1.37.2-gke.1606000`, 1 Spot `c3-standard-4`, Dataplane V2 | The quick start by hand; images from Cloud Build; `NODE_SETTINGS=daemonset` | Smoke 13 of 13, network policy enforced | One node. NodeLocal DNSCache was not checked. `standard-rwo` marked by hand |
 | 2026-12-19 | GKE Standard `1.37.3-gke.1094000`, 3 Spot `c3-standard-4`, Dataplane V2, NodeLocal DNSCache on | Two replicas of the gate and the console; nine images from Cloud Build; the installer ran from a VM | Smoke 24 of 27 until a DNS rule was added by hand, then 32 of 32 (issue #387) | By hand, one run |
-| 2027-01-01 | GKE Standard `1.37.3-gke.1094000`, 3 Spot `c3-standard-4`, Dataplane V2, NodeLocal DNSCache added later | `hack/gke/up.sh` and `hack/gke/install.sh` against a new project, with `GKE_IMAGES=installer`: the installer built and pushed four images itself; a node settings comparison; egress and a tool call on kagent 1.1.1; two replicas | See the sections below. Stub model only. About 48 minutes, then the project was deleted | One run. `RELEASE_VERSION` and `IMAGES=all` were not run. Issue #387 is not fixed |
+| 2027-01-01 | GKE Standard `1.37.3-gke.1094000`, 3 Spot `c3-standard-4`, Dataplane V2, NodeLocal DNSCache added later | `hack/gke/up.sh` and `hack/gke/install.sh` against a new project, with `GKE_IMAGES=installer`: the installer built and pushed four images itself; a node settings comparison; egress and a tool call on kagent 1.1.1; two replicas | See the sections below. Stub model only. About 48 minutes, then the project was deleted | One run. `RELEASE_VERSION` and `IMAGES=all` were not run. Issue #387 was not fixed in this run (see the next row) |
+| 2027-01-01 (second run) | GKE Standard `1.37.3-gke.1094000`, 3 Spot `c3-standard-4`, Dataplane V2, NodeLocal DNSCache on from the start (`NODE_LOCAL_DNS=1`) | `hack/gke/up.sh` and `hack/gke/install.sh` with `GKE_IMAGES=installer`, no DNS value and no policy by hand; `hack/ci/netpol-test.sh`; an egress probe from the agent sandbox; two replicas | Smoke `passed=32 failed=0` (container agent checks skipped, the feature was off); network policy enforced; both gate replicas served when each pod was called; the chart's DNS rule worked (issue #387). Stub model only. About 29 minutes, then the project was deleted | One run. The per-agent policy of container agents is not covered (issue #463). Balancing through the Service is not shown. Cost was not read |
 
 ## Result at a glance
 
@@ -219,7 +220,7 @@ SKIP_A2A_GATE_IMAGE=1 SKIP_STUB_MODEL_IMAGE=1 SKIP_CONTROL_PLANE_IMAGE=1 SKIP_CO
 VALUES_FILE=gke-images.yaml ./install.sh 2>&1 | tee gke-install.log
 ```
 
-- `NODE_SETTINGS=daemonset` applies the DaemonSet that sets `proxy_arp` and `proxy_ndp` on the node. It rolled out on GKE. In this run it was not compared with a run without it; the 2027-01-01 run did that once, see [Node settings](#node-settings-observed-on-2027-01-01).
+- `NODE_SETTINGS=daemonset` applies the DaemonSet that sets `proxy_arp` and `proxy_ndp` on the node. It rolled out on GKE. This run did not compare it with a run without it; the 2027-01-01 run did that once, and the wrapper now defaults to no DaemonSet, see [Node settings](#node-settings-observed-on-2027-01-01).
 - `SKIP_SKILL=1`: the example skill needs a local registry; the quick start does not use it.
 - Result: exit 0 after 625 s; `AgentDefinition quickstart` Ready at +625 s; 49 pods Running; the four images were pulled from Artifact Registry.
 
@@ -249,24 +250,34 @@ Do not run the installer from a laptop on a slow link. On 2026-12-19, 16 install
 
 ### DNS with NodeLocal DNSCache (issue #387)
 
-On 2026-12-19 the cluster ran Dataplane V2 with NodeLocal DNSCache. The DNS rules of the chart's egress NetworkPolicies admit the cluster DNS pods only, so the console could not resolve names, its route to the gate answered 502, and 3 of 27 smoke checks failed. A hand-made policy for each restricted workload that selected the `node-local-dns` pods made the run pass. kind does not enforce egress, so CI did not see it.
+On 2026-12-19 the cluster ran Dataplane V2 with NodeLocal DNSCache. The DNS rules of the chart's egress NetworkPolicies admit the cluster DNS pods only (`k8s-app=kube-dns`), so the console could not resolve names, its route to the gate answered 502, and 3 of 27 smoke checks failed. A hand-made policy for each restricted workload that selected the `node-local-dns` pods made the run pass. kind does not enforce egress, so CI did not see it.
 
-The chart has one value for a destination it does not know, `networkPolicy.dnsExtraCIDRs` (a list of CIDRs, empty by default). When it is set, every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs, Agent Kourier's broker and the per-agent policy of container agents) also allows UDP and TCP port 53, and only port 53, to those CIDRs. The list is narrow on purpose: at most 8 entries, an IPv4 prefix of /24 or longer, an IPv6 prefix of /120 or longer. **Port 53 to an address is a network path to whatever listens there, not only DNS: list only the DNS address of your cluster, never a range.**
+On the first run of 2027-01-01 the first fix, `networkPolicy.dnsExtraCIDRs`, did not work for NodeLocal DNSCache on Dataplane V2: an `ipBlock` rule did not match traffic to the cache pods, and a selector rule did. The evidence is in [NodeLocal DNSCache: the first attempt that failed](#nodelocal-dnscache-the-first-attempt-that-failed-issue-387) below. Keep `dnsExtraCIDRs` for a dataplane that needs an address rule.
 
-**Update 2027-01-01: the value did not work on Dataplane V2.** See [NodeLocal DNSCache: known problem](#nodelocal-dnscache-known-problem-issue-387) below. Issue #387 stays open. What follows is the earlier text. From Google's page on NodeLocal DNSCache: the cache pods do not use host networking on Dataplane V2 without Cloud DNS; the name server address in a pod's `/etc/resolv.conf` is `169.254.20.10` when the cluster uses Cloud DNS, and then the kube-dns Service address can differ; Google's example policy names the kube-dns Service address. So there are two candidates, and the right one for your cluster is not known in advance. Find it in a pod:
+**What to set.** The chart value is `networkPolicy.dnsExtraPodLabels`, a list of label maps, empty by default (ADR 0006 Amendment 7). For NodeLocal DNSCache:
 
-```sh
-kubectl run dns-probe --rm -it --restart=Never --image=busybox:1.36 -- cat /etc/resolv.conf   # the nameserver line
-kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}'                          # the kube-dns Service address
+```yaml
+networkPolicy:
+  dnsExtraPodLabels:
+    - k8s-app: node-local-dns
 ```
 
-Write the address from `/etc/resolv.conf` (or the Service address, or both) into `hack/gke/values-nodelocal-dns.yaml`, then:
+Every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs and Agent Kourier's broker) then also allows UDP and TCP port 53, and only port 53, to the pods of `kube-system` that carry those labels. The list is narrow on purpose: at most 4 entries, 1 to 3 labels each, and an empty entry is refused (it would select every pod of `kube-system`).
+
+With the scripts of this directory you set one input and nothing else:
 
 ```sh
-VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>
+NODE_LOCAL_DNS=1 hack/gke/up.sh      # creates the cluster with the NodeLocal DNSCache addon, and writes NODE_LOCAL_DNS=1 to the state file
+hack/gke/install.sh <state file>     # adds hack/gke/values-nodelocal-dns.yaml by itself because of that line
 ```
 
-Pass the same list of values files on every run. This is checked by render, Go and guard tests only. The next live run must show which destination works and that `hack/ci/smoke.sh` passes with it and without the hand-made rule.
+If you turned the addon on by hand, pass the values file yourself: `VALUES_FILE=hack/gke/values-nodelocal-dns.yaml hack/gke/install.sh <state file>`. Pass the same list of values files on every run.
+
+**What is proven and what is not.** It ran live once, on the second run of 2027-01-01 (`main` at `3027e197`, three Spot nodes, Dataplane V2, stub model). The addon came up with the cluster, the install added the values file itself, and no DNS value or policy was made by hand (24 NetworkPolicies, all from the install). The console and control plane policies carried the peer (namespace `kube-system`, pods `k8s-app=node-local-dns`, ports 53 UDP and TCP). `hack/ci/smoke.sh` printed `passed=32 failed=0 skipped=some`; the first run of the day, with `dnsExtraCIDRs`, gave 24 passed and 3 failed. `skipped=some` means checks were skipped without a count: here they were the container agent checks, because the install did not turn that feature on. `hack/ci/netpol-test.sh` reported ingress and egress enforced.
+
+**Limits.** One run, one cluster, cost not read. **Not covered:** the per-agent policy of container agents (the controller writes it, and it still takes only `dnsExtraCIDRs`; issue #463), so a container agent still cannot reach the cache on Dataplane V2. The standalone manifests `examples/use-cases/bank/manifests/records.yaml`, `examples/use-cases/equipment/manifests/records.yaml` and `services/notify/deploy/networkpolicy.yaml` are not chart output and have a kube-dns-only DNS rule: add a namespace and pod selector peer for `k8s-app: node-local-dns` by hand if you apply them. The Kourier broker gets the same peers in its `brokerEgress`; that is shown in the render only.
+
+The smoke summary says how many checks were skipped and why (`smoke: passed=27 failed=5 skipped=5`, then one line per reason), or `skipped=some` when a reason has no count. Compare two runs only when their skipped counts match.
 
 ### What the plan said
 
@@ -288,7 +299,7 @@ One run by hand with the helper scripts, in a new project that was deleted at th
 
 ```sh
 gcloud auth configure-docker us-central1-docker.pkg.dev
-GKE_IMAGES=installer NODE_SETTINGS=none VALUES_FILE=<your values files> hack/gke/install.sh ~/.openagentix/gke/<project>/state.env
+GKE_IMAGES=installer VALUES_FILE=<your values files> hack/gke/install.sh ~/.openagentix/gke/<project>/state.env
 ```
 
 On the first attempt the installer built and pushed `a2a-gate`, `stub-model`, `control-plane` and `console` for `linux/amd64` to Artifact Registry and used them by digest. No fallback to Cloud Build was needed. The preflight gave 10 pass, 1 warn, 0 fail. The cluster had no default StorageClass, and the installer marked `standard-rwo` itself (no hand patch). No Service of type `LoadBalancer` existed after the install; the only NodePort was `kube-system/default-http-backend`, a GKE system Service that the installer warned about. 68 pods were Running and `quickstart` was Ready. The install took 6 min 54 s the first time (it includes the image build and the prerequisites) and 2 min 15 s after `./uninstall.sh`, when the images and prerequisites were already there. The two times are not comparable. The build alone was not timed; the installer waited for the images from about 199 s to 357 s into the run.
@@ -312,23 +323,27 @@ Pass the same list of values files on every run. A run with fewer values than th
 
 The quick start was installed twice on the same cluster, `NODE_SETTINGS=none` first, then `NODE_SETTINGS=daemonset` after `./uninstall.sh`. Both times `quickstart` became Ready and the smoke test gave the same result. A host network pod that only read `/proc/sys` showed `proxy_arp` and `proxy_ndp` as 0 and 0 without the DaemonSet and 1 and 1 with it. The answer through the gate and a tool call worked in both cases.
 
-So on this cluster type (GKE Standard, Dataplane V2, COS nodes, gVisor through Agent Substrate) the quick start worked without the DaemonSet. This is one observation. It was one cluster, one order, not repeated, and only the quick start path was checked. Whether an agent that uses the network from its sandbox in other ways needs the sysctls is not known. The installer's default for a remote cluster is already "no node settings", and the `hack/gke/install.sh` wrapper still defaults to `daemonset`. Neither default was changed. If you want to try without the DaemonSet on GKE, pass `NODE_SETTINGS=none` to the wrapper, and keep the DaemonSet if anything in the agent's network path fails.
+So on this cluster type (GKE Standard, Dataplane V2, COS nodes, gVisor through Agent Substrate) the quick start worked without the DaemonSet. This is one observation. It was one cluster, one order, not repeated, and only the quick start path was checked. Whether an agent that uses the network from its sandbox in other ways needs the sysctls is not known. **Does GKE need the DaemonSet? Not for the quick start on this cluster type.** The DaemonSet is a privileged pod on every node, so the `hack/gke/install.sh` wrapper no longer asks for it by default (issue #184): `NODE_SETTINGS` defaults to `none`. The installer's own default for a remote cluster was already "no node settings". To opt in, pass `NODE_SETTINGS=daemonset` to the wrapper, and do so if anything in an agent's network path fails. The limits are those above: one cluster, one order, the quick start path only. Other cluster types and agents that use the network from their sandbox in other ways were not checked.
 
-### NodeLocal DNSCache: known problem (issue #387)
+### NodeLocal DNSCache: the first attempt that failed (issue #387)
 
-This run turned the NodeLocal DNSCache addon on after the cluster was up (`gcloud container clusters update --update-addons=NodeLocalDNS=ENABLED`, 5 s; `up.sh` has no input for it yet). The three cache pods were not on the host network, and a pod's `/etc/resolv.conf` named the kube-dns Service address, not `169.254.20.10`.
+The first run of 2027-01-01 turned the NodeLocal DNSCache addon on after the cluster was up (`gcloud container clusters update --update-addons=NodeLocalDNS=ENABLED`, 5 s; `up.sh` now has `NODE_LOCAL_DNS=1` for it, tested offline only). The three cache pods were not on the host network, and a pod's `/etc/resolv.conf` named the kube-dns Service address, not `169.254.20.10`.
 
 **`networkPolicy.dnsExtraCIDRs` did not fix it.** The install with the Service address in the list finished, and the smoke test gave 24 passed and 3 failed (Playground route 502, `gate_unreachable`, and two audit checks). A test pod with the console's labels could not resolve names with an extra rule for the Service address, for `169.254.20.10` or for the pod range of the cache pods. On Dataplane V2 the cache pods are pods, and a CIDR rule does not match them. A rule that names the `kube-system` namespace and the pods labelled `k8s-app=node-local-dns` worked: with one such hand-made policy for each restricted workload, smoke passed 32 of 32.
 
-So: **do not rely on `dnsExtraCIDRs` on Dataplane V2 with NodeLocal DNSCache.** The hand-made policy is a workaround that this run used, not a chart feature. The fix is tracked in [issue 387](https://github.com/openagentix/openagentix/issues/387), which stays open. When the smoke test runs fewer than 32 checks (27 here), the rest were skipped because the console path failed; the summary line says only `passed=24 failed=3`.
+So: **do not rely on `dnsExtraCIDRs` on Dataplane V2 with NodeLocal DNSCache.** The hand-made policy was a workaround of that run. The fix is the value `networkPolicy.dnsExtraPodLabels` (see [DNS with NodeLocal DNSCache](#dns-with-nodelocal-dnscache-issue-387) above and ADR 0006 Amendment 7), which the second run of the day used with no hand-made policy; [issue 387](https://github.com/openagentix/openagentix/issues/387). When the smoke test ran fewer than 32 checks (27 here), the rest were skipped because the console path failed, and the old summary line said only `passed=24 failed=3`. The summary now also says how many checks were skipped and why.
 
 ### Egress and a tool call on kagent 1.1.1
 
-With the allowed origin set in both the chart values (`controlPlane.policy.egress.allowedOrigins`) and the definition (`spec.egress.allow`), a scripted call from the agent's sandbox fetched the listed origin (4846 bytes). Two origins that were not listed failed with `bad address` from `wget`: they did not resolve. No HTTP status was captured, so "refused with an HTTP status" is **not** shown. The sandbox has `wget` only, no `curl` and no `python`; write probe scripts for that. A tool call through the tool profile worked; the gate audit line and the tool server's audit event carry the same session id. The tool server saw an actor that is one per session (`actor/kagent/session-<id>`), not one per agent. `hack/ci/netpol-test.sh` reported ingress and egress to the internet enforced.
+With the allowed origin set in both the chart values (`controlPlane.policy.egress.allowedOrigins`) and the definition (`spec.egress.allow`), a scripted call from the agent's sandbox fetched the listed origin (4846 bytes). Two origins that were not listed failed with `bad address` from `wget`: they did not resolve. The first run captured no HTTP status. The sandbox has `wget` only, no `curl` and no `python`; write probe scripts for that. A tool call through the tool profile worked; the gate audit line and the tool server's audit event carry the same session id. The tool server saw an actor that is one per session (`actor/kagent/session-<id>`), not one per agent. `hack/ci/netpol-test.sh` reported ingress and egress to the internet enforced.
+
+On the second run of the day (issue #459) the probe printed the status lines. From the agent sandbox: the listed origin answered `HTTP/1.1 200 OK`; two names that were not listed did not resolve (`nslookup` gave NXDOMAIN, `wget` said `bad address`); and the listed host with a scheme that is not listed (`http://api.osv.dev/...`) resolved and got `HTTP/1.1 403 Forbidden`. So a 403 was seen for a listed host with an origin that is not listed, not for every origin that is not listed. Which component answers each case was not looked at. Wildcard entries, ports and other methods were not run.
 
 ### Two replicas
 
 With `hack/gke/values-two-replicas.yaml` on top (install 1 min 37 s), the gate and the console were 2 of 2 and smoke passed 32 of 32, with the hand-made DNS policies still in place. Ten test calls all reached one gate pod, so both replicas serving was not shown in this run.
+
+On the second run of the day, with the chart's DNS rule and no hand-made policy, the same file gave gate 2 of 2, console 2 of 2 and smoke `passed=32 failed=0`. 20 calls through `hack/ask.sh` on its default target all answered, and all 20 audit lines were on one gate pod: the script opens a port-forward to the Service, and a port-forward to a Service picks one pod. 20 calls addressed to the two gate pods in turn (`ASK_TARGET=pod/<name>`) gave 10 audit lines on each pod. So both replicas serve and write audit lines. Balancing through the Service is not shown: a check of that needs a caller inside the cluster. The revoke checks with AgentAccess were not run.
 
 ## Teardown
 

@@ -60,6 +60,7 @@ test-shell: ## Offline shell and Python suites: channels, dashboard (jsdom part 
 	components/quickstart/tests/run.sh
 	hack/dashboard/tests/run.sh
 	hack/ci/image-tag-test.sh
+	hack/ci/smoke-summary-test.sh
 	hack/ci/key-entry-test.sh
 	hack/ci/gate-audit-key-check-test.sh
 	hack/ci/mk-random-secret-test.sh

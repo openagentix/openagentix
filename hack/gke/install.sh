@@ -4,11 +4,12 @@
 # It uses the separate kubeconfig of the run (never your default one), refuses after the deadline in the state file,
 # sets SET_DEFAULT_STORAGECLASS=standard-rwo when the cluster has no default StorageClass, so the installer marks it (a new
 # GKE cluster had none in the first run; GKE_KEEP_STORAGECLASS=1 skips that), then runs ./install.sh with:
-#   CLUSTER_TYPE=remote PROFILE=quickstart NODE_SETTINGS=daemonset SKIP_SKILL=1 and the four SKIP_*_IMAGE=1, because the
+#   CLUSTER_TYPE=remote PROFILE=quickstart NODE_SETTINGS empty (no node settings DaemonSet, issue #184) SKIP_SKILL=1 and the four SKIP_*_IMAGE=1, because the
 #   images come from Artifact Registry through the values file up.sh wrote (built by Cloud Build).
 #   GKE_IMAGES=installer instead lets ./install.sh build and push them itself (IMAGE_REGISTRY=<the run's repository>, ADR 0022):
 #   no SKIP_*_IMAGE and no image values file; docker must be logged in to the repository. Not run on GKE yet.
-# NODE_SETTINGS and other installer variables you set are passed on (NODE_SETTINGS=none for a run without the DaemonSet).
+# NODE_SETTINGS and other installer variables you set are passed on. The default is none: no privileged node settings DaemonSet (issue #184; the quick start
+# was Ready with the same smoke result without it on GKE Standard with Dataplane V2, one cluster). NODE_SETTINGS=daemonset asks for it.
 # The image mode is the one up.sh wrote to the state file (IMAGE_MODE): cloudbuild (four images), cloudbuild-all (nine images, IMAGES=all),
 # installer (GKE_IMAGES=installer) or release (RELEASE_VERSION=vX.Y.Z: the signed ghcr.io/openagentix images, nothing built, no image values file).
 # Optional inputs:
@@ -60,6 +61,15 @@ if [ -n "${VALUES_FILE:-}" ]; then
     USER_VALUES+=("$f")
   done
 fi
+# NodeLocal DNSCache (issue #387): the state file says the addon is on, so the values file with the DNS selector rule is added by itself, first in the
+# list of user files and only once. The chart's own DNS rules do not admit the cache pods.
+if [ "$NODE_LOCAL_DNS" = 1 ]; then
+  NLV=hack/gke/values-nodelocal-dns.yaml
+  [ -f "$NLV" ] || die "$NLV is missing"
+  NEW=("$NLV"); for f in ${USER_VALUES[@]+"${USER_VALUES[@]}"}; do [ "$f" = "$NLV" ] || NEW+=("$f"); done
+  USER_VALUES=("${NEW[@]}")
+  echo "== NodeLocal DNSCache is on in this run: adding $NLV"
+fi
 MODEL_KEY=""
 if [ -n "${ANTHROPIC_API_KEY_FILE:-}" ]; then
   [ -z "${ANTHROPIC_API_KEY:-}" ] || die "ANTHROPIC_API_KEY_FILE and ANTHROPIC_API_KEY are both set; use one"
@@ -90,7 +100,7 @@ if [ -z "$DEF" ] && [ "${GKE_KEEP_STORAGECLASS:-0}" != 1 ]; then
   fi
 fi
 
-NS=${NODE_SETTINGS:-daemonset}; [ "$NS" = none ] && NS=""   # none: the installer skips the node settings (its default on remote)
+NS=${NODE_SETTINGS:-none}; [ "$NS" = none ] && NS=""   # none (the default, issue #184): the installer skips the node settings; daemonset opts in
 export CLUSTER_TYPE=remote KUBE_CONTEXT="$CTX" PROFILE NODE_SETTINGS="$NS" SKIP_SKILL=1
 UV=${USER_VALUES[*]:-}
 case "$MODE" in

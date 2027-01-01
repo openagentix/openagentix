@@ -31,12 +31,18 @@ availability:
 networkPolicy:
   enabled: true
   # Extra DNS destinations, as CIDRs (ADR 0006 Amendment, issue #387). Empty (the default): the DNS rules of the chart admit the cluster DNS pods only (kube-dns, or openshift-dns).
-  # For a cluster whose pods ask a DNS address that those rules do not cover (NodeLocal DNSCache: the address in a pod's /etc/resolv.conf, or the kube-dns Service address;
-  # see docs/diary/guide/install-gke.md, not proven on GKE yet). Every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs, Agent Kourier's
+  # For a cluster whose pods ask a DNS address that those rules do not cover (the address in a pod's /etc/resolv.conf, or the kube-dns Service address).
+  # Does NOT work for NodeLocal DNSCache on GKE Dataplane V2: use dnsExtraPodLabels below (see docs/diary/guide/install-gke.md). Every DNS rule of the chart (console, control plane, notify, schedules, endpoint vMCPs, Agent Kourier's
   # broker, and the per-agent policy of container agents) then also allows UDP and TCP port 53, and only port 53, to these CIDRs.
   # Port 53 to an address is a network path to whatever listens there, not only DNS: list only the DNS address of your cluster, never a range. At most 8 entries, no duplicate,
   # IPv4 prefix /24 or longer, IPv6 prefix /120 or longer; an unspecified, multicast or IPv4-mapped address and any /0 prefix fail the render.
   dnsExtraCIDRs: []
+  # Extra DNS pods in kube-system, chosen by label (ADR 0006 Amendment 7, issue #387). Empty (the default): no change to any rule.
+  # For NodeLocal DNSCache use [{k8s-app: node-local-dns}] (hack/gke/values-nodelocal-dns.yaml sets it). On GKE with Dataplane V2 an ipBlock rule (dnsExtraCIDRs) did not match
+  # traffic to the cache pods, and a namespace and pod selector did. Every DNS rule of the chart then also allows UDP and TCP port 53, and only port 53, to the pods of kube-system
+  # that carry all the labels of an entry. At most 4 entries, no duplicate, 1 to 3 labels each (an empty entry would select every pod of kube-system).
+  # Not covered: the per-agent policy of container agents (the controller writes it; it still takes dnsExtraCIDRs only).
+  dnsExtraPodLabels: []
   toolhiveNamespace: toolhive-system     # the ToolHive operator checks and manages the MCP servers
   substrate:
     namespace: ate-system

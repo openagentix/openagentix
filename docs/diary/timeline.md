@@ -463,3 +463,15 @@ The controller of the registry now renders a tool gateway for each served team p
 - Node settings (issue #184): the quick start was Ready with the same smoke result with and without the node settings DaemonSet. One cluster, one order, not repeated.
 - Surprise: the tool layer saw one actor for each session (`actor/kagent/session-<id>`), not one for each agent (issue #423). The gate's audit line and the tool server's audit event share the session id, so the two can be joined. Per-agent identity at the tool layer was not shown. Egress: the allowed origin answered; two unlisted origins failed at name resolution, so no HTTP status for a refusal was seen.
 - Two replicas of the gate and the console were 2 of 2 and the smoke test passed 32 of 32 with the hand-made DNS policies. All ten test calls went to one gate pod.
+
+## 2027-01-01: a selector value for NodeLocal DNSCache
+
+- The third live run (entry above) showed that `networkPolicy.dnsExtraCIDRs` does not match the NodeLocal DNSCache pods on Dataplane V2, and that a namespace and pod selector for `k8s-app=node-local-dns` does. Issue #387 got a second value, `networkPolicy.dnsExtraPodLabels` (ADR 0006 Amendment 7), that uses the same helper, so every DNS rule of the chart and the Kourier broker egress get the same addition. It is proven by a hand-applied policy of the same shape; the chart rule itself awaits a live run. The per-agent policy of container agents is not covered yet, because the controller and the guard have to change together.
+- The smoke run counted 27 checks when the console path failed and 32 when it worked, and nothing said that checks were left out. The summary now says how many were skipped and why.
+- What was learned: a count of passed checks means little without a count of the checks that did not run. And a chart test that renders a rule is not a test that the dataplane matches it, so the offline tests here only show the shape.
+
+## 2027-01-01: the chart rule for NodeLocal DNSCache ran on GKE
+
+- A second live run of the day (three Spot nodes, Dataplane V2, stub model, about 29 minutes, project deleted) applied the chart's own rule. `NODE_LOCAL_DNS=1 hack/gke/up.sh` made the cluster with the addon, and `hack/gke/install.sh` added `hack/gke/values-nodelocal-dns.yaml` itself. No DNS value and no NetworkPolicy were made by hand. Smoke gave `passed=32 failed=0`, where the run with `dnsExtraCIDRs` gave 24 passed and 3 failed (issue #387).
+- The egress probe from the agent sandbox (issue #459) showed `HTTP/1.1 200 OK` for the listed origin, no name resolution for two names that are not listed, and `HTTP/1.1 403 Forbidden` for the listed host with a scheme that is not listed. With two gate replicas, 20 calls through `hack/ask.sh` all reached one pod, because a port-forward to a Service picks one pod; calls addressed to each pod gave 10 audit lines each.
+- What was learned: the offline tests could not show the dataplane match, and one live run did. Limits: one run, the per-agent policy of container agents is not covered (issue #463), balancing through the Service is not shown, cost was not read.

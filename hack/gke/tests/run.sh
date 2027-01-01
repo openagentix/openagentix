@@ -179,6 +179,20 @@ up "${OK_ENV[@]}" >/dev/null; V1=$(verbs)
 t "NODES=3: same call sequence as one node" "$V3" "$V1"
 t "call sequence (default)" "$V1" "artifacts repositories;billing budgets;billing projects;builds submit;container clusters;container clusters;projects add-iam-policy-binding;projects add-iam-policy-binding;projects add-iam-policy-binding;projects add-iam-policy-binding;projects create;projects describe;projects describe;services enable;"
 
+echo "# up.sh: NODE_LOCAL_DNS (NodeLocal DNSCache addon, issue #387)"
+for bad in 2 yes x ""; do
+  OUT=$(up NODE_LOCAL_DNS=$bad "${OK_ENV[@]}")
+  t "NODE_LOCAL_DNS='$bad' refused before any call" "$(grep -c 'NODE_LOCAL_DNS must be' <<<"$OUT")/$(calls | wc -l | tr -d ' ')" 1/0
+done
+OUT=$(up "${OK_ENV[@]}")
+SN0=$(sed -n "s/^new project: .* (state: \(.*\))$/\1/p" <<<"$OUT")
+t "default: no addon flag on the cluster create, no NODE_LOCAL_DNS in the state" "$(calls | grep '^gcloud container clusters create ' | grep -c -- '--addons')/$(grep -c '^NODE_LOCAL_DNS=' "$SN0")" 0/0
+OUT=$(up NODE_LOCAL_DNS=0 "${OK_ENV[@]}")
+t "NODE_LOCAL_DNS=0: same as the default" "$(calls | grep '^gcloud container clusters create ' | grep -c -- '--addons')" 0
+OUT=$(up NODE_LOCAL_DNS=1 "${OK_ENV[@]}")
+SN1=$(sed -n "s/^new project: .* (state: \(.*\))$/\1/p" <<<"$OUT")
+t "NODE_LOCAL_DNS=1: exit 0, --addons=NodeLocalDNS on the cluster create, state says so" "$(grep -c '^exit=0$' <<<"$OUT")/$(calls | grep '^gcloud container clusters create ' | grep -c -- '--addons=NodeLocalDNS')/$(grep -cx NODE_LOCAL_DNS=1 "$SN1")" 1/1/1
+
 echo "# up.sh: image modes (quickstart images, IMAGES=all, RELEASE_VERSION)"
 for bad in IMAGES=bogus IMAGES= RELEASE_VERSION=0.3.0 RELEASE_VERSION=v0.3 "RELEASE_VERSION=v0.3.0;x" RELEASE_VERSION=latest; do
   OUT=$(up "$bad" "${OK_ENV[@]}")
@@ -228,7 +242,7 @@ OUT=$(inst FAKE_SC="$D/sc-none.json")
 t "exit 0" "$(grep -c '^exit=0$' <<<"$OUT")" 1
 t "no default StorageClass: asks the installer to mark standard-rwo (SET_DEFAULT_STORAGECLASS), no patch of its own" "$(grep -cx SET_DEFAULT_STORAGECLASS=standard-rwo "$D/install-env")/$(calls | grep -c ' patch ')" 1/0
 CTX="gke_${P}_us-central1-a_oa-gke"
-for kv in CLUSTER_TYPE=remote PROFILE=quickstart "KUBE_CONTEXT=$CTX" NODE_SETTINGS=daemonset SKIP_SKILL=1 SKIP_A2A_GATE_IMAGE=1 SKIP_STUB_MODEL_IMAGE=1 \
+for kv in CLUSTER_TYPE=remote PROFILE=quickstart "KUBE_CONTEXT=$CTX" NODE_SETTINGS= SKIP_SKILL=1 SKIP_A2A_GATE_IMAGE=1 SKIP_STUB_MODEL_IMAGE=1 \
           SKIP_CONTROL_PLANE_IMAGE=1 SKIP_CONSOLE_IMAGE=1 "VALUES_FILE=$V" "KUBECONFIG=$(dirname "$STATE")/kubeconfig"; do
   t "install env $kv" "$(grep -cx -- "$kv" "$D/install-env")" 1
 done
@@ -243,6 +257,11 @@ inst FAKE_SC="$D/sc-none.json" GKE_KEEP_STORAGECLASS=1 >/dev/null
 t "GKE_KEEP_STORAGECLASS=1: SET_DEFAULT_STORAGECLASS not set" "$(grep -c '^SET_DEFAULT_STORAGECLASS=' "$D/install-env")" 0
 inst FAKE_SC="$D/sc-ok.json" NODE_SETTINGS=none >/dev/null
 t "NODE_SETTINGS=none reaches install.sh as empty (the installer skips the DaemonSet; for the A/B run)" "$(grep -cx NODE_SETTINGS= "$D/install-env")" 1
+inst FAKE_SC="$D/sc-ok.json" >/dev/null
+t "default: NODE_SETTINGS reaches install.sh empty, so no privileged DaemonSet is asked for (issue #184)" "$(grep -cx NODE_SETTINGS= "$D/install-env")/$(grep -c daemonset "$D/install-env")" 1/0
+OUT=$(inst FAKE_SC="$D/sc-ok.json"); t "default: the banner says NODE_SETTINGS=none" "$(grep -c 'NODE_SETTINGS=none' <<<"$OUT")" 1
+OUT=$(inst FAKE_SC="$D/sc-ok.json" NODE_SETTINGS=daemonset); t "NODE_SETTINGS=daemonset is passed through to install.sh (opt in)" "$(grep -cx NODE_SETTINGS=daemonset "$D/install-env")/$(grep -c 'NODE_SETTINGS=daemonset' <<<"$OUT")" 1/1
+OUT=$(inst FAKE_SC="$D/sc-ok.json" NODE_SETTINGS=bogus); t "an unknown NODE_SETTINGS is left to install.sh (passed as given)" "$(grep -cx NODE_SETTINGS=bogus "$D/install-env")" 1
 echo "# install.sh: profile, values files, the model key file, image modes"
 KEY=sk-ant-TESTKEY-0123456789abcdefXYZ
 OUT=$(inst FAKE_SC="$D/sc-ok.json")
@@ -286,6 +305,13 @@ t "release state: RELEASE_VERSION passed, no image values, no SKIP_*_IMAGE, no I
 t "release state: still remote, quickstart, SKIP_SKILL" "$(grep -cx CLUSTER_TYPE=remote "$D/install-env")/$(grep -cx PROFILE=quickstart "$D/install-env")/$(grep -cx SKIP_SKILL=1 "$D/install-env")" 1/1/1
 OUT=$(instm "$SR" "VALUES_FILE=hack/gke/values-two-replicas.yaml"); t "release state with VALUES_FILE: only the user's files" "$(grep -cx "VALUES_FILE=hack/gke/values-two-replicas.yaml" "$D/install-env")" 1
 OUT=$(instm "$SR" GKE_IMAGES=installer); t "release state with GKE_IMAGES=installer refused" "$(grep -c '^exit=1$' <<<"$OUT")/$([ -f "$D/install-env" ] && echo ran || echo no)" 1/no
+# NodeLocal DNSCache: the state file decides, so a user cannot forget the values file (issue #387)
+NLV=hack/gke/values-nodelocal-dns.yaml
+OUT=$(instm "$SN1"); t "NODE_LOCAL_DNS=1 state: the values file of the cache comes after the image values" "$(grep -c '^exit=0$' <<<"$OUT")/$(grep -cE "^VALUES_FILE=.*gke-images.yaml $NLV\$" "$D/install-env")" 1/1
+OUT=$(instm "$SN1" "VALUES_FILE=hack/gke/values-two-replicas.yaml"); t "NODE_LOCAL_DNS=1 state with VALUES_FILE: the cache file first, then the user's files" "$(grep -cE "^VALUES_FILE=.*gke-images.yaml $NLV hack/gke/values-two-replicas.yaml\$" "$D/install-env")" 1
+OUT=$(instm "$SN1" "VALUES_FILE=$NLV"); t "the user lists the cache file too: it is not added twice" "$(grep -o "$NLV" "$D/install-env" | wc -l | tr -d ' ')" 1
+OUT=$(instm "$SN0"); t "no NODE_LOCAL_DNS in the state: the cache file is not added" "$(grep -c 'nodelocal' "$D/install-env")" 0
+sed 's/^NODE_LOCAL_DNS=.*/NODE_LOCAL_DNS=2/' "$SN1" > "$(dirname "$SN1")/bad-nld.env"; OUT=$(instm "$(dirname "$SN1")/bad-nld.env"); t "a bad NODE_LOCAL_DNS in the state file is refused, installer not run" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'bad NODE_LOCAL_DNS' <<<"$OUT")/$([ -f "$D/install-env" ] && echo ran || echo no)" 1/1/no
 cp "$STATE" "$D/past.env"; sed -i.bak 's/^DEADLINE=.*/DEADLINE=1000/' "$D/past.env"
 OUT=$(: > "$D/calls"; rm -f "$D/install-env"; env -i PATH="$D/bin:$PATH" HOME="$D/home" OA_INSTALL_SH="$D/fake-install.sh" bash hack/gke/install.sh "$D/past.env" 2>&1; echo "exit=$?")
 t "past the deadline: refused, teardown printed, install not run" "$(grep -c '^exit=1$' <<<"$OUT")/$(grep -c 'hack/gke/down.sh' <<<"$OUT")/$([ -f "$D/install-env" ] && echo ran || echo no)" 1/1/no
