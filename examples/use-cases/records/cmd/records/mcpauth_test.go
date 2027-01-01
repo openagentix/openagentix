@@ -113,7 +113,7 @@ func TestMCPPortNeedsTheHeaderAndTheRESTPortDoesNot(t *testing.T) {
 	if c := post(mcpHeader); c != 200 {
 		t.Errorf("right header: %d, want 200", c)
 	}
-	for _, u := range []string{"http://" + mcpAddr + "/healthz", "http://" + mcpAddr + "/readyz", "http://" + restAddr + "/readyz", "http://" + restAddr + "/cases/DSP-2026-0001"} {
+	for _, u := range []string{"http://" + mcpAddr + "/healthz", "http://" + mcpAddr + "/readyz", "http://" + restAddr + "/readyz", "http://" + restAddr + "/cases/" + firstSeededCase()} {
 		resp, err := http.Get(u)
 		if err != nil || resp.StatusCode != 200 {
 			t.Errorf("%s with no header: %v %v, want 200", u, resp, err)
