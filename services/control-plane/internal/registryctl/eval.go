@@ -31,6 +31,7 @@ type snapshot struct {
 	usedBy    int32                        // servers: the profiles that pin a version of it
 	held      registry.Held                // profiles: what the gateway controller holds back
 	facts     *GatewayFacts                // profiles: what the gateway controller knows of the gateways (immutable once stored)
+	hint      string                       // profiles: the version object that only the stored status names as served (this process has not evaluated the profile), "" when none
 	reach     map[string]string            // servers: status.reachable of each version object
 }
 
@@ -111,7 +112,7 @@ func (c *Controller) evaluate(ctx context.Context, k Key) {
 		write(api.RegistryApprovalKind, o.name, c.orphanStatus(o, stamp))
 	}
 	if k.Kind == api.ToolProfileKind {
-		c.profileEvaluated(k, res)
+		c.profileEvaluated(k, res, snap.hint)
 	}
 	if failed {
 		c.retryLater(k)
@@ -290,7 +291,10 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 		}
 		s.facts = c.facts[k]
 		if c.cfg.GatewayGate {
-			last := c.servedNow(k)
+			last, fromStore := c.servedNow(k)
+			if fromStore {
+				s.hint = last
+			}
 			for name := range c.versionsByItem[k] {
 				if name == last {
 					continue
@@ -316,23 +320,23 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 }
 
 // servedNow is the version object a profile item serves now: the one it served when it was last evaluated, and, in a process that has not evaluated it yet
-// (a restart), the one its stored status says. A version other than this one is not served until the tool gateway controller says its gateway is ready, so a
-// restart with no facts in memory holds every other version back instead of letting it through (ADR 0033 Amendment 7). Callers hold c.mu.
-func (c *Controller) servedNow(k Key) string {
-	if last := c.lastServed[k]; last != "" {
-		return last
+// (a restart), the one its stored status says (fromStore is then true). A version other than this one is not served until the tool gateway controller says its
+// gateway is ready, so a restart with no facts in memory holds every other version back instead of letting it through (ADR 0033 Amendment 7). Callers hold c.mu.
+func (c *Controller) servedNow(k Key) (obj string, fromStore bool) {
+	if _, seen := c.lastServed[k]; seen {
+		return c.lastServed[k], false
 	}
 	it := c.stores[skey{k.NS, k.Kind}].objs[k.Name]
 	if it == nil || len(it.Status) == 0 {
-		return ""
+		return "", false
 	}
 	var st struct {
 		ServedVersion string `json:"servedVersion"`
 	}
 	if json.Unmarshal(it.Status, &st) != nil || st.ServedVersion == "" {
-		return ""
+		return "", false
 	}
-	return k.Name + "." + st.ServedVersion
+	return k.Name + "." + st.ServedVersion, true
 }
 
 // storeServerResults keeps the evaluated server versions for the profiles that pin them, and queues the profiles of every version whose result changed.

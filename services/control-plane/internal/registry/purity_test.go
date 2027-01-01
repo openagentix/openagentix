@@ -109,7 +109,7 @@ func TestEveryCodeIsDocumentedOnceWithASentence(t *testing.T) {
 			t.Errorf("%s: no dashes in sentences", d.Code)
 		}
 	}
-	if len(Codes) > 24 {
+	if len(Codes) > 25 { // 25 with RenderRefused (ADR 0033 Amendment 8)
 		t.Errorf("%d codes: keep them few, they become a public contract", len(Codes))
 	}
 }
@@ -130,9 +130,25 @@ func TestCodesThatNameAnAPIReasonAreInThatTable(t *testing.T) {
 func TestCodeConstantsAreTheirOwnText(t *testing.T) {
 	for _, c := range []string{CodeAccepted, CodeSubjectNotFound, CodeHashMismatch, CodeSelfApproval, CodeSharedIdentity, CodePlatformApprovalNotAllowed,
 		CodePolicyViolation, CodeReferenceNotFound, CodeBlocked, CodeAwaitingApproval, CodeRetired, CodeDeprecated, CodeLapsed, CodeReady, CodeAllRetired, CodeServerRetired,
-		CodeNotRendered, CodeToolRetired, CodeToolBlocked, CodePreviousGenerationRunning, CodeNamespaceTerminating, CodeNotConsidered} {
+		CodeNotRendered, CodeRenderRefused, CodeToolRetired, CodeToolBlocked, CodePreviousGenerationRunning, CodeNamespaceTerminating, CodeNotConsidered} {
 		if !codeKnown(c) {
 			t.Errorf("%s is not in Codes", c)
+		}
+	}
+}
+
+// The reason of a hold is read from its sentence: RenderRefused for a refused render, NotRendered for every other hold (ADR 0033 Amendment 8).
+func TestHeldCodeReadsTheReasonOfAHoldFromItsSentence(t *testing.T) {
+	for sentence, want := range map[string]string{
+		"RenderRefused: the cluster refused to write the tool gateway of version 3": CodeRenderRefused,
+		"NameCollision: the name x is in use":                                       CodeNotRendered,
+		"the cap of 20 tool gateways for the namespace team is reached":             CodeNotRendered,
+		"the tool gateway of version 2 is not ready yet":                            CodeNotRendered,
+		"":              CodeNotRendered,
+		"RenderRefused": CodeNotRendered,
+	} {
+		if got := HeldCode(sentence); got != want {
+			t.Errorf("%q: %s, want %s", sentence, got, want)
 		}
 	}
 }

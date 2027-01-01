@@ -17,6 +17,11 @@
 #   5. the control: a gateway that is deleted by hand while its version is served comes back (new uid);
 #   6. the version is retired: the gateway is gone within GONE_BOUND seconds (the time is printed), and it does not come back during a further quiet period;
 #   7. the canary credential value is in no object, event or log that the script can read (the control: the dump holds the Secret's name).
+#   8. the identity labels are the controller's alone (ADR 0033 Amendment 8): a write by the job's admin that sets or changes them is refused, and the same write without them
+#      is accepted (the control);
+#   9. a name that is taken: an object of the job's admin sits at the derived name of a new profile version before the version is approved. The profile shows the
+#      collision, no object of the controller exists for that version after a bounded wait, the foreign object is unchanged (uid, generation, resource version, managed
+#      fields), and after the foreign object is removed the gateway is made (all seven objects, the account now the controller's).
 # Exit 1 when a check fails. Env: KUBECTL, REGISTRY_LIVE_WAIT (seconds to wait for a state, default 300), GONE_BOUND (default 120), QUIET (seconds of the quiet period, default 45).
 set -u
 [ "${REGISTRY_LIVE:-0}" = 1 ] || { echo "registry-live: set REGISTRY_LIVE=1 to run this against the current cluster (it is opt-in)"; exit 0; }
@@ -43,6 +48,7 @@ cleanup() {
   $K delete secret -n "$TNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
   [ -z "${OSVNS:-}" ] || $K delete networkpolicy -n "$OSVNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
   $K delete rolebinding ci-publisher ci-approver -n "$RNS" --ignore-not-found >/dev/null 2>&1
+  $K delete serviceaccount -n "$TNS" -l live.example.invalid/collide=1 --ignore-not-found >/dev/null 2>&1
   rm -rf "$PRIV"
 }
 trap cleanup EXIT
@@ -252,6 +258,62 @@ check "the controller's log has no removal, refused delete or write that names t
 # a write that the output guard or the API server refused logs pass_failed with the status (422 or 403): the run has none, and the log is read like the rest
 check "the controller's log has no refused write (pass_failed with 422 or 403)" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep 'pass_failed' | /usr/bin/grep -c -E '422|403|Forbidden' | tr -d ' ')" 0
 check "the controller's log has no name collision in this run (the control: the log is not empty of the registry)" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep -c 'gateway_name_collision' | tr -d ' ')" 0
+
+echo "# 7 the identity labels are the controller's alone (ADR 0033 Amendment 8)"
+# The job's admin is not the controller, so the policy openagentix-registry-gateway-identity judges it. Every refusal below has a control that is accepted by the same command.
+ident_sa() { jq -nc --arg n "$1" --arg tns "$TNS" --argjson l "$2" '{apiVersion:"v1",kind:"ServiceAccount",metadata:{name:$n,namespace:$tns,labels:$l}}'; }
+try_create() { local out rc; out=$(printf '%s' "$1" | $K create -f - --dry-run=server 2>&1); rc=$?; printf '%s\n%s' "$rc" "$out"; }
+R=$(try_create "$(ident_sa registry-live-plant '{"app.kubernetes.io/managed-by":"openagentix-control-plane","openagentix.io/registry-gateway":"tp-plant-0000000000000000"}')")
+check "a create with the identity labels of the controller is refused for the admin of this job" "$(printf '%s' "$R" | head -1 | sed 's/^0$/accepted/;s/^[1-9][0-9]*$/refused/')" refused
+check "the refusal is the policy's sentence (the control for the refusal: not another error)" "$(printf '%s' "$R" | /usr/bin/grep -c 'belong to the controller' | tr -d ' ')" 1
+R=$(try_create "$(ident_sa registry-live-plant '{"live.example.invalid/collide":"1"}')")
+check "the control: the same account without the identity labels is accepted" "$(printf '%s' "$R" | head -1)" 0
+
+echo "# 8 a name that is taken: nothing of the controller is kept for the version, and the gateway comes up when the name is free"
+CP=collide
+CGW=$(python3 -I -c 'import hashlib,sys;h=hashlib.sha256();[h.update(("%d:%s;"%(len(p),p)).encode()) for p in sys.argv[1:]];print("tp-collide-"+h.hexdigest()[:16])' "$RNS" "$CP" 1)
+check "the derived name of the new profile version has the form of a gateway name" "$(printf '%s' "$CGW" | /usr/bin/grep -cE '^tp-collide-[0-9a-f]{16}$')" 1
+# the foreign object is made by the admin of this job, at the name of the gateway (its account has the gateway's name), before the version is approved
+jq -nc --arg n "$CGW" --arg tns "$TNS" '{apiVersion:"v1",kind:"ServiceAccount",metadata:{name:$n,namespace:$tns,labels:{"live.example.invalid/collide":"1"}}}' | $K create -f - >/dev/null 2>&1 || bad "the admin makes the foreign account at the derived name" "create failed"
+snap_foreign() { $K get serviceaccount "$CGW" -n "$TNS" -o json 2>/dev/null | jq -S -c '[.metadata.uid,.metadata.generation,.metadata.resourceVersion,.metadata.labels,.metadata.ownerReferences,.metadata.managedFields]'; }
+FB=$(snap_foreign)
+check "the foreign account exists, with no label or owner of the controller (the control for the checks below)" "$(printf '%s' "$FB" | jq -r '(.[0]!=null) and (.[3]|keys==["live.example.invalid/collide"]) and (.[4]==null)')" true
+# an update that gives the foreign account the identity of the controller is refused, and leaves the object as it was
+$K label serviceaccount "$CGW" -n "$TNS" openagentix.io/registry-gateway="$CGW" >"$PRIV/lab" 2>&1; LRC=$?
+check "an update that gives the foreign account the gateway label is refused for the admin of this job" "$([ "$LRC" != 0 ] && echo refused || echo accepted)" refused
+check "the refusal is the policy's sentence" "$(/usr/bin/grep -c 'belong to the controller' "$PRIV/lab" | tr -d ' ')" 1
+check "the refused update changed nothing (the foreign account is as it was)" "$(snap_foreign)" "$FB"
+$K create -f - >/dev/null 2>&1 <<YAML || bad "the publisher makes the tool profile item of the collision" "create failed"
+apiVersion: openagentix.io/v1alpha1
+kind: ToolProfile
+metadata: {name: $CP, namespace: $RNS}
+spec: {description: "live proof of a taken name", owner: {team: registry-ci}}
+YAML
+jq -nc --arg ns "$RNS" --arg u "$PUB" --arg h "$SVHASH" --arg p "$CP" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolProfileVersion",metadata:{name:($p+".1"),namespace:$ns},spec:{toolProfile:$p,version:"1",publishedBy:$u,codeMode:false,servers:[{toolServerVersion:{namespace:$ns,name:"osv.1.0.0",hash:$h},tools:["query_vulnerability"]}]}}' | apply_retry "$KP" >/dev/null || bad "the publisher makes the profile version of the collision" "apply failed"
+wait_for 120 "hash" have_hash toolprofileversion.openagentix.io/$CP.1; CHASH=$($K get toolprofileversion.openagentix.io/$CP.1 -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)
+check "the controller computed the hash of the version of the collision" "$(printf '%s' "$CHASH" | /usr/bin/grep -cE '^sha256:[0-9a-f]{64}$')" 1
+approve ToolProfileVersion $CP.1 "$CHASH" $CP-1-ok >/dev/null || bad "the approver approves the version of the collision" "apply failed"
+ps_json() { $K get toolprofile.openagentix.io/$CP -n "$RNS" -o json 2>/dev/null; }
+shows_collision() { ps_json | jq -e '[.status.conditions[]?|select(.type=="Ready")|.message]|join(" ")|startswith("NameCollision")' >/dev/null 2>&1; }
+wait_for 120 collision shows_collision && ok "the profile shows the collision (its Ready message starts with NameCollision)" || bad "the profile shows the collision" "$(ps_json | jq -c '.status' 2>&1 | cut -c1-500)"
+check "the reason is NotRendered, not RenderRefused (the collision is a taken name)" "$(ps_json | jq -r '[.status.conditions[]?|select(.type=="Ready")|.reason]|join(" ")')" NotRendered
+# a bounded wait of several backoffs (10 s each), then: nothing of the controller exists for that version, and it is checked again at the end
+sleep "$QUIET"
+mine() { count virtualmcpserver,mcpgroup.toolhive.stacklok.dev,mcpserverentry.toolhive.stacklok.dev,mcpexternalauthconfig.toolhive.stacklok.dev,serviceaccount,rolebinding.rbac.authorization.k8s.io,networkpolicy.networking.k8s.io -n "$TNS" -l "openagentix.io/registry-gateway=$CGW"; }
+check "no object of the controller exists for the version of the collision after $QUIET s (six backoffs)" "$(mine)" 0
+check "the gateway of the version of the collision does not exist" "$(count virtualmcpserver -n "$TNS" --field-selector "metadata.name=$CGW")" 0
+check "the control for the counts: the same command finds the foreign account at the name" "$(count serviceaccount -n "$TNS" --field-selector "metadata.name=$CGW")" 1
+check "the foreign account is unchanged (uid, generation, resource version, labels, owners, managed fields)" "$(snap_foreign)" "$FB"
+check "the controller is not a field manager of the foreign account" "$($K get serviceaccount "$CGW" -n "$TNS" -o jsonpath='{range .metadata.managedFields[*]}{.manager}{"\n"}{end}' 2>/dev/null | /usr/bin/grep -c -x 'openagentix-control-plane' | tr -d ' ')" 0
+CPLOG=$($K logs -n "$CPNS" deploy/openagentix-control-plane --tail=5000 2>&1)
+check "the control for the controller's log: it names the collision of this version" "$(printf '%s\n' "$CPLOG" | /usr/bin/grep -c 'gateway_name_collision' | awk '{print ($1>0)?"yes":"no"}')" yes
+# the name is free: the foreign account is removed and the gateway is made, all seven objects, and the account at the name is now the controller's
+$K delete serviceaccount "$CGW" -n "$TNS" --wait=true >/dev/null 2>&1 || bad "the admin removes the foreign account" "delete failed"
+check "the foreign account is gone (the control: the name is free)" "$(count serviceaccount -n "$TNS" --field-selector "metadata.name=$CGW")" 0
+seven() { [ "$(mine)" = 7 ]; }
+wait_for "$WAIT" seven && ok "the seven objects of the gateway are made once the name is free" || bad "the seven objects of the gateway are made once the name is free" "count: $(mine)"
+check "the account at the name is the controller's now (its labels and an owner of the gateway)" "$($K get serviceaccount "$CGW" -n "$TNS" -o json 2>/dev/null | jq -r '[.metadata.labels["app.kubernetes.io/managed-by"],.metadata.ownerReferences[0].kind,.metadata.ownerReferences[0].name]|join(" ")')" "openagentix-control-plane VirtualMCPServer $CGW"
+check "the profile version names the gateway in its status" "$($K get toolprofileversion.openagentix.io/$CP.1 -n "$RNS" -o jsonpath='{.status.gateway}' 2>/dev/null)" "$CGW"
 echo
 echo "registry-live: passed=$PASS failed=$FAIL"
 [ "$FAIL" = 0 ]

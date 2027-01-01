@@ -572,7 +572,29 @@ func (s *Server) delete(w http.ResponseWriter, plural, ns, name string, body []b
 	delete(s.objs, k)
 	s.bump(o)
 	s.emit(plural, ns, "DELETED", o)
+	s.collect(ns, meta(o)["uid"])
 	writeJSON(w, 200, Object{"kind": "Status", "status": "Success"})
+}
+
+// collect removes the objects of a namespace that name the deleted object as an owner by uid, and theirs in turn: the garbage collection of the cluster (without
+// finalizers: an owned object is removed at once). Callers hold s.mu.
+func (s *Server) collect(ns string, uid any) {
+	if uid == nil || uid == "" {
+		return
+	}
+	for k, c := range s.objs {
+		refs, _ := meta(c)["ownerReferences"].([]any)
+		for _, r := range refs {
+			if ref, ok := r.(map[string]any); ok && ref["uid"] == uid && meta(c)["namespace"] == ns {
+				plural := strings.SplitN(k, "/", 2)[0]
+				delete(s.objs, k)
+				s.bump(c)
+				s.emit(plural, ns, "DELETED", c)
+				s.collect(ns, meta(c)["uid"])
+				break
+			}
+		}
+	}
 }
 
 func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since, selector string) {

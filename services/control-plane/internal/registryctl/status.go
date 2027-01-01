@@ -110,7 +110,7 @@ func profileReady(res registry.ItemResult, facts *GatewayFacts) (status, reason,
 		if m == "" {
 			m = "the version " + res.Served + " is not on a tool gateway yet"
 		}
-		return "False", "NotRendered", m
+		return "False", registry.HeldCode(m), m
 	}
 	m := g.Message
 	if m == "" {

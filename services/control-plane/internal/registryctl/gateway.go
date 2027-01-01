@@ -140,3 +140,17 @@ func (f *GatewayFacts) version(name string) (VersionGateway, bool) {
 
 // versionOf is the version string of a version object name: the name is <item>.<version>.
 func versionOf(object, item string) string { return strings.TrimPrefix(object, item+".") }
+
+// ProfileServed is Profile with a mark: stored is true when the served version of the answer rests on the version that the stored status names, in a process
+// that has not seen the gateway of that version report ready. Such a version is a hint: it keeps the gateway it has, and no gateway is made for it. It is false
+// when the served version was evaluated in this process (ADR 0033 Amendment 8).
+func (c *Controller) ProfileServed(ns, name string) (res *registry.ItemResult, pres Presence, stored bool) {
+	res, pres = c.Profile(ns, name)
+	if res == nil {
+		return res, pres, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.storedServed[Key{ns, api.ToolProfileKind, name}]
+	return res, pres, st != "" && st == res.ServedObject
+}

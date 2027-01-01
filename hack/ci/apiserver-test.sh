@@ -929,7 +929,7 @@ for qns in openagentix-system "$RGT"; do
 done
 jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding")' "$TMP/rg.jsonl" > "$TMP/rg-policies.jsonl"
 allowed "the policies of the guard with the registry on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-policies.jsonl'"
-for p in openagentix-registry-guard openagentix-control-plane-guard-registry openagentix-control-plane-guard-registry-gateway openagentix-registry-gateway-status; do
+for p in openagentix-registry-guard openagentix-control-plane-guard-registry openagentix-control-plane-guard-registry-gateway openagentix-registry-gateway-status openagentix-registry-gateway-identity; do
   j=""
   for _ in $(seq 1 90); do
     j=$(kubectl get validatingadmissionpolicy "$p" -o json)
@@ -1142,6 +1142,14 @@ refused "a write of any other kind in the tools namespace is refused (no right)"
 kubectl -n "$TNS" create serviceaccount rg-not-ours >/dev/null
 refused "a delete of an account that the controller did not make (no labels) is refused by a guard (which of the policies that judge it answers first is not fixed; hack/ci/guardtest checks each)" "denied request" kubectl --as="$SA" -n "$TNS" delete serviceaccount rg-not-ours
 allowed "a delete of the group that the controller made is allowed" kubectl --as="$SA" -n "$TNS" delete mcpgroup.toolhive.stacklok.dev "$GW"
+# the identity of a gateway is the controller's alone (ADR 0033 Amendment 8): the policy judges every account but the controller, the cluster admin of this test too
+CPY=$(jq -c '.metadata.name="tp-copy-0000000000000000"|.metadata.labels["openagentix.io/registry-gateway"]="tp-copy-0000000000000000"|del(.metadata.ownerReferences)' <<<"$SAO")
+refused "an account that copies the identity of a gateway is refused for an account that is not the controller" "belong to the controller" bash -c "kubectl create -f - --dry-run=server <<<'$CPY'"
+NOID=$(jq -c '.metadata.labels={team:"x"}|.metadata.annotations={"x.example.invalid/owner":"a"}' <<<"$CPY")
+allowed "the same account without the identity is accepted (control)" bash -c "kubectl create -f - --dry-run=server <<<'$NOID'"
+refused "the identity label of an account of the controller cannot be removed by an account that is not the controller" "belong to the controller" kubectl -n "$TNS" label serviceaccount "$GW" openagentix.io/registry-gateway- --dry-run=server
+refused "the identity annotation of an account of the controller cannot be changed by an account that is not the controller" "belong to the controller" kubectl -n "$TNS" annotate serviceaccount "$GW" openagentix.io/registry-version=9 --overwrite --dry-run=server
+allowed "another annotation of an account of the controller can be written by an account that is not the controller (control)" kubectl -n "$TNS" annotate serviceaccount "$GW" x.example.invalid/y=1 --overwrite --dry-run=server
 # garbage collection follows the owner reference: the controller deletes the gateway and the API server removes the entry, the auth config, the account and the binding
 allowed "the controller deletes the gateway" kubectl --as="$SA" -n "$TNS" delete virtualmcpserver "$GW"
 GC=no

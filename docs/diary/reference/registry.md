@@ -241,7 +241,7 @@ The controller writes the status. Nobody else can.
 | Path | Type | Required | Limits and checks | Meaning |
 |---|---|---|---|---|
 | `status.observedGeneration` | integer | no | format int64 |  |
-| `status.conditions` | array of object | no | max 4 items; list type map | Ready=True means status.servedVersion is rendered on the tool gateway, no server version it names is retired or blocked, and the gateway reports it ready. Reasons. Ready: Ready; AwaitingApproval; ServerRetired; Blocked; NotRendered (also: held back by a gateway cap); GatewayNotReady; GatewayUnknown (Unknown: no report). Synced: Synced; TransientError. |
+| `status.conditions` | array of object | no | max 4 items; list type map | Ready=True means status.servedVersion is rendered on the tool gateway, no server version it names is retired or blocked, and the gateway reports it ready. Reasons. Ready: Ready; AwaitingApproval; ServerRetired; Blocked; NotRendered (also: held back by a gateway cap or a name that is taken); RenderRefused; GatewayNotReady; GatewayUnknown (Unknown: no report). Synced: Synced; TransientError. |
 | `status.conditions[].type` | string | yes | max length 32 |  |
 | `status.conditions[].status` | string | yes | one of `True`, `False`, `Unknown` |  |
 | `status.conditions[].reason` | string | yes | max length 64 |  |
@@ -503,6 +503,7 @@ These are the reasons the controller writes. It checks each reason against this 
 | `ToolProfile` | `Ready` | `Lapsed` | False | a server version a version of the profile names has no approval that counts now, so a new use waits |
 | `ToolProfile` | `Ready` | `Unknown` | Unknown | a server version the profile names is in a namespace the controller has not loaded: nothing was decided, it tries again. Also used when the API server refused the full status (see the same reason of the other kinds) |
 | `ToolProfile` | `Ready` | `NotRendered` | False | the version is not on a ready tool gateway yet, a gateway cap held it back, or its gateway name is in use by another profile version (the message starts with NameCollision); the message says which |
+| `ToolProfile` | `Ready` | `RenderRefused` | False | the cluster refused to write the tool gateway of the served version (an admission policy, a schema or a right), and a name is not taken; the message repeats the chart's own policy sentence when there is one |
 | `ToolProfile` | `Ready` | `GatewayNotReady` | False | the tool gateway reports it not ready |
 | `ToolProfile` | `Ready` | `GatewayUnknown` | Unknown | no report from the tool gateway yet: the controller has not read the gateway of the served version, or the gateway does not report a state. Without the gateway settings in the catalog (the registry on but no gateways) a profile that has a version to serve stays Unknown |
 | `ToolProfile` | `Synced` | `Synced` | True | the last pass could read everything it needed |
@@ -638,6 +639,7 @@ These are the reasons the logic returns. When the controller writes them to stat
 | `AllRetired` | item | every version is retired or blocked |
 | `ServerRetired` | item, version | a server version the profile version pins is retired |
 | `NotRendered` | item, version | a cap of the tool gateways, a name collision, or a gateway that is not ready yet holds the version back |
+| `RenderRefused` | item, version | the cluster refused to write the tool gateway of the version (an admission policy, a schema or a right), and a name is not taken; the message repeats the chart's own policy sentence when there is one |
 | `ToolRetired` | resolution | the version the agent uses is retired: its tools stop |
 | `ToolBlocked` | resolution | the version the agent uses is on the deny list: its tools stop |
 | `PreviousGenerationRunning` | resolution | the changed definition is refused and the previous one keeps running |

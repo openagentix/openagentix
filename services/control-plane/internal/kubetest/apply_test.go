@@ -121,3 +121,29 @@ func TestAnObjectThatLeavesTheSelectorIsSentAsDeleted(t *testing.T) {
 		t.Fatalf("a is added and then deleted, and b (never shown) is not mentioned: %v", got)
 	}
 }
+
+// Deleting an object removes the objects that name it as an owner by uid, as the cluster's garbage collection does (a child whose owner reference names another
+// uid, or none, stays). The registry gateway tests rely on it: the controller deletes a gateway and the cluster removes the children.
+func TestDeleteRemovesTheObjectsOwnedByUID(t *testing.T) {
+	s := New()
+	defer s.Close()
+	owner := s.Seed("owners", Object{"metadata": Object{"namespace": "ns", "name": "o"}})
+	uid := meta(owner)["uid"]
+	s.Seed("things", Object{"metadata": Object{"namespace": "ns", "name": "child", "ownerReferences": []any{map[string]any{"kind": "Owner", "name": "o", "uid": uid}}}})
+	s.Seed("things", Object{"metadata": Object{"namespace": "ns", "name": "stranger", "ownerReferences": []any{map[string]any{"kind": "Owner", "name": "o", "uid": "another-uid"}}}})
+	s.Seed("things", Object{"metadata": Object{"namespace": "ns", "name": "free"}})
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodDelete, s.URL+"/apis/g.example/v1/namespaces/ns/owners/o", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if _, ok := s.Get("things", "ns", "child"); ok {
+		t.Errorf("the child of the deleted owner is still there")
+	}
+	for _, n := range []string{"stranger", "free"} {
+		if _, ok := s.Get("things", "ns", n); !ok {
+			t.Errorf("%s was removed, and it is not owned by the deleted object", n)
+		}
+	}
+}

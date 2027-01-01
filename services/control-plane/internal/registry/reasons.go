@@ -28,6 +28,8 @@ const (
 	CodeAllRetired    = "AllRetired"
 	CodeServerRetired = "ServerRetired"
 	CodeNotRendered   = "NotRendered"
+	// CodeRenderRefused is a version that the cluster refused to write a tool gateway for (ADR 0033 Amendment 8): not a taken name.
+	CodeRenderRefused = "RenderRefused"
 
 	// What an agent gets from a resolution.
 	CodeToolRetired               = "ToolRetired"
@@ -68,6 +70,7 @@ var Codes = []CodeDoc{
 	{CodeAllRetired, "item", "every version is retired or blocked", "ToolServer/Ready"},
 	{CodeServerRetired, "item,version", "a server version the profile version pins is retired", "ToolProfile/Ready"},
 	{CodeNotRendered, "item,version", "a cap of the tool gateways, a name collision, or a gateway that is not ready yet holds the version back", "ToolProfile/Ready"},
+	{CodeRenderRefused, "item,version", "the cluster refused to write the tool gateway of the version (an admission policy, a schema or a right), and a name is not taken; the message repeats the chart's own policy sentence when there is one", "ToolProfile/Ready"},
 	{CodeToolRetired, "resolution", "the version the agent uses is retired: its tools stop", ""},
 	{CodeToolBlocked, "resolution", "the version the agent uses is on the deny list: its tools stop", ""},
 	{CodeUnknown, "resolution", "an object that is needed is not in the cache: nothing is changed, try again (this is not a refusal)", ""},
@@ -82,4 +85,16 @@ func codeKnown(code string) bool {
 		}
 	}
 	return false
+}
+
+// renderRefusedMark is what a held sentence of a refused render starts with. The sentence of a hold is a string, and the reason of the status is read from it.
+const renderRefusedMark = "RenderRefused: "
+
+// HeldCode is the reason of a version that a hold keeps back: RenderRefused for the sentence of a refused render, NotRendered for every other (a cap, a taken
+// name, a gateway that is not ready).
+func HeldCode(sentence string) string {
+	if len(sentence) >= len(renderRefusedMark) && sentence[:len(renderRefusedMark)] == renderRefusedMark {
+		return CodeRenderRefused
+	}
+	return CodeNotRendered
 }
