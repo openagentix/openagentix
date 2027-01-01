@@ -23,7 +23,8 @@
 #      collision, no object of the controller exists for that version after a bounded wait, the foreign object is unchanged (uid, generation, resource version, managed
 #      fields), and after the foreign object is removed the gateway is made (all seven objects, the account now the controller's);
 #  10. the same, after the gateway is up and sealed: the admin removes a child of the controller and makes a foreign object (no identity) at its name. The gateway and its children
-#      are gone within GONE_BOUND seconds (the clean-up delete path), the foreign object is unchanged, and after its removal the gateway comes back and is Ready.
+#      are gone within GONE_BOUND seconds (the clean-up delete path), the foreign object is unchanged, and after its removal the gateway comes back and is Ready. The admin
+#      stops the controller while it does this (the controller would make the child again before the admin's create), and starts it again.
 # Exit 1 when a check fails. Env: KUBECTL, REGISTRY_LIVE_WAIT (seconds to wait for a state, default 300), GONE_BOUND (default 120), QUIET (seconds of the quiet period, default 45).
 set -u
 [ "${REGISTRY_LIVE:-0}" = 1 ] || { echo "registry-live: set REGISTRY_LIVE=1 to run this against the current cluster (it is opt-in)"; exit 0; }
@@ -51,6 +52,7 @@ cleanup() {
   [ -z "${OSVNS:-}" ] || $K delete networkpolicy -n "$OSVNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
   $K delete rolebinding ci-publisher ci-approver -n "$RNS" --ignore-not-found >/dev/null 2>&1
   $K delete serviceaccount -n "$TNS" -l live.example.invalid/collide=1 --ignore-not-found >/dev/null 2>&1
+  [ -z "${CP_STOPPED:-}" ] || $K -n "$CPNS" scale deploy/openagentix-control-plane --replicas=1 >/dev/null 2>&1
   rm -rf "$PRIV"
 }
 trap cleanup EXIT
@@ -341,17 +343,23 @@ check "the gateway is sealed (it carries a render fingerprint)" "$([ -n "$($K ge
 check "the control: seven objects of the controller exist for the version before the name is taken" "$(mine)" 7
 CGWUID=$($K get virtualmcpserver "$CGW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)
 check "the uid of the gateway was read (the control for the comparison below)" "$([ -n "$CGWUID" ] && echo yes || echo no)" yes
-# The admin removes the account of the gateway and makes a foreign account (no identity labels, no owner) at its name. The controller sees the delete and makes the account
-# again at once, so the admin tries again until its own create wins: a create that finds the controller's account is not a result but a lost race.
+# The controller makes a missing child again at once, so a create by the admin would lose the race. The admin stops the controller, removes the account of the gateway,
+# makes a foreign account (no identity labels, no owner) at its name, and starts the controller again: it then finds a sealed gateway with a child missing and the name
+# taken, and the clean-up has to remove what it made. (The controller is started again on every way out.)
+cp_scale() { $K -n "$CPNS" scale deploy/openagentix-control-plane --replicas="$1" >/dev/null 2>&1; }
+cp_down() { [ "$(($($K -n "$CPNS" get deploy openagentix-control-plane -o jsonpath='{.status.replicas}' 2>/dev/null || echo x) + 0))" = 0 ] 2>/dev/null; }
+cp_up() { [ "$($K -n "$CPNS" get deploy openagentix-control-plane -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" = 1 ]; }
+CP_STOPPED=1; cp_scale 0 && wait_for 120 "the controller is stopped" cp_down && ok "the controller is stopped (the admin can take the name without a race)" || bad "the controller is stopped" "still running after 120 s"
+$K delete serviceaccount "$CGW" -n "$TNS" --wait=true >/dev/null 2>&1 || bad "the admin removes the account of the gateway" "delete failed"
+check "the account of the gateway is gone while the controller is stopped (it was not made again)" "$(count serviceaccount -n "$TNS" --field-selector "metadata.name=$CGW")" 0
 TAKEN=no
-for _ in $(seq 1 40); do
-  $K delete serviceaccount "$CGW" -n "$TNS" --wait=true >/dev/null 2>&1
-  if jq -nc --arg n "$CGW" --arg tns "$TNS" '{apiVersion:"v1",kind:"ServiceAccount",metadata:{name:$n,namespace:$tns,labels:{"live.example.invalid/collide":"1"}}}' | $K create -f - >/dev/null 2>&1; then TAKEN=yes; break; fi
-done
-check "the admin took the name of the account of a gateway that is up (its create won against the controller)" "$TAKEN" yes
+jq -nc --arg n "$CGW" --arg tns "$TNS" '{apiVersion:"v1",kind:"ServiceAccount",metadata:{name:$n,namespace:$tns,labels:{"live.example.invalid/collide":"1"}}}' | $K create -f - >"$PRIV/take" 2>&1 && TAKEN=yes
+[ "$TAKEN" = yes ] || obs "the create of the foreign account answered: $(head -c 300 "$PRIV/take")"
+check "the admin took the name of the account of a gateway that is up" "$TAKEN" yes
 FB2=$(snap_foreign)
 check "the foreign account is the admin's (no label or owner of the controller)" "$(printf '%s' "$FB2" | jq -r '(.[0]!=null) and (.[3]|keys==["live.example.invalid/collide"]) and (.[4]==null)')" true
 F2UID=$(printf '%s' "$FB2" | jq -r '.[0]'); F2GEN=$(printf '%s' "$FB2" | jq -r '.[1]')
+CP_STOPPED=; cp_scale 1 && wait_for 180 "the controller is running again" cp_up && ok "the controller is started again" || bad "the controller is started again" "not ready after 180 s"
 CLEAN_START=$(now)
 cgw_clean() { [ "$(mine)" = 0 ] && [ "$(count virtualmcpserver -n "$TNS" --field-selector "metadata.name=$CGW")" = 0 ]; }
 if wait_for "$GONE_BOUND" "the gateway and its children are gone" cgw_clean; then
