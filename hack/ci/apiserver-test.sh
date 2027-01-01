@@ -1055,6 +1055,12 @@ allowed "toolProfileRef alone is accepted by the schema (the controller refuses 
 # ---- The tool gateways of the registry (ADR 0033 Amendment 7): the Roles and the output guard, on a real API server ----
 echo "# registry gateways: the controller's rights (RBAC) and the output guard in the tools namespace (a real API server, stand-in ToolHive CRDs)"
 kubectl apply --server-side -f hack/ci/apiserver/toolhive-crds.yaml >/dev/null
+# The workload guards of the container agents were applied earlier from a render with the registry off, and they judge every ServiceAccount and NetworkPolicy write of the
+# controller. With the registry on they step aside in the tools namespace (a match condition), so apply them again from a render with both on, as an install would have them.
+helm "${RGARGS[@]}" --set controlPlane.containerAgents.enabled=true --set 'controlPlane.policy.allowedRuntimes={builtin,container}' --set 'controlPlane.policy.runtimes.container.images={registry.local/oa/}' \
+  | yq -c 'select(.!=null)' | jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding") | select(.metadata.name|test("guard-workload"))' > "$TMP/rg-workload-policies.jsonl"
+allowed "the workload guards of a render with the registry on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-workload-policies.jsonl'"
+sleep 15
 for c in virtualmcpservers mcpgroups mcpserverentries mcpexternalauthconfigs; do
   for _ in $(seq 1 90); do
     [ "$(kubectl get crd "$c.toolhive.stacklok.dev" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)" = True ] && break
@@ -1118,11 +1124,11 @@ refused "a private endpoint outside the cluster is refused by the guard" "allowP
 AUTH=$(child toolhive.stacklok.dev/v1beta1 MCPExternalAuthConfig "$ENT-noauth" '{"spec":{"type":"unauthenticated"}}')
 allowed "the unauthenticated config is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$AUTH'"
 NPO=$(child networking.k8s.io/v1 NetworkPolicy "$GW" '{"spec":{"podSelector":{"matchLabels":{"app":"virtualmcpserver","toolhive-name":"'$GW'"}},"policyTypes":["Ingress"],"ingress":[{"ports":[{"protocol":"TCP","port":4483}],"from":[]}]}}')
-refused "a network policy with no peer list that matches the catalog is refused by the guard" "NetworkPolicy: ingress only" bash -c "kubectl --as='$SA' create -f - <<<'$NPO'"
+refused "a network policy with no peer list that matches the catalog is refused by the guard" "openagentix-control-plane-guard-registry-gateway" bash -c "kubectl --as='$SA' create -f - <<<'$NPO'"
 refused "a write of any other kind in the tools namespace is refused (no right)" "forbidden" kubectl --as="$SA" -n "$TNS" create configmap rg-x --from-literal=a=b
 # a delete is judged by the labels
 kubectl -n "$TNS" create serviceaccount rg-not-ours >/dev/null
-refused "a delete of an account that the controller did not make is refused by the guard" "the labels must be exactly" kubectl --as="$SA" -n "$TNS" delete serviceaccount rg-not-ours
+refused "a delete of an account that the controller did not make is refused by the guard" "openagentix-control-plane-guard-registry-gateway" kubectl --as="$SA" -n "$TNS" delete serviceaccount rg-not-ours
 allowed "a delete of the group that the controller made is allowed" kubectl --as="$SA" -n "$TNS" delete mcpgroup.toolhive.stacklok.dev "$GW"
 # garbage collection follows the owner reference: the controller deletes the gateway and the API server removes the entry, the auth config, the account and the binding
 allowed "the controller deletes the gateway" kubectl --as="$SA" -n "$TNS" delete virtualmcpserver "$GW"
