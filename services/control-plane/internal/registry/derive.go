@@ -9,7 +9,7 @@ import (
 // The names that the status of a version and a tool adapter must agree on, and the checks that an adapter needs to read a version the way the logic does.
 
 // CredentialSecretName is the name of the Secret that holds the credential of a remote server version, in the tools namespace (ADR 0033 section 4):
-// toolserver.<namespace>.<server item name>.<first 8 hex of sha256 of the origin>. The origin is in normal form (Amendment 3, point 5), so a URL that differs
+// toolserver.<namespace>.<server item name>.<first 16 hex of sha256 of the origin>. The origin is in normal form (Amendment 3, point 5), so a URL that differs
 // only in its path, its case or a default port gives the same name, and another origin gives another name: a team cannot move a credential that the operator
 // provisioned to a new host by publishing a version. Namespaces and item names cannot hold dots, so the name parses one way. ok is false when the URL has
 // no normal form.
@@ -19,7 +19,7 @@ func CredentialSecretName(namespace, server, rawURL string) (string, bool) {
 		return "", false
 	}
 	sum := sha256.Sum256([]byte(o))
-	return "toolserver." + namespace + "." + server + "." + hex.EncodeToString(sum[:4]), true
+	return "toolserver." + namespace + "." + server + "." + hex.EncodeToString(sum[:8]), true
 }
 
 // NormalOrigin puts the origin of a URL in normal form (see normalOrigin).

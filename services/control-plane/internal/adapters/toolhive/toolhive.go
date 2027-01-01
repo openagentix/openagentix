@@ -39,6 +39,7 @@ type Adapter struct {
 	toolsNS string
 	get     Getter
 	now     func() time.Time
+	hash    func(parts ...string) string // the hash of the names of a gateway and its entries (hex16); a test may force it
 
 	mu       sync.Mutex
 	cache    map[string]cachedServer

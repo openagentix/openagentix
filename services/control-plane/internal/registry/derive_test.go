@@ -11,7 +11,7 @@ import (
 // The names that status and the tools adapter must agree on (ADR 0033 section 4 and Amendment 7, point 2).
 func TestCredentialSecretNameIsBoundToTheOrigin(t *testing.T) {
 	sum := sha256.Sum256([]byte("https://mcp.vuln.example"))
-	want := "toolserver.team-a.vuln." + hex.EncodeToString(sum[:4])
+	want := "toolserver.team-a.vuln." + hex.EncodeToString(sum[:8])
 	got, ok := CredentialSecretName("team-a", "vuln", "https://MCP.vuln.example:443/mcp/v1")
 	if !ok || got != want {
 		t.Fatalf("got %q %v, want %q (the name hashes the origin in normal form, not the URL)", got, ok, want)

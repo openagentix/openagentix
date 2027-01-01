@@ -19,7 +19,7 @@ func TestTheGatewayKubeHasNoMethodThatCouldTouchASecret(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		names = append(names, typ.Method(i).Name)
 	}
-	want := map[string]bool{"ListGateways": true, "WatchGateways": true, "GetGateway": true, "Apply": true, "DeleteGateway": true}
+	want := map[string]bool{"Kinds": true, "List": true, "Watch": true, "GetGateway": true, "Apply": true, "DeleteGateway": true}
 	for _, n := range names {
 		if !want[n] {
 			t.Errorf("method %s is not one of the five the gateway controller is allowed: a new one needs the ADR and a review", n)
@@ -42,14 +42,19 @@ func TestTheGatewayKubeHasNoMethodThatCouldTouchASecret(t *testing.T) {
 	}
 }
 
-type rec struct{ calls []string }
+type rec struct {
+	calls     []string
+	selectors []string
+}
 
-func (r *rec) ListAll(_ context.Context, res kube.Resource, _, _ string, _, _ int) ([]kube.Object, string, error) {
+func (r *rec) ListAll(_ context.Context, res kube.Resource, _, sel string, _, _ int) ([]kube.Object, string, error) {
 	r.calls = append(r.calls, "list "+res.Plural)
+	r.selectors = append(r.selectors, sel)
 	return nil, "1", nil
 }
-func (r *rec) Watch(_ context.Context, res kube.Resource, _, _ string) (*kube.Stream, error) {
+func (r *rec) WatchSelected(_ context.Context, res kube.Resource, _, sel, _ string) (*kube.Stream, error) {
 	r.calls = append(r.calls, "watch "+res.Plural)
+	r.selectors = append(r.selectors, sel)
 	return nil, errors.New("x")
 }
 func (r *rec) Get(_ context.Context, res kube.Resource, _, _ string) (kube.Object, error) {
@@ -100,5 +105,32 @@ func TestApplyRefusesWhatTheAdapterDidNotListAndOtherNamespaces(t *testing.T) {
 	}
 	if err := k.Apply(context.Background(), kube.Manifest{Resource: gw, Object: obj, Namespace: "tools"}); err != nil || len(r.calls) != 1 {
 		t.Fatalf("control: %v %v", err, r.calls)
+	}
+}
+
+// The list and the watch of every kind use the one label selector: the controller sees its own objects and no others.
+func TestListAndWatchOfEveryKindUseTheSameSelector(t *testing.T) {
+	a := kube.Resource{Group: "g", Version: "v1", Plural: "gws", Kind: "Gw", Namespaced: true}
+	b := kube.Resource{Group: "g", Version: "v1", Plural: "kids", Kind: "Kid", Namespaced: true}
+	r := &rec{}
+	k, err := registrygw.NewKube(r, "tools", []kube.Resource{a, b}, "owner=me")
+	if err != nil || k.Kinds() != 2 {
+		t.Fatalf("%v %d", err, k.Kinds())
+	}
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		_, _, _ = k.List(ctx, i)
+		_, _ = k.Watch(ctx, i, "1")
+	}
+	if _, _, err := k.List(ctx, 2); err == nil {
+		t.Error("a kind that is not listed is refused")
+	}
+	if len(r.selectors) != 4 {
+		t.Fatalf("%v", r.calls)
+	}
+	for i, s := range r.selectors {
+		if s != "owner=me" {
+			t.Errorf("call %d (%s) had the selector %q", i, r.calls[i], s)
+		}
 	}
 }

@@ -200,7 +200,14 @@ func TestWithTheGateAVersionIsServedOnlyAfterItsGatewayReportsReady(t *testing.T
 	server, h, v1 := profileScene(e)
 	approveProfileVersion(e, team, v1, "ap1")
 	e.start()
-	// the first version: nothing else is served, so nothing waits
+	// the first version waits too: a version is served only once its gateway is known to be ready (after a restart the facts are not known yet, and nothing
+	// is served on a guess)
+	e.quiet()
+	if got := e.status("toolprofiles", team, "lookup")["servedVersion"]; got != nil && got != "" {
+		t.Fatalf("no gateway facts yet: nothing is served, got %v", got)
+	}
+	k1 := Key{team, api.ToolProfileKind, "lookup"}
+	e.ctl.SetGatewayFacts(k1, GatewayFacts{Versions: map[string]VersionGateway{v1: {Name: "tp-lookup-1", Ready: "True", Message: "ready"}}})
 	e.waitStatus("toolprofiles", team, "lookup", func(s map[string]any) bool { return s["servedVersion"] == "1" })
 
 	v2 := e.profileVersion(team, "lookup", "2", "alice", [3]string{team, server, h})
@@ -214,11 +221,11 @@ func TestWithTheGateAVersionIsServedOnlyAfterItsGatewayReportsReady(t *testing.T
 		t.Fatalf("a version that waits for its gateway is refused for new use, and says why: %+v", v)
 	}
 	k := Key{team, api.ToolProfileKind, "lookup"}
-	e.ctl.SetGatewayFacts(k, GatewayFacts{Versions: map[string]VersionGateway{v2: {Name: "tp-lookup-2", Ready: "False", Message: "not ready"}}})
+	e.ctl.SetGatewayFacts(k, GatewayFacts{Versions: map[string]VersionGateway{v1: {Name: "tp-lookup-1", Ready: "True"}, v2: {Name: "tp-lookup-2", Ready: "False", Message: "not ready"}}})
 	e.quiet()
 	if got := e.status("toolprofiles", team, "lookup")["servedVersion"]; got != "1" {
 		t.Fatalf("a gateway that is not ready does not move the served version: %v", got)
 	}
-	e.ctl.SetGatewayFacts(k, GatewayFacts{Versions: map[string]VersionGateway{v2: {Name: "tp-lookup-2", Ready: "True", Message: "ready"}}})
+	e.ctl.SetGatewayFacts(k, GatewayFacts{Versions: map[string]VersionGateway{v1: {Name: "tp-lookup-1", Ready: "True"}, v2: {Name: "tp-lookup-2", Ready: "True", Message: "ready"}}})
 	e.waitStatus("toolprofiles", team, "lookup", func(s map[string]any) bool { return s["servedVersion"] == "2" })
 }

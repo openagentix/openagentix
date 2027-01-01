@@ -2,6 +2,7 @@ package toolhive
 
 import (
 	"encoding/json"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
@@ -38,14 +39,14 @@ func sampleGateway(a *Adapter) registrygw.Gateway {
 func TestGatewayNamesAreDerivedAndFitTheGuardPatterns(t *testing.T) {
 	a := gwAdapter()
 	gw := a.GatewayName("team-a", "lookup", "3")
-	if !regexp.MustCompile(`^tp-[a-z0-9-]{1,20}-[0-9a-f]{8}$`).MatchString(gw) {
+	if !regexp.MustCompile(`^tp-[a-z0-9-]{1,20}-[0-9a-f]{16}$`).MatchString(gw) {
 		t.Fatalf("gateway name %q", gw)
 	}
 	if gw != a.GatewayName("team-a", "lookup", "3") || gw == a.GatewayName("team-b", "lookup", "3") || gw == a.GatewayName("team-a", "lookup", "4") || gw == a.GatewayName("team-a", "lookup2", "3") {
 		t.Fatal("the name is a function of namespace, profile and version, and differs when any differs")
 	}
 	long := a.GatewayName("team-a", "a-very-long-profile-name-that-is-cut-at-twenty", "1")
-	if len(long) > 63-len("-hmac-secret") || !regexp.MustCompile(`^tp-[a-z0-9-]{1,20}-[0-9a-f]{8}$`).MatchString(long) || strings.Contains(long, "--") {
+	if len(long) > 63-len("-hmac-secret") || !regexp.MustCompile(`^tp-[a-z0-9-]{1,20}-[0-9a-f]{16}$`).MatchString(long) || strings.Contains(long, "--") {
 		t.Fatalf("a long profile name is cut: %q", long)
 	}
 	// two profiles that share their first 20 characters still differ, through the hash
@@ -53,7 +54,7 @@ func TestGatewayNamesAreDerivedAndFitTheGuardPatterns(t *testing.T) {
 		t.Fatal("names cut to 20 characters collide")
 	}
 	e := EntryName(gw, "team-a", "vulndb", "vulndb.1.4.0")
-	if !regexp.MustCompile(`^ts-[a-z0-9-]{1,20}-[0-9a-f]{8}$`).MatchString(e) || e == EntryName("tp-other-00000000", "team-a", "vulndb", "vulndb.1.4.0") {
+	if !regexp.MustCompile(`^ts-[a-z0-9-]{1,20}-[0-9a-f]{16}$`).MatchString(e) || e == EntryName("tp-other-00000000", "team-a", "vulndb", "vulndb.1.4.0") {
 		t.Fatalf("entry name %q", e)
 	}
 }
@@ -358,4 +359,112 @@ func policyStrings(t *testing.T, v any) []string {
 		out = append(out, x.(string))
 	}
 	return out
+}
+
+// ---- hardening after review: the name, the identity of every object, the seal ----
+
+// The gateway name is tp-<20>-<16 hex> (64 bits of the hash). The longest derived names are the gateway name (40), the name of the Service the gateway's own
+// controller makes (vmcp- and the name: 45) and the auth config of an entry (ts-<20>-<16 hex>-noauth: 47), all under the 63 characters of a label value and a
+// host name.
+func TestGatewayNameHas64BitsOfHashAndEveryDerivedNameFitsTheLimit(t *testing.T) {
+	a := gwAdapter()
+	gw := a.GatewayName("team-a", "abcdefghijklmnopqrstuvwxyz", "1")
+	if !regexp.MustCompile(`^tp-[a-z0-9-]{1,20}-[0-9a-f]{16}$`).MatchString(gw) || len(gw) != 40 {
+		t.Fatalf("gateway name %q (%d)", gw, len(gw))
+	}
+	e := EntryName(gw, "team-a", "a-very-long-server-name-that-is-cut-at-twenty", "x.1")
+	if !regexp.MustCompile(`^ts-[a-z0-9-]{1,20}-[0-9a-f]{16}$`).MatchString(e) {
+		t.Fatalf("entry name %q", e)
+	}
+	for what, n := range map[string]int{"the gateway": len(gw), "its Service (vmcp-<name>)": len("vmcp-" + gw), "the auth config of an entry": len(e + "-noauth")} {
+		if n > 63 {
+			t.Errorf("%s is %d characters", what, n)
+		}
+	}
+	sec, ok := registry.CredentialSecretName("team-a", "vulndb", "https://docs.example/mcp")
+	if !ok || !regexp.MustCompile(`^toolserver[.][a-z0-9-]+[.][a-z0-9-]+[.][0-9a-f]{16}$`).MatchString(sec) {
+		t.Fatalf("Secret name %q", sec)
+	}
+}
+
+// What the hash reads is length-prefixed: two identities never join to the same string.
+func TestGatewayNameHashInputCannotBeMadeToConcatenate(t *testing.T) {
+	a := gwAdapter()
+	suffix := func(n string) string { return n[strings.LastIndex(n, "-")+1:] }
+	pairs := [][2][3]string{
+		{{"a", "b/c", "d"}, {"a/b", "c", "d"}},
+		{{"ab", "c", "d"}, {"a", "bc", "d"}},
+		{{"a", "b", "cd"}, {"a", "bc", "d"}},
+		{{"a", "b", ""}, {"a", "", "b"}},
+		{{"a\x00b", "c", "d"}, {"a", "b\x00c", "d"}},
+	}
+	for _, p := range pairs {
+		x, y := a.GatewayName(p[0][0], p[0][1], p[0][2]), a.GatewayName(p[1][0], p[1][1], p[1][2])
+		if suffix(x) == suffix(y) {
+			t.Errorf("%q and %q hash to the same value: %s", p[0], p[1], suffix(x))
+		}
+	}
+	x, y := EntryName("tp-x-1", "a/b", "s", "o"), EntryName("tp-x-1", "a", "s", "b/o")
+	if suffix(x) == suffix(y) {
+		t.Errorf("entry names join: %s %s", x, y)
+	}
+}
+
+// A property over random identities: two different identities share a name only when their hashes are equal (the prefix is part of the name, so a shared name
+// needs a shared profile prefix and a shared hash).
+func TestGatewayNamesOfDifferentIdentitiesDoNotShareAHash(t *testing.T) {
+	a := gwAdapter()
+	rnd := rand.New(rand.NewPCG(1, 2))
+	alphabet := []rune("abc-/.012")
+	word := func() string {
+		n := 1 + rnd.IntN(6)
+		out := make([]rune, n)
+		for i := range out {
+			out[i] = alphabet[rnd.IntN(len(alphabet))]
+		}
+		return string(out)
+	}
+	type id struct{ ns, p, v string }
+	seen := map[string]id{}
+	for i := 0; i < 20000; i++ {
+		x := id{word(), word(), word()}
+		n := a.GatewayName(x.ns, x.p, x.v)
+		if prev, ok := seen[n]; ok && prev != x {
+			t.Fatalf("%v and %v share the name %s", prev, x, n)
+		}
+		seen[n] = x
+	}
+}
+
+// Every object of a gateway says which profile version it was made for, and the gateway says when all of it was written: the draft has no render
+// annotation and the sealed primary has it.
+func TestEveryGatewayObjectCarriesTheIdentityAndTheDraftIsNotSealed(t *testing.T) {
+	a := gwAdapter()
+	out, err := a.GatewayObjects(sampleGateway(a), "uid-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{annNamespace: "team-a", annProfile: "lookup", annVersion: "3"}
+	for _, c := range append([]kube.Manifest{out.Primary}, out.Children...) {
+		ann, _ := c.Object["metadata"].(map[string]any)["annotations"].(map[string]any)
+		for k, v := range want {
+			if ann[k] != v {
+				t.Errorf("%s %v: annotation %s = %v", c.Resource.Kind, c.Object["metadata"].(map[string]any)["name"], k, ann[k])
+			}
+		}
+		if c.Resource.Kind != "VirtualMCPServer" && len(ann) != 3 {
+			t.Errorf("a child carries exactly the three identity annotations: %v", ann)
+		}
+	}
+	pa := out.Primary.Object["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if pa[annRender] != out.Fingerprint || pa[annHash] == "" {
+		t.Errorf("sealed primary: %v", pa)
+	}
+	da := out.Draft.Object["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if _, has := da[annRender]; has || da[annHash] == "" || len(da) != 4 {
+		t.Errorf("the draft has the identity and the hash and no render annotation: %v", da)
+	}
+	if out.Draft.Object["spec"] == nil || out.Draft.Resource != out.Primary.Resource {
+		t.Errorf("the draft is the same object without the seal")
+	}
 }

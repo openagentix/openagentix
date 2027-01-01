@@ -45,6 +45,8 @@ type env struct {
 	cl     *kube.Client
 	ctl    *registryctl.Controller
 	rec    *registrygw.Reconciler
+	ad     *toolhive.Adapter
+	caps   registrygw.Caps
 	log    *safeBuf
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -107,7 +109,10 @@ func statusSchemas(t *testing.T) map[string]map[string]any {
 	return cp
 }
 
-func newEnv(t *testing.T, caps registrygw.Caps) *env {
+func newEnv(t *testing.T, caps registrygw.Caps) *env { return newEnvWith(t, caps, nil) }
+
+// newEnvWith is newEnv with a change to the tools adapter before anything uses it.
+func newEnvWith(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter)) *env {
 	t.Helper()
 	srv := kubetest.New()
 	t.Cleanup(srv.Close)
@@ -125,14 +130,38 @@ func newEnv(t *testing.T, caps registrygw.Caps) *env {
 		t.Fatal(err)
 	}
 	ad := toolhive.New(adapterCatalog())
+	if tweak != nil {
+		tweak(ad)
+	}
 	k, err := registrygw.NewKube(cl, tools, ad.GatewayResources(), ad.GatewaySelector())
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.ctl = ctl
+	e.ctl, e.ad, e.caps = ctl, ad, caps
 	e.rec = registrygw.New(registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: caps, Log: lg, Backoff: 20 * time.Millisecond, AllowedOrigins: policy().AllowedRemoteOrigins})
 	t.Cleanup(e.stop)
 	return e
+}
+
+// restart builds a new status controller and a new reconciler, as a restart of the process does (no memory of the old ones), over the same cluster. c is the
+// client the reconciler writes through (e.cl, or a wrapper that fails on purpose); ad is the tools adapter (e.ad when nil).
+func (e *env) restart(c registrygw.KubeClient, ad *toolhive.Adapter) {
+	e.t.Helper()
+	e.stop()
+	if ad == nil {
+		ad = e.ad
+	}
+	lg := slog.New(slog.NewJSONHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctl, err := registryctl.New(registryctl.Config{Kube: e.cl, Policy: policy(), Log: lg, Backoff: 20 * time.Millisecond, GatewayGate: true})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	k, err := registrygw.NewKube(c, tools, ad.GatewayResources(), ad.GatewaySelector())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.ctl, e.ad = ctl, ad
+	e.rec = registrygw.New(registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: e.caps, Log: lg, Backoff: 20 * time.Millisecond, AllowedOrigins: policy().AllowedRemoteOrigins})
 }
 
 func (e *env) start() {
@@ -264,7 +293,7 @@ func (e *env) gateways() []string {
 }
 
 func (e *env) gateway(profile, version string) string {
-	return toolhive.New(adapterCatalog()).GatewayName(team, profile, version)
+	return e.ad.GatewayName(team, profile, version)
 }
 
 func (e *env) has(name string) bool { _, ok := e.srv.Get("virtualmcpservers", tools, name); return ok }

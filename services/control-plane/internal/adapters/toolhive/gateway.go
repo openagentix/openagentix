@@ -42,17 +42,22 @@ const (
 )
 
 var (
-	gatewayNameRE = regexp.MustCompile(`^tp-[a-z0-9-]{1,20}-[0-9a-f]{8}$`)
+	gatewayNameRE = regexp.MustCompile(`^tp-[a-z0-9-]{1,20}-[0-9a-f]{16}$`)
 	toolNameRE    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	headerRE      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
 	secretKeyRE   = regexp.MustCompile(`^[-._a-zA-Z0-9]{1,253}$`)
-	secretNameRE  = regexp.MustCompile(`^toolserver[.][a-z0-9-]+[.][a-z0-9-]+[.][0-9a-f]{8}$`)
+	secretNameRE  = regexp.MustCompile(`^toolserver[.][a-z0-9-]+[.][a-z0-9-]+[.][0-9a-f]{16}$`)
 	urlRE         = regexp.MustCompile(`^https?://[^\s"'\\]+$`)
 )
 
-func hex8(parts ...string) string {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "/")))
-	return hex.EncodeToString(sum[:4])
+// hex16 is the first 16 hex (64 bits) of the sha256 of the parts. Each part is written with its length in front, so two lists of parts never give the same
+// input, whatever characters the parts hold.
+func hex16(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		fmt.Fprintf(h, "%d:%s;", len(p), p)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 func cut20(s string) string {
@@ -63,17 +68,29 @@ func cut20(s string) string {
 }
 
 // GatewayName is the name of the tool gateway of a profile version, and of its group, account, binding and network policy: tp-<the profile name cut to 20
-// characters>-<the first 8 hex of the sha256 of namespace/profile/version>. Two profiles of one name in two namespaces, and two names that share their first 20
-// characters, never collide in the shared tools namespace.
+// characters>-<the first 16 hex of the sha256 of the length-prefixed namespace, profile and version>. It is 40 characters at most, 45 with the vmcp- of the
+// Service the gateway's own controller makes. Two identities share a name only when 64 bits of a hash are equal, and the reconciler still reads the identity of
+// an object before it writes, adopts or deletes it (ADR 0033 Amendment 7).
 func (a *Adapter) GatewayName(namespace, profile, version string) string {
-	return "tp-" + cut20(profile) + "-" + hex8(namespace, profile, version)
+	return "tp-" + cut20(profile) + "-" + a.nameHash(namespace, profile, version)
 }
 
-// EntryName is the name of the entry of a server version in one gateway: ts-<the server name cut to 20 characters>-<the first 8 hex of the sha256 of gateway
-// name/server namespace/server version object>. It is also the prefix of the tool names an agent sees.
+// EntryName is the name of the entry of a server version in one gateway: ts-<the server name cut to 20 characters>-<the first 16 hex of the sha256 of the length-prefixed gateway
+// name, server namespace and server version object>. It is also the prefix of the tool names an agent sees.
 func EntryName(gateway, serverNamespace, serverItem, serverObject string) string {
-	return "ts-" + cut20(serverItem) + "-" + hex8(gateway, serverNamespace, serverObject)
+	return "ts-" + cut20(serverItem) + "-" + hex16(gateway, serverNamespace, serverObject)
 }
+
+func (a *Adapter) nameHash(parts ...string) string {
+	if a.hash != nil {
+		return a.hash(parts...)
+	}
+	return hex16(parts...)
+}
+
+// ForceNameHash replaces the hash of the gateway names. It is for tests only: a test that needs two identities with one name cannot wait for a 64-bit
+// collision.
+func (a *Adapter) ForceNameHash(f func(parts ...string) string) { a.hash = f }
 
 // GatewayResources lists the seven kinds the controller writes for a gateway, the gateway's own first. The controller can write nothing else.
 func (a *Adapter) GatewayResources() []kube.Resource {
@@ -85,12 +102,32 @@ func (a *Adapter) GatewaySelector() string {
 	return labelManagedBy + "=" + managedByValue + "," + labelGateway
 }
 
-// GatewayIdentity reads the four registry annotations of a gateway. ok is false when one is missing or empty.
+// GatewayIdentity reads the registry annotations of a gateway object. ok is true only for an object that is exactly one the controller made: it has the two
+// labels, all four annotations, and its name is the derived name of the identity it names. Anything else (an object of the chart, or of a person, or one whose
+// name does not follow from what it says) is not the controller's, and the reconciler never adopts, writes over or deletes it.
 func (a *Adapter) GatewayIdentity(o kube.Object) (registrygw.Identity, bool) {
-	ann, _ := kube.Meta(o)["annotations"].(map[string]any)
+	m := kube.Meta(o)
+	ann, _ := m["annotations"].(map[string]any)
+	lb, _ := m["labels"].(map[string]any)
 	get := func(k string) string { s, _ := ann[k].(string); return s }
 	id := registrygw.Identity{Namespace: get(annNamespace), Profile: get(annProfile), Version: get(annVersion), Hash: get(annHash), Fingerprint: get(annRender)}
-	return id, id.Namespace != "" && id.Profile != "" && id.Version != "" && id.Hash != ""
+	name := m.String("name")
+	ok := id.Namespace != "" && id.Profile != "" && id.Version != "" && id.Hash != "" &&
+		lb[labelManagedBy] == managedByValue && lb[labelGateway] == name &&
+		name != "" && name == a.GatewayName(id.Namespace, id.Profile, id.Version)
+	return id, ok
+}
+
+// OwnedIdentity reads the identity of any object the controller writes for a gateway: the name of the gateway it says it belongs to (its label), and the three
+// identity annotations. ok is false when the managed-by label, the gateway label or one of the three annotations is missing.
+func (a *Adapter) OwnedIdentity(o kube.Object) (registrygw.Identity, string, bool) {
+	m := kube.Meta(o)
+	ann, _ := m["annotations"].(map[string]any)
+	lb, _ := m["labels"].(map[string]any)
+	get := func(k string) string { s, _ := ann[k].(string); return s }
+	id := registrygw.Identity{Namespace: get(annNamespace), Profile: get(annProfile), Version: get(annVersion)}
+	gw, _ := lb[labelGateway].(string)
+	return id, gw, gw != "" && lb[labelManagedBy] == managedByValue && id.Namespace != "" && id.Profile != "" && id.Version != ""
 }
 
 func invalid(format string, args ...any) error {
@@ -116,8 +153,12 @@ func (a *Adapter) GatewayObjects(g registrygw.Gateway, ownerUID string) (registr
 	}
 	gw := g.Name
 	labels := func() map[string]any { return map[string]any{labelManagedBy: managedByValue, labelGateway: gw} }
+	// every object says which profile version it was made for: the reconciler reads it before it writes over or removes an object of that name
+	identity := func() map[string]any {
+		return map[string]any{annNamespace: g.Namespace, annProfile: g.Profile, annVersion: g.Version}
+	}
 	meta := func(name string) map[string]any {
-		return map[string]any{"name": name, "namespace": a.toolsNS, "labels": labels()}
+		return map[string]any{"name": name, "namespace": a.toolsNS, "labels": labels(), "annotations": identity()}
 	}
 	man := func(r kube.Resource, o map[string]any) kube.Manifest {
 		o["apiVersion"], o["kind"] = r.APIVersion(), r.Kind
@@ -233,7 +274,10 @@ func (a *Adapter) GatewayObjects(g registrygw.Gateway, ownerUID string) (registr
 	}
 	fingerprint := hex.EncodeToString(fp.Sum(nil))[:16]
 	md := primary.Object["metadata"].(map[string]any)
-	md["annotations"] = map[string]any{annNamespace: g.Namespace, annProfile: g.Profile, annVersion: g.Version, annHash: g.Hash, annRender: fingerprint}
+	// the draft is what is written first: the identity and the hash, and no seal. The seal (the render annotation) is written when all the children are.
+	md["annotations"] = map[string]any{annNamespace: g.Namespace, annProfile: g.Profile, annVersion: g.Version, annHash: g.Hash}
+	draft := kube.Manifest{Resource: primary.Resource, Namespace: primary.Namespace, Object: deepCopy(primary.Object)}
+	md["annotations"].(map[string]any)[annRender] = fingerprint
 	if ownerUID != "" {
 		for _, c := range children {
 			c.Object["metadata"].(map[string]any)["ownerReferences"] = []any{map[string]any{
@@ -241,7 +285,7 @@ func (a *Adapter) GatewayObjects(g registrygw.Gateway, ownerUID string) (registr
 		}
 	}
 	sort.Strings(tools)
-	return registrygw.Rendered{Primary: primary, Children: children, Entries: entries, Tools: tools, Fingerprint: fingerprint}, nil
+	return registrygw.Rendered{Primary: primary, Draft: draft, Children: children, Entries: entries, Tools: tools, Fingerprint: fingerprint}, nil
 }
 
 // GatewayState reads a gateway's own report from its object (the one the controller keeps in its cache, so no request is made): Ready is "True" only when
@@ -291,4 +335,11 @@ func (a *Adapter) GatewayState(o kube.Object, entries []string) registrygw.State
 		return registrygw.State{Ready: "False", Message: fmt.Sprintf("%d of %d backends are not ready", len(down), len(entries)), Backends: backends}
 	}
 	return registrygw.State{Ready: "True", Message: "the tool gateway and its backends report ready (tool names are not checked)", Backends: backends}
+}
+
+func deepCopy(o map[string]any) map[string]any {
+	b, _ := json.Marshal(o)
+	var c map[string]any
+	_ = json.Unmarshal(b, &c)
+	return c
 }

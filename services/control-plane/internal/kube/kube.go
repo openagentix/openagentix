@@ -351,22 +351,31 @@ func (s *Stream) Next() (Event, error) {
 
 // Watch opens a watch from resourceVersion rv. The stream ends when ctx is done or the server closes it.
 func (c *Client) Watch(ctx context.Context, r Resource, ns, rv string) (*Stream, error) {
-	return c.watch(ctx, r, ns, "", rv)
+	return c.watch(ctx, r, ns, "", "", rv)
+}
+
+// WatchSelected opens a watch from resourceVersion rv on the objects that a label selector picks: the same selector a list of them uses, so that the list and
+// the watch show one set of objects.
+func (c *Client) WatchSelected(ctx context.Context, r Resource, ns, selector, rv string) (*Stream, error) {
+	return c.watch(ctx, r, ns, "", selector, rv)
 }
 
 // WatchNamed opens a watch on one object by name (a field selector on metadata.name). A Role that names the object with
 // resourceNames allows exactly this request and no wider one.
 func (c *Client) WatchNamed(ctx context.Context, r Resource, ns, name, rv string) (*Stream, error) {
-	return c.watch(ctx, r, ns, name, rv)
+	return c.watch(ctx, r, ns, name, "", rv)
 }
 
-func (c *Client) watch(ctx context.Context, r Resource, ns, name, rv string) (*Stream, error) {
+func (c *Client) watch(ctx context.Context, r Resource, ns, name, selector, rv string) (*Stream, error) {
 	q := url.Values{"watch": {"true"}, "allowWatchBookmarks": {"true"}}
 	if rv != "" {
 		q.Set("resourceVersion", rv)
 	}
 	if name != "" {
 		q.Set("fieldSelector", "metadata.name="+name)
+	}
+	if selector != "" {
+		q.Set("labelSelector", selector)
 	}
 	req, err := c.newRequest(ctx, http.MethodGet, r.path(ns, "", ""), q, "", nil)
 	if err != nil {

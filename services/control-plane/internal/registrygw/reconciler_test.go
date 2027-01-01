@@ -59,8 +59,11 @@ func TestAServedVersionGetsItsSevenObjectsOwnedByTheGateway(t *testing.T) {
 			t.Fatalf("a write outside the tools namespace: %s %s", r.Method, r.Path)
 		}
 	}
-	// no report yet: the profile is not ready, and says so
-	until(t, "the profile says the gateway is unknown", func() bool { s, r, _ := e.ready("lookup"); return s == "Unknown" && r == "GatewayUnknown" })
+	// no report yet: the version is not served, and the profile says why
+	until(t, "the profile says the gateway is not ready", func() bool {
+		s, r, _ := e.ready("lookup")
+		return s == "False" && r == "NotRendered" && e.served("lookup") == ""
+	})
 	e.report(gw, true)
 	until(t, "ready", func() bool { s, r, _ := e.ready("lookup"); return s == "True" && r == "Ready" })
 	until(t, "status.tools", func() bool {
@@ -237,24 +240,24 @@ func TestANamespaceThatIsNotServedLosesItsGateways(t *testing.T) {
 	server, h := e.scene("lookup")
 	e.publishApproved("lookup", "1", server, h)
 	// a gateway the controller made earlier for a namespace the policy does not serve
-	stray := "tp-old-00000001"
+	stray := e.ad.GatewayName("gone", "old", "1")
 	e.srv.Seed("virtualmcpservers", map[string]any{"metadata": map[string]any{"namespace": tools, "name": stray,
 		"labels":      map[string]any{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": stray},
 		"annotations": map[string]any{"openagentix.io/registry-namespace": "gone", "openagentix.io/registry-profile": "old", "openagentix.io/registry-version": "1", "openagentix.io/registry-hash": "sha256:x"}},
 		"spec": map[string]any{}})
-	// one with no readable identity
-	bad := "tp-bad-00000002"
+	// one with the controller's labels and no readable identity: it is not known to be the controller's, so it is left alone
+	bad := "tp-bad-0000000000000002"
 	e.srv.Seed("virtualmcpservers", map[string]any{"metadata": map[string]any{"namespace": tools, "name": bad,
 		"labels": map[string]any{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": bad}}, "spec": map[string]any{}})
 	// one that is not the controller's
 	mine := "chart-made"
 	e.srv.Seed("virtualmcpservers", map[string]any{"metadata": map[string]any{"namespace": tools, "name": mine, "labels": map[string]any{"app": "x"}}, "spec": map[string]any{}})
 	e.start()
-	until(t, "the strays are removed", func() bool { return !e.has(stray) && !e.has(bad) })
-	if !e.has(mine) {
-		t.Fatal("a gateway that is not the controller's is never touched")
-	}
+	until(t, "the stray is removed", func() bool { return !e.has(stray) })
 	until(t, "the served one is made", func() bool { return e.has(e.gateway("lookup", "1")) })
+	if !e.has(mine) || !e.has(bad) || e.requestsOn("DELETE", mine) != 0 || e.requestsOn("DELETE", bad) != 0 {
+		t.Fatal("a gateway that is not exactly the controller's is never touched")
+	}
 }
 
 func TestACodeModeProfileVersionIsHeldWithASentence(t *testing.T) {

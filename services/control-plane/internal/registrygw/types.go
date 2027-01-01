@@ -46,7 +46,10 @@ type GatewayCredential struct{ Header, Key, SecretName string }
 // Rendered is the objects of one gateway. Primary is the gateway object itself. Children are written after it exists, with it as owner, so that one delete
 // of the gateway removes them all.
 type Rendered struct {
-	Primary  kube.Manifest
+	Primary kube.Manifest
+	// Draft is the same gateway object without the render annotation. It is written first; Primary (the seal) is written once all the children are, so that
+	// the annotation says "all seven objects were written".
+	Draft    kube.Manifest
 	Children []kube.Manifest
 	// Entries are the names of the backends of the gateway, in the order of Gateway.Servers. The gateway's report is read by these names.
 	Entries []string
@@ -78,18 +81,25 @@ type Adapter interface {
 	GatewayResources() []kube.Resource
 	// GatewaySelector is the label selector of the gateways the controller made.
 	GatewaySelector() string
-	// GatewayIdentity reads the registry annotations of a gateway object.
+	// GatewayIdentity reads the identity of a gateway object. ok is true only for an object that is exactly one the controller made (its labels, its four
+	// annotations, and a name that is the derived name of that identity).
 	GatewayIdentity(o kube.Object) (Identity, bool)
+	// OwnedIdentity reads the identity of any object of a gateway (a child): the identity annotations, and the name of the gateway in its label.
+	OwnedIdentity(o kube.Object) (id Identity, gateway string, ok bool)
 	// GatewayState reads a gateway's own report from the object. entries are the backends the gateway must have ready.
 	GatewayState(o kube.Object, entries []string) State
 }
 
 // Kube is the part of the cluster the reconciler uses, in the tools namespace and nothing else. It has no method that can read a Secret, and its
-// implementation refuses to write any kind the adapter did not list.
+// implementation refuses to write any kind the adapter did not list. A kind is a number: 0 is the gateway, the others are the kinds written for it, in the
+// order of the adapter's list. The list and the watch of every kind use one label selector, so the reconciler sees the controller's own objects and no others.
 type Kube interface {
-	// ListGateways lists the controller's own gateways (by label), and returns the resourceVersion to watch from.
-	ListGateways(ctx context.Context) ([]kube.Object, string, error)
-	WatchGateways(ctx context.Context, rv string) (*kube.Stream, error)
+	// Kinds is the number of kinds the controller writes for a gateway, the gateway's own included.
+	Kinds() int
+	// List lists the controller's own objects of a kind (by label), and returns the resourceVersion to watch from.
+	List(ctx context.Context, kind int) ([]kube.Object, string, error)
+	// Watch watches the same objects the list shows.
+	Watch(ctx context.Context, kind int, rv string) (*kube.Stream, error)
 	// GetGateway reads one gateway: the reconciler needs its uid to name it as the owner of the rest.
 	GetGateway(ctx context.Context, name string) (kube.Object, error)
 	// Apply writes one object (server-side apply). The namespace is the tools namespace.
@@ -104,7 +114,7 @@ var ErrNotAllowed = errors.New("registry gateways: this object is not one the co
 // KubeClient is the part of the REST client that the implementation of Kube uses.
 type KubeClient interface {
 	ListAll(ctx context.Context, r kube.Resource, ns, selector string, pageSize, maxItems int) ([]kube.Object, string, error)
-	Watch(ctx context.Context, r kube.Resource, ns, rv string) (*kube.Stream, error)
+	WatchSelected(ctx context.Context, r kube.Resource, ns, selector, rv string) (*kube.Stream, error)
 	Get(ctx context.Context, r kube.Resource, ns, name string) (kube.Object, error)
 	Apply(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) error
 	Delete(ctx context.Context, r kube.Resource, ns, name string) error
@@ -113,7 +123,7 @@ type KubeClient interface {
 type clusterKube struct {
 	c        KubeClient
 	ns       string
-	gateway  kube.Resource
+	res      []kube.Resource
 	selector string
 	allowed  map[string]bool // "group/plural"
 }
@@ -124,7 +134,7 @@ func NewKube(c KubeClient, toolsNamespace string, resources []kube.Resource, sel
 	if toolsNamespace == "" || len(resources) == 0 {
 		return nil, errors.New("registry gateways: a tools namespace and the kinds to write are required")
 	}
-	k := &clusterKube{c: c, ns: toolsNamespace, gateway: resources[0], selector: selector, allowed: map[string]bool{}}
+	k := &clusterKube{c: c, ns: toolsNamespace, res: append([]kube.Resource(nil), resources...), selector: selector, allowed: map[string]bool{}}
 	for _, r := range resources {
 		if strings.EqualFold(r.Plural, "secrets") || strings.EqualFold(r.Kind, "Secret") || !r.Namespaced {
 			return nil, fmt.Errorf("registry gateways: the kind %s/%s is refused: the controller never writes a Secret and writes namespaced kinds only", r.Group, r.Plural)
@@ -134,16 +144,24 @@ func NewKube(c KubeClient, toolsNamespace string, resources []kube.Resource, sel
 	return k, nil
 }
 
-func (k *clusterKube) ListGateways(ctx context.Context) ([]kube.Object, string, error) {
-	return k.c.ListAll(ctx, k.gateway, k.ns, k.selector, 500, 10000)
+func (k *clusterKube) Kinds() int { return len(k.res) }
+
+func (k *clusterKube) List(ctx context.Context, kind int) ([]kube.Object, string, error) {
+	if kind < 0 || kind >= len(k.res) {
+		return nil, "", ErrNotAllowed
+	}
+	return k.c.ListAll(ctx, k.res[kind], k.ns, k.selector, 500, 10000)
 }
 
-func (k *clusterKube) WatchGateways(ctx context.Context, rv string) (*kube.Stream, error) {
-	return k.c.Watch(ctx, k.gateway, k.ns, rv)
+func (k *clusterKube) Watch(ctx context.Context, kind int, rv string) (*kube.Stream, error) {
+	if kind < 0 || kind >= len(k.res) {
+		return nil, ErrNotAllowed
+	}
+	return k.c.WatchSelected(ctx, k.res[kind], k.ns, k.selector, rv)
 }
 
 func (k *clusterKube) GetGateway(ctx context.Context, name string) (kube.Object, error) {
-	return k.c.Get(ctx, k.gateway, k.ns, name)
+	return k.c.Get(ctx, k.res[0], k.ns, name)
 }
 
 func (k *clusterKube) Apply(ctx context.Context, m kube.Manifest) error {
@@ -154,5 +172,5 @@ func (k *clusterKube) Apply(ctx context.Context, m kube.Manifest) error {
 }
 
 func (k *clusterKube) DeleteGateway(ctx context.Context, name string) error {
-	return k.c.Delete(ctx, k.gateway, k.ns, name)
+	return k.c.Delete(ctx, k.res[0], k.ns, name)
 }

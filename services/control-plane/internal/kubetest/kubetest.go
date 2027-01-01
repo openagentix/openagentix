@@ -325,7 +325,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch {
 	case r.Method == http.MethodGet && name == "" && q.Get("watch") == "true":
-		s.watch(w, r, plural, ns, q.Get("resourceVersion"))
+		s.watch(w, r, plural, ns, q.Get("resourceVersion"), q.Get("labelSelector"))
 	case r.Method == http.MethodGet && name == "":
 		s.mu.Lock()
 		items := s.list(plural, ns, q.Get("labelSelector"))
@@ -400,9 +400,10 @@ func (s *Server) patch(w http.ResponseWriter, plural, ns, name, sub, ct string, 
 	switch {
 	case !exists && apply:
 		meta(p)["namespace"] = ns
+		sent := leafPaths(p) // what the applier sent, before the server adds its own fields
 		s.stampNew(p)
 		s.objs[k] = p
-		s.owned[k] = leafPaths(p)
+		s.owned[k] = sent
 		s.emit(plural, ns, "ADDED", p)
 		writeJSON(w, 201, deepCopy(p))
 		return
@@ -550,7 +551,7 @@ func (s *Server) delete(w http.ResponseWriter, plural, ns, name string) {
 	writeJSON(w, 200, Object{"kind": "Status", "status": "Success"})
 }
 
-func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since string) {
+func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since, selector string) {
 	k := plural + "/" + ns
 	s.mu.Lock()
 	mode := s.gone[k]
@@ -590,7 +591,7 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, plural, ns, since
 		s.mu.Lock()
 		var batch []event
 		for _, e := range s.events[k] {
-			if e.rv > from {
+			if e.rv > from && matches(e.obj, selector) {
 				batch = append(batch, e)
 			}
 		}

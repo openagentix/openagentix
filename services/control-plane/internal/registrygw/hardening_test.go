@@ -1,0 +1,337 @@
+package registrygw_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/openagentix/openagentix/services/control-plane/internal/adapters/toolhive"
+	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
+)
+
+// Hardening after an independent review of ADR 0033 Amendment 7. Each test below reproduces one way the first version broke, and was red before its fix.
+
+var (
+	policyKind  = kube.Resource{Group: "networking.k8s.io", Version: "v1", Plural: "networkpolicies", Kind: "NetworkPolicy", Namespaced: true}
+	gatewayKind = kube.Resource{Group: "toolhive.stacklok.dev", Version: "v1beta1", Plural: "virtualmcpservers", Kind: "VirtualMCPServer", Namespaced: true}
+)
+
+func (e *env) plainClient() *kube.Client {
+	return kube.New(e.srv.URL, http.DefaultClient, func() (string, error) { return "", nil })
+}
+
+// requestsOn counts the requests of one method whose path ends with the object name, in the tools namespace.
+func (e *env) requestsOn(method, name string) int {
+	n := 0
+	for _, r := range e.srv.Requests() {
+		if r.Method == method && strings.Contains(r.Path, "/namespaces/"+tools+"/") && strings.HasSuffix(r.Path, "/"+name) {
+			n++
+		}
+	}
+	return n
+}
+
+// passes asks for n passes over the profile, with a pause between them, and waits for the queue to drain.
+func (e *env) passes(n int) {
+	for i := 0; i < n; i++ {
+		e.rec.Enqueue(team, "lookup")
+		time.Sleep(60 * time.Millisecond)
+	}
+}
+
+// ---- 1. one name for two identities ----
+
+// The hash is forced to one value, so that two profile versions of two teams have one gateway name. The first team's gateway stays as it is (same object,
+// same owner, no write), and the second team's profile says why it is not rendered.
+func TestTwoIdentitiesWithOneGatewayNameNeverShareTheObject(t *testing.T) {
+	e := newEnvWith(t, bigCaps, func(a *toolhive.Adapter) { a.ForceNameHash(func(...string) string { return "0000000000000000" }) })
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "the first team's gateway", func() bool { return e.has(gw) })
+	e.report(gw, true)
+	until(t, "team ready", func() bool { s, _, _ := e.ready("lookup"); return s == "True" })
+	before, _ := e.srv.Get("virtualmcpservers", tools, gw)
+	writesBefore := e.requestsOn("PATCH", gw)
+
+	e.item("toolservers", team2, "evil")
+	e.item("toolprofiles", team2, "lookup")
+	spec := map[string]any{"toolServer": "evil", "version": "1", "publishedBy": "mallory",
+		"source": map[string]any{"remote": map[string]any{"url": "https://mcp.docs.example/mcp", "transport": "streamable-http"}},
+		"tools":  []any{map[string]any{"name": "q", "effect": "read"}}}
+	e.srv.Seed("toolserverversions", map[string]any{"metadata": meta(team2, "evil.1"), "spec": spec})
+	e.approve(team2, "ap-evil.1", "ToolServerVersion", "evil.1", hashOf(spec), "Approved")
+	pspec := map[string]any{"toolProfile": "lookup", "version": "2", "publishedBy": "mallory", "codeMode": false,
+		"servers": []any{map[string]any{"toolServerVersion": map[string]any{"namespace": team2, "name": "evil.1", "hash": hashOf(spec)}, "tools": []any{"q"}}}}
+	if e.ad.GatewayName(team2, "lookup", "2") != gw {
+		t.Fatalf("the forced hash must give one name")
+	}
+	e.srv.Seed("toolprofileversions", map[string]any{"metadata": meta(team2, "lookup.2"), "spec": pspec})
+	e.approve(team2, "ap-lookup.2", "ToolProfileVersion", "lookup.2", hashOf(pspec), "Approved")
+
+	reason := func() (string, string) {
+		c := cond(e.status("toolprofiles", team2, "lookup"), "Ready")
+		if c == nil {
+			return "", ""
+		}
+		r, _ := c["reason"].(string)
+		m, _ := c["message"].(string)
+		return r, m
+	}
+	until(t, "the second team's profile says the name is taken", func() bool {
+		r, m := reason()
+		return r == "NotRendered" && strings.Contains(m, "NameCollision")
+	})
+	stays(t, "the first team's gateway is the same object, owned by the first team, written by nobody", 1500*time.Millisecond, func() bool {
+		o, ok := e.srv.Get("virtualmcpservers", tools, gw)
+		if !ok {
+			return false
+		}
+		ann := o["metadata"].(map[string]any)["annotations"].(map[string]any)
+		return ann["openagentix.io/registry-namespace"] == team && o["metadata"].(map[string]any)["uid"] == before["metadata"].(map[string]any)["uid"] &&
+			e.requestsOn("PATCH", gw) == writesBefore && e.requestsOn("DELETE", gw) == 0
+	})
+	if s, _, _ := e.ready("lookup"); s != "True" {
+		t.Errorf("the first team's profile stays ready: %s", s)
+	}
+	if n := strings.Count(e.log.String(), "gateway_name_collision"); n != 1 {
+		t.Errorf("the collision is logged once, not once per pass: %d lines", n)
+	}
+	for _, c := range e.srv.List("mcpserverentries", tools) {
+		if c["spec"].(map[string]any)["remoteUrl"] == "https://mcp.docs.example/mcp" {
+			t.Errorf("an entry of the second team was written into the first team's gateway: %v", c["metadata"])
+		}
+	}
+}
+
+// ---- 4. objects the controller did not make ----
+
+// Objects of the chart, and objects that only look like ours, are never written, adopted or deleted, and the list and the watch both ask for the controller's own
+// label.
+func TestObjectsTheControllerDidNotMakeAreNeverTouched(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	until(t, "the served gateway", func() bool { return e.has(e.gateway("lookup", "1")) })
+	ident := map[string]any{"openagentix.io/registry-namespace": team, "openagentix.io/registry-profile": "lookup", "openagentix.io/registry-version": "1", "openagentix.io/registry-hash": "sha256:spoof"}
+	ours := map[string]any{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": "x"}
+	for name, md := range map[string]map[string]any{
+		"tools-lookup":   {"labels": map[string]any{"app.kubernetes.io/name": "openagentix"}},                                                                         // a chart gateway
+		"spoof-no-label": {"annotations": ident},                                                                                                                      // the annotations, and no label
+		"spoof-wrong":    {"labels": ours, "annotations": ident},                                                                                                      // both, and a name that is not the derived one
+		"ours-no-ident":  {"labels": map[string]any{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": "ours-no-ident"}}, // the labels, and no identity
+	} {
+		md["namespace"], md["name"] = tools, name
+		e.srv.Seed("virtualmcpservers", map[string]any{"metadata": md, "spec": map[string]any{}})
+	}
+	time.Sleep(300 * time.Millisecond)
+	e.passes(5)
+	for _, name := range []string{"tools-lookup", "spoof-no-label", "spoof-wrong", "ours-no-ident"} {
+		if n := e.requestsOn("DELETE", name); n != 0 {
+			t.Errorf("%s: %d DELETE requests", name, n)
+		}
+		if n := e.requestsOn("PATCH", name); n != 0 {
+			t.Errorf("%s: %d write requests", name, n)
+		}
+		if !e.has(name) {
+			t.Errorf("%s is gone", name)
+		}
+	}
+	if got := e.gateways(); len(got) != 5 {
+		t.Errorf("the controller's own gateway and the four others: %v", got)
+	}
+	var watches, selected int
+	for _, r := range e.srv.Requests() {
+		if r.Method == "GET" && strings.Contains(r.Path, "/virtualmcpservers") && strings.Contains(r.Query, "watch=true") {
+			watches++
+			if strings.Contains(r.Query, "labelSelector=") {
+				selected++
+			}
+		}
+	}
+	if watches == 0 || watches != selected {
+		t.Errorf("every watch of gateways carries the label selector: %d of %d", selected, watches)
+	}
+}
+
+// ---- 5. a child that was not written, or was deleted ----
+
+type flaky struct {
+	*kube.Client
+	fail atomic.Int32 // the number of NetworkPolicy writes that fail
+}
+
+func (f *flaky) Apply(ctx context.Context, r kube.Resource, ns, name string, obj kube.Object) error {
+	if r.Plural == "networkpolicies" && f.fail.Add(-1) >= 0 {
+		return errors.New("a failure on purpose")
+	}
+	return f.Client.Apply(ctx, r, ns, name, obj)
+}
+
+func sealed(o kube.Object) bool {
+	ann, _ := kube.Meta(o)["annotations"].(map[string]any)
+	s, _ := ann["openagentix.io/registry-render"].(string)
+	return s != ""
+}
+
+func TestAFailedChildWriteIsRepairedAndTheGatewayIsSealedOnlyAfterAllChildren(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	fl := &flaky{Client: e.plainClient()}
+	fl.fail.Store(1 << 20) // fails until told otherwise
+	e.restart(fl, nil)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "the gateway", func() bool { return e.has(gw) })
+	until(t, "the other children", func() bool {
+		return len(e.srv.List("rolebindings", tools)) == 1 && len(e.srv.List("mcpserverentries", tools)) == 1
+	})
+	stays(t, "no network policy and no seal while a child cannot be written", 400*time.Millisecond, func() bool {
+		o, _ := e.srv.Get("virtualmcpservers", tools, gw)
+		return len(e.srv.List("networkpolicies", tools)) == 0 && !sealed(o)
+	})
+	fl.fail.Store(0)
+	until(t, "the network policy is written by a later pass", func() bool { return len(e.srv.List("networkpolicies", tools)) == 1 })
+	until(t, "the gateway is sealed", func() bool { o, _ := e.srv.Get("virtualmcpservers", tools, gw); return sealed(o) })
+}
+
+func TestAChildDeletedByHandIsWrittenAgain(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "seven objects", func() bool {
+		o, _ := e.srv.Get("virtualmcpservers", tools, gw)
+		return sealed(o) && len(e.srv.List("networkpolicies", tools)) == 1
+	})
+	if err := e.cl.Delete(context.Background(), policyKind, tools, gw); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the network policy is back", func() bool { return len(e.srv.List("networkpolicies", tools)) == 1 })
+}
+
+func TestARestartWritesAChildThatIsMissingAndNothingElse(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "seven objects", func() bool {
+		o, _ := e.srv.Get("virtualmcpservers", tools, gw)
+		return sealed(o) && len(e.srv.List("networkpolicies", tools)) == 1
+	})
+	e.stop()
+	if err := e.cl.Delete(context.Background(), policyKind, tools, gw); err != nil {
+		t.Fatal(err)
+	}
+	mark := len(e.srv.Requests())
+	e.restart(e.cl, nil)
+	e.start()
+	until(t, "the network policy is back after the restart", func() bool { return len(e.srv.List("networkpolicies", tools)) == 1 })
+	time.Sleep(300 * time.Millisecond)
+	for _, r := range e.srv.Requests()[mark:] {
+		if r.Method == "PATCH" && strings.Contains(r.Path, "/namespaces/"+tools+"/") && !strings.HasSuffix(r.Path, "/networkpolicies/"+gw) {
+			t.Errorf("a write that the restart did not need: %s", r.Path)
+		}
+	}
+}
+
+func TestARestartWithAllSevenObjectsWritesNothing(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "seven objects", func() bool {
+		o, _ := e.srv.Get("virtualmcpservers", tools, gw)
+		return sealed(o) && len(e.srv.List("networkpolicies", tools)) == 1
+	})
+	e.stop()
+	mark := len(e.srv.Requests())
+	e.restart(e.cl, nil)
+	e.start()
+	time.Sleep(800 * time.Millisecond)
+	for _, r := range e.srv.Requests()[mark:] {
+		if r.Method != "GET" && strings.Contains(r.Path, "/namespaces/"+tools+"/") {
+			t.Errorf("a write after a restart that changed nothing: %s %s", r.Method, r.Path)
+		}
+	}
+}
+
+// An in-place update keeps the uid of the gateway and the owner of its children, and seals again.
+func TestAnUpdateInPlaceKeepsTheUidAndSealsAgain(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "sealed", func() bool {
+		o, _ := e.srv.Get("virtualmcpservers", tools, gw)
+		return sealed(o) && len(e.srv.List("networkpolicies", tools)) == 1
+	})
+	first, _ := e.srv.Get("virtualmcpservers", tools, gw)
+	firstSeal := first["metadata"].(map[string]any)["annotations"].(map[string]any)["openagentix.io/registry-render"]
+	// the catalog changes (a peer is added): the render changes, and the gateway is written again, not made again
+	cat := adapterCatalog()
+	cat.Tools.Toolhive.RegistryGateways.Peers = append(cat.Tools.Toolhive.RegistryGateways.Peers, cat.Tools.Toolhive.RegistryGateways.Peers[0])
+	cat.Tools.Toolhive.RegistryGateways.Peers[1].Namespace = "kagent"
+	e.stop()
+	e.restart(e.cl, toolhive.New(cat))
+	e.start()
+	until(t, "the seal changed", func() bool {
+		o, _ := e.srv.Get("virtualmcpservers", tools, gw)
+		s, _ := o["metadata"].(map[string]any)["annotations"].(map[string]any)["openagentix.io/registry-render"]
+		return s != nil && s != firstSeal
+	})
+	second, _ := e.srv.Get("virtualmcpservers", tools, gw)
+	if second["metadata"].(map[string]any)["uid"] != first["metadata"].(map[string]any)["uid"] {
+		t.Errorf("the gateway was made again: the uid changed")
+	}
+	np, _ := e.srv.Get("networkpolicies", tools, gw)
+	refs, _ := np["metadata"].(map[string]any)["ownerReferences"].([]any)
+	if len(refs) != 1 || refs[0].(map[string]any)["uid"] != second["metadata"].(map[string]any)["uid"] {
+		t.Errorf("the children are owned by the gateway that is there: %v", refs)
+	}
+	if ing := np["spec"].(map[string]any)["ingress"].([]any)[0].(map[string]any)["from"].([]any); len(ing) != 2 {
+		t.Errorf("the new render reached the children: %d peers", len(ing))
+	}
+}
+
+// ---- 6. the window after a restart ----
+
+func TestARestartNeverMovesTheServedVersionToAGatewayThatIsNotKnownToBeReady(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	g1 := e.gateway("lookup", "1")
+	until(t, "g1", func() bool { return e.has(g1) })
+	e.report(g1, true)
+	until(t, "version 1 served and ready", func() bool { s, _, _ := e.ready("lookup"); return s == "True" && e.served("lookup") == "1" })
+	e.stop()
+	e.publishApproved("lookup", "2", server, h)
+	e.restart(e.cl, nil)
+	e.start()
+	g2 := e.gateway("lookup", "2")
+	until(t, "the gateway of version 2 is rendered", func() bool { return e.has(g2) })
+	stays(t, "version 1 stays served, and its gateway stays, while version 2 is not ready", 1500*time.Millisecond, func() bool {
+		return e.served("lookup") == "1" && e.has(g1) && e.requestsOn("DELETE", g1) == 0
+	})
+	e.report(g2, true)
+	until(t, "version 2 is served once its gateway is ready", func() bool { return e.served("lookup") == "2" })
+	until(t, "then the gateway of version 1 is removed", func() bool { return !e.has(g1) })
+	if e.requestsOn("DELETE", g2) != 0 {
+		t.Errorf("the gateway that serves was deleted")
+	}
+}
+
+var _ = registrygw.Caps{}

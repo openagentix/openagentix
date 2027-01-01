@@ -8,9 +8,6 @@ import (
 	"github.com/openagentix/openagentix/services/control-plane/internal/registryctl"
 )
 
-// kindGateway is the Kind of a key that names one gateway object by its name (a gateway whose annotations cannot be read and so belongs to no profile).
-const kindGateway = "Gateway"
-
 // queue holds the keys that wait for a pass, each at most once: the work is one pass for each profile item, however many events named it. A key that is added
 // while it is being handled is handled again. A key can also wait for a time (the backoff after a failure), one timer for each key.
 type queue struct {
