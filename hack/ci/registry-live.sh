@@ -234,7 +234,7 @@ check "the canary credential value (whole, bare token, and the base64 of each) i
 approve ToolProfileVersion lookup.1 "" lookup-1-retired Retired >/dev/null || bad "the approver retires the profile version" "apply failed"
 R0=$(now)
 gone() { [ "$(count virtualmcpserver -n "$TNS" -l "openagentix.io/registry-gateway=$GW")" = 0 ]; }
-if wait_for $((GONE_BOUND * 2)) gone; then
+if wait_for $((GONE_BOUND * 2)) "gateway gone" gone; then
   T=$(( $(now) - R0 )); obs "the gateway was gone $T s after the retirement was applied (bound: $GONE_BOUND s)"
   check "the gateway is gone within the stated bound" "$([ "$T" -le "$GONE_BOUND" ] && echo within || echo "over ($T s)")" within
 else bad "the gateway is gone" "still there after $((GONE_BOUND * 2)) s"; fi
@@ -311,8 +311,10 @@ check "the control for the controller's log: it names the collision of this vers
 $K delete serviceaccount "$CGW" -n "$TNS" --wait=true >/dev/null 2>&1 || bad "the admin removes the foreign account" "delete failed"
 check "the foreign account is gone (the control: the name is free)" "$(count serviceaccount -n "$TNS" --field-selector "metadata.name=$CGW")" 0
 seven() { [ "$(mine)" = 7 ]; }
-wait_for "$WAIT" seven && ok "the seven objects of the gateway are made once the name is free" || bad "the seven objects of the gateway are made once the name is free" "count: $(mine)"
+wait_for "$WAIT" "seven objects" seven && ok "the seven objects of the gateway are made once the name is free" || bad "the seven objects of the gateway are made once the name is free" "count: $(mine)"
 check "the account at the name is the controller's now (its labels and an owner of the gateway)" "$($K get serviceaccount "$CGW" -n "$TNS" -o json 2>/dev/null | jq -r '[.metadata.labels["app.kubernetes.io/managed-by"],.metadata.ownerReferences[0].kind,.metadata.ownerReferences[0].name]|join(" ")')" "openagentix-control-plane VirtualMCPServer $CGW"
+have_cgw() { [ "$($K get toolprofileversion.openagentix.io/$CP.1 -n "$RNS" -o jsonpath='{.status.gateway}' 2>/dev/null)" = "$CGW" ]; }
+wait_for 120 "the status names the gateway" have_cgw
 check "the profile version names the gateway in its status" "$($K get toolprofileversion.openagentix.io/$CP.1 -n "$RNS" -o jsonpath='{.status.gateway}' 2>/dev/null)" "$CGW"
 echo
 echo "registry-live: passed=$PASS failed=$FAIL"
