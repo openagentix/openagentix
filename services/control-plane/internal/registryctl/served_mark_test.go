@@ -119,3 +119,26 @@ func TestTheMemoryOfAProfileIsGoneWithTheProfile(t *testing.T) {
 	}
 	until(t, "the memory of the profile is gone", func() bool { a, b, c := has(); return !a && !b && !c })
 }
+
+// The gateway controller may ask before the status controller has evaluated the profile in this process (a restart, a busy machine). The mark must not depend
+// on which of the two comes first: a served version that rests on the stored status alone is marked stored in both orders, or a gateway is made for a retired
+// version.
+func TestTheMarkDoesNotDependOnTheStatusControllerHavingEvaluatedTheProfileFirst(t *testing.T) {
+	e := newEnv(t, policy(), func(c *Config) { c.GatewayGate = true })
+	_, _, v1 := profileScene(e)
+	approveProfileVersion(e, team, v1, "ap1")
+	storedServed(e, "1")
+	e.start()
+	e.quiet()
+	k := Key{team, api.ToolProfileKind, "lookup"}
+	// the state of a process in which the status controller has not come to this profile yet
+	e.ctl.mu.Lock()
+	delete(e.ctl.lastServed, k)
+	delete(e.ctl.storedServed, k)
+	e.ctl.gen++
+	e.ctl.mu.Unlock()
+	got, stored := servedMark(e)
+	if got != v1 || !stored {
+		t.Errorf("asked before the status controller evaluated the profile: served %q, stored %v, want %q and true", got, stored, v1)
+	}
+}

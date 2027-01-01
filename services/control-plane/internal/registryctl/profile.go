@@ -21,6 +21,7 @@ type memoEntry struct {
 	at   time.Time
 	res  *registry.ItemResult
 	pres Presence
+	hint string // the version object that only the stored status named as served when this answer was made (see profileEvaluated)
 }
 
 // profileMemoTTL bounds how long an answer is reused when nothing changed: the logic reads the clock (a date of a mode entry passes).
@@ -37,16 +38,22 @@ const maxProfileMemo = 512
 // namespace that is not. Absent is a loaded namespace with no such profile (the result then says Exists false, and still carries what its versions would be).
 // The caller must not change the returned result: the same key in one state of the caches gives the same pointer.
 func (c *Controller) Profile(ns, name string) (*registry.ItemResult, Presence) {
+	res, pres, _ := c.profile(ns, name)
+	return res, pres
+}
+
+// profile is Profile with the hint that the answer rests on ("" when it rests on none).
+func (c *Controller) profile(ns, name string) (*registry.ItemResult, Presence, string) {
 	k := Key{ns, api.ToolProfileKind, name}
 	c.mu.Lock()
 	if st := c.stores[skey{ns, api.ToolProfileKind}]; st == nil || !c.nsLoaded(ns) || !c.nsLoaded(c.platform) {
 		c.mu.Unlock()
-		return nil, NotLoaded
+		return nil, NotLoaded, ""
 	}
 	now := c.cfg.Now()
 	if m, ok := c.memo[k]; ok && m.gen == c.gen && now.Sub(m.at) >= 0 && now.Sub(m.at) < profileMemoTTL {
 		c.mu.Unlock()
-		return m.res, m.pres
+		return m.res, m.pres, m.hint
 	}
 	gen := c.gen
 	snap := c.snapshotLocked(k)
@@ -109,9 +116,9 @@ func (c *Controller) Profile(ns, name string) (*registry.ItemResult, Presence) {
 			c.memo = map[Key]memoEntry{}
 			c.memoGen = gen
 		}
-		c.memo[k] = memoEntry{gen: gen, at: now, res: out, pres: pres}
+		c.memo[k] = memoEntry{gen: gen, at: now, res: out, pres: pres, hint: snap.hint}
 	}
-	return out, pres
+	return out, pres, snap.hint
 }
 
 // judgeCached is judge for a caller that makes no request: the phase of the namespace is the controller's kept answer when it is valid for this snapshot

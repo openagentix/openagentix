@@ -970,6 +970,8 @@ Amendment 7 made the controller write seven objects and Amendment 8 made it clea
    - A hand-made object in the tools namespace with a URL over the limit is not the controller's and is not judged by any of this.
    - The live job shows the check on one cluster with the guard's URL limit lowered by the job's admin; a refusal that comes from another rule of the guard is shown only offline, with the guard executed with the Kubernetes CEL code and the fake API server.
 
+6. **The stored-version mark does not depend on the order of the two controllers.** `ProfileServed` (Amendment 8, point 3) set the mark only after the status controller had evaluated the profile in the process. If the gateway controller asked first (a busy machine, found by a CI run under load), the version that rests on the stored status was not marked and a gateway was made for a retired version. `ProfileServed` now applies the same rule itself when the status controller has not come to the profile yet. Test: `TestTheMarkDoesNotDependOnTheStatusControllerHavingEvaluatedTheProfileFirst`; the older `TestAStaleStoredServedVersionMakesNoGatewayAndIsNotReportedReady` failed under CPU load before this.
+
 Public contracts that change: `spec.source.remote.url` of `ToolServerVersion` (`maxLength` 1008, two rules); the `Accepted` condition of a server version can now be `False` for the URL; the text of the `RenderRefused` message and of the reason's description. Internal: `registrygw.Kube` gains `DryRunApply` and `Config` gains `MaxBackoff`.
 
 Proof: see `docs/diary/what-works.md` (registry, gateways) for what was run and what was seen, and its limits.
