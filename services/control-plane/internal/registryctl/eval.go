@@ -124,7 +124,7 @@ func (c *Controller) itemInput(k Key, snap snapshot, ns registry.Namespace) regi
 	return registry.ItemInput{
 		Namespace: ns, PlatformNamespace: c.platform, Policy: c.pol, Now: c.cfg.Now(),
 		Kind: k.Kind, Name: k.Name, Exists: snap.exists, Versions: snap.versions, Approvals: snap.approvals,
-		Known: snap.known, Stopped: snap.stopped, Servers: snap.servers, LoadedNamespaces: snap.loaded, Held: snap.held,
+		Known: snap.known, Stopped: snap.stopped, Seeds: c.seeds, Servers: snap.servers, LoadedNamespaces: snap.loaded, Held: snap.held,
 	}
 }
 

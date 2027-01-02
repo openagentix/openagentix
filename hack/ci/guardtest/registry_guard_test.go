@@ -823,3 +823,38 @@ func TestRegistryGuardAcceptsTheStatusTheControllerWrites(t *testing.T) {
 	a, d := runReg(t, e, cases)
 	t.Logf("the controller's real status: %d cases (%d allowed, %d refused)", len(cases), a, d)
 }
+
+// A seeded version is made by Helm or a GitOps applier: whoever runs the installer, a name that the chart cannot know when it renders. So a chart- version in
+// the platform namespace from a platform approver identity may carry the fixed publishedBy "platform:chart" (ADR 0033 Amendment 11), and nothing else may.
+// Without this the content hash (which holds publishedBy) would change with the person who installs.
+func TestRegistryGuardSeededVersionsMayCarryThePlatformPublisher(t *testing.T) {
+	e := regEngine(t)
+	const msgBy = "publishedBy must be the name of the user who publishes the version"
+	const msgChart = "version strings that start with chart- are reserved to the platform approver identities"
+	chartTSV := func(by string) map[string]any {
+		o := tsvBy(by)
+		o["metadata"].(m)["name"] = "vulndb.chart-1a2b3c4d"
+		o["spec"].(m)["version"] = "chart-1a2b3c4d"
+		return o
+	}
+	chartTPV := func(by string) map[string]any {
+		o := edit(tpvBy(by), func(s m) { s["servers"].([]any)[0].(m)["toolServerVersion"].(m)["namespace"] = rgPlatform })
+		o["metadata"].(m)["name"] = "lookup.chart-1a2b3c4d"
+		o["spec"].(m)["version"] = "chart-1a2b3c4d"
+		return o
+	}
+	plainTSV := func(by string) map[string]any { return tsvBy(by) }
+	cases := []regCase{
+		{allow: allow, req: rq("allow: a chart- server version with publishedBy platform:chart from the platform applier in the platform namespace", rgPlatApp, "CREATE", "toolserverversions", rgPlatform, chartTSV("platform:chart"), nil)},
+		{allow: allow, req: rq("allow: a chart- profile version with publishedBy platform:chart from the platform applier in the platform namespace", rgPlatApp, "CREATE", "toolprofileversions", rgPlatform, chartTPV("platform:chart"), nil)},
+		{allow: deny, msg: msgBy, req: rq("deny: a chart- server version that names another person as publisher, from the platform applier", rgPlatApp, "CREATE", "toolserverversions", rgPlatform, chartTSV("alice"), nil)},
+		{allow: deny, msg: msgBy, req: rq("deny: a server version that is not chart- with publishedBy platform:chart, from the platform applier", rgPlatApp, "CREATE", "toolserverversions", rgPlatform, plainTSV("platform:chart"), nil)},
+		{allow: deny, msg: msgBy, req: rq("deny: a server version that is not chart- with publishedBy platform:chart, from a team user", "alice", "CREATE", "toolserverversions", rgTeam, plainTSV("platform:chart"), nil)},
+		{allow: deny, msg: msgChart, req: rq("deny: a chart- server version with publishedBy platform:chart from a team user in the platform namespace", "alice", "CREATE", "toolserverversions", rgPlatform, chartTSV("platform:chart"), nil)},
+		{allow: deny, msg: msgChart, req: rq("deny: a chart- server version with publishedBy platform:chart from the platform applier in a team namespace", rgPlatApp, "CREATE", "toolserverversions", rgTeam, chartTSV("platform:chart"), nil)},
+		{allow: deny, msg: msgChart, req: rq("deny: a chart- server version with publishedBy platform:chart from a break-glass identity (it is not a platform approver identity)", rgBreak, "CREATE", "toolserverversions", rgPlatform, chartTSV("platform:chart"), nil)},
+		{allow: deny, msg: msgBy, req: rq("deny: a chart- profile version that names another person as publisher, from the platform applier", rgPlatApp, "CREATE", "toolprofileversions", rgPlatform, chartTPV("mallory"), nil)},
+	}
+	a, d := runReg(t, e, cases)
+	t.Logf("seeded publisher: %d cases (%d allowed, %d refused)", len(cases), a, d)
+}

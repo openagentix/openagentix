@@ -603,3 +603,37 @@ func TestRegistryGatewaySettingsLoadAndAreChecked(t *testing.T) {
 		}
 	}
 }
+
+// The list of the full hashes of the chart-seeded registry versions (ADR 0033 section 6, Amendment 11): present only with the registry on, checked at load.
+func TestRegistrySeedHashesLoadAndAreChecked(t *testing.T) {
+	base, _ := os.ReadFile("../../testdata/catalog.json")
+	h1 := "sha256:" + strings.Repeat("a", 64)
+	h2 := "sha256:" + strings.Repeat("b", 64)
+	with := func(list string) string {
+		return strings.Replace(string(base), `"skills":`, `"registry": {"seedHashes": `+list+`}, "skills":`, 1)
+	}
+	c, err := LoadCatalog(write(t, with(`["`+h1+`", "`+h2+`"]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Registry == nil || len(c.Registry.SeedHashes) != 2 || c.Registry.SeedHashes[1] != h2 {
+		t.Fatalf("%+v", c.Registry)
+	}
+	if c, err := LoadCatalog(write(t, with(`[]`))); err != nil || c.Registry == nil || len(c.Registry.SeedHashes) != 0 {
+		t.Fatalf("an empty list loads (it fails closed in the controller): %v %+v", err, c)
+	}
+	if c0, err := LoadCatalog("../../testdata/catalog.json"); err != nil || c0.Registry != nil {
+		t.Fatalf("absent by default: %v %+v", err, c0.Registry)
+	}
+	for name, list := range map[string]string{
+		"not a hash":   `["sha256:aa"]`,
+		"upper case":   `["sha256:` + strings.Repeat("A", 64) + `"]`,
+		"no prefix":    `["` + strings.Repeat("a", 64) + `"]`,
+		"listed twice": `["` + h1 + `", "` + h1 + `"]`,
+		"not a list":   `"` + h1 + `"`,
+	} {
+		if _, err := LoadCatalog(write(t, with(list))); err == nil {
+			t.Errorf("%s: want a refusal", name)
+		}
+	}
+}

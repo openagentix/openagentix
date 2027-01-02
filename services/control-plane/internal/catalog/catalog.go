@@ -294,6 +294,38 @@ type Catalog struct {
 	GateURL        string            `json:"gateUrl"` // empty when the A2A gate is off
 	// ReservedNames are the names taken in the agents namespace (namespaces.agents) by chart agents and platform services.
 	ReservedNames []string `json:"reservedNames"`
+	// Registry is the chart's fact about the seeded registry items (ADR 0033 section 6, Amendment 11). Absent unless the registry is on.
+	Registry *CatalogRegistry `json:"registry,omitempty"`
+}
+
+// CatalogRegistry holds the list of the seeded versions in force. The chart renders it with the seeded objects, from the same values, so a list and the
+// objects of one install run agree. It is not a file people edit: a hash that is not in it retires the chart- version that has it.
+type CatalogRegistry struct {
+	// SeedHashes are the full content hashes (sha256:<64 hex>) of the chart-seeded versions. An empty list is valid and fails closed: no chart- version is served.
+	SeedHashes []string `json:"seedHashes"`
+}
+
+// MaxSeedHashes bounds the list: the chart seeds one version per tool server, endpoint and profile, and the quota of the platform namespace is the limit behind it.
+const MaxSeedHashes = 2000
+
+var seedHashRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+func (r *CatalogRegistry) validate() []error {
+	var errs []error
+	if len(r.SeedHashes) > MaxSeedHashes {
+		errs = append(errs, fmt.Errorf("registry.seedHashes lists %d hashes, at most %d", len(r.SeedHashes), MaxSeedHashes))
+	}
+	seen := map[string]bool{}
+	for i, h := range r.SeedHashes {
+		if !seedHashRE.MatchString(h) {
+			errs = append(errs, fmt.Errorf("registry.seedHashes[%d] is not a hash (sha256: and 64 lower case hex digits)", i))
+		}
+		if seen[h] {
+			errs = append(errs, fmt.Errorf("registry.seedHashes[%d] is listed twice", i))
+		}
+		seen[h] = true
+	}
+	return errs
 }
 
 func (c *Catalog) HasModel(m string) bool { return slices.Contains(c.Models, m) }
@@ -370,6 +402,9 @@ func (c *Catalog) validate() error {
 		}
 	}
 	errs = append(errs, c.validateRuntimes()...)
+	if c.Registry != nil {
+		errs = append(errs, c.Registry.validate()...)
+	}
 	if c.Adapters.Tools == "toolhive" {
 		t := c.Tools.Toolhive
 		if t == nil {

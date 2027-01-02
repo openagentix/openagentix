@@ -101,8 +101,10 @@ spec:
     - message: "spec.sharing is not available yet"
       expression: "variables.del || !variables.isItem || !has(variables.cur.spec.sharing)"
     # identities
+    # One stated exception (ADR 0033 Amendment 11): a version that the chart seeds (a chart- version string, made by a platform approver identity in the platform
+    # namespace) may carry the fixed publishedBy platform:chart. The chart cannot know who runs the installer, and the content hash holds publishedBy.
     - message: "publishedBy must be the name of the user who publishes the version (the API server sets the user from authentication): set it to your own user name"
-      expression: "request.operation != 'CREATE' || !variables.isVersion || variables.cur.spec.publishedBy == variables.user"
+      expression: {{ printf "request.operation != 'CREATE' || !variables.isVersion || variables.cur.spec.publishedBy == variables.user || (variables.cur.spec.publishedBy == 'platform:chart' && variables.cur.spec.version.startsWith('chart-') && variables.platformUser && request.namespace == %s)" ($cpns | toJson) | toJson }}
     - message: "approver.user must be the name of the user who decides (the API server sets the user from authentication): set it to your own user name"
       expression: "request.operation != 'CREATE' || variables.res != 'registryapprovals' || !has(variables.cur.spec.approver.user) || variables.cur.spec.approver.user == variables.user"
     - message: "set exactly one of user and platform in approver"
