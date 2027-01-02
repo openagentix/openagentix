@@ -246,7 +246,7 @@ func (l *Linker) Resolve(ctx context.Context, d *api.AgentDefinition, link Runni
 		}
 		if ok && gf.Namespace == ar.Namespace && gf.Profile == ar.Name && gf.Version != "" && gf.Hash != "" {
 			arVersion := ar.Version
-			if arVersion != "" && arVersion != gf.Version && l.couldRun(ar) {
+			if arVersion != "" && arVersion != gf.Version {
 				// The applied reference pins a version that may keep running, and the running gateway is another version's: the gateway says what runs, and
 				// the reference counts as changed, so it gets what a new agent with it gets (ADR 0033 Amendment 10, point 2). A pinned agent that was moved off a
 				// version that had to stop is not this case: that version could not be the one that runs.
@@ -304,17 +304,6 @@ func (l *Linker) identify(ar *api.ToolProfileRef, gateway string) (GatewayFact, 
 		}
 	}
 	return GatewayFact{}, false
-}
-
-// couldRun says whether a version that the applied reference pins may keep running: it exists and the decision logic does not stop it. A version that is gone
-// or must stop cannot be the one that runs.
-func (l *Linker) couldRun(ar *api.ToolProfileRef) bool {
-	p, pres := l.cfg.Reg.Profile(ar.Namespace, ar.Name)
-	if pres == registryctl.NotLoaded || p == nil {
-		return true // nothing is known: the gateway wins, which is the safe side (the reference is treated as changed and waits or is refused like a new one)
-	}
-	v := p.Version(api.VersionObjectName(ar.Name, ar.Version))
-	return v != nil && v.KeepRunning.Allowed
 }
 
 // mayNeed tells the gateway controller that a definition without an answer may need gateways of the profiles it names (its reference and its applied one).

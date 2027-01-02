@@ -284,6 +284,22 @@ func TestAnUnknownDefinitionKeepsTheGatewaysOfItsProfile(t *testing.T) {
 	until(t, "version 1 goes when the mark is gone", func() bool { return !e.has(g1) })
 }
 
+// A definition can hold marks for more than one profile at once (the linker marks the profile of the spec and the one the agent runs). A second mark never
+// drops the first, and a definite answer clears all of them.
+func TestAMarkForASecondProfileDoesNotDropTheFirst(t *testing.T) {
+	e := linkedEnv(t)
+	g1, _ := scene2(t, e)
+	e.rec.MayNeed("agents/a2", team, "lookup")
+	e.rec.MayNeed("agents/a2", team, "other")
+	e.rec.Release("agents/a1")
+	stays(t, "version 1 stays while the definition may need both profiles", 800*time.Millisecond, func() bool {
+		_, l := e.srv.Get("remoteservers", agents, g1)
+		return e.has(g1) && l
+	})
+	e.rec.Release("agents/a2")
+	until(t, "version 1 goes when every mark of the definition is gone", func() bool { return !e.has(g1) })
+}
+
 // A stop of the decision logic does not wait for the needs: a retired version is removed at once, with the needs unknown.
 func TestARetiredVersionIsRemovedEvenWhileTheNeedsAreUnknown(t *testing.T) {
 	e := linkedEnv(t)
