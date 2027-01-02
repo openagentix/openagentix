@@ -32,6 +32,13 @@ var registrySets = []string{
 	"mcp.serversNamespace=mcp-servers",
 	"controlPlane.policy.registry.platformApproverIdentities={" + rgPlatApp + "}",
 	"controlPlane.policy.registry.breakGlassIdentities={" + rgBreak + "}",
+	// With the registry on the chart seeds its tool servers into it, and a seeded server is an image by digest (ADR 0033 Amendment 11): the two default servers, by digest.
+	"mcp.servers[0].name=fetch",
+	"mcp.servers[0].image=ghcr.io/stackloklabs/gofetch/server@sha256:d56aa500838435127d77b1123648460ca1086b795186d7afc621b1c3ae0dd18c",
+	"mcp.servers[0].port=8080",
+	"mcp.servers[1].name=osv",
+	"mcp.servers[1].image=ghcr.io/stackloklabs/osv-mcp/server@sha256:480569fef607f85bc02217ffbf0c5b87a4cd38e2c20712b5a348a7386d0cfd03",
+	"mcp.servers[1].port=8080",
 }
 
 type regCase struct {
