@@ -109,6 +109,7 @@
    "why": "the lower bounds of the counts above (1 server, 1 tool)"
   }
  ],
+ "guardComparisons": 36,
  "cases": [
   {
    "limit": "url-length",

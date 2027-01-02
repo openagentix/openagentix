@@ -129,7 +129,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 			if err != nil {
 				return fmt.Errorf("registry gateways: %w", err)
 			}
-			gwCtrl = registrygw.New(registrygw.Config{Reg: regCtrl, Tools: adapter, Kube: gk, Log: d.Log, Backoff: cfg.Backoff, AllowedOrigins: pol.Registry.AllowedRemoteOrigins,
+			gwCtrl = registrygw.New(registrygw.Config{Reg: regCtrl, Tools: adapter, Kube: gk, Log: d.Log, Backoff: cfg.Backoff, StartSpread: cfg.Backoff, AllowedOrigins: pol.Registry.AllowedRemoteOrigins,
 				Caps: registrygw.Caps{PerNamespace: pol.Registry.Gateways.PerNamespace(), Total: pol.Registry.Gateways.Total()}})
 		}
 	}

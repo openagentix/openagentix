@@ -63,6 +63,9 @@ cleanup() {
   rm -rf "$PRIV"
 }
 trap cleanup EXIT
+# a signal ends the script through the same clean-up (the guard is put back on every way out, a kill that cannot be caught excepted)
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 # wait_for <seconds> <description (for the reader of the script)> <command...>: polls the command until it succeeds
 wait_for() { local t=$1; shift; shift; [ $# -gt 0 ] && [ -n "$(type -t "$1")" ] || { echo "registry-live: wait_for: no command to wait for (the description is missing?): $*" >&2; exit 2; }; local end=$(( $(now) + t )); while [ "$(now)" -lt "$end" ]; do "$@" >/dev/null 2>&1 && return 0; sleep "$NAP"; done; return 1; }
 jget() { $K get "$@" -o json 2>/dev/null; }
@@ -431,7 +434,8 @@ BEFORE=$(wrote "$CGW")
 check "the control for the snapshot: the seven objects of the gateway that is up are in it, each with a time of the controller's own writes" "$(printf '%s' "$BEFORE" | jq -r 'length==7 and all(.[]; (.[3]|length)>0)')" true
 LOGN=$($K logs -n "$CPNS" deploy/openagentix-control-plane --tail=20000 2>&1 | /usr/bin/grep -c 'gateway_rendered' | tr -d ' ')
 check "the control for the log: it holds the lines of the gateways that were made before" "$([ "${LOGN:-0}" -gt 0 ] && echo yes || echo no)" yes
-$K patch validatingadmissionpolicy "$VAP_NAME" --type=json -p "$VAP_LOW" >/dev/null 2>&1 && VAP_PATCH=1 || bad "the admin lowers the URL limit of the gateway guard" "patch failed"
+VAP_PATCH=1 # set before the patch: a patch that was applied and answered with an error must still be put back by the clean-up (putting back is harmless)
+$K patch validatingadmissionpolicy "$VAP_NAME" --type=json -p "$VAP_LOW" >/dev/null 2>&1 || bad "the admin lowers the URL limit of the gateway guard" "patch failed"
 check "the guard now has the lowered limit" "$($K get validatingadmissionpolicy "$VAP_NAME" -o json 2>/dev/null | jq -r --argjson i "${VIDX:-0}" '.spec.validations[$i].expression|contains("{1,30}")')" true
 # the API server compiles a changed policy in the background: the first run of this job rendered the gateway within a second of the patch, before the
 # lowered rule was in force, and the render was accepted. Wait for it. The test below stays able to fail: if the rule were not in force, the render is accepted.

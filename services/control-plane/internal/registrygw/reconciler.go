@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,11 @@ type Config struct {
 	// MaxBackoff is the longest wait of a version whose pass fails, whose render the cluster refuses or whose name is taken again and again: the wait doubles
 	// from Backoff to this (10 minutes), and starts again from Backoff when the inputs of the render change (ADR 0033 Amendment 9).
 	MaxBackoff time.Duration
+	// StartSpread spreads the first check of the versions that have no gateway over this time after the start (0 is off). After a restart every version that
+	// was refused before is refused again, and with no spread all of them would be checked in the same instant. main sets it to Backoff. Jitter returns a number
+	// from 0 up to 1 (a test sets it; the default is a random one).
+	StartSpread time.Duration
+	Jitter      func() float64
 	// AllowedOrigins are the remote origins the operator listed (registry.allowedRemoteOrigins). A server whose host is inside the cluster gets a private
 	// endpoint only when its origin is one of them.
 	AllowedOrigins []string
@@ -60,12 +66,14 @@ type Reconciler struct {
 	gws      map[string]*ownGW                     // the controller's own gateways by name
 	byProf   map[registryctl.Key]map[string]*ownGW // the same, by profile item, then by version string
 	perNS    map[string]int
-	waiting  map[registryctl.Key]struct{} // profile items that wait for a free place under a cap
-	kids     map[string]*ownKid           // the controller's own children (by kind plural and name), so that a missing one is seen without a request
-	kindOK   []bool                       // for each kind, whether its first list was read and its watch is running
-	collided map[string]gate              // gateway name -> when a name of the gateway was found taken or its render was refused, when it may be tried again, and the sentence of the status (bounded at 1000)
-	passFail map[registryctl.Key]int      // profile item -> passes that failed in a row (bounded at 1000)
-	warned   map[string]bool              // what was already logged once (a name that is not ours, a collision); bounded
+	waiting  map[registryctl.Key]struct{}  // profile items that wait for a free place under a cap
+	kids     map[string]*ownKid            // the controller's own children (by kind plural and name), so that a missing one is seen without a request
+	kindOK   []bool                        // for each kind, whether its first list was read and its watch is running
+	collided map[string]gate               // gateway name -> when a name of the gateway was found taken or its render was refused, when it may be tried again, and the sentence of the status (bounded at 1000)
+	runAt    time.Time                     // when Run started
+	spread   map[registryctl.Key]time.Time // profile item -> not before when its first check was put off, in the window of the start
+	passFail map[registryctl.Key]int       // profile item -> passes that failed in a row (removed at the first pass that works, so bounded by the profiles that exist)
+	warned   map[string]bool               // what was already logged once (a name that is not ours, a collision); bounded
 
 	q      *queue
 	syncCh chan struct{}
@@ -85,8 +93,10 @@ type ownGW struct {
 type gate struct {
 	at    time.Time
 	until time.Time
-	key   string // the inputs of the render (renderKey)
-	fails int    // failures in a row of this render
+	prof  registryctl.Key // the profile item of the version, so that the state goes with it
+	ver   string          // the version string, so that the state goes with the version
+	key   string          // the inputs of the render (renderKey)
+	fails int             // failures in a row of this render
 	msg   string
 }
 
@@ -145,6 +155,9 @@ func (r *Reconciler) allSynced() bool {
 
 // Run keeps the cache of the controller's own gateways and handles the queue until ctx is done.
 func (r *Reconciler) Run(ctx context.Context) error {
+	r.mu.Lock()
+	r.runAt = time.Now()
+	r.mu.Unlock()
 	var wg sync.WaitGroup
 	for kind := 0; kind < r.cfg.Kube.Kinds(); kind++ {
 		wg.Add(1)
@@ -470,9 +483,6 @@ func (r *Reconciler) handle(ctx context.Context, k registryctl.Key) {
 	if err == nil {
 		delete(r.passFail, k)
 	} else if ctx.Err() == nil {
-		if len(r.passFail) >= 1000 {
-			r.passFail = map[registryctl.Key]int{}
-		}
 		r.passFail[k]++
 		n = r.passFail[k]
 	}
@@ -677,6 +687,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 	for _, v := range want {
 		wantSet[v.Version] = true
 	}
+	r.pruneGates(k, wantSet) // the wait state of a version that is not wanted any more, or of a profile that is gone, is removed with it
 
 	// 1. what nobody asks for is removed at once: a retired, blocked, lapsed or gone version, a namespace that is not served. The set of wanted versions is
 	// computed from the decision logic at every pass, never from what exists, so a gateway that is gone is not made again unless it is wanted.
@@ -742,7 +753,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 		r.mu.Lock()
 		gt, gated := r.collided[gw.Name]
 		r.mu.Unlock()
-		if gated && gt.key == key && time.Now().Before(gt.until) {
+		if gated && gt.holds(key, time.Now()) {
 			// a name was found taken, or the render was refused, a moment ago, and nothing that the render is made from has changed: nothing is checked or
 			// written again before the wait has passed, and the wait grows with each failure in a row
 			held[vk] = gt.msg
@@ -776,14 +787,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 			default:
 				return false
 			}
-			r.mu.Lock()
-			prev, had := r.collided[gw.Name]
-			if len(r.collided) >= 1000 {
-				r.collided = map[string]gate{}
-			}
-			ng := nextGate(prev, had, key, msg, time.Now(), r.cfg.Backoff, r.cfg.MaxBackoff)
-			r.collided[gw.Name] = ng
-			r.mu.Unlock()
+			ng := r.holdGate(k, v.Version, gw.Name, key, msg, time.Now())
 			r.q.addAfter(k, time.Until(ng.until))
 			held[vk] = msg
 			facts.Versions[v.Name] = registryctl.VersionGateway{NotRendered: msg}
@@ -793,6 +797,16 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 				}
 			}
 			return true
+		}
+		if cur == nil {
+			if d := r.startDelay(k); d > 0 {
+				// the first check of a version with no gateway is put off by a random part of the start window, so that the checks of all versions that a restart
+				// finds refused are not sent in one instant
+				held[vk] = "the tool gateway of version " + v.Version + " is checked a moment after the controller starts (the first checks are spread over " + r.cfg.StartSpread.String() + ")"
+				facts.Versions[v.Name] = registryctl.VersionGateway{NotRendered: held[vk]}
+				r.q.addAfter(k, d)
+				continue
+			}
 		}
 		switch {
 		case cur == nil:
@@ -1015,7 +1029,8 @@ func (r *Reconciler) missing(out Rendered) []kube.Manifest {
 // preflight reads, from the API server, what is at the name of each manifest that the label-selected cache does not know as the controller's. Nothing is written
 // before all of them are known to be free or the controller's own for this profile version (ADR 0033 Amendment 7, point 10). errNameTaken says that a name
 // holds an object that does not carry the full identity of this version. A read that fails is returned as it is: nothing was written, and the pass tries again.
-func (r *Reconciler) preflight(ctx context.Context, g Gateway, need []kube.Manifest) error {
+func (r *Reconciler) preflight(ctx context.Context, g Gateway, need []kube.Manifest) (present map[string]bool, err error) {
+	present = map[string]bool{}
 	for _, m := range need {
 		k := kidKey(m)
 		r.mu.Lock()
@@ -1031,17 +1046,18 @@ func (r *Reconciler) preflight(ctx context.Context, g Gateway, need []kube.Manif
 		}
 		o, err := r.cfg.Kube.Lookup(ctx, m)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if o == nil {
 			continue
 		}
 		id, gw, ok := r.cfg.Tools.OwnedIdentity(o)
 		if !ok || gw != g.Name || id.Namespace != g.Namespace || id.Profile != g.Profile || id.Version != g.Version {
-			return errNameTaken
+			return nil, errNameTaken
 		}
+		present[k] = true
 	}
-	return nil
+	return present, nil
 }
 
 // denialTakesObject is the sentence of the chart's gateway guard that refuses an update of an object that does not carry the controller's labels: an apply over an
@@ -1119,7 +1135,7 @@ func (r *Reconciler) check(ctx context.Context, ms []kube.Manifest) error {
 // server refuses leaves what was made: the next pass reads the names again, and a taken name removes all of it (clean), so nothing depends on this attempt.
 func (r *Reconciler) create(ctx context.Context, g Gateway, out Rendered) error {
 	need := append([]kube.Manifest{out.Draft}, out.Children...)
-	if err := r.preflight(ctx, g, need); err != nil {
+	if _, err := r.preflight(ctx, g, need); err != nil {
 		return err
 	}
 	// the check: every object of the render, as the real writes will send it (the children name a placeholder owner: the gateway does not exist yet). It comes
@@ -1160,7 +1176,7 @@ func (r *Reconciler) update(ctx context.Context, g Gateway, out Rendered, cur *o
 		}
 		uid = kube.Meta(o).String("uid")
 	}
-	if err := r.preflight(ctx, g, out.Children); err != nil {
+	if _, err := r.preflight(ctx, g, out.Children); err != nil {
 		return err
 	}
 	owned, err := r.cfg.Tools.GatewayObjects(g, uid)
@@ -1193,8 +1209,20 @@ func (r *Reconciler) writeMissing(ctx context.Context, g Gateway, out Rendered, 
 			some = append(some, c)
 		}
 	}
-	if err := r.preflight(ctx, g, some); err != nil {
+	present, err := r.preflight(ctx, g, some)
+	if err != nil {
 		return err
+	}
+	// a child that the cache does not know yet and that the read found as this version's own is there: it is not missing, and nothing is written for it
+	var absent []kube.Manifest
+	for _, c := range some {
+		if !present[kidKey(c)] {
+			absent = append(absent, c)
+		}
+	}
+	some = absent
+	if len(some) == 0 {
+		return nil
 	}
 	if err := r.check(ctx, some); err != nil {
 		return err
@@ -1257,4 +1285,60 @@ func identityOf(g Gateway, out Rendered) Identity {
 // Enqueue asks for one pass over a profile item. The events ask for passes by themselves; this is for a caller that has a reason of its own (and for tests).
 func (r *Reconciler) Enqueue(namespace, profile string) {
 	r.q.add(registryctl.Key{NS: namespace, Kind: api.ToolProfileKind, Name: profile})
+}
+
+// holdGate records one more failure of the render of a version and returns its gate. The state is kept for each gateway name and goes with its version
+// (pruneGates), so it is bounded by the profile versions that exist, and it is never thrown away as a whole: a version that is waiting is never put back to
+// the first wait.
+func (r *Reconciler) holdGate(k registryctl.Key, ver, name, key, msg string, now time.Time) gate {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	prev, had := r.collided[name]
+	g := nextGate(prev, had, key, msg, now, r.cfg.Backoff, r.cfg.MaxBackoff)
+	g.prof, g.ver = k, ver
+	r.collided[name] = g
+	return g
+}
+
+// pruneGates removes the wait state of the versions of a profile that are not in keep (the versions the pass wants). A profile that is gone wants none.
+func (r *Reconciler) pruneGates(k registryctl.Key, keep map[string]bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, g := range r.collided {
+		if g.prof == k && !keep[g.ver] {
+			delete(r.collided, name)
+		}
+	}
+}
+
+// startDelay is the time to put off the first check of a profile item in the window of the start (Config.StartSpread after Run began). The time is drawn once
+// for each item and kept as a moment, so that a pass that an event starts earlier is put off again until that moment. It is zero outside the window, when the
+// moment has passed, and when the spread is off.
+func (r *Reconciler) startDelay(k registryctl.Key) time.Duration {
+	if r.cfg.StartSpread <= 0 {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if r.runAt.IsZero() || now.Sub(r.runAt) >= r.cfg.StartSpread {
+		r.spread = nil
+		return 0
+	}
+	if r.spread == nil {
+		r.spread = map[registryctl.Key]time.Time{}
+	}
+	at, ok := r.spread[k]
+	if !ok {
+		j := rand.Float64
+		if r.cfg.Jitter != nil {
+			j = r.cfg.Jitter
+		}
+		at = r.runAt.Add(time.Duration(j() * float64(r.cfg.StartSpread)))
+		r.spread[k] = at
+	}
+	if d := at.Sub(now); d > 0 {
+		return d
+	}
+	return 0
 }

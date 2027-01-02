@@ -24,7 +24,10 @@ type limitsFile struct {
 		Token string `json:"token"`
 		Why   string `json:"why"`
 	} `json:"ignored"`
-	Cases []limitCase `json:"cases"`
+	// GuardComparisons is the number of size or length comparisons in the rendered guard (see sizeComparison). A new one changes the count, so it cannot be
+	// added without this file being read and changed.
+	GuardComparisons int         `json:"guardComparisons"`
+	Cases            []limitCase `json:"cases"`
 }
 
 type limitCase struct {
@@ -174,7 +177,8 @@ func TestTheServerVersionSchemaAnswersEveryCaseOfTheLimitsFileAsTheFileSays(t *t
 	}
 }
 
-var limitToken = regexp.MustCompile(`\{\d+(?:,\d+)?\}|size\(\) (?:<=|>=|==) \d+`)
+// limitToken finds a bounded quantifier and every comparison of a size or a length with a number, in either order and with any operator.
+var limitToken = regexp.MustCompile(`\{\d+(?:,\d+)?\}|size\(\)\s*(?:<=|>=|==|!=|<|>)\s*\d+|\d+\s*(?:<=|>=|==|!=|<|>)\s*[\w.\[\]()]*size\(\)`)
 
 // Every number that the guard enforces is in the file: a limit that is added to the guard, or changed, without a case in the file, is a red test. The tokens
 // that are not limits of a team field are listed in the file with the reason.
@@ -230,6 +234,10 @@ func TestEveryLimitOfTheGatewayGuardHasCasesInTheLimitsFile(t *testing.T) {
 		if !known[tok] {
 			t.Errorf("the guard enforces %q and the limits file has neither a case for it nor a reason to ignore it", tok)
 		}
+	}
+	// the stronger check: the count of all such comparisons is the count the file declares, whatever the operator and whatever was written around it
+	if n := len(limitToken.FindAllString(all, -1)); n != f.GuardComparisons {
+		t.Errorf("the gateway guard holds %d size or length comparisons and the limits file declares %d: a limit was added or removed, and the file needs a case for it (then set guardComparisons)", n, f.GuardComparisons)
 	}
 	ids := map[string]bool{}
 	for _, l := range f.Limits {

@@ -77,6 +77,8 @@ func TestAStopIsNotLiftedByAnAnswerThatWasReadBeforeTheDeletion(t *testing.T) {
 			n := laterScene(e, api.StateRetired)
 			e.start()
 			e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+			// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+			e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 			// another item loses its approval: the controller has read the namespace as Active, a moment ago
 			e.deleteObj(api.RegistryApprovalKind, team, "ook")
 			e.waitStatus("toolserverversions", team, "other.1", stateIs("Lapsed"))
@@ -239,6 +241,8 @@ func TestAnAnswerReadBeforeADeletionDoesNotCountForACopyThatHoldsIt(t *testing.T
 	}
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	e.quiet()
 	armed.Store(true)
 	e.deleteObj(api.RegistryApprovalKind, team, "ook") // the evaluation that follows reads the phase, and the read waits
@@ -293,6 +297,8 @@ func TestABreakGlassDeletionInANamespaceThatIsNotTerminatingLiftsTheStopWithOneR
 	n := laterScene(e, api.StateRetired)
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	e.quiet()
 	before := getsOf(e, team)
 	e.deleteObj(api.RegistryApprovalKind, team, "stop")
@@ -313,6 +319,8 @@ func TestManyEvaluationsAndNoDeletionReadEachNamespaceOnce(t *testing.T) {
 	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	const evaluations = 30
 	for i := 0; i < evaluations; i++ {
 		clk.Add(11 * time.Second)
@@ -338,6 +346,8 @@ func TestATerminatingNamespaceIsReadAtMostOnceInTheTimeToKeepAnAnswer(t *testing
 	n := laterScene(e, api.StateRetired)
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	e.quiet()
 	base := getsOf(e, team)
 	for i := 0; i < 20; i++ {
@@ -390,6 +400,8 @@ func TestANamespaceWhosePhaseWasNeverReadIsNotEvaluated(t *testing.T) {
 	}
 	deny.Store(false)
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	until(t, "loaded", func() bool { _, ok := notInSync(e, team); return !ok })
 	theControllerNeverListsOrWatchesNamespaces(t, e)
 }
@@ -411,6 +423,8 @@ func TestThePlatformNamespaceWhosePhaseWasNeverReadStopsEveryNamespace(t *testin
 	}
 	deny.Store(false)
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 }
 
 // A restart: a controller that starts on a terminating namespace reads the phase before it writes anything, and a status of an earlier run is rewritten.
@@ -631,6 +645,8 @@ func TestWithAnUnknownOrTerminatingNamespaceNoStopBecomesAYes(t *testing.T) {
 			failNamespaceGets(e, team, 500, &deny)
 			e.start()
 			e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+			// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+			e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 			e.quiet()
 			c.setup(e, &deny)
 			clk.Add(11 * time.Second)

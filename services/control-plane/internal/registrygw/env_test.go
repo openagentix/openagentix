@@ -53,6 +53,7 @@ type env struct {
 	log    *safeBuf
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	tweak  func(*registrygw.Config) // a change to the reconciler's configuration, applied by restart
 }
 
 func policy() *catalog.PolicyRegistry {
@@ -164,7 +165,11 @@ func (e *env) restart(c registrygw.KubeClient, ad *toolhive.Adapter) {
 		e.t.Fatal(err)
 	}
 	e.ctl, e.ad = ctl, ad
-	e.rec = registrygw.New(registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: e.caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins})
+	cfg := registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: e.caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins}
+	if e.tweak != nil {
+		e.tweak(&cfg)
+	}
+	e.rec = registrygw.New(cfg)
 }
 
 func (e *env) start() {

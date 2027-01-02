@@ -3,13 +3,16 @@ package registrygw_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
 )
 
 // ADR 0033 Amendment 9: the controller checks a render against the cluster before it writes. Every object of a render is sent as a dry-run apply (dryRun=All:
@@ -351,5 +354,136 @@ func TestAServerVersionWithAUrlTheGuardRefusesIsNotAcceptedAndCostsNoRequestToTh
 				t.Errorf("served %q, gateways %v", e.served("lookup"), e.gateways())
 			}
 		})
+	}
+}
+
+// A gateway that an earlier attempt left incomplete (the process stopped before the seal) is not removed by a refusal of the check: the check wrote nothing, so
+// there is nothing of this attempt to take back (ADR 0033 Amendment 9, point 1). It is completed when the check is accepted.
+func TestARefusedCheckKeepsAnIncompleteGatewayAsItIs(t *testing.T) {
+	sentence := chartSentence(t, "NetworkPolicy: ingress only")
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	gwn := e.gateway("lookup", "1")
+	// first process: the draft and the children are written and the seal fails every time, so the gateway stays incomplete
+	var real atomic.Int32
+	var sealFailed atomic.Bool
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "PATCH" && !r.DryRun() && strings.HasSuffix(r.Path, "/virtualmcpservers/"+gwn) && real.Add(1) >= 2 {
+			sealFailed.Store(true)
+			return status(500, "InternalError", "x")
+		}
+		return 0, nil, false
+	}
+	e.start()
+	until(t, "the seal was refused with a server error", sealFailed.Load)
+	e.stop()
+	obj, ok := e.srv.Get("virtualmcpservers", tools, gwn)
+	if !ok {
+		t.Fatal("control: the incomplete gateway is there")
+	}
+	uid := kube.Meta(obj).String("uid")
+	// second process: the cluster refuses the render at the check
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "PATCH" && r.DryRun() && strings.Contains(r.Path, "/namespaces/"+tools+"/networkpolicies/") {
+			return status(403, "Forbidden", denied("openagentix-control-plane-guard-registry-gateway", sentence))
+		}
+		return 0, nil, false
+	}
+	mark := len(e.srv.Requests())
+	e.restart(e.cl, nil)
+	e.start()
+	until(t, "the reason is RenderRefused", func() bool { r, _ := e.reason(); return r == "RenderRefused" })
+	time.Sleep(300 * time.Millisecond)
+	if n := e.realWrites(mark); n != 0 {
+		t.Errorf("%d real writes (a write or a delete) after a refused check", n)
+	}
+	now, ok := e.srv.Get("virtualmcpservers", tools, gwn)
+	if !ok || kube.Meta(now).String("uid") != uid {
+		t.Errorf("the incomplete gateway was removed or replaced by a refused check (there: %v)", ok)
+	}
+}
+
+// After a start every version that was refused before is checked once, and with no spread they would all be checked in the same instant. The first check of
+// each version that has no gateway is put off by a random part of Config.StartSpread, in the window of the start only (ADR 0033 Amendment 9, point 4).
+func TestTheFirstChecksAfterAStartAreSpreadOverTheStartWindow(t *testing.T) {
+	const profiles = 12
+	const spread = 480 * time.Millisecond
+	e := newEnv(t, registrygw.Caps{PerNamespace: 40, Total: 200})
+	var mu sync.Mutex
+	first := map[string]time.Time{}
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "PATCH" && r.DryRun() && strings.Contains(r.Path, "/namespaces/"+tools+"/virtualmcpservers/") {
+			mu.Lock()
+			if _, ok := first[r.Path]; !ok {
+				first[r.Path] = time.Now()
+			}
+			mu.Unlock()
+		}
+		return 0, nil, false
+	}
+	server, h := e.scene("p0")
+	e.publishApproved("p0", "1", server, h)
+	for i := 1; i < profiles; i++ {
+		name := fmt.Sprintf("p%d", i)
+		e.item("toolprofiles", team, name)
+		e.publishApproved(name, "1", server, h)
+	}
+	var calls atomic.Int32
+	e.tweak = func(c *registrygw.Config) {
+		c.StartSpread = spread
+		c.Jitter = func() float64 { return float64(calls.Add(1)-1) / profiles } // 0, 1/12 ... 11/12: a fixed draw
+	}
+	e.restart(e.cl, nil)
+	e.start()
+	until(t, "every version was checked", func() bool { mu.Lock(); defer mu.Unlock(); return len(first) == profiles })
+	mu.Lock()
+	defer mu.Unlock()
+	lo, hi := time.Now(), time.Time{}
+	for _, at := range first {
+		if at.Before(lo) {
+			lo = at
+		}
+		if at.After(hi) {
+			hi = at
+		}
+	}
+	if d := hi.Sub(lo); d < spread/2 {
+		t.Errorf("the first checks of %d versions came within %v of each other, want them spread over more than %v", profiles, d, spread/2)
+	}
+}
+
+// The controller's own cache of the children is filled by a list and a watch, and it can be behind the gateway's. A child that the cache does not know yet
+// but that the read of its name finds as the controller's own is not missing: nothing is checked and nothing is written for it. (Without this, a pass that a
+// fast machine starts between two events sends a check and a write for an object that is there.)
+func TestAChildThatTheCacheDoesNotKnowYetButTheReadFindsIsNotWrittenAgain(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	gwn := e.gateway("lookup", "1")
+	e.start()
+	until(t, "the gateway", func() bool { return e.has(gwn) })
+	e.report(gwn, true)
+	until(t, "ready", func() bool { s, _, _ := e.ready("lookup"); return s == "True" })
+	e.stop()
+	// a new process whose list of the network policies is behind: it is empty, and so is the watch
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "GET" && strings.Contains(r.Path, "/namespaces/"+tools+"/networkpolicies") && !strings.Contains(r.Query, "fieldSelector") {
+			if strings.Contains(r.Query, "watch=true") {
+				return 200, map[string]any{}, true
+			}
+			return 200, map[string]any{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicyList", "metadata": map[string]any{"resourceVersion": "1"}, "items": []any{}}, true
+		}
+		return 0, nil, false
+	}
+	mark := len(e.srv.Requests())
+	e.restart(e.cl, nil)
+	e.start()
+	until(t, "ready again", func() bool { s, _, _ := e.ready("lookup"); return s == "True" })
+	time.Sleep(300 * time.Millisecond)
+	for _, r := range e.srv.Requests()[mark:] {
+		if inTools(r) && r.Method != "GET" && strings.Contains(r.Path, "/networkpolicies/") {
+			t.Errorf("a network policy that is there was checked or written again: %s %s dry=%v", r.Method, r.Path, r.DryRun())
+		}
 	}
 }

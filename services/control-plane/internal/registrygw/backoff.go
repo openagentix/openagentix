@@ -35,3 +35,7 @@ func nextGate(prev gate, had bool, key, msg string, now time.Time, first, max ti
 	}
 	return gate{at: now, until: now.Add(waitAfter(n, first, max)), key: key, fails: n, msg: msg}
 }
+
+// holds is true while a refused render must not be checked again: its inputs are the same as at the last failure and its wait has not passed. When an input
+// changed, it is false, and the render is checked at once.
+func (g gate) holds(key string, now time.Time) bool { return g.key == key && now.Before(g.until) }
