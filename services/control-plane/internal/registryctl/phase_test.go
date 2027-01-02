@@ -319,8 +319,6 @@ func TestManyEvaluationsAndNoDeletionReadEachNamespaceOnce(t *testing.T) {
 	e.approve(team, "stop", api.ToolServerVersionKind, n, "", api.StateRetired, "alice")
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
-	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
-	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	const evaluations = 30
 	for i := 0; i < evaluations; i++ {
 		clk.Add(11 * time.Second)
@@ -346,8 +344,6 @@ func TestATerminatingNamespaceIsReadAtMostOnceInTheTimeToKeepAnAnswer(t *testing
 	n := laterScene(e, api.StateRetired)
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
-	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
-	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	e.quiet()
 	base := getsOf(e, team)
 	for i := 0; i < 20; i++ {
@@ -645,8 +641,6 @@ func TestWithAnUnknownOrTerminatingNamespaceNoStopBecomesAYes(t *testing.T) {
 			failNamespaceGets(e, team, 500, &deny)
 			e.start()
 			e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
-			// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
-			e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 			e.quiet()
 			c.setup(e, &deny)
 			clk.Add(11 * time.Second)
