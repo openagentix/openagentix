@@ -178,6 +178,7 @@ func TestANeedNeverRendersARetiredVersion(t *testing.T) {
 	until(t, "gateway 1", func() bool { return e.has(g1) })
 	e.approve(team, "ap-retire", "ToolProfileVersion", name, "", "Retired")
 	until(t, "gateway 1 is gone", func() bool { return !e.has(g1) })
+	until(t, "its link is gone", func() bool { return len(e.links()) == 0 })
 	e.rec.Need("agents/a1", team, "lookup", "1")
 	stays(t, "no gateway for a retired version, whatever an agent says", 400_000_000, func() bool { return !e.has(g1) && len(e.links()) == 0 })
 }
