@@ -301,7 +301,7 @@ func TestRegistryGuardKeyAllowlists(t *testing.T) {
 				l = append(l, m{"name": n, "effect": "read"})
 			}
 			s["tools"] = l
-			s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 2028)
+			s["source"].(m)["remote"].(m)["url"] = "https://mcp.example/" + strings.Repeat("a", 988)
 		}), allow, ""),
 		cr("allow: a profile version with 16 servers and 256 tools", "toolprofileversions", sp(tpvBy("alice"), func(s m) {
 			var l []any
@@ -587,7 +587,7 @@ func maxName(n int, fill string) string { return strings.Repeat(fill, n) }
 func TestRegistryGuardCostOfTheLargestObjects(t *testing.T) {
 	e := regEngine(t)
 	long := func(n int) string { return strings.Repeat("a", n) }
-	// a server version: names of 40, a user of 256, a URL of 2048, 256 tools of 64 characters, the longest credential header and key
+	// a server version: names of 40, a user of 256, a URL of 1008, 256 tools of 64 characters, the longest credential header and key
 	var l []any
 	for i := 0; i < 256; i++ {
 		l = append(l, m{"name": fmt.Sprintf("%s%03d", long(61), i), "effect": "read"})
@@ -597,7 +597,7 @@ func TestRegistryGuardCostOfTheLargestObjects(t *testing.T) {
 	tsv := edit(tsvBy(long(256)), func(s m) {
 		s["toolServer"], s["version"] = item, ver
 		s["tools"] = l
-		s["source"] = m{"remote": m{"url": "https://mcp.example/" + long(2048-len("https://mcp.example/")), "transport": "streamable-http",
+		s["source"] = m{"remote": m{"url": "https://mcp.example/" + long(1008-len("https://mcp.example/")), "transport": "streamable-http",
 			"credential": m{"header": "A" + long(63), "key": long(253)}}}
 	})
 	tsv["metadata"] = m{"name": item + "." + ver, "namespace": long(63)}

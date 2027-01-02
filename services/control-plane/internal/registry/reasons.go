@@ -70,7 +70,7 @@ var Codes = []CodeDoc{
 	{CodeAllRetired, "item", "every version is retired or blocked", "ToolServer/Ready"},
 	{CodeServerRetired, "item,version", "a server version the profile version pins is retired", "ToolProfile/Ready"},
 	{CodeNotRendered, "item,version", "a cap of the tool gateways, a name collision, or a gateway that is not ready yet holds the version back", "ToolProfile/Ready"},
-	{CodeRenderRefused, "item,version", "the cluster refused to write the tool gateway of the version (an admission policy, a schema or a right), and a name is not taken; the message repeats the chart's own policy sentence when there is one", "ToolProfile/Ready"},
+	{CodeRenderRefused, "item,version", "the cluster refused the tool gateway of the version when the controller checked it with a dry run, before any write (or refused a write after the check accepted it): an admission policy, a schema or a right, and a name is not taken; the message repeats the chart's own policy sentence when there is one; it is checked again at a longer wait each time (ADR 0033 Amendment 9)", "ToolProfile/Ready"},
 	{CodeToolRetired, "resolution", "the version the agent uses is retired: its tools stop", ""},
 	{CodeToolBlocked, "resolution", "the version the agent uses is on the deny list: its tools stop", ""},
 	{CodeUnknown, "resolution", "an object that is needed is not in the cache: nothing is changed, try again (this is not a refusal)", ""},

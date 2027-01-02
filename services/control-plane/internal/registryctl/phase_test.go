@@ -77,6 +77,8 @@ func TestAStopIsNotLiftedByAnAnswerThatWasReadBeforeTheDeletion(t *testing.T) {
 			n := laterScene(e, api.StateRetired)
 			e.start()
 			e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+			// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+			e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 			// another item loses its approval: the controller has read the namespace as Active, a moment ago
 			e.deleteObj(api.RegistryApprovalKind, team, "ook")
 			e.waitStatus("toolserverversions", team, "other.1", stateIs("Lapsed"))
@@ -239,6 +241,8 @@ func TestAnAnswerReadBeforeADeletionDoesNotCountForACopyThatHoldsIt(t *testing.T
 	}
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	e.quiet()
 	armed.Store(true)
 	e.deleteObj(api.RegistryApprovalKind, team, "ook") // the evaluation that follows reads the phase, and the read waits
@@ -293,6 +297,8 @@ func TestABreakGlassDeletionInANamespaceThatIsNotTerminatingLiftsTheStopWithOneR
 	n := laterScene(e, api.StateRetired)
 	e.start()
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	e.quiet()
 	before := getsOf(e, team)
 	e.deleteObj(api.RegistryApprovalKind, team, "stop")
@@ -390,6 +396,8 @@ func TestANamespaceWhosePhaseWasNeverReadIsNotEvaluated(t *testing.T) {
 	}
 	deny.Store(false)
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 	until(t, "loaded", func() bool { _, ok := notInSync(e, team); return !ok })
 	theControllerNeverListsOrWatchesNamespaces(t, e)
 }
@@ -411,6 +419,8 @@ func TestThePlatformNamespaceWhosePhaseWasNeverReadStopsEveryNamespace(t *testin
 	}
 	deny.Store(false)
 	e.waitStatus("toolserverversions", team, n, stateIs("Retired"))
+	// the controller has read the approval of the other item, or its deletion would never be seen as a lapse
+	e.waitStatus("toolserverversions", team, "other.1", stateIs("Approved"))
 }
 
 // A restart: a controller that starts on a terminating namespace reads the phase before it writes anything, and a status of an earlier run is rewritten.

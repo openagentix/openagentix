@@ -20,10 +20,10 @@ func TestTheGatewayKubeHasNoMethodThatCouldTouchASecret(t *testing.T) {
 	for i := 0; i < typ.NumMethod(); i++ {
 		names = append(names, typ.Method(i).Name)
 	}
-	want := map[string]bool{"Kinds": true, "List": true, "Watch": true, "GetGateway": true, "Lookup": true, "Apply": true, "DeleteIfUID": true}
+	want := map[string]bool{"Kinds": true, "List": true, "Watch": true, "GetGateway": true, "Lookup": true, "Apply": true, "DryRunApply": true, "DeleteIfUID": true}
 	for _, n := range names {
 		if !want[n] {
-			t.Errorf("method %s is not one of the seven the gateway controller is allowed (every delete carries a uid precondition: there is no delete by name): a new one needs the ADR and a review", n)
+			t.Errorf("method %s is not one of the eight the gateway controller is allowed (every delete carries a uid precondition: there is no delete by name): a new one needs the ADR and a review", n)
 		}
 		if strings.Contains(strings.ToLower(n), "secret") {
 			t.Errorf("method %s", n)
@@ -65,6 +65,10 @@ func (r *rec) Get(_ context.Context, res kube.Resource, _, _ string) (kube.Objec
 func (r *rec) ApplyObject(_ context.Context, res kube.Resource, _, _ string, _ kube.Object) (kube.Object, error) {
 	r.calls = append(r.calls, "apply "+res.Plural)
 	return kube.Object{"metadata": map[string]any{"uid": "u"}}, nil
+}
+func (r *rec) ApplyDryRun(_ context.Context, res kube.Resource, _, _ string, _ kube.Object) error {
+	r.calls = append(r.calls, "dryrun "+res.Plural)
+	return nil
 }
 func (r *rec) ListNamed(_ context.Context, res kube.Resource, _, _ string) ([]kube.Object, error) {
 	r.calls = append(r.calls, "named "+res.Plural)

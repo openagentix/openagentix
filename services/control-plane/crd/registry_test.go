@@ -253,7 +253,7 @@ func TestSizeLimitsOfTheADR(t *testing.T) {
 		t.Error("a tool name is at most 64 characters")
 	}
 	if dig(t, tsv, "source", "properties", "remote", "properties", "url", "maxLength") != float64(api.MaxURLLength) {
-		t.Error("a URL is at most 2048 bytes")
+		t.Error("a URL is at most 1008 bytes (1000 after the scheme, ADR 0033 Amendment 9)")
 	}
 	tpv := dig(t, schemaOf(t, loadFile(t, "toolprofileversion.yaml")), "properties", "spec", "properties")
 	if dig(t, tpv, "servers", "maxItems") != float64(api.MaxProfileServers) || dig(t, tpv, "servers", "items", "properties", "tools", "maxItems") != float64(api.MaxToolsPerReference) {

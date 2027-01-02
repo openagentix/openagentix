@@ -145,12 +145,20 @@ func versionOf(object, item string) string { return strings.TrimPrefix(object, i
 // that has not seen the gateway of that version report ready. Such a version is a hint: it keeps the gateway it has, and no gateway is made for it. It is false
 // when the served version was evaluated in this process (ADR 0033 Amendment 8).
 func (c *Controller) ProfileServed(ns, name string) (res *registry.ItemResult, pres Presence, stored bool) {
-	res, pres = c.Profile(ns, name)
+	res, pres, hint := c.profile(ns, name)
 	if res == nil {
 		return res, pres, false
 	}
+	k := Key{ns, api.ToolProfileKind, name}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st := c.storedServed[Key{ns, api.ToolProfileKind, name}]
+	st := c.storedServed[k]
+	if _, seen := c.lastServed[k]; !seen && st == "" && hint != "" && hint == res.ServedObject {
+		// the status controller has not come to this profile in this process yet (it sets the mark when it does, by the same rule), and this answer rests on the
+		// stored status alone: the mark must not depend on which of the two controllers asks first
+		if f := c.facts[k]; f == nil || f.Versions[res.ServedObject].Ready != "True" {
+			st = hint
+		}
+	}
 	return res, pres, st != "" && st == res.ServedObject
 }

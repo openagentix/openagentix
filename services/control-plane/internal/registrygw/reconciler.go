@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +41,15 @@ type Config struct {
 	Kube    Kube
 	Caps    Caps
 	Log     *slog.Logger
-	Backoff time.Duration // the wait after a failed pass or list (10 seconds)
+	Backoff time.Duration // the first wait after a failed pass, a refused render or a taken name, and the wait after a failed list (10 seconds)
+	// MaxBackoff is the longest wait of a version whose pass fails, whose render the cluster refuses or whose name is taken again and again: the wait doubles
+	// from Backoff to this (10 minutes), and starts again from Backoff when the inputs of the render change (ADR 0033 Amendment 9).
+	MaxBackoff time.Duration
+	// StartSpread spreads the first check of the versions that have no gateway over this time after the start (0 is off). After a restart every version that
+	// was refused before is refused again, and with no spread all of them would be checked in the same instant. main sets it to Backoff. Jitter returns a number
+	// from 0 up to 1 (a test sets it; the default is a random one).
+	StartSpread time.Duration
+	Jitter      func() float64
 	// AllowedOrigins are the remote origins the operator listed (registry.allowedRemoteOrigins). A server whose host is inside the cluster gets a private
 	// endpoint only when its origin is one of them.
 	AllowedOrigins []string
@@ -57,11 +66,14 @@ type Reconciler struct {
 	gws      map[string]*ownGW                     // the controller's own gateways by name
 	byProf   map[registryctl.Key]map[string]*ownGW // the same, by profile item, then by version string
 	perNS    map[string]int
-	waiting  map[registryctl.Key]struct{} // profile items that wait for a free place under a cap
-	kids     map[string]*ownKid           // the controller's own children (by kind plural and name), so that a missing one is seen without a request
-	kindOK   []bool                       // for each kind, whether its first list was read and its watch is running
-	collided map[string]gate              // gateway name -> when a name of the gateway was found taken or its render was refused, and the sentence of the status (bounded at 1000)
-	warned   map[string]bool              // what was already logged once (a name that is not ours, a collision); bounded
+	waiting  map[registryctl.Key]struct{}  // profile items that wait for a free place under a cap
+	kids     map[string]*ownKid            // the controller's own children (by kind plural and name), so that a missing one is seen without a request
+	kindOK   []bool                        // for each kind, whether its first list was read and its watch is running
+	collided map[string]gate               // gateway name -> when a name of the gateway was found taken or its render was refused, when it may be tried again, and the sentence of the status (bounded at 1000)
+	runAt    time.Time                     // when Run started
+	spread   map[registryctl.Key]time.Time // profile item -> not before when its first check was put off, in the window of the start
+	passFail map[registryctl.Key]int       // profile item -> passes that failed in a row (removed at the first pass that works, so bounded by the profiles that exist)
+	warned   map[string]bool               // what was already logged once (a name that is not ours, a collision); bounded
 
 	q      *queue
 	syncCh chan struct{}
@@ -76,11 +88,16 @@ type ownGW struct {
 	obj  kube.Object
 }
 
-// gate is what the reconciler keeps of a gateway whose write was stopped: nothing is written for it again before the backoff has passed, or its own writes (and
-// deletes) would start the pass again and again.
+// gate is what the reconciler keeps of a gateway whose render was refused or whose name was found taken: nothing is checked or written for the same render again
+// before until, or the pass would start again and again. Each failure of the same render doubles the wait (backoff.go); a render with other inputs starts over.
 type gate struct {
-	at  time.Time
-	msg string
+	at    time.Time
+	until time.Time
+	prof  registryctl.Key // the profile item of the version, so that the state goes with it
+	ver   string          // the version string, so that the state goes with the version
+	key   string          // the inputs of the render (renderKey)
+	fails int             // failures in a row of this render
+	msg   string
 }
 
 // ownKid is the cache entry of one child object: the gateway its label names, the profile version its annotations name, its uid, and the uid of the owner its
@@ -102,11 +119,14 @@ func New(cfg Config) *Reconciler {
 	if cfg.Backoff <= 0 {
 		cfg.Backoff = 10 * time.Second
 	}
+	if cfg.MaxBackoff < cfg.Backoff {
+		cfg.MaxBackoff = max(cfg.Backoff, 10*time.Minute)
+	}
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	r := &Reconciler{cfg: cfg, allowed: map[string]bool{}, gws: map[string]*ownGW{}, byProf: map[registryctl.Key]map[string]*ownGW{}, perNS: map[string]int{}, waiting: map[registryctl.Key]struct{}{},
-		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, collided: map[string]gate{}, q: newQueue(), syncCh: make(chan struct{})}
+		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, collided: map[string]gate{}, passFail: map[registryctl.Key]int{}, q: newQueue(), syncCh: make(chan struct{})}
 	for _, o := range cfg.AllowedOrigins {
 		if n, ok := registry.NormalOrigin(o); ok {
 			r.allowed[n] = true
@@ -135,6 +155,9 @@ func (r *Reconciler) allSynced() bool {
 
 // Run keeps the cache of the controller's own gateways and handles the queue until ctx is done.
 func (r *Reconciler) Run(ctx context.Context) error {
+	r.mu.Lock()
+	r.runAt = time.Now()
+	r.mu.Unlock()
 	var wg sync.WaitGroup
 	for kind := 0; kind < r.cfg.Kube.Kinds(); kind++ {
 		wg.Add(1)
@@ -454,11 +477,20 @@ func (r *Reconciler) handle(ctx context.Context, k registryctl.Key) {
 		r.q.addAfter(k, r.cfg.Backoff) // the list of our own objects is not in sync: what exists is not known, so nothing is created or removed
 		return
 	}
-	if err := r.reconcile(ctx, k); err != nil {
-		if ctx.Err() == nil {
-			r.cfg.Log.Warn("a pass over a tool profile failed: it is tried again", "outcome", "pass_failed", "namespace", k.NS, "profile", k.Name, "err", err)
-			r.q.addAfter(k, r.cfg.Backoff)
-		}
+	err := r.reconcile(ctx, k)
+	r.mu.Lock()
+	n := 0
+	if err == nil {
+		delete(r.passFail, k)
+	} else if ctx.Err() == nil {
+		r.passFail[k]++
+		n = r.passFail[k]
+	}
+	r.mu.Unlock()
+	if err != nil && ctx.Err() == nil {
+		wait := waitAfter(n, r.cfg.Backoff, r.cfg.MaxBackoff)
+		r.cfg.Log.Warn("a pass over a tool profile failed: it is tried again, and the wait grows with each failure in a row", "outcome", "pass_failed", "namespace", k.NS, "profile", k.Name, "err", err, "wait", wait.String())
+		r.q.addAfter(k, wait)
 	}
 }
 
@@ -655,6 +687,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 	for _, v := range want {
 		wantSet[v.Version] = true
 	}
+	r.pruneGates(k, wantSet) // the wait state of a version that is not wanted any more, or of a profile that is gone, is removed with it
 
 	// 1. what nobody asks for is removed at once: a retired, blocked, lapsed or gone version, a namespace that is not served. The set of wanted versions is
 	// computed from the decision logic at every pass, never from what exists, so a gateway that is gone is not made again unless it is wanted.
@@ -716,20 +749,22 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 			continue
 		}
 		cur := have[v.Version]
+		key := renderKey(gw, out)
 		r.mu.Lock()
 		gt, gated := r.collided[gw.Name]
 		r.mu.Unlock()
-		if gated && time.Since(gt.at) < r.cfg.Backoff {
-			// a name was found taken, or the render was refused, a moment ago: nothing is written again before the backoff, or our own writes would start the pass
-			// again and again
+		if gated && gt.holds(key, time.Now()) {
+			// a name was found taken, or the render was refused, a moment ago, and nothing that the render is made from has changed: nothing is checked or
+			// written again before the wait has passed, and the wait grows with each failure in a row
 			held[vk] = gt.msg
 			facts.Versions[v.Name] = registryctl.VersionGateway{NotRendered: gt.msg}
-			r.q.addAfter(k, r.cfg.Backoff)
+			r.q.addAfter(k, time.Until(gt.until))
 			continue
 		}
-		// stopped is called with the error of a write. A name that is taken (read by the preflight, a 409, or the chart's own refusal to take an object) removes
-		// every object of the controller for the version (clean): the rule is checked by every pass, and a failed delete is returned and tried again. A refusal that
-		// the render causes (403, 422) keeps a complete gateway as it was, and removes one that was never complete.
+		// stopped is called with the error of a check or a write. A name that is taken (read by the preflight, a 409, or the chart's own refusal to take an
+		// object) removes every object of the controller for the version (clean): the rule is checked by every pass, and a failed delete is returned and tried
+		// again. A refusal that the render causes (403, 422) of the check (nothing was written) writes and deletes nothing, and a complete gateway stays as it
+		// was. A refusal of a real write, after a check that accepted it, keeps a complete gateway and removes one that was never complete.
 		stopped := func(err error) bool {
 			var msg string
 			var cleanNow bool
@@ -742,21 +777,18 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 				})
 			case errors.As(err, &rr):
 				msg = refusal(gw, rr)
-				r.mu.Lock()
-				c := r.gws[gw.Name]
-				r.mu.Unlock()
-				cleanNow = c != nil && c.id.Fingerprint == "" // a gateway that was never complete
-				r.cfg.Log.Warn("a tool gateway is refused by the cluster: it is tried again at the backoff", "outcome", "render_refused", "namespace", k.NS, "profile", k.Name, "version", v.Version, "gateway", gw.Name, "code", rr.code, "policy", rr.sentence)
+				if !rr.checked {
+					r.mu.Lock()
+					c := r.gws[gw.Name]
+					r.mu.Unlock()
+					cleanNow = c != nil && c.id.Fingerprint == "" // a gateway that was never complete
+				}
+				r.cfg.Log.Warn("a tool gateway is refused by the cluster: it is tried again at a longer wait each time", "outcome", "render_refused", "namespace", k.NS, "profile", k.Name, "version", v.Version, "gateway", gw.Name, "code", rr.code, "policy", rr.sentence, "checked", rr.checked)
 			default:
 				return false
 			}
-			r.mu.Lock()
-			if len(r.collided) >= 1000 {
-				r.collided = map[string]gate{}
-			}
-			r.collided[gw.Name] = gate{at: time.Now(), msg: msg}
-			r.mu.Unlock()
-			r.q.addAfter(k, r.cfg.Backoff)
+			ng := r.holdGate(k, v.Version, gw.Name, key, msg, time.Now())
+			r.q.addAfter(k, time.Until(ng.until))
 			held[vk] = msg
 			facts.Versions[v.Name] = registryctl.VersionGateway{NotRendered: msg}
 			if cleanNow {
@@ -765,6 +797,16 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 				}
 			}
 			return true
+		}
+		if cur == nil {
+			if d := r.startDelay(k); d > 0 {
+				// the first check of a version with no gateway is put off by a random part of the start window, so that the checks of all versions that a restart
+				// finds refused are not sent in one instant
+				held[vk] = "the tool gateway of version " + v.Version + " is checked a moment after the controller starts (the first checks are spread over " + r.cfg.StartSpread.String() + ")"
+				facts.Versions[v.Name] = registryctl.VersionGateway{NotRendered: held[vk]}
+				r.q.addAfter(k, d)
+				continue
+			}
 		}
 		switch {
 		case cur == nil:
@@ -987,7 +1029,8 @@ func (r *Reconciler) missing(out Rendered) []kube.Manifest {
 // preflight reads, from the API server, what is at the name of each manifest that the label-selected cache does not know as the controller's. Nothing is written
 // before all of them are known to be free or the controller's own for this profile version (ADR 0033 Amendment 7, point 10). errNameTaken says that a name
 // holds an object that does not carry the full identity of this version. A read that fails is returned as it is: nothing was written, and the pass tries again.
-func (r *Reconciler) preflight(ctx context.Context, g Gateway, need []kube.Manifest) error {
+func (r *Reconciler) preflight(ctx context.Context, g Gateway, need []kube.Manifest) (present map[string]bool, err error) {
+	present = map[string]bool{}
 	for _, m := range need {
 		k := kidKey(m)
 		r.mu.Lock()
@@ -1003,17 +1046,18 @@ func (r *Reconciler) preflight(ctx context.Context, g Gateway, need []kube.Manif
 		}
 		o, err := r.cfg.Kube.Lookup(ctx, m)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if o == nil {
 			continue
 		}
 		id, gw, ok := r.cfg.Tools.OwnedIdentity(o)
 		if !ok || gw != g.Name || id.Namespace != g.Namespace || id.Profile != g.Profile || id.Version != g.Version {
-			return errNameTaken
+			return nil, errNameTaken
 		}
+		present[k] = true
 	}
-	return nil
+	return present, nil
 }
 
 // denialTakesObject is the sentence of the chart's gateway guard that refuses an update of an object that does not carry the controller's labels: an apply over an
@@ -1025,35 +1069,65 @@ const denialTakesObject = "a gateway object: an update may not change a label or
 type renderRefused struct {
 	code     int
 	sentence string
+	// checked is true when the refusal is the answer to a dry run: nothing was written.
+	checked bool
 }
 
 func (e *renderRefused) Error() string { return fmt.Sprintf("the write was refused (%d)", e.code) }
 
 // refusal is the sentence of a version whose render was refused. It repeats the chart's own sentence when there is one and no other text of the API server's.
 func refusal(g Gateway, e *renderRefused) string {
+	if e.checked {
+		s := "RenderRefused: the cluster refused the tool gateway of version " + g.Version + " when the controller checked it before it wrote (HTTP " + fmt.Sprint(e.code) + ")"
+		if e.sentence != "" {
+			s += ": " + e.sentence
+		}
+		return s + ". Nothing was written. It is checked again, at a longer wait each time, and at once when the version or its servers change (ADR 0033 Amendment 9)"
+	}
 	s := "RenderRefused: the cluster refused to write the tool gateway of version " + g.Version + " (HTTP " + fmt.Sprint(e.code) + ")"
 	if e.sentence != "" {
 		s += ": " + e.sentence
 	}
-	return s + ". It is tried again, and a gateway that was never complete is removed first (ADR 0033 Amendment 8)"
+	return s + ". It is tried again at a longer wait each time, and a gateway that was never complete is removed first (ADR 0033 Amendments 8 and 9)"
 }
 
 // write applies one manifest. A conflict (409), or the chart's own refusal to take an object, is errNameTaken. Another 403 or 422 is a renderRefused.
 func (r *Reconciler) write(ctx context.Context, m kube.Manifest) (kube.Object, error) {
 	o, err := r.cfg.Kube.Apply(ctx, m)
 	if err != nil {
-		var e *kube.Error
-		if errors.As(err, &e) {
-			switch {
-			case e.Code == 409 || (e.Code == 403 || e.Code == 422) && e.Denial == denialTakesObject:
-				return nil, fmt.Errorf("%w (%d)", errNameTaken, e.Code)
-			case e.Code == 403 || e.Code == 422:
-				return nil, &renderRefused{code: e.Code, sentence: e.Denial}
-			}
-		}
-		return nil, err
+		return nil, classify(err, false)
 	}
 	return o, nil
+}
+
+// classify turns the error of an apply or a dry run into errNameTaken, a renderRefused, or the error as it is.
+func classify(err error, checked bool) error {
+	var e *kube.Error
+	if errors.As(err, &e) {
+		switch {
+		case e.Code == 409 || (e.Code == 403 || e.Code == 422) && e.Denial == denialTakesObject:
+			return fmt.Errorf("%w (%d)", errNameTaken, e.Code)
+		case e.Code == 403 || e.Code == 422:
+			return &renderRefused{code: e.Code, sentence: e.Denial, checked: checked}
+		}
+	}
+	return err
+}
+
+// dryRunOwner is the uid that the owner references of the children carry in a dry run of a gateway that does not exist yet. Nothing checks that an owner exists
+// when an object is made (the cluster's garbage collection does, and a dry run stores nothing), and the chart's guard asks only that the uid is a string.
+const dryRunOwner = "00000000-0000-4000-8000-000000000000"
+
+// check sends each manifest as a dry-run apply, in the order given, and stops at the first one that is refused. It writes nothing. A refusal of the render
+// (403, 422) is a renderRefused with checked set, a taken name is errNameTaken, and any other error (the API server is down, a webhook failed) is returned as
+// it is: nothing was written, and the pass is tried again at its own, growing wait.
+func (r *Reconciler) check(ctx context.Context, ms []kube.Manifest) error {
+	for _, m := range ms {
+		if err := r.cfg.Kube.DryRunApply(ctx, m); err != nil {
+			return classify(err, true)
+		}
+	}
+	return nil
 }
 
 // create makes a gateway that the controller does not have: all seven names are read first, then the gateway is applied (without its seal), the other six are
@@ -1061,7 +1135,16 @@ func (r *Reconciler) write(ctx context.Context, m kube.Manifest) (kube.Object, e
 // server refuses leaves what was made: the next pass reads the names again, and a taken name removes all of it (clean), so nothing depends on this attempt.
 func (r *Reconciler) create(ctx context.Context, g Gateway, out Rendered) error {
 	need := append([]kube.Manifest{out.Draft}, out.Children...)
-	if err := r.preflight(ctx, g, need); err != nil {
+	if _, err := r.preflight(ctx, g, need); err != nil {
+		return err
+	}
+	// the check: every object of the render, as the real writes will send it (the children name a placeholder owner: the gateway does not exist yet). It comes
+	// after the read of the names, so that no request of any kind goes to an object that somebody else made
+	owned, err := r.cfg.Tools.GatewayObjects(g, dryRunOwner)
+	if err != nil {
+		return err
+	}
+	if err := r.check(ctx, append(append([]kube.Manifest{out.Draft}, owned.Children...), out.Primary)); err != nil {
 		return err
 	}
 	o, err := r.write(ctx, out.Draft)
@@ -1093,7 +1176,14 @@ func (r *Reconciler) update(ctx context.Context, g Gateway, out Rendered, cur *o
 		}
 		uid = kube.Meta(o).String("uid")
 	}
-	if err := r.preflight(ctx, g, out.Children); err != nil {
+	if _, err := r.preflight(ctx, g, out.Children); err != nil {
+		return err
+	}
+	owned, err := r.cfg.Tools.GatewayObjects(g, uid)
+	if err != nil {
+		return err
+	}
+	if err := r.check(ctx, append(append([]kube.Manifest{}, owned.Children...), out.Primary)); err != nil {
 		return err
 	}
 	return r.finish(ctx, g, out, uid)
@@ -1119,7 +1209,22 @@ func (r *Reconciler) writeMissing(ctx context.Context, g Gateway, out Rendered, 
 			some = append(some, c)
 		}
 	}
-	if err := r.preflight(ctx, g, some); err != nil {
+	present, err := r.preflight(ctx, g, some)
+	if err != nil {
+		return err
+	}
+	// a child that the cache does not know yet and that the read found as this version's own is there: it is not missing, and nothing is written for it
+	var absent []kube.Manifest
+	for _, c := range some {
+		if !present[kidKey(c)] {
+			absent = append(absent, c)
+		}
+	}
+	some = absent
+	if len(some) == 0 {
+		return nil
+	}
+	if err := r.check(ctx, some); err != nil {
 		return err
 	}
 	return r.writeChildren(ctx, g, some, cur.uid)
@@ -1180,4 +1285,60 @@ func identityOf(g Gateway, out Rendered) Identity {
 // Enqueue asks for one pass over a profile item. The events ask for passes by themselves; this is for a caller that has a reason of its own (and for tests).
 func (r *Reconciler) Enqueue(namespace, profile string) {
 	r.q.add(registryctl.Key{NS: namespace, Kind: api.ToolProfileKind, Name: profile})
+}
+
+// holdGate records one more failure of the render of a version and returns its gate. The state is kept for each gateway name and goes with its version
+// (pruneGates), so it is bounded by the profile versions that exist, and it is never thrown away as a whole: a version that is waiting is never put back to
+// the first wait.
+func (r *Reconciler) holdGate(k registryctl.Key, ver, name, key, msg string, now time.Time) gate {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	prev, had := r.collided[name]
+	g := nextGate(prev, had, key, msg, now, r.cfg.Backoff, r.cfg.MaxBackoff)
+	g.prof, g.ver = k, ver
+	r.collided[name] = g
+	return g
+}
+
+// pruneGates removes the wait state of the versions of a profile that are not in keep (the versions the pass wants). A profile that is gone wants none.
+func (r *Reconciler) pruneGates(k registryctl.Key, keep map[string]bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, g := range r.collided {
+		if g.prof == k && !keep[g.ver] {
+			delete(r.collided, name)
+		}
+	}
+}
+
+// startDelay is the time to put off the first check of a profile item in the window of the start (Config.StartSpread after Run began). The time is drawn once
+// for each item and kept as a moment, so that a pass that an event starts earlier is put off again until that moment. It is zero outside the window, when the
+// moment has passed, and when the spread is off.
+func (r *Reconciler) startDelay(k registryctl.Key) time.Duration {
+	if r.cfg.StartSpread <= 0 {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if r.runAt.IsZero() || now.Sub(r.runAt) >= r.cfg.StartSpread {
+		r.spread = nil
+		return 0
+	}
+	if r.spread == nil {
+		r.spread = map[registryctl.Key]time.Time{}
+	}
+	at, ok := r.spread[k]
+	if !ok {
+		j := rand.Float64
+		if r.cfg.Jitter != nil {
+			j = r.cfg.Jitter
+		}
+		at = r.runAt.Add(time.Duration(j() * float64(r.cfg.StartSpread)))
+		r.spread[k] = at
+	}
+	if d := at.Sub(now); d > 0 {
+		return d
+	}
+	return 0
 }

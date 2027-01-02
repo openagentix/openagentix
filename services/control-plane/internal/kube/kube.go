@@ -322,6 +322,18 @@ func (c *Client) ApplyObject(ctx context.Context, r Resource, ns, name string, o
 	return c.do(ctx, opName("apply", r, name), http.MethodPatch, r.path(ns, name, ""), q, "application/apply-patch+yaml", b)
 }
 
+// ApplyDryRun sends the same server-side apply as ApplyObject with dryRun=All: the API server runs authorization, admission (the chart's admission policies
+// included) and validation for it, as for the real request, and stores nothing. The answer is the error the real apply would get, or nil.
+func (c *Client) ApplyDryRun(ctx context.Context, r Resource, ns, name string, obj Object) error {
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	q := url.Values{"fieldManager": {FieldManager}, "force": {"true"}, "dryRun": {"All"}}
+	_, err = c.do(ctx, opName("apply-dry-run", r, name), http.MethodPatch, r.path(ns, name, ""), q, "application/apply-patch+yaml", b)
+	return err
+}
+
 // ListNamed reads the objects of one kind that have one name, with a field selector on metadata.name and no label selector: it answers whether an object is
 // at the name at all, whoever made it. At most one object has a name, so the answer is one small page. The RBAC of a list covers it (no get is needed).
 func (c *Client) ListNamed(ctx context.Context, r Resource, ns, name string) ([]Object, error) {

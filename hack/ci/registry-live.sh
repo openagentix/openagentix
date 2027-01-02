@@ -25,7 +25,13 @@
 #  10. the same, after the gateway is up and sealed: the admin removes a child of the controller and makes a foreign object (no identity) at its name. The gateway and its children
 #      are gone within GONE_BOUND seconds (the clean-up delete path), the foreign object is unchanged, and after its removal the gateway comes back and is Ready. The admin
 #      stops the controller while it does this (the controller would make the child again before the admin's create), and starts it again.
-# Exit 1 when a check fails. Env: KUBECTL, REGISTRY_LIVE_WAIT (seconds to wait for a state, default 300), GONE_BOUND (default 120), QUIET (seconds of the quiet period, default 45).
+#  11. a server version is checked against the limits of the gateway guard when it is made (ADR 0033 Amendment 9): a URL that the schema of an older release allowed and the guard
+#      refuses (too long after the scheme, a quote, a private host in upper case) can no longer be made, and a control of the same kind is accepted;
+#  12. the controller checks a render against the cluster before it writes: the admin lowers the URL limit of the gateway guard (and restores it on every way out), a new profile
+#      version is approved whose render the guard now refuses, and the profile says RenderRefused. The controller made, changed and removed nothing for that version (no object, no
+#      log line of a write, the objects of another gateway unchanged by uid and by the time of the controller's own writes), it tried again at a growing wait (the log
+#      lines of the refusals are counted against the schedule), and after the guard is restored the seven objects are made.
+# Exit 1 when a check fails. Env: KUBECTL, REGISTRY_LIVE_WAIT (seconds to wait for a state, default 300), GONE_BOUND (default 120), QUIET (seconds of the quiet period, default 45), REGISTRY_LIVE_BACKOFF_WINDOW (seconds that the refused version is watched, default 90).
 set -u
 [ "${REGISTRY_LIVE:-0}" = 1 ] || { echo "registry-live: set REGISTRY_LIVE=1 to run this against the current cluster (it is opt-in)"; exit 0; }
 KBASE=${KUBECTL:-kubectl}
@@ -53,9 +59,13 @@ cleanup() {
   $K delete rolebinding ci-publisher ci-approver -n "$RNS" --ignore-not-found >/dev/null 2>&1
   $K delete serviceaccount -n "$TNS" -l live.example.invalid/collide=1 --ignore-not-found >/dev/null 2>&1
   [ -z "${CP_STOPPED:-}" ] || $K -n "$CPNS" scale deploy/openagentix-control-plane --replicas=1 >/dev/null 2>&1
+  [ -z "${VAP_PATCH:-}" ] || $K patch validatingadmissionpolicy "$VAP_NAME" --type=json -p "$VAP_RESTORE" >/dev/null 2>&1
   rm -rf "$PRIV"
 }
 trap cleanup EXIT
+# a signal ends the script through the same clean-up (the guard is put back on every way out, a kill that cannot be caught excepted)
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 # wait_for <seconds> <description (for the reader of the script)> <command...>: polls the command until it succeeds
 wait_for() { local t=$1; shift; shift; [ $# -gt 0 ] && [ -n "$(type -t "$1")" ] || { echo "registry-live: wait_for: no command to wait for (the description is missing?): $*" >&2; exit 2; }; local end=$(( $(now) + t )); while [ "$(now)" -lt "$end" ]; do "$@" >/dev/null 2>&1 && return 0; sleep "$NAP"; done; return 1; }
 jget() { $K get "$@" -o json 2>/dev/null; }
@@ -374,6 +384,97 @@ $K delete serviceaccount "$CGW" -n "$TNS" --wait=true >/dev/null 2>&1 || bad "th
 wait_for "$WAIT" "seven objects again" seven && ok "the seven objects of the gateway are made again once the name is free" || bad "the seven objects of the gateway are made again once the name is free" "count: $(mine)"
 wait_for "$WAIT" "the gateway is Ready again" cgw_ready && ok "the gateway is Ready again" || bad "the gateway is Ready again" "not within $WAIT s"
 check "the gateway is a new object (another uid than before the name was taken)" "$([ "$($K get virtualmcpserver "$CGW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$CGWUID" ] && echo new || echo same)" new
+
+echo "# 10 a server version is checked against the limits of the gateway guard when it is made (ADR 0033 Amendment 9)"
+# The schema of an older release allowed a URL of 2048 characters and a host of any case; the gateway guard refuses both. A version that the guard would refuse at the write can no longer
+# be made. Each refusal is a server-side dry run of a create by the publisher, with its control (the same command with a URL inside the limits is accepted).
+tsv_try() { # tsv_try <url>: prints the exit status of a dry-run create of a server version with that URL, and the answer
+  local out rc
+  out=$(jq -nc --arg ns "$RNS" --arg u "$PUB" --arg url "$1" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolServerVersion",metadata:{name:"osv.9.9.9",namespace:$ns},spec:{toolServer:"osv",version:"9.9.9",publishedBy:$u,source:{remote:{url:$url,transport:"streamable-http"}},tools:[{name:"query_vulnerability",effect:"read"}]}}' | $KP create --validate=false -f - --dry-run=server 2>&1); rc=$?
+  printf '%s\n%s' "$rc" "$out"
+}
+answer() { printf '%s' "$1" | head -1 | sed 's/^0$/accepted/;s/^[1-9][0-9]*$/refused/'; }
+R=$(tsv_try "https://mcp.example.invalid/ok")
+check "the control: a server version with a URL inside the limits is accepted (a dry-run create by the publisher)" "$(answer "$R")" accepted
+R=$(tsv_try "http://records.team.svc.cluster.local:8080/mcp")
+check "the control: a host inside the cluster in lower case is accepted" "$(answer "$R")" accepted
+R=$(tsv_try "http://mcp.example.invalid/$(head -c 981 /dev/zero | tr '\0' a)")
+check "a URL of 1001 characters after the scheme (inside the length of the schema) is refused" "$(answer "$R")" refused
+check "the refusal is the sentence of the schema about the URL (not another error)" "$(printf '%s' "$R" | /usr/bin/grep -c '1 to 1000 characters' | tr -d ' ')" 1
+R=$(tsv_try "https://mcp.example.invalid/a\"b")
+check "a URL with a double quote is refused" "$(answer "$R")" refused
+check "the refusal says space, quote or backslash" "$(printf '%s' "$R" | /usr/bin/grep -c 'no space, quote or backslash' | tr -d ' ')" 1
+R=$(tsv_try "http://Records.team.svc.cluster.local:8080/mcp")
+check "a host inside the cluster in upper case is refused" "$(answer "$R")" refused
+check "the refusal says lower case" "$(printf '%s' "$R" | /usr/bin/grep -c 'lower case' | tr -d ' ')" 1
+R=$(tsv_try "http://records.team.svc.cluster.local.:8080/mcp")
+check "a host inside the cluster with a trailing dot is refused" "$(answer "$R")" refused
+R=$(tsv_try "https://mcp.example.invalid/$(head -c 1100 /dev/zero | tr '\0' a)")
+check "a URL of 1100 characters (the older bound was 2048) is refused" "$(answer "$R")" refused
+check "that refusal is the length of the schema" "$(printf '%s' "$R" | /usr/bin/grep -c 'Too long' | tr -d ' ')" 1
+
+echo "# 11 the controller checks a render against the cluster before it writes (ADR 0033 Amendment 9)"
+# The admin lowers the URL limit of the gateway guard to 30 characters (and the script puts it back on every way out), so that the render of a new profile version is refused by
+# the cluster: the guard is the only thing that changes. The controller must check the render (a dry run) before it writes, so nothing of it is made or removed for the version.
+VAP_NAME=openagentix-control-plane-guard-registry-gateway
+$K get validatingadmissionpolicy "$VAP_NAME" -o json > "$PRIV/vap.json" 2>/dev/null || bad "the gateway guard is read" "get failed"
+VIDX=$(jq -r '[.spec.validations|to_entries[]|select(.value.expression|contains("{1,1000}"))|.key]|if length==1 then .[0] else "none" end' "$PRIV/vap.json" 2>/dev/null)
+check "the URL limit is in exactly one rule of the gateway guard (the control for the patch below)" "$(printf '%s' "$VIDX" | /usr/bin/grep -cE '^[0-9]+$')" 1
+VAP_RESTORE=$(jq -c --argjson i "${VIDX:-0}" '[{op:"replace",path:("/spec/validations/"+($i|tostring)+"/expression"),value:.spec.validations[$i].expression}]' "$PRIV/vap.json")
+VAP_LOW=$(jq -c --argjson i "${VIDX:-0}" '[{op:"replace",path:("/spec/validations/"+($i|tostring)+"/expression"),value:(.spec.validations[$i].expression|sub("\\{1,1000\\}";"{1,30}"))}]' "$PRIV/vap.json")
+check "the lowered rule differs from the restored one (the control: the patch changes something)" "$([ "$VAP_LOW" != "$VAP_RESTORE" ] && echo different || echo same)" different
+RP=refuse
+REFGW=$(python3 -I -c 'import hashlib,sys;h=hashlib.sha256();[h.update(("%d:%s;"%(len(p),p)).encode()) for p in sys.argv[1:]];print("tp-refuse-"+h.hexdigest()[:16])' "$RNS" "$RP" 1)
+check "the derived name of the profile version has the form of a gateway name" "$(printf '%s' "$REFGW" | /usr/bin/grep -cE '^tp-refuse-[0-9a-f]{16}$')" 1
+KINDS=virtualmcpserver,mcpgroup.toolhive.stacklok.dev,mcpserverentry.toolhive.stacklok.dev,mcpexternalauthconfig.toolhive.stacklok.dev,serviceaccount,rolebinding.rbac.authorization.k8s.io,networkpolicy.networking.k8s.io
+of() { count $KINDS -n "$TNS" -l "openagentix.io/registry-gateway=$1"; }
+# what the controller wrote last, for each object of a gateway: its uid and the time of the controller's own managed-fields entry (a write that changes something moves it)
+wrote() { $K get --show-managed-fields $KINDS -n "$TNS" -l "openagentix.io/registry-gateway=$1" -o json 2>/dev/null | jq -S -c '[.items[]|[.kind,.metadata.name,.metadata.uid,[.metadata.managedFields[]?|select(.manager=="openagentix-control-plane")|.time]]]|sort'; }
+BEFORE=$(wrote "$CGW")
+check "the control for the snapshot: the seven objects of the gateway that is up are in it, each with a time of the controller's own writes" "$(printf '%s' "$BEFORE" | jq -r 'length==7 and all(.[]; (.[3]|length)>0)')" true
+LOGN=$($K logs -n "$CPNS" deploy/openagentix-control-plane --tail=20000 2>&1 | /usr/bin/grep -c 'gateway_rendered' | tr -d ' ')
+check "the control for the log: it holds the lines of the gateways that were made before" "$([ "${LOGN:-0}" -gt 0 ] && echo yes || echo no)" yes
+VAP_PATCH=1 # set before the patch: a patch that was applied and answered with an error must still be put back by the clean-up (putting back is harmless)
+$K patch validatingadmissionpolicy "$VAP_NAME" --type=json -p "$VAP_LOW" >/dev/null 2>&1 || bad "the admin lowers the URL limit of the gateway guard" "patch failed"
+check "the guard now has the lowered limit" "$($K get validatingadmissionpolicy "$VAP_NAME" -o json 2>/dev/null | jq -r --argjson i "${VIDX:-0}" '.spec.validations[$i].expression|contains("{1,30}")')" true
+# the API server compiles a changed policy in the background: the first run of this job rendered the gateway within a second of the patch, before the
+# lowered rule was in force, and the render was accepted. Wait for it. The test below stays able to fail: if the rule were not in force, the render is accepted.
+sleep 20
+$K create -f - >/dev/null 2>&1 <<YAML || bad "the publisher makes the tool profile item of the refused render" "create failed"
+apiVersion: openagentix.io/v1alpha1
+kind: ToolProfile
+metadata: {name: $RP, namespace: $RNS}
+spec: {description: "live proof of a render that the cluster refuses", owner: {team: registry-ci}}
+YAML
+jq -nc --arg ns "$RNS" --arg u "$PUB" --arg h "$SVHASH" --arg p "$RP" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolProfileVersion",metadata:{name:($p+".1"),namespace:$ns},spec:{toolProfile:$p,version:"1",publishedBy:$u,codeMode:false,servers:[{toolServerVersion:{namespace:$ns,name:"osv.1.0.0",hash:$h},tools:["query_vulnerability"]}]}}' | apply_retry "$KP" >/dev/null || bad "the publisher makes the profile version of the refused render" "apply failed"
+wait_for 120 "hash" have_hash toolprofileversion.openagentix.io/$RP.1; RHASH=$($K get toolprofileversion.openagentix.io/$RP.1 -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)
+check "the controller computed the hash of the profile version of the refused render" "$(printf '%s' "$RHASH" | /usr/bin/grep -cE '^sha256:[0-9a-f]{64}$')" 1
+approve ToolProfileVersion $RP.1 "$RHASH" $RP-1-ok >/dev/null || bad "the approver approves the profile version of the refused render" "apply failed"
+rps() { $K get toolprofile.openagentix.io/$RP -n "$RNS" -o json 2>/dev/null; }
+shows_refused() { rps | jq -e '[.status.conditions[]?|select(.type=="Ready")|.reason]|join(" ")=="RenderRefused"' >/dev/null 2>&1; }
+wait_for 180 "the profile says RenderRefused" shows_refused && ok "the profile says RenderRefused (the reason of the Ready condition)" || bad "the profile says RenderRefused" "$(rps | jq -c '.status.conditions' 2>&1 | cut -c1-500)"
+RMSG=$(rps | jq -r '[.status.conditions[]?|select(.type=="Ready")|.message]|join(" ")')
+check "the sentence says that the render was checked and nothing was written" "$(printf '%s' "$RMSG" | /usr/bin/grep -c 'Nothing was written' | tr -d ' ')" 1
+check "the sentence is the chart's own about the entry (the control: the guard refused it, not another rule)" "$(printf '%s' "$RMSG" | /usr/bin/grep -c 'MCPServerEntry: only the listed spec keys' | tr -d ' ')" 1
+RSTART=$(now)
+sleep "${REGISTRY_LIVE_BACKOFF_WINDOW:-90}"
+RT=$(( $(now) - RSTART ))
+check "no object of the controller exists for the refused version after $RT s" "$(of "$REFGW")" 0
+check "the gateway of the refused version does not exist" "$(count virtualmcpserver -n "$TNS" --field-selector "metadata.name=$REFGW")" 0
+check "the gateway that is up is as it was (the same seven objects, the same uid, the same time of the controller's own writes)" "$(wrote "$CGW")" "$BEFORE"
+RLOG=$($K logs -n "$CPNS" deploy/openagentix-control-plane --tail=20000 2>&1 | /usr/bin/grep "$REFGW")
+check "the control for the log lines: the log says that the render of this gateway was refused" "$(printf '%s\n' "$RLOG" | /usr/bin/grep -c 'render_refused' | awk '{print ($1>0)?"yes":"no"}')" yes
+check "the refusals are those of the check, before any write" "$(printf '%s\n' "$RLOG" | /usr/bin/grep 'render_refused' | /usr/bin/grep -cvE 'checked"?[:=]"?true' | tr -d ' ')" 0
+check "the log holds no line of a write, a repair or a removal for this gateway" "$(printf '%s\n' "$RLOG" | /usr/bin/grep -cE 'gateway_rendered|gateway_updated|gateway_repaired|gateway_removed|cleanup_failed' | tr -d ' ')" 0
+NREF=$(printf '%s\n' "$RLOG" | /usr/bin/grep -c 'render_refused' | tr -d ' ')
+# the waits are 10, 20, 40, 80 s (and so on, to 10 minutes): in $RT s the checks are at 0, 10, 30, 70 s, so at most 4 (a fixed wait of 10 s would give $((RT/10+1)))
+RMAX=$(awk -v t="$RT" 'BEGIN{n=1;at=0;w=10;while(at+w<=t){at+=w;n++;w=w*2}; print n+2}')
+check "the refused render was tried again at a growing wait: $NREF checks in $RT s (at most $RMAX by the schedule, at least 2)" "$([ "${NREF:-0}" -ge 2 ] && [ "${NREF:-0}" -le "$RMAX" ] && echo yes || echo no)" yes
+# the guard is put back; the next check of the controller is accepted, and the seven objects are made
+$K patch validatingadmissionpolicy "$VAP_NAME" --type=json -p "$VAP_RESTORE" >/dev/null 2>&1 && VAP_PATCH= || bad "the admin puts the URL limit of the gateway guard back" "patch failed"
+check "the guard has its own limit again" "$($K get validatingadmissionpolicy "$VAP_NAME" -o json 2>/dev/null | jq -r --argjson i "${VIDX:-0}" '.spec.validations[$i].expression|contains("{1,1000}")')" true
+seven_ref() { [ "$(of "$REFGW")" = 7 ]; }
+wait_for $((WAIT + 120)) "seven objects of the refused version once the guard is back" seven_ref && ok "the seven objects of the gateway are made after the guard is back (the refusal was the guard's, and the controller tried again)" || bad "the seven objects of the gateway are made after the guard is back" "count: $(of "$REFGW")"
 echo
 echo "registry-live: passed=$PASS failed=$FAIL"
 [ "$FAIL" = 0 ]

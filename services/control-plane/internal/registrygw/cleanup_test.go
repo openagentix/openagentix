@@ -61,7 +61,7 @@ func (e *env) untouched(t *testing.T, plural, name string, before kube.Object, m
 	}
 }
 
-// ---- R4-2: the delete of the gateway fails once ----
+// ---- the delete of the gateway fails once ----
 
 // A write is refused in the middle of a first write (somebody made the account after the read), and the one delete that would remove the gateway fails. The
 // gateway must not stay: every pass finds the name taken and deletes it again, at the backoff, until it works.
@@ -72,7 +72,7 @@ func TestAFailedDeleteOfTheGatewayIsTriedAgainUntilNothingOfTheControllerStays(t
 	var first, del atomic.Int32
 	var foreign atomic.Value
 	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
-		if r.Method == "PATCH" && strings.HasSuffix(r.Path, "/serviceaccounts/"+sa) {
+		if r.Method == "PATCH" && !r.DryRun() && strings.HasSuffix(r.Path, "/serviceaccounts/"+sa) {
 			if first.Add(1) == 1 {
 				foreign.Store(e.foreignAt("serviceaccounts", sa))
 			}
@@ -94,7 +94,7 @@ func TestAFailedDeleteOfTheGatewayIsTriedAgainUntilNothingOfTheControllerStays(t
 	e.untouched(t, "serviceaccounts", sa, foreign.Load().(kube.Object), 0)
 }
 
-// ---- R4-3: a child is replaced by a foreign object in steady state ----
+// ---- a child is replaced by a foreign object in steady state ----
 
 // The served gateway is complete. One child is deleted and an object of someone else is made at its name. The gateway and every other child go, the foreign
 // object is not touched, and when it is removed the gateway is made again.
@@ -209,7 +209,7 @@ func TestACleanUpThatWasCancelledIsFinishedByTheNextProcess(t *testing.T) {
 	var first atomic.Int32
 	var foreign atomic.Value
 	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
-		if r.Method == "PATCH" && strings.HasSuffix(r.Path, "/serviceaccounts/"+sa) && first.Add(1) == 1 {
+		if r.Method == "PATCH" && !r.DryRun() && strings.HasSuffix(r.Path, "/serviceaccounts/"+sa) && first.Add(1) == 1 {
 			foreign.Store(e.foreignAt("serviceaccounts", sa))
 			return status(403, "Forbidden", "x")
 		}
@@ -241,7 +241,7 @@ func TestTheRequestRateOfACleanUpThatKeepsFailingIsBoundedByTheBackoff(t *testin
 	sa, gwn := names["serviceaccounts"], names["virtualmcpservers"]
 	var first atomic.Int32
 	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
-		if r.Method == "PATCH" && strings.HasSuffix(r.Path, "/serviceaccounts/"+sa) && first.Add(1) == 1 {
+		if r.Method == "PATCH" && !r.DryRun() && strings.HasSuffix(r.Path, "/serviceaccounts/"+sa) && first.Add(1) == 1 {
 			e.foreignAt("serviceaccounts", sa)
 			return status(403, "Forbidden", "x")
 		}
@@ -280,14 +280,15 @@ func TestTheRequestRateOfACleanUpThatKeepsFailingIsBoundedByTheBackoff(t *testin
 	}
 }
 
-// A render that the cluster refuses every time makes a gateway that was never complete and removes it again. The writes that this makes start passes through the
-// watch, and a pass must not write again before the backoff has passed: the count of writes follows the backoff, not the speed of the events.
-func TestTheRequestRateOfARenderThatIsRefusedEveryTimeIsBoundedByTheBackoff(t *testing.T) {
+// The race path: the check accepted the render and the real write of one object is refused after that (the guard changed between the two requests, or the
+// object was made at that moment). A gateway that was never complete is removed again, as before (Amendment 8), the writes that this makes start passes through
+// the watch, and a pass must not write again before the wait has passed: the count of writes follows the growing wait, not the speed of the events.
+func TestTheRequestRateOfARealWriteThatIsRefusedAfterAnAcceptedCheckIsBoundedByTheGrowingWait(t *testing.T) {
 	names := derivedNames(t)
 	e := newEnv(t, bigCaps)
 	np, gwn := names["networkpolicies"], names["virtualmcpservers"]
 	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
-		if r.Method == "PATCH" && strings.HasSuffix(r.Path, "/networkpolicies/"+np) {
+		if r.Method == "PATCH" && !r.DryRun() && strings.HasSuffix(r.Path, "/networkpolicies/"+np) {
 			return status(422, "Invalid", "x")
 		}
 		return 0, nil, false
@@ -298,30 +299,31 @@ func TestTheRequestRateOfARenderThatIsRefusedEveryTimeIsBoundedByTheBackoff(t *t
 	until(t, "the reason is RenderRefused", func() bool { r, _ := e.reason(); return r == "RenderRefused" })
 	mark := len(e.srv.Requests())
 	began := time.Now()
-	time.Sleep(800 * time.Millisecond)
-	tries := int(time.Since(began)/(20*time.Millisecond)) + 2
+	time.Sleep(1200 * time.Millisecond)
+	// the waits are 20, 40, 80 and then 160 ms (testMaxBackoff)
+	tries := 3 + int((time.Since(began)-140*time.Millisecond)/testMaxBackoff) + 2
 	gwWrites, n := 0, 0
 	for _, r := range e.srv.Requests()[mark:] {
 		if strings.Contains(r.Path, "/namespaces/"+tools+"/") {
 			n++
-			if r.Method == "PATCH" && strings.HasSuffix(r.Path, "/virtualmcpservers/"+gwn) {
+			if r.Method == "PATCH" && !r.DryRun() && strings.HasSuffix(r.Path, "/virtualmcpservers/"+gwn) {
 				gwWrites++
 			}
 		}
 	}
 	if gwWrites < 3 {
-		t.Errorf("only %d writes of the gateway in %d backoffs: the control shows nothing (the render is not tried again)", gwWrites, tries)
+		t.Errorf("only %d writes of the gateway in %d tries: the control shows nothing (the render is not tried again)", gwWrites, tries)
 	}
 	// one try writes the gateway once (no seal is written: the refusal comes first), and reads and deletes a few objects
 	if gwWrites > tries {
-		t.Errorf("%d writes of the gateway in %d backoffs", gwWrites, tries)
+		t.Errorf("%d writes of the gateway in %d tries", gwWrites, tries)
 	}
-	if n > tries*25 {
-		t.Errorf("%d requests to the tools namespace in %d backoffs", n, tries)
+	if n > tries*50 {
+		t.Errorf("%d requests to the tools namespace in %d tries", n, tries)
 	}
 }
 
-// ---- R4-4: a stored served version is a hint ----
+// ---- a stored served version is a hint ----
 
 // Version 2 is served, and the gateway of version 1 is gone. The stored status says version 1 (a status write was lost before a crash), version 2 is not ready
 // after the restart. The stored word makes no gateway for version 1, not in the first pass and not in any later pass.
@@ -416,8 +418,11 @@ func TestARefusalThatTheRenderCausesHasItsOwnReasonAndTheChartsOwnSentence(t *te
 			if strings.HasPrefix(msg, "NameCollision") {
 				t.Errorf("a refusal of the render is reported as a taken name: %q", msg)
 			}
-			// a gateway that never was complete does not stay
-			until(t, "the incomplete gateway is deleted", func() bool { return e.requestsOnKind("DELETE", "virtualmcpservers", e.gateway("lookup", "1")) > 0 })
+			// the check found it: nothing was written, so there is nothing to delete, and nothing is written or deleted while the refusal lasts
+			if !strings.Contains(msg, "Nothing was written") {
+				t.Errorf("the message does not say that nothing was written: %q", msg)
+			}
+			stays(t, "nothing is written or deleted", 300*time.Millisecond, func() bool { return e.realWrites(0) == 0 })
 		})
 	}
 }
@@ -451,7 +456,7 @@ func TestARefusalBecauseANameIsTakenStaysNameCollision(t *testing.T) {
 			e := newEnv(t, bigCaps)
 			var first atomic.Int32
 			e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
-				if r.Method == "PATCH" && strings.HasSuffix(r.Path, "/serviceaccounts/"+sa) && first.Add(1) == 1 {
+				if r.Method == "PATCH" && !r.DryRun() && strings.HasSuffix(r.Path, "/serviceaccounts/"+sa) && first.Add(1) == 1 {
 					return status(c.code, c.reason, c.message)
 				}
 				return 0, nil, false
@@ -530,5 +535,12 @@ func TestARefusedRenderOfAChangedVersionKeepsTheCompleteGatewayThatIsUp(t *testi
 		if r.Method == "DELETE" && strings.Contains(r.Path, "/namespaces/"+tools+"/") {
 			t.Errorf("a delete in the tools namespace after a refused render of a complete gateway: %s", r.Path)
 		}
+	}
+	// the check refused the changed render: no write of any kind reached the tools namespace, and the gateway has the uid it had
+	if n := e.realWrites(mark); n != 0 {
+		t.Errorf("%d writes in the tools namespace after the check refused the changed render", n)
+	}
+	if o, _ := e.srv.Get("virtualmcpservers", tools, gw); kube.Meta(o)["uid"] != kube.Meta(first)["uid"] {
+		t.Errorf("the gateway has another uid")
 	}
 }
