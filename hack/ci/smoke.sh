@@ -2,8 +2,9 @@
 # Smoke test of the quick start (ADR 0014), run after `PROFILE=quickstart ./install.sh`. Needs kubectl (pointing at the cluster), jq, curl.
 #   1. the agent `quickstart` is Ready, and kagent's own RemoteMCPServer kagent-api is Accepted (the controller reaches itself)
 #   1b. Service model-gateway in agentgateway-system has spec.type ClusterIP (ADR 0023)
-#   1c. with the registry on: the quick start's profile is a seeded registry item, approved by hash and served, and pins an approved server (ADR 0033 Amendment 11);
-#       skipped (and counted) with the registry off, the default. SMOKE_REGISTRY_ONLY=1 runs only this check.
+#   1c. with the registry on: the quick start's profile is a seeded registry item, approved by hash and served, and pins an approved server (ADR 0033 Amendment 11),
+#       and the quick start agent's string toolProfile resolved through the registry: the agent is Ready and its RegistryCurrent condition is True, reason Current
+#       (Amendment 12); skipped (and counted) with the registry off, the default. SMOKE_REGISTRY_ONLY=1 runs only this check.
 #   2. a question is answered through the A2A gate, with a tool call through the tool profile (hack/ask.sh)
 #   3. a tool that the profile does not offer gets no data (the tool profile refuses it)
 #   4. a definition that the policy forbids is refused (Accepted=False) and no agent is built for it
@@ -23,8 +24,8 @@ bad(){ fail=$((fail+1)); printf 'FAIL  %s\n' "$1" >&2; [ -z "${2:-}" ] || printf
 check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected '$3', got '$2'"; fi; }
 
 # 1c. With the registry on (controlPlane.registry.enabled, ADR 0033), the chart seeds the quick start's tool server and profile as registry items with platform approvals
-# (section 6 and Amendment 11). Routing the string spec.toolProfile through the registry is a later change: today the agent's profile is still resolved through the
-# controller's catalog, so this checks what is true now: the profile the agent names exists as a seeded item, is approved by hash, is served, and pins an approved server.
+# (section 6 and Amendment 11). The string spec.toolProfile of a seeded profile resolves through the registry (Amendment 12), so this checks that the profile the agent
+# names exists as a seeded item, is approved by hash, is served, and pins an approved server, and that the agent is Ready with a current registry condition.
 registry_check() {
   RNSP=${SMOKE_PLATFORM_NAMESPACE:-openagentix-system}
   if $K get crd toolprofiles.openagentix.io >/dev/null 2>&1; then
@@ -36,6 +37,16 @@ registry_check() {
     check "the approval that counts is a platform approval named after the hash" "$(jq -r '.status.approvals[0] as $a|($a|startswith("chart-")) and ($a=="chart-"+(.status.hash|sub("^sha256:";"")))' <<<"$PVS" 2>/dev/null)" true
     SSN=$(jq -r '.spec.servers[0].toolServerVersion.name' <<<"$PVS" 2>/dev/null)
     check "the server version that the profile pins is Approved" "$($K get toolserverversion.openagentix.io "$SSN" -n "$RNSP" -o jsonpath='{.status.state}' 2>/dev/null)" Approved
+    # the string toolProfile of the quick start agent resolved through the registry (ADR 0033 Amendment 12): the agent is Ready and says so in RegistryCurrent. The condition
+    # is written by the pass that resolved the profile, so it is waited for a short while after the agent is Ready.
+    $K wait agentdefinition/quickstart -n "$NS" --for=condition=Ready --timeout=300s >/dev/null 2>&1 && RDY=True || RDY=$($K get agentdefinition quickstart -n "$NS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
+    RCUR=""
+    for _ in $(seq 1 40); do
+      RCUR=$($K get agentdefinition quickstart -n "$NS" -o jsonpath='{.status.conditions[?(@.type=="RegistryCurrent")].status}/{.status.conditions[?(@.type=="RegistryCurrent")].reason}' 2>/dev/null)
+      [ "$RCUR" = True/Current ] && break; sleep 3
+    done
+    check "the quick start agent is Ready (its string toolProfile resolved through the registry)" "$RDY" True
+    check "the quick start agent's RegistryCurrent is True, reason Current (the registry answered for its profile)" "$RCUR" True/Current
   else
     smoke_skip 4 "the registry is off (controlPlane.registry.enabled is false, the default): the quick start's tool server and profile are not seeded registry items"
   fi

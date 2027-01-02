@@ -307,10 +307,16 @@ type CatalogRegistry struct {
 	// SeedOrigins are the origins of the seeded endpoints (scheme://host[:port], normal form). They are not the operator's allowedRemoteOrigins: they admit a seeded
 	// version (a chart- version of the platform namespace whose hash is in SeedHashes) and no other, and they never reach the tool gateway controller.
 	SeedOrigins []string `json:"seedOrigins,omitempty"`
+	// SeedProfiles are the names of the tool profiles that the chart seeded (ADR 0033 Amendment 12): a string spec.toolProfile of one of these names goes
+	// through the registry, any other name stays on the catalog path. A list that is there and empty says that nothing is seeded; a missing list (nil) is
+	// unknown, and then no string toolProfile is answered from the catalog (fail closed).
+	SeedProfiles []string `json:"seedProfiles,omitempty"`
 }
 
 // MaxSeedHashes bounds the list: the chart seeds one version per tool server, endpoint and profile, and the quota of the platform namespace is the limit behind it.
 const MaxSeedHashes = 2000
+
+var seedProfileRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 var seedHashRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
@@ -331,6 +337,19 @@ func (r *CatalogRegistry) validate() []error {
 	}
 	if len(r.SeedOrigins) > MaxSeedHashes {
 		errs = append(errs, fmt.Errorf("registry.seedOrigins lists %d origins, at most %d", len(r.SeedOrigins), MaxSeedHashes))
+	}
+	if len(r.SeedProfiles) > MaxSeedHashes {
+		errs = append(errs, fmt.Errorf("registry.seedProfiles lists %d names, at most %d", len(r.SeedProfiles), MaxSeedHashes))
+	}
+	seenP := map[string]bool{}
+	for i, n := range r.SeedProfiles {
+		if !seedProfileRE.MatchString(n) || len(n) > 40 {
+			errs = append(errs, fmt.Errorf("registry.seedProfiles[%d] is not an item name (a DNS label of at most 40 characters)", i))
+		}
+		if seenP[n] {
+			errs = append(errs, fmt.Errorf("registry.seedProfiles[%d] is listed twice", i))
+		}
+		seenP[n] = true
 	}
 	seenO := map[string]bool{}
 	for i, o := range r.SeedOrigins {

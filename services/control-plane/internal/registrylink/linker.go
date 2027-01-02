@@ -51,13 +51,18 @@ type Gateways interface {
 	// Need says which version of which profile a definition needs a gateway for (and replaces what it said before for that definition); Release withdraws it.
 	Need(def, ns, profile, version string)
 	Release(def string)
-	// MayNeed says that a definition gave no answer (Unknown), so it may need a gateway of the profile: no gateway of that profile is removed for "nobody needs
-	// it" until the definition has a definite answer (Need or Release clears it). Unknown is never "no".
-	MayNeed(def, ns, profile string)
+	// SetMayNeed says that a definition gave no answer (Unknown), so it may need a gateway of each profile in marks (at most two: the profile of its reference
+	// and the one it runs): no gateway of those profiles is removed for "nobody needs it" until the definition has a definite answer (Need or Release clears
+	// them). Unknown is never "no". The call replaces the marks the definition had, in one step: a profile that is in both sets is never without its mark in
+	// between, and only a profile that lost its mark is looked at again (ADR 0033 Amendment 12, point 8).
+	SetMayNeed(def string, marks []Mark)
 	// NeedsKnown tells the gateway controller whether the needs it was given are complete: true after the core finished one full pass over every definition in
 	// this process, false when it could not list them. Until it is true no gateway is removed for "nobody needs it" (a stop of the decision logic still removes).
 	NeedsKnown(known bool)
 }
+
+// Mark is a profile item that a definition without an answer may need a gateway of.
+type Mark struct{ Namespace, Profile string }
 
 // Config of the linker.
 type Config struct {
@@ -122,12 +127,13 @@ type Linker struct {
 	last map[string]bool                         // definition -> its last outcome was a stop
 	idx  map[registryctl.Key]map[string]struct{} // profile item -> the definitions that use it (the referenced item and the running one)
 	defs map[string][]registryctl.Key            // definition -> the keys it is in
+	refd map[string]bool                         // definition -> its last stateful answer was for toolProfileRef (so it may hold a need of a gateway); bounded by the definitions
 	wake func(defs []string)
 }
 
 // New builds a linker and registers its change hook with the registry controller, so it must be called before that controller runs.
 func New(cfg Config) *Linker {
-	l := &Linker{cfg: cfg, last: map[string]bool{}, idx: map[registryctl.Key]map[string]struct{}{}, defs: map[string][]registryctl.Key{}}
+	l := &Linker{cfg: cfg, last: map[string]bool{}, idx: map[registryctl.Key]map[string]struct{}{}, defs: map[string][]registryctl.Key{}, refd: map[string]bool{}}
 	cfg.Reg.OnChange(l.changed)
 	return l
 }
@@ -165,6 +171,7 @@ func (l *Linker) changed(k registryctl.Key) {
 func (l *Linker) Forget(def string) {
 	l.mu.Lock()
 	delete(l.last, def)
+	delete(l.refd, def)
 	l.unindex(def)
 	l.mu.Unlock()
 	l.cfg.Gateways.Release(def)
@@ -266,6 +273,9 @@ func (l *Linker) Resolve(ctx context.Context, d *api.AgentDefinition, link Runni
 		}
 	}
 	l.index(def, keys...)
+	l.mu.Lock()
+	l.refd[def] = true
+	l.mu.Unlock()
 	res := registry.Resolve(in)
 	dec := l.decide(ctx, def, in, res, runGW)
 	if dec.Kind == KindUnknown {
@@ -291,6 +301,105 @@ func (l *Linker) Resolve(ctx context.Context, d *api.AgentDefinition, link Runni
 	return dec
 }
 
+// ResolveString decides what a definition with the string spec.toolProfile gets when the registry governs that profile (ADR 0033 Amendment 12). The core calls it only
+// for a name that the catalog lists as seeded by the chart. The string can only ever mean the item of that name in the platform namespace with a chart- version: the
+// decision logic is given FromString, and nothing of a team namespace is read. What it gets is a yes (KindUse) or a refusal (KindRefuse: the core stops the
+// profile tools of an agent that runs, and refuses one that never ran), a wait for an approval (KindAwait) or Unknown. It names no gateway and no tools: the chart's
+// own tool server serves a seeded profile, and the controller renders no gateway for it. So it never registers a need, and never marks one; the only call to the gateway
+// controller is the withdrawal of what the definition needed as a toolProfileRef agent before, and the keeping of the mark of the reference it still runs when it has
+// no answer. It reads caches only and never writes. It returns KindNone for a definition that is not a string (toolProfileRef wins).
+func (l *Linker) ResolveString(ctx context.Context, d *api.AgentDefinition) Decision {
+	if d.Spec.ToolProfileRef != nil || d.Spec.ToolProfile == "" {
+		return Decision{}
+	}
+	def := d.Metadata.Namespace + "/" + d.Metadata.Name
+	dec, key := l.stringAnswer(ctx, def, d.Spec.ToolProfile)
+	l.index(def, key)
+	l.mu.Lock()
+	wasRef := l.refd[def]
+	if dec.Kind != KindUnknown {
+		l.last[def] = dec.Kind == KindRefuse
+		delete(l.refd, def)
+	}
+	l.mu.Unlock()
+	switch {
+	case dec.Kind != KindUnknown && wasRef:
+		// the definition was a reference agent: what it needed of a gateway is withdrawn, and nothing else is ever registered for a string
+		l.cfg.Gateways.Release(def)
+	case dec.Kind == KindUnknown:
+		// an agent that still runs a gateway of its applied reference may still need it: that mark, and no other
+		if ar := appliedRef(d); ar != nil {
+			l.cfg.Gateways.SetMayNeed(def, []Mark{{ar.Namespace, ar.Name}})
+		}
+	}
+	return dec
+}
+
+// PeekString is the same answer as ResolveString for the string of the definition's spec, for a caller that asks about a spec that is not the current one (the
+// previous generation that keeps running while the edit is refused). It changes nothing the linker keeps for the definition, except that an event of the profile item
+// wakes the definition too.
+func (l *Linker) PeekString(ctx context.Context, d *api.AgentDefinition) Decision {
+	if d.Spec.ToolProfileRef != nil || d.Spec.ToolProfile == "" {
+		return Decision{}
+	}
+	def := d.Metadata.Namespace + "/" + d.Metadata.Name
+	dec, key := l.stringAnswer(ctx, def, d.Spec.ToolProfile)
+	l.mu.Lock()
+	if !slices.Contains(l.defs[def], key) {
+		if l.idx[key] == nil {
+			l.idx[key] = map[string]struct{}{}
+		}
+		l.idx[key][def] = struct{}{}
+		l.defs[def] = append(l.defs[def], key)
+	}
+	l.mu.Unlock()
+	return dec
+}
+
+// stringAnswer is the decision for the string toolProfile name. It reads the memory of a stop and changes nothing.
+func (l *Linker) stringAnswer(ctx context.Context, def, name string) (Decision, registryctl.Key) {
+	cfg := l.cfg
+	key := itemKey(cfg.Platform, name)
+	if !cfg.Reg.Ready() {
+		return unknown("the registry is not ready yet (its caches are not in sync): nothing is changed, try again"), key
+	}
+	in := registry.ResolveInput{
+		Ref:               registry.Reference{Name: name, FromString: true},
+		PlatformNamespace: cfg.Platform, ServedNamespaces: cfg.Served, Allow: cfg.Allow, New: true,
+	}
+	if p, pres := cfg.Reg.Profile(cfg.Platform, name); pres != registryctl.NotLoaded {
+		in.Profile = p
+	}
+	res := registry.Resolve(in)
+	d := Decision{Res: res}
+	switch res.Outcome {
+	case registry.OutcomeUse:
+	case registry.OutcomeAwaiting:
+		d.Kind = KindAwait
+		return d, key
+	case registry.OutcomeRefused:
+		d.Kind = KindRefuse
+		return d, key
+	default: // Unknown, and a Keep that a definition with nothing applied cannot get
+		d.Kind, d.Message = KindUnknown, res.Message
+		if res.Message == "" {
+			d.Message = "the registry gave no answer: nothing is changed, try again"
+		}
+		return d, key
+	}
+	// a change from a stop to a yes first reads the phase of the namespace the answer names (Amendment 10, point 4)
+	l.mu.Lock()
+	wasStop := l.last[def]
+	l.mu.Unlock()
+	if wasStop {
+		if term, err := cfg.Reg.Terminating(ctx, res.Namespace); term || err != nil {
+			return unknown("the answer changed from a stop to a yes, and the namespace " + res.Namespace + " is being deleted or its phase cannot be read: the stop stays"), key
+		}
+	}
+	d.Kind = KindUse
+	return d, key
+}
+
 // identify finds the version of the profile that the applied reference names whose gateway has this name. Only the registry's own evaluation of the profile is
 // read (the version objects of the served namespaces), and the derived name is the gateway controller's.
 func (l *Linker) identify(ar *api.ToolProfileRef, gateway string) (GatewayFact, bool) {
@@ -307,13 +416,16 @@ func (l *Linker) identify(ar *api.ToolProfileRef, gateway string) (GatewayFact, 
 }
 
 // mayNeed tells the gateway controller that a definition without an answer may need gateways of the profiles it names (its reference and its applied one).
+// The set replaces the earlier one, so it never has more than two marks, whatever the number of edits (ADR 0033 Amendment 12, point 8).
 func (l *Linker) mayNeed(def string, d *api.AgentDefinition) {
+	var marks []Mark
 	if ref := d.Spec.ToolProfileRef; ref != nil {
-		l.cfg.Gateways.MayNeed(def, ref.Namespace, ref.Name)
+		marks = append(marks, Mark{ref.Namespace, ref.Name})
 	}
 	if ar := appliedRef(d); ar != nil && (d.Spec.ToolProfileRef == nil || ar.Namespace != d.Spec.ToolProfileRef.Namespace || ar.Name != d.Spec.ToolProfileRef.Name) {
-		l.cfg.Gateways.MayNeed(def, ar.Namespace, ar.Name)
+		marks = append(marks, Mark{ar.Namespace, ar.Name})
 	}
+	l.cfg.Gateways.SetMayNeed(def, marks)
 }
 
 func (l *Linker) decide(ctx context.Context, def string, in registry.ResolveInput, res registry.Resolution, runGW string) Decision {

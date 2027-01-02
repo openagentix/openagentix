@@ -953,7 +953,7 @@ the users from the render and fails if one is missing. */ -}}
     "reservedNames" $reserved -}}
 {{- if include "oa.epOn" . }}{{ $_ := set $cat.namespaces "endpoints" (include "oa.epNamespaces" . | fromJsonArray) }}{{ end -}}
 {{- if $chartProfiles }}{{ $_ := set $cat.tools.toolhive "chartProfiles" $chartProfiles }}{{ end -}}
-{{- if include "oa.regOn" . }}{{ $_ := set $cat.tools.toolhive "registryGateways" (include "oa.regGatewaySettings" . | fromJson) }}{{ $_ := set $cat "registry" (dict "seedHashes" (index (include "oa.regSeeds" . | fromJson) "hashes") "seedOrigins" (index (include "oa.regSeeds" . | fromJson) "origins")) }}{{ end -}}
+{{- if include "oa.regOn" . }}{{ $_ := set $cat.tools.toolhive "registryGateways" (include "oa.regGatewaySettings" . | fromJson) }}{{ $_ := set $cat "registry" (dict "seedHashes" (index (include "oa.regSeeds" . | fromJson) "hashes") "seedOrigins" (index (include "oa.regSeeds" . | fromJson) "origins") "seedProfiles" (index (include "oa.regSeeds" . | fromJson) "profiles")) }}{{ end -}}
 {{- if include "oa.serversNs" . }}{{ $_ := set $cat.namespaces "servers" (include "oa.serversNs" .) }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $ca := .Values.controlPlane.containerAgents -}}

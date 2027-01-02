@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
@@ -18,6 +19,11 @@ import (
 // caches only and never writes.
 type RegistryLinker interface {
 	Resolve(ctx context.Context, d *api.AgentDefinition, link registrylink.RunningLink) registrylink.Decision
+	// ResolveString answers for a definition with the string spec.toolProfile of a profile that the chart seeded (ADR 0033 Amendment 12): a yes (no gateway, no tools:
+	// the chart's own server stays the backend), a refusal, a wait or Unknown. It registers no need of a gateway. PeekString is the same answer about a spec that is
+	// not the current one, and changes nothing the linker keeps for the definition.
+	ResolveString(ctx context.Context, d *api.AgentDefinition) registrylink.Decision
+	PeekString(ctx context.Context, d *api.AgentDefinition) registrylink.Decision
 	Forget(def string)
 	SetWake(func(defs []string))
 	// NeedsKnown tells the linker (and through it the gateway controller) whether the core has given every definition that names a tool profile an answer in
@@ -61,6 +67,104 @@ func (c *Controller) registryOn() bool {
 	}
 	_, ok := c.rt(api.RuntimeBuiltin).(linkRuntime)
 	return ok
+}
+
+// stringMode says how a string spec.toolProfile is answered (ADR 0033 Amendment 12).
+type stringMode int
+
+const (
+	// stringNot: the catalog answers, as it always did: the registry is off, the definition is not of the builtin runtime, it names no string profile, or the profile
+	// is not one that the chart seeded (knowledge, notify, diagnostics, or a profile that lists a server no profile uses).
+	stringNot stringMode = iota
+	// stringViaRegistry: the chart seeded the profile, so the registry decides whether it may be used.
+	stringViaRegistry
+	// stringListUnknown: the registry is on and the catalog does not say which profiles the chart seeded (it has no registry section, or no list of profiles). Nothing is
+	// answered from the catalog and nothing is stopped: a new agent waits, and one that runs keeps what it runs.
+	stringListUnknown
+)
+
+// stringGoverned says how the string toolProfile of a definition is answered. It reads the catalog, which is the chart's fact about what it seeded, and nothing else.
+func (c *Controller) stringGoverned(d *api.AgentDefinition) stringMode {
+	if d.Spec.ToolProfile == "" || d.Spec.ToolProfileRef != nil || d.Spec.RuntimeType() != api.RuntimeBuiltin || !c.registryOn() {
+		return stringNot
+	}
+	r := c.cfg.Catalog.Registry
+	switch {
+	case r == nil || r.SeedProfiles == nil:
+		return stringListUnknown
+	case slices.Contains(r.SeedProfiles, d.Spec.ToolProfile):
+		return stringViaRegistry
+	}
+	return stringNot
+}
+
+// resolveString asks the linker about the string of a definition and records that the definition got an answer in this pass.
+func (a *attempt) resolveString(d *api.AgentDefinition) registrylink.Decision {
+	dec := a.c.cfg.Registry.ResolveString(a.ctx, d)
+	if a.c.ps != nil {
+		if a.c.ps.resolved == nil {
+			a.c.ps.resolved = map[string]bool{}
+		}
+		a.c.ps.resolved[a.key] = true
+	}
+	return dec
+}
+
+// stringStep decides what a definition with the string toolProfile of a seeded profile gets, before anything is written. A yes builds the plan exactly as the catalog
+// path always did (the backend is the chart's own tool server); a stop of a running agent writes the same agent without the profile tools; a new agent that is refused
+// is a violation; a wait and Unknown write nothing. Nothing here removes an agent's objects or key. The restart gate is not touched: no gateway is involved.
+func (a *attempt) stringStep(mode stringMode) ([]plan.Option, *stepEnd) {
+	c := a.c
+	c.mark(a.key)
+	if mode == stringListUnknown {
+		return nil, a.hold("RegistryUnknown", "the catalog does not say which tool profiles the chart seeded, so the registry cannot answer for toolProfile "+a.d.Spec.ToolProfile+": nothing is changed, it is tried again", true)
+	}
+	dec := a.resolveString(a.d)
+	msg := dec.Res.Message
+	if dec.Message != "" {
+		msg = dec.Message
+	}
+	switch dec.Kind {
+	case registrylink.KindUse:
+		a.setCurrent(dec.Res)
+		return nil, nil
+	case registrylink.KindRefuse:
+		if !a.running {
+			return nil, &stepEnd{holds: false, err: a.refusedRef([]string{"toolProfile: " + msg})}
+		}
+		a.setCurrent(dec.Res)
+		a.toolStop = &dec.Res
+		return []plan.Option{plan.WithProfileStopped(true)}, nil
+	case registrylink.KindAwait:
+		return nil, a.hold("AwaitingApproval", msg, false)
+	}
+	return nil, a.hold("RegistryUnknown", msg, true)
+}
+
+// previousStringOptions is the answer of the registry for the string toolProfile of the previous generation, which keeps running while an edit is refused. ok is false
+// when there is no answer that can be used: nothing is written and nothing is removed. stateful is true when the refused edit is not itself a reference (then the linker's
+// record of the definition is the string's); false asks without changing it.
+func (a *attempt) previousStringOptions(pd *api.AgentDefinition, stateful bool) ([]plan.Option, bool) {
+	switch a.c.stringGoverned(pd) {
+	case stringNot:
+		return nil, true
+	case stringListUnknown:
+		return nil, false
+	}
+	var dec registrylink.Decision
+	if stateful {
+		dec = a.resolveString(pd)
+	} else {
+		dec = a.c.cfg.Registry.PeekString(a.ctx, pd)
+	}
+	switch dec.Kind {
+	case registrylink.KindUse:
+		return nil, true
+	case registrylink.KindRefuse:
+		a.toolStop = &dec.Res
+		return []plan.Option{plan.WithProfileStopped(true)}, true
+	}
+	return nil, false
 }
 
 // ---- the targeted pass ----
@@ -287,6 +391,15 @@ func (a *attempt) keepPreviousRef(prev api.Spec, violations []string, opts ...pl
 	if len(policy.Validate(policy.Input{Def: &pd, Catalog: c.cfg.Catalog, Policy: c.cfg.Policy, Tools: c.cfg.Tools, Earlier: a.earlier, EarlierContainers: a.earlierC, RegistryRefs: c.registryOn()})) > 0 {
 		return a.hold("RegistryUnknown", "the previous generation no longer passes the policy: nothing is changed", true)
 	}
+	if prev.ToolProfileRef == nil && len(opts) == 0 {
+		// the previous generation names a string profile: the registry has its say over it when the chart seeded the profile (Amendment 12). The reference that is
+		// being refused is the linker's record of the definition, so this only asks.
+		so, ok := a.previousStringOptions(&pd, false)
+		if !ok {
+			return a.hold("RegistryUnknown", "the registry gave no answer for the previous generation: nothing is changed", true)
+		}
+		opts = so
+	}
 	pp, err := plan.Build(&pd, c.cfg.Catalog, c.cfg.Tools, c.cfg.Policy, opts...)
 	if err != nil {
 		return a.hold("RegistryUnknown", "the previous generation cannot be built again: nothing is changed", true)
@@ -300,6 +413,9 @@ func (a *attempt) keepPreviousRef(prev api.Spec, violations []string, opts ...pl
 // name toolProfileRef, and then its plan needs the answer of the registry. What it gets is decided like any other pass. An answer that is not a yes keeps
 // what runs as it is and writes nothing; a stop writes the agent without its profile tools.
 func (a *attempt) previousOptions(pd *api.AgentDefinition) ([]plan.Option, bool) {
+	if pd.Spec.ToolProfileRef == nil && a.c.registryOn() {
+		return a.previousStringOptions(pd, true)
+	}
 	if pd.Spec.ToolProfileRef == nil || !a.c.registryOn() {
 		return nil, true
 	}

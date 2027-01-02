@@ -664,3 +664,30 @@ func TestRegistrySeedOriginsLoadAreCheckedAndStayOutOfThePolicy(t *testing.T) {
 		}
 	}
 }
+
+// The names of the profiles that the chart seeded are in the catalog next to the hashes (ADR 0033 Amendment 12): a string toolProfile of one of them goes through
+// the registry, any other name stays on the catalog path. A list that is there and empty says that nothing is seeded; a missing list is unknown (nil).
+func TestRegistrySeedProfilesLoadAndAreChecked(t *testing.T) {
+	base, _ := os.ReadFile("../../testdata/catalog.json")
+	with := func(body string) string {
+		return strings.Replace(string(base), `"skills":`, `"registry": {`+body+`}, "skills":`, 1)
+	}
+	c, err := LoadCatalog(write(t, with(`"seedHashes": [], "seedProfiles": ["lookup", "web"]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Registry.SeedProfiles) != 2 || c.Registry.SeedProfiles[1] != "web" {
+		t.Fatalf("%+v", c.Registry)
+	}
+	if c, err := LoadCatalog(write(t, with(`"seedHashes": [], "seedProfiles": []`))); err != nil || c.Registry.SeedProfiles == nil {
+		t.Fatalf("an empty list is there, not nil: %v %+v", err, c)
+	}
+	if c, err := LoadCatalog(write(t, with(`"seedHashes": []`))); err != nil || c.Registry.SeedProfiles != nil {
+		t.Fatalf("a missing list is nil (unknown): %v %+v", err, c)
+	}
+	for name, list := range map[string]string{"upper case": `["Lookup"]`, "a slash": `["a/b"]`, "empty name": `[""]`, "twice": `["a", "a"]`, "too long": `["` + strings.Repeat("a", 41) + `"]`, "not a list": `"a"`} {
+		if _, err := LoadCatalog(write(t, with(`"seedHashes": [], "seedProfiles": `+list))); err == nil {
+			t.Errorf("%s: want a refusal", name)
+		}
+	}
+}

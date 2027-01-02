@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -453,3 +454,37 @@ func TestBuildFailsInsteadOfFallingBackToTheSharedToolServer(t *testing.T) {
 		t.Fatalf("tools without a profile must be an error, got server %q", p.ToolBackend)
 	}
 }
+
+// A string toolProfile that the registry stopped (ADR 0033 Amendment 12): the same agent, the same key, no profile tools and no backend. Without the option the plan is
+// exactly what it was before, so a registry that is off, or a profile that is not seeded, changes nothing. The option does nothing for a definition without a string
+// profile, and never turns toolProfileRef into something else.
+func TestAStoppedStringProfileKeepsTheAgentAndRemovesTheTools(t *testing.T) {
+	c := cat(t)
+	plain := must(build(def(), c))
+	if plain.ToolBackend == "" || len(plain.Tools) == 0 {
+		t.Fatalf("the fixture must have tools: %+v", plain)
+	}
+	same := must(Build(def(), c, tools{c}, pol(), WithProfileStopped(false)))
+	if !reflect_equal(plain, same) {
+		t.Fatalf("a profile that is not stopped changes nothing:\n%+v\n%+v", plain, same)
+	}
+	stopped := must(Build(def(), c, tools{c}, pol(), WithProfileStopped(true)))
+	if stopped.ToolBackend != "" || len(stopped.Tools) != 0 {
+		t.Fatalf("a stopped profile has no backend and no tools: %+v", stopped)
+	}
+	if stopped.Name != plain.Name || stopped.KeySecret != plain.KeySecret || stopped.GatewayUserID != plain.GatewayUserID || stopped.Prompt != plain.Prompt || stopped.Model != plain.Model {
+		t.Fatalf("a stop changes nothing but the tools: %+v vs %+v", stopped, plain)
+	}
+	if stopped.Revision == plain.Revision {
+		t.Fatal("the revision follows the tools")
+	}
+	// no string profile: the option is ignored
+	d := def()
+	d.Spec.ToolProfile, d.Spec.Tools = "", nil
+	a, b := must(build(d, c)), must(Build(d, c, tools{c}, pol(), WithProfileStopped(true)))
+	if !reflect_equal(a, b) {
+		t.Fatalf("no string profile: nothing to stop: %+v %+v", a, b)
+	}
+}
+
+func reflect_equal(a, b Plan) bool { return reflect.DeepEqual(a, b) }

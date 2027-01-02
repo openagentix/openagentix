@@ -932,6 +932,14 @@ func (c *Controller) one(ctx context.Context, raw kube.Object, d *api.AgentDefin
 	a.st.Violations = nil
 	a.set(api.CondAccepted, "True", "Accepted", "")
 	if d.Spec.ToolProfileRef == nil {
+		if mode := c.stringGoverned(d); mode != stringNot {
+			// a string toolProfile of a profile that the chart seeded goes through the registry (ADR 0033 Amendment 12)
+			opts, end := a.stringStep(mode)
+			if end != nil {
+				return end.holds || a.keptPrevious, end.err
+			}
+			return true, a.apply(opts...)
+		}
 		a.st.RemoveCondition(api.CondRegistryCurrent)
 		c.unlink(a.key)
 		return true, a.apply()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/rand"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,7 +26,9 @@ type fakeReg struct {
 	mu       sync.Mutex
 	ready    bool
 	item     *registry.ItemResult
-	copies   int // how many distinct pointers Profile handed out
+	plat     *registry.ItemResult // the item of the platform namespace (what a string toolProfile names)
+	asked    []string             // every "namespace/name" that Profile was asked for
+	copies   int                  // how many distinct pointers Profile handed out
 	gone     bool
 	term     bool
 	termErr  error
@@ -36,6 +39,10 @@ type fakeReg struct {
 func (f *fakeReg) Ready() bool           { return f.ready }
 func (f *fakeReg) Served(ns string) bool { return ns == team || ns == platform }
 func (f *fakeReg) Profile(ns, name string) (*registry.ItemResult, registryctl.Presence) {
+	f.asked = append(f.asked, ns+"/"+name)
+	if ns == platform && name == prof && f.plat != nil {
+		return f.plat, registryctl.Present
+	}
 	if ns != team || name != prof || f.item == nil {
 		return nil, registryctl.NotLoaded
 	}
@@ -60,6 +67,8 @@ type fakeGW struct {
 	need  map[string]string
 	may   map[string]string
 	known []bool
+	// setCalls is the number of calls of SetMayNeed, lastMarks the size of the set of the last one; needCalls and releaseCalls count the other calls.
+	setCalls, lastMarks, needCalls, releaseCalls int
 }
 
 func newGW() *fakeGW {
@@ -74,12 +83,29 @@ func (g *fakeGW) Gateway(name string) (registrylink.GatewayFact, bool) {
 	return f, ok
 }
 func (g *fakeGW) Need(def, ns, profile, version string) {
+	g.needCalls++
 	g.need[def] = ns + "/" + profile + "/" + version
 	delete(g.may, def)
 }
-func (g *fakeGW) Release(def string)              { delete(g.need, def); delete(g.may, def) }
-func (g *fakeGW) MayNeed(def, ns, profile string) { g.may[def] = ns + "/" + profile }
-func (g *fakeGW) NeedsKnown(k bool)               { g.known = append(g.known, k) }
+func (g *fakeGW) Release(def string) {
+	g.releaseCalls++
+	delete(g.need, def)
+	delete(g.may, def)
+}
+func (g *fakeGW) SetMayNeed(def string, marks []registrylink.Mark) {
+	g.setCalls++
+	var parts []string
+	for _, m := range marks {
+		parts = append(parts, m.Namespace+"/"+m.Profile)
+	}
+	g.lastMarks = len(marks)
+	if len(parts) == 0 {
+		delete(g.may, def)
+		return
+	}
+	g.may[def] = strings.Join(parts, ",") // a replacement, never an addition
+}
+func (g *fakeGW) NeedsKnown(k bool) { g.known = append(g.known, k) }
 
 func (g *fakeGW) add(version, hash string, ready bool) string {
 	n := g.Name(team, prof, version)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
+	"github.com/openagentix/openagentix/services/control-plane/internal/catalog"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
 	"github.com/openagentix/openagentix/services/control-plane/internal/plan"
@@ -57,6 +58,36 @@ type fakeLinker struct {
 	forgotten []string
 	wake      func([]string)
 	known     []bool
+	// sdec answers ResolveString and PeekString (the string toolProfile); sresolves and speeks count the calls for each definition
+	sdec      func(d *api.AgentDefinition) registrylink.Decision
+	sresolves map[string]int
+	speeks    map[string]int
+}
+
+func (f *fakeLinker) ResolveString(_ context.Context, d *api.AgentDefinition) registrylink.Decision {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sresolves == nil {
+		f.sresolves = map[string]int{}
+	}
+	f.sresolves[d.Metadata.Namespace+"/"+d.Metadata.Name]++
+	if f.sdec == nil {
+		return registrylink.Decision{}
+	}
+	return f.sdec(d)
+}
+
+func (f *fakeLinker) PeekString(_ context.Context, d *api.AgentDefinition) registrylink.Decision {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.speeks == nil {
+		f.speeks = map[string]int{}
+	}
+	f.speeks[d.Metadata.Namespace+"/"+d.Metadata.Name]++
+	if f.sdec == nil {
+		return registrylink.Decision{}
+	}
+	return f.sdec(d)
 }
 
 func (f *fakeLinker) NeedsKnown(k bool) {
@@ -120,6 +151,8 @@ func regEnv(t *testing.T) (*env, *fakeLinker) {
 	e.c.cfg.Runtime = lr
 	e.c.cfg.Runtimes = map[string]Runtime{api.RuntimeBuiltin: lr}
 	e.c.cfg.Registry = fl
+	// the chart always says which profiles it seeded when the registry is on: here none, so a string toolProfile stays on the catalog path (ADR 0033 Amendment 12)
+	e.cat.Registry = &catalog.CatalogRegistry{SeedHashes: []string{}, SeedProfiles: []string{}}
 	return e, fl
 }
 

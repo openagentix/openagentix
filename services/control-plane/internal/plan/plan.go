@@ -169,6 +169,11 @@ func Build(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, 
 		p.ToolBackend, p.Tools = bo.backend, slices.Clone(bo.tools)
 		tools = nil
 	}
+	if bo.stopped && s.ToolProfileRef == nil && s.ToolProfile != "" {
+		// the registry stopped the chart profile that the string names (ADR 0033 Amendment 12): the same agent without the tools of the profile
+		p.ToolBackend, p.Tools = "", nil
+		tools = nil
+	}
 	if len(tools) > 0 {
 		if s.ToolProfile == "" {
 			return Plan{}, fmt.Errorf("definition %s has tools but no toolProfile: the shared tool server is not an option", d.Metadata.Name)
@@ -193,6 +198,7 @@ func Build(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, 
 type Option func(*buildOpts)
 
 type buildOpts struct {
+	stopped  bool
 	registry bool
 	backend  string
 	tools    []string
@@ -203,6 +209,12 @@ type buildOpts struct {
 // not build.
 func WithRegistryTools(backend string, tools []string) Option {
 	return func(o *buildOpts) { o.registry, o.backend, o.tools = true, backend, tools }
+}
+
+// WithProfileStopped says, for a definition with a string spec.toolProfile that the registry governs, that the registry stopped the profile: the plan has no
+// backend and no tools. With false, or for a definition without a string profile or with toolProfileRef, it changes nothing.
+func WithProfileStopped(stopped bool) Option {
+	return func(o *buildOpts) { o.stopped = stopped }
 }
 
 // buildContainer is Build for a container agent: no prompt, no tool list, no skills (the policy refused them). A tool profile, when
