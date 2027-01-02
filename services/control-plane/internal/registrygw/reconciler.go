@@ -86,7 +86,7 @@ type Reconciler struct {
 	needBy   map[registryctl.Key]map[string]string // profile item -> definition -> version; the same, by profile item
 	wrote    map[string][]string                   // gateway name -> the resourceVersions that the controller's own writes of it returned, oldest first (at most maxWrote): an event that carries an older one of them is stale
 	known    bool                                  // the needs are complete: the core finished one full pass in this process (NeedsKnown); until then no gateway is removed for "nobody needs it"
-	maybe    map[string]registryctl.Key            // definition -> a profile item it may need (its answer was Unknown); bounded by the definitions
+	maybe    map[string]map[registryctl.Key]bool   // definition -> the profile items it may need (its answer was Unknown); cleared by a definite answer; bounded by the definitions
 	maybeBy  map[registryctl.Key]map[string]bool   // the same, by profile item
 	memo     map[string]gwMemo                     // gateway name -> what the last pass saw of it (tool names, ready); bounded by the gateways, removed with them
 	onGW     func(registryctl.Key)                 // called when what the linker reads of a gateway changed
@@ -154,7 +154,7 @@ func New(cfg Config) *Reconciler {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	r := &Reconciler{cfg: cfg, allowed: map[string]bool{}, gws: map[string]*ownGW{}, byProf: map[registryctl.Key]map[string]*ownGW{}, perNS: map[string]int{}, waiting: map[registryctl.Key]struct{}{},
-		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, need: map[string]needEntry{}, needBy: map[registryctl.Key]map[string]string{}, memo: map[string]gwMemo{}, maybe: map[string]registryctl.Key{}, maybeBy: map[registryctl.Key]map[string]bool{}, wrote: map[string][]string{}, collided: map[string]gate{}, passFail: map[registryctl.Key]int{}, q: newQueue(), syncCh: make(chan struct{})}
+		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, need: map[string]needEntry{}, needBy: map[registryctl.Key]map[string]string{}, memo: map[string]gwMemo{}, maybe: map[string]map[registryctl.Key]bool{}, maybeBy: map[registryctl.Key]map[string]bool{}, wrote: map[string][]string{}, collided: map[string]gate{}, passFail: map[registryctl.Key]int{}, q: newQueue(), syncCh: make(chan struct{})}
 	for _, o := range cfg.AllowedOrigins {
 		if n, ok := registry.NormalOrigin(o); ok {
 			r.allowed[n] = true
@@ -1109,38 +1109,37 @@ func (r *Reconciler) NeedsKnown(known bool) {
 }
 
 // MayNeed says that a definition has no answer, so it may need a gateway of the profile item: none is removed for "nobody needs it" until the definition has an
-// answer (Need or Release).
+// answer (Need or Release). A definition can hold marks for several profile items at once; a new mark never drops an earlier one, and a definite answer clears them all.
 func (r *Reconciler) MayNeed(def, ns, profile string) {
 	k := registryctl.Key{NS: ns, Kind: api.ToolProfileKind, Name: profile}
 	r.mu.Lock()
-	if old, had := r.maybe[def]; had && old == k {
+	if r.maybe[def][k] {
 		r.mu.Unlock()
 		return
 	}
-	old, had := r.maybe[def]
-	r.dropMaybe(def)
-	r.maybe[def] = k
+	if r.maybe[def] == nil {
+		r.maybe[def] = map[registryctl.Key]bool{}
+	}
+	r.maybe[def][k] = true
 	if r.maybeBy[k] == nil {
 		r.maybeBy[k] = map[string]bool{}
 	}
 	r.maybeBy[k][def] = true
 	r.mu.Unlock()
-	if had {
-		r.q.add(old)
-	}
 }
 
-// dropMaybe removes the mark of a definition. Callers hold r.mu.
-func (r *Reconciler) dropMaybe(def string) {
-	old, had := r.maybe[def]
-	if !had {
-		return
+// dropMaybe removes every mark of a definition and returns the profile items that had one. Callers hold r.mu.
+func (r *Reconciler) dropMaybe(def string) []registryctl.Key {
+	var keys []registryctl.Key
+	for k := range r.maybe[def] {
+		keys = append(keys, k)
+		delete(r.maybeBy[k], def)
+		if len(r.maybeBy[k]) == 0 {
+			delete(r.maybeBy, k)
+		}
 	}
 	delete(r.maybe, def)
-	delete(r.maybeBy[old], def)
-	if len(r.maybeBy[old]) == 0 {
-		delete(r.maybeBy, old)
-	}
+	return keys
 }
 
 // Need says that a definition needs the gateway of a profile version (and replaces what it needed before); Release withdraws it. A change asks for a pass over
@@ -1148,9 +1147,7 @@ func (r *Reconciler) dropMaybe(def string) {
 func (r *Reconciler) Need(def, ns, profile, version string) {
 	e := needEntry{ns, profile, version}
 	r.mu.Lock()
-	mk, wasMaybe := r.maybe[def]
-	r.dropMaybe(def)
-	if wasMaybe {
+	for _, mk := range r.dropMaybe(def) {
 		defer r.q.add(mk)
 	}
 	old, had := r.need[def]
@@ -1175,9 +1172,7 @@ func (r *Reconciler) Need(def, ns, profile, version string) {
 // Release withdraws what a definition needed.
 func (r *Reconciler) Release(def string) {
 	r.mu.Lock()
-	mk, wasMaybe := r.maybe[def]
-	r.dropMaybe(def)
-	if wasMaybe {
+	for _, mk := range r.dropMaybe(def) {
 		defer r.q.add(mk)
 	}
 	old, had := r.need[def]

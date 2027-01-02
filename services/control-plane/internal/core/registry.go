@@ -204,6 +204,10 @@ func (a *attempt) registryStep() ([]plan.Option, *stepEnd) {
 	if dec.Message != "" {
 		msg = dec.Message
 	}
+	if usesGateway(dec) && len(dec.Tools) == 0 {
+		// second line of defence: the linker does not produce this, and a link with a gateway name and no tools would make the agent look new on the next pass
+		return nil, a.hold("RegistryUnknown", "the registry named a tool gateway with no tools: nothing is changed, it is tried again", true)
+	}
 	switch dec.Kind {
 	case registrylink.KindUse, registrylink.KindKeep:
 		a.setCurrent(dec.Res)
@@ -235,6 +239,15 @@ func (a *attempt) registryStep() ([]plan.Option, *stepEnd) {
 		return nil, a.hold(reason, msg, false)
 	}
 	return nil, a.hold("RegistryUnknown", msg, true)
+}
+
+// usesGateway says whether a decision keeps or uses a tool gateway (it names one).
+func usesGateway(dec registrylink.Decision) bool {
+	switch dec.Kind {
+	case registrylink.KindUse, registrylink.KindKeep, registrylink.KindKeepPrevious:
+		return dec.Gateway != ""
+	}
+	return false
 }
 
 // stopTools writes the same agent with no profile tools: its objects and its key stay (Amendment 10, point 3).
@@ -295,6 +308,9 @@ func (a *attempt) previousOptions(pd *api.AgentDefinition) ([]plan.Option, bool)
 		return nil, false
 	}
 	dec := a.resolve(pd, link)
+	if usesGateway(dec) && len(dec.Tools) == 0 {
+		return nil, false
+	}
 	switch dec.Kind {
 	case registrylink.KindUse, registrylink.KindKeep, registrylink.KindKeepPrevious:
 		return []plan.Option{plan.WithRegistryTools(dec.Gateway, dec.Tools)}, true
