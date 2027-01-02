@@ -780,6 +780,9 @@ controlPlane:
     # the per-namespace cap may not be more than the total. Changing either restarts the controller (the policy file changes).
     maxGatewaysPerNamespace: 20
     maxGateways: 200
+    # The most status patches of AgentDefinitions in one second when a registry event starts the pass (ADR 0033 Amendment 10, point 9). One event touches only the
+    # definitions that use the profile, and their patches are spaced by this rate. Whole number from 1 to 1000. Changing it restarts the controller.
+    agentStatusRate: 20
     quota:
       toolServers: 1000
       toolServerVersions: 10000

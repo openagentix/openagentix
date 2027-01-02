@@ -111,7 +111,7 @@ spec:
                 toolProfileRef:
                   type: object
                   required: [namespace, name]
-                  description: "Reserved until the registry is built (ADR 0033): the controller refuses a value with \"not available yet\". Names a registry tool profile by namespace, name and, optionally, version. Set only one of toolProfile and toolProfileRef."
+                  description: "Names a registry tool profile by namespace, name and, optionally, version (ADR 0033). It is accepted for the builtin runtime only when the registry is on (controlPlane.registry.enabled); otherwise, and for the container runtime, the controller refuses a value with \"not available yet\". The agent gets every tool of the version, so tools stays empty. Set only one of toolProfile and toolProfileRef."
                   properties:
                     namespace: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
                     name: {type: string, minLength: 1, maxLength: 40, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}

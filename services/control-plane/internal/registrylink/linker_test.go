@@ -60,7 +60,9 @@ type fakeGW struct {
 	need  map[string]string
 }
 
-func newGW() *fakeGW { return &fakeGW{ready: true, gws: map[string]registrylink.GatewayFact{}, need: map[string]string{}} }
+func newGW() *fakeGW {
+	return &fakeGW{ready: true, gws: map[string]registrylink.GatewayFact{}, need: map[string]string{}}
+}
 func (g *fakeGW) Ready() bool { return g.ready }
 func (g *fakeGW) Name(ns, profile, version string) string {
 	return "tp-" + profile + "-" + ns + "-" + version
@@ -69,8 +71,10 @@ func (g *fakeGW) Gateway(name string) (registrylink.GatewayFact, bool) {
 	f, ok := g.gws[name]
 	return f, ok
 }
-func (g *fakeGW) Need(def, ns, profile, version string) { g.need[def] = ns + "/" + profile + "/" + version }
-func (g *fakeGW) Release(def string)                    { delete(g.need, def) }
+func (g *fakeGW) Need(def, ns, profile, version string) {
+	g.need[def] = ns + "/" + profile + "/" + version
+}
+func (g *fakeGW) Release(def string) { delete(g.need, def) }
 
 func (g *fakeGW) add(version, hash string, ready bool) string {
 	n := g.Name(team, prof, version)

@@ -54,6 +54,25 @@ type env struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	tweak  func(*registrygw.Config) // a change to the reconciler's configuration, applied by restart
+	link   registrygw.LinkAdapter   // the link of each gateway (ADR 0033 Amendment 10), nil for no link
+}
+
+// agents is the namespace of the links.
+const agents = "agents"
+
+// linkKube is NewKube's extra kinds for a link adapter.
+func linkKube(l registrygw.LinkAdapter) []registrygw.NamespacedKind {
+	if l == nil {
+		return nil
+	}
+	return []registrygw.NamespacedKind{{Resource: l.LinkResource(), Namespace: agents}}
+}
+
+// linkCfg sets the link in a reconciler's configuration.
+func linkCfg(cfg *registrygw.Config, l registrygw.LinkAdapter) {
+	if l != nil {
+		cfg.Link, cfg.AgentsNamespace = l, agents
+	}
 }
 
 func policy() *catalog.PolicyRegistry {
@@ -117,6 +136,11 @@ func newEnv(t *testing.T, caps registrygw.Caps) *env { return newEnvWith(t, caps
 
 // newEnvWith is newEnv with a change to the tools adapter before anything uses it.
 func newEnvWith(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter)) *env {
+	return newEnvLinked(t, caps, tweak, nil)
+}
+
+// newEnvLinked is newEnvWith with a link adapter: the reconciler then writes one link object for each gateway, in the agents namespace.
+func newEnvLinked(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter), link registrygw.LinkAdapter) *env {
 	t.Helper()
 	srv := kubetest.New()
 	t.Cleanup(srv.Close)
@@ -124,8 +148,8 @@ func newEnvWith(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter
 		srv.StatusSchema(plural, sc)
 	}
 	cl := kube.New(srv.URL, http.DefaultClient, func() (string, error) { return "", nil })
-	e := &env{t: t, srv: srv, cl: cl, log: &safeBuf{}}
-	for _, ns := range []string{plat, team, team2} {
+	e := &env{t: t, srv: srv, cl: cl, log: &safeBuf{}, link: link}
+	for _, ns := range []string{plat, team, team2, agents} {
 		srv.SeedNamespace(ns, "Active")
 	}
 	lg := slog.New(slog.NewJSONHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -137,12 +161,14 @@ func newEnvWith(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter
 	if tweak != nil {
 		tweak(ad)
 	}
-	k, err := registrygw.NewKube(cl, tools, ad.GatewayResources(), ad.GatewaySelector())
+	k, err := registrygw.NewKube(cl, tools, ad.GatewayResources(), ad.GatewaySelector(), linkKube(link)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.ctl, e.ad, e.caps = ctl, ad, caps
-	e.rec = registrygw.New(registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins})
+	cfg := registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins}
+	linkCfg(&cfg, link)
+	e.rec = registrygw.New(cfg)
 	t.Cleanup(e.stop)
 	return e
 }
@@ -160,12 +186,13 @@ func (e *env) restart(c registrygw.KubeClient, ad *toolhive.Adapter) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	k, err := registrygw.NewKube(c, tools, ad.GatewayResources(), ad.GatewaySelector())
+	k, err := registrygw.NewKube(c, tools, ad.GatewayResources(), ad.GatewaySelector(), linkKube(e.link)...)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	e.ctl, e.ad = ctl, ad
 	cfg := registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: e.caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins}
+	linkCfg(&cfg, e.link)
 	if e.tweak != nil {
 		e.tweak(&cfg)
 	}

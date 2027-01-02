@@ -1,0 +1,107 @@
+{{- /*
+The output guard of the link of a registry tool gateway (ADR 0033 Amendment 10, point 6): the one object that the controller writes in the AGENTS namespace for each
+gateway, the runtime's tool server object (a RemoteMCPServer). One ValidatingAdmissionPolicy with a Deny binding, failurePolicy Fail, for the controller's
+ServiceAccount only, and only for a request in the agents namespace (kagent.namespace) on the object kind api.kagent.dev/remotemcpservers that carries the controller's
+identity labels (the same step-aside as for the seven gateway kinds: oa.regGatewayMine, made from the one list oa.regGatewayKinds). Renders nothing unless
+controlPlane.enabled and controlPlane.registry.enabled are true.
+  the name             is the derived name of a gateway, tp-<profile>-<16 hex>, and the registry-gateway label says the same
+  the labels           are exactly the managed-by label of the control plane and openagentix.io/registry-gateway; an update may not change them
+  the annotations      are exactly the registry namespace, profile and version; an update may not change them; no object is adopted or given to another version
+  the metadata         holds no owner reference (an owner cannot be in another namespace) and no finalizer but one of the runtime's own (kagent.dev/...)
+  a key ALLOWLIST      the object holds apiVersion, kind, metadata, spec; the spec holds description, url, protocol, timeout, actorJwt, and actorJwt holds audiences and
+                       expirationSeconds; a key that is not listed is refused at every level
+  pinned values        the URL is the Service of the gateway of the same name in the tools namespace, on the chart's gateway port; the audience is that gateway's name
+                       (one entry); the protocol, description, timeout and token lifetime are the chart's values
+A delete is judged by the labels and the name only. Executed in hack/ci/guardtest (make test-guard) and, against a real API server, hack/ci/apiserver-test.sh.
+*/ -}}
+{{- if include "oa.regOn" . }}
+{{- $ns := include "oa.cpNamespace" . }}
+{{- $sa := "openagentix-control-plane" }}
+{{- $kns := .Values.kagent.namespace }}
+{{- $tns := .Values.mcp.namespace }}
+{{- $rg := include "oa.regGatewaySettings" . | fromJson }}
+{{- $gw := "^tp-[a-z0-9-]{1,20}-[0-9a-f]{16}$" }}
+{{- $metaKeys := "['name', 'namespace', 'labels', 'annotations', 'uid', 'resourceVersion', 'generation', 'creationTimestamp', 'deletionTimestamp', 'deletionGracePeriodSeconds', 'finalizers', 'managedFields']" }}
+{{- $upstream := `^([a-z0-9]+[.-])*kagent[.]dev/.{1,200}$` }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openagentix-control-plane-guard-registry-link
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [api.kagent.dev]
+        apiVersions: ["*"]
+        operations: {{ include "oa.regGatewayOperations" . }}
+        resources: [remotemcpservers]
+  {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
+    - name: only-the-agents-namespace
+      expression: {{ printf "request.namespace == %s" ($kns | toJson) | toJson }}
+    # the same objects that control-plane-guard.yaml (guard-other) steps aside for: the ones that carry the controller's labels. Any other write stays refused there.
+    - name: a-registry-link-object
+      expression: {{ include "oa.regGatewayMine" . | trimPrefix "!" | toJson }}
+  variables:
+    - name: cur
+      expression: "request.operation == 'DELETE' ? dyn(oldObject) : dyn(object)"
+    - name: nm
+      expression: "variables.cur.metadata.name"
+    - name: del
+      expression: "request.operation == 'DELETE'"
+  validations:
+    - message: "a gateway link: the name must be the derived name of a gateway (tp-<profile>-<16 hex>)"
+      expression: {{ printf "variables.nm.matches(%s)" ($gw | toJson) | toJson }}
+    - message: "a gateway link: the labels must be exactly the managed-by label of the control plane and openagentix.io/registry-gateway, and that label must be the name of the object"
+      expression: >-
+        has(variables.cur.metadata.labels) && variables.cur.metadata.labels.size() == 2
+        && variables.cur.metadata.labels.all(k, k in ['app.kubernetes.io/managed-by', 'openagentix.io/registry-gateway'])
+        && 'app.kubernetes.io/managed-by' in variables.cur.metadata.labels && variables.cur.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane'
+        && 'openagentix.io/registry-gateway' in variables.cur.metadata.labels && variables.cur.metadata.labels['openagentix.io/registry-gateway'] == variables.nm
+    - message: "a gateway link: an update may not change a label or the registry namespace, profile or version, and may not take an object that does not carry the labels already (no object is adopted or given to another profile version)"
+      expression: >-
+        request.operation != 'UPDATE' || (
+          has(oldObject.metadata.labels) && oldObject.metadata.labels == variables.cur.metadata.labels
+          && has(oldObject.metadata.annotations) && has(variables.cur.metadata.annotations)
+          && ['openagentix.io/registry-namespace', 'openagentix.io/registry-profile', 'openagentix.io/registry-version'].all(k,
+               k in oldObject.metadata.annotations && k in variables.cur.metadata.annotations && oldObject.metadata.annotations[k] == variables.cur.metadata.annotations[k]))
+    - message: "a gateway link: the metadata holds only the name, namespace, labels, annotations, a finalizer of the runtime's own domain (kagent.dev/) and what the API server adds (no owner reference)"
+      expression: >-
+        variables.del || (variables.cur.metadata.all(k, k in {{ $metaKeys }})
+        && (!has(variables.cur.metadata.finalizers) || variables.cur.metadata.finalizers.all(f, f.matches({{ $upstream | toJson }}))))
+    - message: "a gateway link: the annotations are the registry namespace, profile and version, and nothing else apart from the runtime's own (kagent.dev/...)"
+      expression: >-
+        variables.del || (
+          has(variables.cur.metadata.annotations) && variables.cur.metadata.annotations.all(k, k.startsWith('openagentix.io/registry-') ? k in ['openagentix.io/registry-namespace', 'openagentix.io/registry-profile', 'openagentix.io/registry-version'] : k.matches({{ $upstream | toJson }}))
+          && ['openagentix.io/registry-namespace', 'openagentix.io/registry-profile'].all(k, k in variables.cur.metadata.annotations && type(variables.cur.metadata.annotations[k]) == string && variables.cur.metadata.annotations[k].matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && variables.cur.metadata.annotations[k].size() <= 253)
+          && 'openagentix.io/registry-version' in variables.cur.metadata.annotations && type(variables.cur.metadata.annotations['openagentix.io/registry-version']) == string && variables.cur.metadata.annotations['openagentix.io/registry-version'].matches('^[A-Za-z0-9._+-]{1,128}$'))
+    - message: "a gateway link: the object holds only apiVersion, kind, metadata and spec"
+      expression: "variables.del || variables.cur.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec'])"
+    - message: "a gateway link: the spec holds only description, url, protocol, timeout and actorJwt, with the values of the chart, and the URL is the Service of this gateway in the tools namespace"
+      expression: >-
+        variables.del || (
+          has(variables.cur.spec) && variables.cur.spec.all(k, k in ['description', 'url', 'protocol', 'timeout', 'actorJwt'])
+          && has(variables.cur.spec.description) && variables.cur.spec.description == 'a tool gateway of the governed registry'
+          && has(variables.cur.spec.url) && variables.cur.spec.url == {{ printf "http://vmcp-" | toJson }} + variables.nm + {{ printf ".%s.svc.cluster.local:%d/mcp" $tns (int $rg.port) | toJson }}
+          && has(variables.cur.spec.protocol) && variables.cur.spec.protocol == 'STREAMABLE_HTTP'
+          && has(variables.cur.spec.timeout) && variables.cur.spec.timeout == {{ $rg.linkTimeout | toJson }})
+    - message: "a gateway link: actorJwt holds only audiences (exactly the name of the gateway) and expirationSeconds (the chart's value)"
+      expression: >-
+        variables.del || (
+          has(variables.cur.spec.actorJwt) && variables.cur.spec.actorJwt.all(k, k in ['audiences', 'expirationSeconds'])
+          && has(variables.cur.spec.actorJwt.audiences) && variables.cur.spec.actorJwt.audiences == [variables.nm]
+          && has(variables.cur.spec.actorJwt.expirationSeconds) && variables.cur.spec.actorJwt.expirationSeconds == {{ int $rg.linkTokenSeconds }})
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openagentix-control-plane-guard-registry-link
+  labels:
+    app: control-plane
+    {{- include "oa.labels" . | nindent 4 }}
+spec:
+  policyName: openagentix-control-plane-guard-registry-link
+  validationActions: [Deny]
+{{- end }}

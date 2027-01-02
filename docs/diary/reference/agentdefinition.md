@@ -100,7 +100,7 @@ The table is generated from the CRD. "Limits and checks" shows the schema limits
 | `spec.instructionsFrom.configMap.name` | string | yes | min length 1; max length 253 |  |
 | `spec.instructionsFrom.configMap.key` | string | yes | min length 1; max length 253 |  |
 | `spec.toolProfile` | string | no | max length 20; pattern `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` | Required when tools are listed. Names a tool profile of the platform catalog. |
-| `spec.toolProfileRef` | object | no |  | Reserved until the registry is built (ADR 0033): the controller refuses a value with "not available yet". Names a registry tool profile by namespace, name and, optionally, version. Set only one of toolProfile and toolProfileRef. |
+| `spec.toolProfileRef` | object | no |  | Names a registry tool profile by namespace, name and, optionally, version (ADR 0033). It is accepted for the builtin runtime only when the registry is on (controlPlane.registry.enabled); otherwise, and for the container runtime, the controller refuses a value with "not available yet". The agent gets every tool of the version, so tools stays empty. Set only one of toolProfile and toolProfileRef. |
 | `spec.toolProfileRef.namespace` | string | yes | min length 1; max length 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |  |
 | `spec.toolProfileRef.name` | string | yes | min length 1; max length 40; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` |  |
 | `spec.toolProfileRef.version` | string | no | min length 1; max length 40; pattern `^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$` | Pins one version. Without it the profile's served version applies. |
@@ -210,35 +210,38 @@ The controller returns these sentences in `status.violations`, in this order of 
 | 16 | instructions contain something shaped like a secret (%s); remove it |
 | 17 | %s contains something shaped like a secret (%s); remove it |
 | 18 | toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile |
-| 19 | model %q is not in the platform catalog (%s) |
-| 20 | model %q is not allowed by the platform policy |
-| 21 | toolProfile %q is not defined (defined: %s) |
-| 22 | toolProfile %q is not allowed by the platform policy |
-| 23 | %s adds tools, so it needs a toolProfile: the shared tool server filters on the client side only |
-| 24 | the definition lists tools but names no toolProfile: the shared tool server filters on the client side only |
-| 25 | the platform policy requires a toolProfile |
-| 26 | %s |
-| 27 | the definition lists tool %q twice |
-| 28 | %s is not allowed by the platform policy |
-| 29 | %s is not available on this platform |
-| 30 | knowledge.collections: selecting collections is not available yet; leave the list empty |
-| 31 | notify.destinations: selecting destinations is not available yet; leave the list empty |
-| 32 | memory is not allowed by the platform policy |
-| 33 | memory is not installed on this platform |
-| 34 | the memory expiry job is off, so the time limit would not be enforced; memory is refused until an operator turns it on |
-| 35 | memory.ttlDays must be at least 1 |
-| 36 | memory.ttlDays %d is above the platform maximum of %d |
-| 37 | skill %q is listed twice |
-| 38 | skill %q is not in the platform catalog |
-| 39 | skill %q is not allowed by the platform policy |
-| 40 | skill %q has no version %q in the platform catalog (it offers %q); leave version empty to take it |
-| 41 | egress.allow has %d origins; at most %d are allowed |
-| 42 | egress.allow entry %q is not an origin: use `https://host[:port]` or `http://host[:port]`, a lower case DNS name (a wildcard replaces exactly one leftmost label), no path, no query, no address |
-| 43 | egress.allow lists %q twice |
-| 44 | egress.allow entry %q uses a port of the runtime controller (%s): no origin may use it, whatever the host (it can never be listed) |
-| 45 | egress.allow entry %q is %s (it can never be listed) |
-| 46 | egress.allow entry %q names a cluster-internal or local host (an address, a name without a dot, .svc or .cluster.local, or a last label such as .internal, .local, .lan or .corp that only looks public); the policy cannot allow it unless the operator lists exactly host:port in egress.inClusterDestinations |
-| 47 | egress.allow entry %q is not matched by the platform policy |
+| 19 | toolProfileRef: the agent gets every tool of the profile version, so leave tools empty |
+| 20 | toolProfileRef: knowledge adds tools of the platform's profiles and is not available with a registry tool profile yet; use toolProfile |
+| 21 | toolProfileRef: notify adds tools of the platform's profiles and is not available with a registry tool profile yet; use toolProfile |
+| 22 | model %q is not in the platform catalog (%s) |
+| 23 | model %q is not allowed by the platform policy |
+| 24 | toolProfile %q is not defined (defined: %s) |
+| 25 | toolProfile %q is not allowed by the platform policy |
+| 26 | %s adds tools, so it needs a toolProfile: the shared tool server filters on the client side only |
+| 27 | the definition lists tools but names no toolProfile: the shared tool server filters on the client side only |
+| 28 | the platform policy requires a toolProfile |
+| 29 | %s |
+| 30 | the definition lists tool %q twice |
+| 31 | %s is not allowed by the platform policy |
+| 32 | %s is not available on this platform |
+| 33 | knowledge.collections: selecting collections is not available yet; leave the list empty |
+| 34 | notify.destinations: selecting destinations is not available yet; leave the list empty |
+| 35 | memory is not allowed by the platform policy |
+| 36 | memory is not installed on this platform |
+| 37 | the memory expiry job is off, so the time limit would not be enforced; memory is refused until an operator turns it on |
+| 38 | memory.ttlDays must be at least 1 |
+| 39 | memory.ttlDays %d is above the platform maximum of %d |
+| 40 | skill %q is listed twice |
+| 41 | skill %q is not in the platform catalog |
+| 42 | skill %q is not allowed by the platform policy |
+| 43 | skill %q has no version %q in the platform catalog (it offers %q); leave version empty to take it |
+| 44 | egress.allow has %d origins; at most %d are allowed |
+| 45 | egress.allow entry %q is not an origin: use `https://host[:port]` or `http://host[:port]`, a lower case DNS name (a wildcard replaces exactly one leftmost label), no path, no query, no address |
+| 46 | egress.allow lists %q twice |
+| 47 | egress.allow entry %q uses a port of the runtime controller (%s): no origin may use it, whatever the host (it can never be listed) |
+| 48 | egress.allow entry %q is %s (it can never be listed) |
+| 49 | egress.allow entry %q names a cluster-internal or local host (an address, a name without a dot, .svc or .cluster.local, or a last label such as .internal, .local, .lan or .corp that only looks public); the policy cannot allow it unless the operator lists exactly host:port in egress.inClusterDestinations |
+| 50 | egress.allow entry %q is not matched by the platform policy |
 <!-- generated:end ad-violations -->
 
 ## `status`
@@ -258,7 +261,7 @@ What a client may rely on:
 | Path | Type | Required | Limits and checks | Meaning |
 |---|---|---|---|---|
 | `status.observedGeneration` | integer | no | format int64 |  |
-| `status.conditions` | array of object | no | max 8 items; list type map | Ready=True means the agent is callable at status.endpoint, at status.revision. The other conditions are informational. Reasons by condition. Accepted: Accepted (the definition passes the catalog and the policy); PolicyViolation (one or more rules refused it; each is one sentence in status.violations). KeyReady: KeyReady (the key exists and its hash is registered); KeyFailed (the key could not be made or registered); KeySuspended (suspended: the key exists but the gateway does not know it, so it opens nothing until resume); NotAccepted (unknown: refused, so no key); NotApplied (unknown: an earlier step stopped the pass). Applied: Applied (the objects of this generation were written); PreviousGenerationRunning (this generation is refused, the previous one keeps running); NotAccepted (refused, nothing runs); NotApplied (a step before the write failed or waits); NameConflict (an object with a target name is not owned by this definition, nothing was written); CheckFailed (the name check could not read the cluster); RenderFailed (the objects could not be rendered); ApplyFailed (writing an object failed); PruneFailed (removing an unwanted object failed); RemoveFailed (removing the objects or the key failed); PolicyRemoved (the catalog or the policy changed and what ran is no longer allowed: objects and key were removed). Ready: Ready (callable at status.endpoint at status.revision); Suspended (suspended by spec.suspend or by the operator: the runtime agent is removed, conversations end, the key is cut; nothing is wrong); ResumeDelayed (resumed too soon after the runtime agent was created: it stays stopped until the minimum time between two creations has passed, the message says until when); NotAccepted (refused, or its objects were removed); NotApplied (the objects of this generation are not written yet); ReadinessUnknown (the runtime state could not be read); NoEndpoint (the runtime says ready but no endpoint is advertised); RuntimeNotCreated (the runtime has not created the agent yet); RuntimeStale (the runtime has not caught up with the latest spec); RuntimePending (the runtime reports no verdict yet); RuntimeNotReady (the runtime reports not ready, its words are in the message); RuntimeRejected (the runtime refused the agent, its words are in the message). Synced: Synced (the last pass could read everything); TransientError (a read failed; the other conditions are the last known state). |
+| `status.conditions` | array of object | no | max 9 items; list type map | Ready=True means the agent is callable at status.endpoint, at status.revision. The other conditions are informational. Reasons by condition. Accepted: Accepted (the definition passes the catalog and the policy); PolicyViolation (one or more rules refused it; each is one sentence in status.violations). KeyReady: KeyReady (the key exists and its hash is registered); KeyFailed (the key could not be made or registered); KeySuspended (suspended: the key exists but the gateway does not know it, so it opens nothing until resume); NotAccepted (unknown: refused, so no key); NotApplied (unknown: an earlier step stopped the pass). Applied: Applied (the objects of this generation were written); PreviousGenerationRunning (this generation is refused, the previous one keeps running); NotAccepted (refused, nothing runs); NotApplied (a step before the write failed or waits); NameConflict (an object with a target name is not owned by this definition, nothing was written); CheckFailed (the name check could not read the cluster); RenderFailed (the objects could not be rendered); ApplyFailed (writing an object failed); PruneFailed (removing an unwanted object failed); RemoveFailed (removing the objects or the key failed); PolicyRemoved (the catalog or the policy changed and what ran is no longer allowed: objects and key were removed). Ready: Ready (callable at status.endpoint at status.revision); Suspended (suspended by spec.suspend or by the operator: the runtime agent is removed, conversations end, the key is cut; nothing is wrong); ResumeDelayed (resumed too soon after the runtime agent was created: it stays stopped until the minimum time between two creations has passed, the message says until when); NotAccepted (refused, or its objects were removed); NotApplied (the objects of this generation are not written yet); ReadinessUnknown (the runtime state could not be read); NoEndpoint (the runtime says ready but no endpoint is advertised); RuntimeNotCreated (the runtime has not created the agent yet); RuntimeStale (the runtime has not caught up with the latest spec); RuntimePending (the runtime reports no verdict yet); RuntimeNotReady (the runtime reports not ready, its words are in the message); RuntimeRejected (the runtime refused the agent, its words are in the message); AwaitingApproval (the named registry tool profile version is not approved yet: nothing is written); ToolGatewayNotReady (the approved version's tool gateway is not ready yet); RegistryUnknown (the registry's caches are not in sync: nothing is changed). Synced: Synced (the last pass could read everything); TransientError (a read failed; the other conditions are the last known state). |
 | `status.conditions[].type` | string | yes | max length 32 |  |
 | `status.conditions[].status` | string | yes | one of `True`, `False`, `Unknown` |  |
 | `status.conditions[].reason` | string | yes | max length 64 |  |
@@ -368,6 +371,18 @@ Every reason the controller can set is in this table. It is generated from `serv
 | `ToolsAvailable` | `ToolServerNotReady` | False | the profile's tool server reports that it is not ready, or the runtime reports that it does not accept it |
 | `ToolsAvailable` | `ToolServerStatusStale` | Unknown | the profile's tool server reports a status that is older than its spec, or that carries no generation, so it says nothing about the current spec |
 | `ToolsAvailable` | `ToolsUnknown` | Unknown | it could not be verified: neither the profile's tool server nor the runtime gave a report that could be read and understood |
+| `ToolsAvailable` | `ToolRetired` | False | the registry retired the version of the tool profile the agent used: its profile tools are removed at the next pass (the agent and its key stay) |
+| `ToolsAvailable` | `ToolBlocked` | False | the platform deny list or the origin allow-list stops the version of the tool profile the agent used: its profile tools are removed |
+| `ToolsAvailable` | `ToolStopped` | False | the registry stops the profile tools for another reason (the version is gone, the namespace is being deleted, or its content is not the content the agent ran); the message says which |
+| `RegistryCurrent` | `Current` | True | the agent uses a version of its tool profile that the registry still offers for new use |
+| `RegistryCurrent` | `Deprecated` | False | the version the agent uses is deprecated: it keeps working and a new reference to it is refused; move to a newer version |
+| `RegistryCurrent` | `Lapsed` | False | the version the agent uses has no approval that counts now, or the allow-list no longer admits the profile: the agent keeps what runs and a new reference is refused |
+| `RegistryCurrent` | `ToolRetired` | False | the version the agent used is retired: its profile tools stop |
+| `RegistryCurrent` | `ToolBlocked` | False | the version the agent used is stopped by the deny list or the origin allow-list: its profile tools stop |
+| `RegistryCurrent` | `ToolStopped` | False | the registry stops the profile tools for another reason, named in the message |
+| `RegistryCurrent` | `ReferenceNotFound` | False | the tool profile or its version the agent uses does not exist any more |
+| `RegistryCurrent` | `PolicyViolation` | False | the policy allow-list does not admit the profile now: what runs keeps running and a new reference is refused |
+| `RegistryCurrent` | `RegistryUnknown` | Unknown | the registry's caches are not in sync, or a fact is missing, so it is not known |
 | `Synced` | `Synced` | True | the last pass could read everything it needed |
 | `Synced` | `TransientError` | False | a read failed; the other conditions are the last known state, not a new verdict |
 <!-- generated:end ad-reasons -->

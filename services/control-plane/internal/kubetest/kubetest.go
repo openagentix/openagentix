@@ -176,6 +176,13 @@ func (s *Server) Requests() []Request {
 	return append([]Request(nil), s.log...)
 }
 
+// ResetRequests empties the request log, so that a test can count what one step of its own sent.
+func (s *Server) ResetRequests() {
+	s.mu.Lock()
+	s.log = nil
+	s.mu.Unlock()
+}
+
 // DryRun says whether the request asked for a dry run (dryRun=All): the API server runs authorization, admission and validation for it and stores nothing.
 func (r Request) DryRun() bool {
 	v, _ := url.ParseQuery(r.Query)

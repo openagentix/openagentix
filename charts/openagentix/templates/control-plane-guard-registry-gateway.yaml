@@ -50,10 +50,12 @@ spec:
   matchConstraints:
     resourceRules:
       {{- range $k := (include "oa.regGatewayKinds" . | fromJsonArray) }}
+      {{- if not $k.link }}
       - apiGroups: [{{ $k.group | quote }}]
         apiVersions: ["*"]
         operations: {{ include "oa.regGatewayOperations" . }}
         resources: {{ $k.resources | toJson }}
+      {{- end }}
       {{- end }}
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
     # only the tools namespace: the other namespaces have their own judges (guard-other, guard-workload)

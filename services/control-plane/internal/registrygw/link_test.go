@@ -1,0 +1,203 @@
+package registrygw_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
+	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
+)
+
+// fakeLink is a runtime's link: one object for each gateway, in the agents namespace.
+type fakeLink struct{ timeout string }
+
+var remoteServers = kube.Resource{Group: "example.dev", Version: "v1", Plural: "remoteservers", Kind: "RemoteServer", Namespaced: true}
+
+func (fakeLink) LinkResource() kube.Resource { return remoteServers }
+func (f fakeLink) LinkSpec(url, audience string) map[string]any {
+	return map[string]any{"url": url, "audience": audience, "timeout": f.timeout}
+}
+
+func linkedEnv(t *testing.T) *env {
+	t.Helper()
+	return newEnvLinked(t, bigCaps, nil, &fakeLink{timeout: "60s"})
+}
+
+func (e *env) links() []kubetest.Object { return e.srv.List("remoteservers", agents) }
+
+func (e *env) linkWrites() (real, dry int) {
+	for _, r := range e.srv.Requests() {
+		if r.Method == "PATCH" && strings.Contains(r.Path, "/remoteservers/") {
+			if !strings.Contains(r.Path, "/namespaces/"+agents+"/") {
+				e.t.Fatalf("a link written outside the agents namespace: %s", r.Path)
+			}
+			if r.DryRun() {
+				dry++
+			} else {
+				real++
+			}
+		}
+	}
+	return
+}
+
+// Each gateway gets one link in the agents namespace, named as the gateway, with the identity of the gateway, no owner, and a URL that names the gateway's
+// own Service in the tools namespace.
+func TestEachGatewayGetsALinkInTheAgentsNamespace(t *testing.T) {
+	e := linkedEnv(t)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "the link", func() bool { return len(e.links()) == 1 })
+	l := e.links()[0]
+	m := l["metadata"].(map[string]any)
+	if m["name"] != gw || m["namespace"] != agents {
+		t.Fatalf("%v", m)
+	}
+	lb, an := m["labels"].(map[string]any), m["annotations"].(map[string]any)
+	if lb["app.kubernetes.io/managed-by"] != "openagentix-control-plane" || lb["openagentix.io/registry-gateway"] != gw ||
+		an["openagentix.io/registry-namespace"] != team || an["openagentix.io/registry-profile"] != "lookup" || an["openagentix.io/registry-version"] != "1" {
+		t.Fatalf("identity: %v %v", lb, an)
+	}
+	if refs, _ := m["ownerReferences"].([]any); len(refs) != 0 {
+		t.Fatalf("a link cannot name an owner in another namespace: %v", refs)
+	}
+	spec := l["spec"].(map[string]any)
+	if spec["url"] != "http://vmcp-"+gw+"."+tools+".svc.cluster.local:4483/mcp" || spec["audience"] != gw {
+		t.Fatalf("spec %v", spec)
+	}
+	// the check before the write: a dry run of the link went before its real write
+	real, dry := e.linkWrites()
+	if dry < 1 || real < 1 {
+		t.Fatalf("real %d dry %d", real, dry)
+	}
+	// what the linker reads: not ready until the gateway reports, then ready with its tool names
+	if f, ok := e.rec.Gateway(gw); !ok || f.Ready || f.Profile != "lookup" || f.Version != "1" || f.Namespace != team {
+		t.Fatalf("%+v %v", f, ok)
+	}
+	e.report(gw, true)
+	until(t, "ready for the linker", func() bool {
+		f, ok := e.rec.Gateway(gw)
+		return ok && f.Ready && len(f.Tools) == 1 && strings.HasSuffix(f.Tools[0], "_q") && f.Hash != ""
+	})
+}
+
+// A gateway that goes takes its link with it; the link is deleted by its uid (it has no owner, so nothing else would remove it).
+func TestTheLinkGoesWithItsGateway(t *testing.T) {
+	e := linkedEnv(t)
+	server, h := e.scene("lookup")
+	name := e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "the link", func() bool { return len(e.links()) == 1 })
+	e.approve(team, "ap-retire", "ToolProfileVersion", name, "", "Retired")
+	until(t, "the gateway is gone", func() bool { return !e.has(gw) })
+	until(t, "the link is gone", func() bool { return len(e.links()) == 0 })
+	dels := e.srv.Matching("DELETE", "/remoteservers/")
+	if len(dels) != 1 || !strings.Contains(string(dels[0].Body), "preconditions") {
+		t.Fatalf("the link is deleted once, with the uid as a precondition: %+v", dels)
+	}
+}
+
+// A link with no gateway (a crash, or a hand delete of the gateway) is found at the start and removed; an object at that name that the controller did not
+// make is never deleted.
+func TestAnOrphanLinkIsRemovedAtStartAndAForeignOneIsKept(t *testing.T) {
+	e := linkedEnv(t)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	orphan := e.gateway("lookup", "9")
+	e.srv.Seed("remoteservers", map[string]any{"metadata": map[string]any{"namespace": agents, "name": orphan,
+		"labels":      map[string]any{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": orphan},
+		"annotations": map[string]any{"openagentix.io/registry-namespace": team, "openagentix.io/registry-profile": "lookup", "openagentix.io/registry-version": "9"}},
+		"spec": map[string]any{"url": "http://x"}})
+	e.srv.Seed("remoteservers", map[string]any{"metadata": map[string]any{"namespace": agents, "name": "somebody-elses"}, "spec": map[string]any{"url": "http://y"}})
+	e.start()
+	until(t, "the orphan is gone", func() bool { _, ok := e.srv.Get("remoteservers", agents, orphan); return !ok })
+	until(t, "the gateway of version 1 has its link", func() bool { _, ok := e.srv.Get("remoteservers", agents, e.gateway("lookup", "1")); return ok })
+	if _, ok := e.srv.Get("remoteservers", agents, "somebody-elses"); !ok {
+		t.Fatal("an object the controller did not make was deleted")
+	}
+}
+
+// A name of a link that is taken by an object the controller did not make: nothing is written over it, and the version is not rendered (NameCollision).
+func TestATakenLinkNameIsNeverWrittenOver(t *testing.T) {
+	e := linkedEnv(t)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	gw := e.gateway("lookup", "1")
+	e.srv.Seed("remoteservers", map[string]any{"metadata": map[string]any{"namespace": agents, "name": gw}, "spec": map[string]any{"url": "http://theirs"}})
+	e.start()
+	until(t, "the profile says the name is taken", func() bool {
+		_, r, m := e.ready("lookup")
+		return r == "NotRendered" && strings.Contains(m, "NameCollision")
+	})
+	o, _ := e.srv.Get("remoteservers", agents, gw)
+	if o["spec"].(map[string]any)["url"] != "http://theirs" {
+		t.Fatal("the object of another was written over")
+	}
+	if e.has(gw) {
+		t.Fatal("a gateway was written although a name of it is taken")
+	}
+}
+
+// A version that an agent needs keeps a gateway although the profile serves another; when nobody needs it, it goes.
+func TestANeededVersionKeepsItsGateway(t *testing.T) {
+	e := linkedEnv(t)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	g1 := e.gateway("lookup", "1")
+	until(t, "gateway 1", func() bool { return e.has(g1) })
+	e.report(g1, true)
+	until(t, "served 1", func() bool { return e.served("lookup") == "1" })
+	e.publishApproved("lookup", "2", server, h)
+	g2 := e.gateway("lookup", "2")
+	until(t, "gateway 2", func() bool { return e.has(g2) })
+	e.report(g2, true)
+	until(t, "served 2", func() bool { return e.served("lookup") == "2" })
+	until(t, "gateway 1 goes: nobody needs it and it is not served", func() bool { return !e.has(g1) })
+	until(t, "its link goes", func() bool { _, ok := e.srv.Get("remoteservers", agents, g1); return !ok })
+	// an agent needs version 1: its gateway (and link) come back
+	e.rec.Need("agents/a1", team, "lookup", "1")
+	until(t, "gateway 1 again", func() bool { return e.has(g1) })
+	until(t, "link 1 again", func() bool { _, ok := e.srv.Get("remoteservers", agents, g1); return ok })
+	e.rec.Release("agents/a1")
+	until(t, "gateway 1 goes again", func() bool { return !e.has(g1) })
+	until(t, "link 1 goes again", func() bool { _, ok := e.srv.Get("remoteservers", agents, g1); return !ok })
+}
+
+// A need never brings back a version that was retired: the need is a request, and the decision logic says whether the version may run.
+func TestANeedNeverRendersARetiredVersion(t *testing.T) {
+	e := linkedEnv(t)
+	server, h := e.scene("lookup")
+	name := e.publishApproved("lookup", "1", server, h)
+	e.start()
+	g1 := e.gateway("lookup", "1")
+	until(t, "gateway 1", func() bool { return e.has(g1) })
+	e.approve(team, "ap-retire", "ToolProfileVersion", name, "", "Retired")
+	until(t, "gateway 1 is gone", func() bool { return !e.has(g1) })
+	e.rec.Need("agents/a1", team, "lookup", "1")
+	stays(t, "no gateway for a retired version, whatever an agent says", 400_000_000, func() bool { return !e.has(g1) && len(e.links()) == 0 })
+}
+
+// A changed link spec writes the gateway and its link again.
+func TestAChangedLinkIsWrittenAgain(t *testing.T) {
+	e := linkedEnv(t)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "the link", func() bool { return len(e.links()) == 1 })
+	e.stop()
+	e.link = &fakeLink{timeout: "90s"}
+	e.restart(e.cl, nil)
+	e.start()
+	until(t, "the link says the new timeout", func() bool {
+		o, ok := e.srv.Get("remoteservers", agents, gw)
+		return ok && o["spec"].(map[string]any)["timeout"] == "90s"
+	})
+}
+
+var _ registrygw.LinkAdapter = (*fakeLink)(nil)
