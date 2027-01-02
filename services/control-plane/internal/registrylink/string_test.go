@@ -322,3 +322,30 @@ func TestTheMarksAfterManyEditsAreAtMostTwoAndTheOneThatStaysIsNeverDropped(t *t
 		}
 	}
 }
+
+// Must never: a mark that an Unknown answer set outlives the answer. After a restart the linker has no record that the definition was a reference; the first string
+// answer is Unknown and marks the applied reference; the next answer is definite and takes the mark back, with no extra call on later passes.
+func TestADefiniteStringAnswerAfterAnUnknownOneTakesTheMarkBackAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	l, r, g := mkS(t, item(chartV, ver(chartV, api.StateApproved)))
+	r.ready = false
+	s := sdef(prof)
+	b, _ := json.Marshal(api.Spec{ToolProfileRef: ref("")})
+	s.Status.Controller.AppliedSpec = string(b) // applied when the controller before the restart ran
+	if d := l.ResolveString(ctx, s); d.Kind != registrylink.KindUnknown || g.may["agents/a1"] == "" {
+		t.Fatalf("setup: %+v %v", d, g.may)
+	}
+	r.ready = true
+	if d := l.ResolveString(ctx, s); d.Kind != registrylink.KindUse {
+		t.Fatalf("%+v", d)
+	}
+	if g.releaseCalls != 1 || len(g.may) != 0 || len(g.need) != 0 {
+		t.Fatalf("the mark of the Unknown answer is withdrawn by the definite one: release %d may %v need %v", g.releaseCalls, g.may, g.need)
+	}
+	for i := 0; i < 3; i++ {
+		l.ResolveString(ctx, s)
+	}
+	if g.releaseCalls != 1 || g.needCalls != 0 {
+		t.Fatalf("later passes make no call: release %d need %d", g.releaseCalls, g.needCalls)
+	}
+}

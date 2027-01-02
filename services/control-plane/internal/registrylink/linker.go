@@ -330,6 +330,10 @@ func (l *Linker) ResolveString(ctx context.Context, d *api.AgentDefinition) Deci
 		// an agent that still runs a gateway of its applied reference may still need it: that mark, and no other
 		if ar := appliedRef(d); ar != nil {
 			l.cfg.Gateways.SetMayNeed(def, []Mark{{ar.Namespace, ar.Name}})
+			// remember that this answer marked, so the next definite one takes the mark back (after a restart nothing else says the definition was a reference)
+			l.mu.Lock()
+			l.refd[def] = true
+			l.mu.Unlock()
 		}
 	}
 	return dec
