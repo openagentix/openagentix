@@ -539,3 +539,19 @@ func TestReadinessFromTheDeploymentStatusOnly(t *testing.T) {
 		t.Fatal("a failed read is an error, not a verdict")
 	}
 }
+
+// The core reads the stored Deployment to learn whether an agent runs with the access of a tool profile (ADR 0033 Amendment 12): the pod label is there exactly
+// when the plan had workload access.
+func TestToolAccessOfTellsAnAgentWithAccessFromOneWithout(t *testing.T) {
+	a := New(cat(), nil)
+	res, ns, name := a.ToolAccessObject("echo-go")
+	if res.Kind != "Deployment" || name != "echo-go" || ns != cat().Runtime.Container.Namespace {
+		t.Fatalf("%v %s %s", res, ns, name)
+	}
+	if !a.ToolAccessOf(byKind(render(t, toolsPlan(), cat()), "Deployment")) {
+		t.Fatal("an agent with workload access has the label")
+	}
+	if a.ToolAccessOf(byKind(render(t, samplePlan(), cat()), "Deployment")) || a.ToolAccessOf(kube.Object{}) {
+		t.Fatal("an agent without it does not")
+	}
+}

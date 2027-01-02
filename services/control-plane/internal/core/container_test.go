@@ -57,12 +57,22 @@ func (f *fakeContainerRuntime) Desired(p plan.Plan) ([]kube.Manifest, error) {
 	f.last = p
 	f.mu.Unlock()
 	mk := func(api, kind, name string) kube.Object {
-		return kube.Object{"apiVersion": api, "kind": kind, "metadata": kube.Object{"name": name, "namespace": workloadNS}, "spec": kube.Object{"image": p.Container.Image, "key": p.KeySecret}}
+		return kube.Object{"apiVersion": api, "kind": kind, "metadata": kube.Object{"name": name, "namespace": workloadNS}, "spec": kube.Object{"image": p.Container.Image, "key": p.KeySecret, "toolAccess": p.ToolAccess != nil}}
 	}
 	return []kube.Manifest{
 		{Resource: boxes, Object: mk("apps/v1", "Deployment", p.Name), Namespace: workloadNS},
 		{Resource: boxSvcs, Object: mk("v1", "Service", p.Name), Namespace: workloadNS},
 	}, nil
+}
+
+// ToolAccessObject and ToolAccessOf say which stored object tells whether the agent runs with the access of a tool profile: the fake's Deployment.
+func (f *fakeContainerRuntime) ToolAccessObject(definition string) (kube.Resource, string, string) {
+	return boxes, workloadNS, definition
+}
+func (f *fakeContainerRuntime) ToolAccessOf(o kube.Object) bool {
+	spec, _ := o["spec"].(map[string]any)
+	has, _ := spec["toolAccess"].(bool)
+	return has
 }
 
 type fakeRoutes struct {

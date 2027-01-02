@@ -318,7 +318,10 @@ func (l *Linker) ResolveString(ctx context.Context, d *api.AgentDefinition) Deci
 	l.mu.Lock()
 	wasRef := l.refd[def]
 	if dec.Kind != KindUnknown {
-		l.last[def] = dec.Kind == KindRefuse
+		if !(dec.Kind == KindRefuse && dec.Res.Code == registry.CodeDeprecated) {
+			// a deprecated version is refused for new use and is not a stop: what the core keeps of it is the core's, so the memory of an earlier stop stays as it is
+			l.last[def] = dec.Kind == KindRefuse
+		}
 		delete(l.refd, def)
 	}
 	l.mu.Unlock()

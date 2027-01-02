@@ -349,3 +349,23 @@ func TestADefiniteStringAnswerAfterAnUnknownOneTakesTheMarkBackAfterARestart(t *
 		t.Fatalf("later passes make no call: release %d need %d", g.releaseCalls, g.needCalls)
 	}
 }
+
+// A deprecated seeded version is refused for new use with its own code, and it is not a stop: the memory of an earlier stop is left as it was.
+func TestADeprecatedSeededVersionIsRefusedWithItsOwnCodeAndIsNotRememberedAsAStop(t *testing.T) {
+	ctx := context.Background()
+	l, r, _ := mkS(t, item(chartV, ver(chartV, api.StateApproved)))
+	d := sdef(prof)
+	if got := l.ResolveString(ctx, d); got.Kind != registrylink.KindUse {
+		t.Fatalf("%+v", got)
+	}
+	r.plat = item(chartV, ver(chartV, api.StateDeprecated))
+	got := l.ResolveString(ctx, d)
+	if got.Kind != registrylink.KindRefuse || got.Res.Code != registry.CodeDeprecated {
+		t.Fatalf("%+v", got)
+	}
+	// it was not a stop, so going back to Approved is a plain yes that reads no namespace phase
+	r.plat = item(chartV, ver(chartV, api.StateApproved))
+	if got := l.ResolveString(ctx, d); got.Kind != registrylink.KindUse {
+		t.Fatalf("%+v", got)
+	}
+}

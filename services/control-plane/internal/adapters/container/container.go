@@ -77,6 +77,22 @@ func (a *Adapter) Capabilities() api.Capabilities {
 		CancelStopsLoop: api.Unknown, PerRunIdentity: "none", Isolation: iso}
 }
 
+// ToolAccessObject names the object that says whether a container agent runs with the access of a tool profile (its Deployment): the resource, the namespace and the
+// name. The core reads it only after it checked that it is the definition's own.
+func (a *Adapter) ToolAccessObject(definition string) (kube.Resource, string, string) {
+	return deployments, a.k.Namespace, definition
+}
+
+// ToolAccessOf is true when the pod template of a Deployment carries the tool profile label, which is there exactly when the plan had workload access.
+func (a *Adapter) ToolAccessOf(o kube.Object) bool {
+	spec, _ := o["spec"].(map[string]any)
+	tmpl, _ := spec["template"].(map[string]any)
+	meta, _ := tmpl["metadata"].(map[string]any)
+	labels, _ := meta["labels"].(map[string]any)
+	v, _ := labels[ToolProfileLabel].(string)
+	return v != ""
+}
+
 func (a *Adapter) Ref(p plan.Plan) api.ObjectRef {
 	return api.ObjectRef{APIVersion: "apps/v1", Kind: "Deployment", Name: p.Name}
 }

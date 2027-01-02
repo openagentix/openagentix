@@ -99,6 +99,65 @@ func (c *Controller) stringGoverned(d *api.AgentDefinition) stringMode {
 	return stringNot
 }
 
+// accessRuntime is optional on a Runtime that gives tool access some other way than the link of a builtin agent: it says which stored object tells whether the agent
+// runs with the access of a tool profile (the resource, its namespace and its name), and reads it.
+type accessRuntime interface {
+	ToolAccessObject(definition string) (kube.Resource, string, string)
+	ToolAccessOf(o kube.Object) bool
+}
+
+// runsWithProfileTools says whether the object that is stored for the agent has the tools of a profile. It reads that one object, and only when the registry says
+// that a seeded version is deprecated (never on a normal pass), because a status field can be older than the object. An object that is not there or is not the
+// definition's own says no; a runtime that cannot say, and a failed read, are errors, and the caller changes nothing.
+func (a *attempt) runsWithProfileTools(runtimeType string) (bool, error) {
+	var res kube.Resource
+	var ns, name string
+	var of func(kube.Object) bool
+	switch r := a.c.rt(runtimeType).(type) {
+	case accessRuntime:
+		res, ns, name = r.ToolAccessObject(a.name)
+		of = r.ToolAccessOf
+	case linkRuntime:
+		res, name = r.ToolLinkObject(a.name)
+		ns = a.ns
+		of = func(o kube.Object) bool { _, ok := r.ToolLinkOf(o); return ok }
+	default:
+		return false, fmt.Errorf("the %s runtime cannot say what an agent runs with", runtimeType)
+	}
+	o, err := a.c.cfg.Kube.Get(a.ctx, res, ns, name)
+	if err != nil {
+		if kube.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !owned(o, a.d) {
+		return false, nil
+	}
+	return of(o), nil
+}
+
+// keepsDeprecated says whether a refusal is only that the seeded version is deprecated and the agent runs with its tools: then they stay (a deprecated version keeps
+// working for what runs and is refused for new use). A new agent, an agent without the tools in its stored object (it was stopped), and every other refusal say no.
+// known is false when the stored object could not be read: nothing is changed then.
+func (a *attempt) keepsDeprecated(dec registrylink.Decision, runtimeType string) (keep, known bool) {
+	if dec.Kind != registrylink.KindRefuse || dec.Res.Code != registry.CodeDeprecated || !a.running {
+		return false, true
+	}
+	has, err := a.runsWithProfileTools(runtimeType)
+	if err != nil {
+		a.c.cfg.Log.Warn("could not read what the agent runs with", "agent", a.name, "outcome", "registry_unknown", "err", err)
+		return false, false
+	}
+	return has, true
+}
+
+// deprecatedCurrent is the answer of a kept deprecated version: in use, and not current.
+func deprecatedCurrent(res registry.Resolution) registry.Resolution {
+	res.Outcome, res.Current, res.CurrentCode, res.CurrentMessage = registry.OutcomeUse, false, registry.CodeDeprecated, res.Message
+	return res
+}
+
 // resolveString asks the linker about the string of a definition and records that the definition got an answer in this pass.
 func (a *attempt) resolveString(d *api.AgentDefinition) registrylink.Decision {
 	dec := a.c.cfg.Registry.ResolveString(a.ctx, d)
@@ -133,6 +192,14 @@ func (a *attempt) stringStep(mode stringMode) ([]plan.Option, *stepEnd) {
 		if !a.running {
 			return nil, &stepEnd{holds: false, err: a.refusedRef([]string{"toolProfile: " + msg})}
 		}
+		keep, known := a.keepsDeprecated(dec, a.d.Spec.RuntimeType())
+		if !known {
+			return nil, a.hold("RegistryUnknown", "what the agent runs with could not be read, so a deprecated version is not judged: nothing is changed, it is tried again", true)
+		}
+		if keep {
+			a.setCurrent(deprecatedCurrent(dec.Res))
+			return nil, nil
+		}
 		a.setCurrent(dec.Res)
 		a.toolStop = &dec.Res
 		return []plan.Option{plan.WithProfileStopped(true)}, nil
@@ -162,6 +229,13 @@ func (a *attempt) previousStringOptions(pd *api.AgentDefinition, stateful bool) 
 	case registrylink.KindUse:
 		return nil, true
 	case registrylink.KindRefuse:
+		keep, known := a.keepsDeprecated(dec, pd.Spec.RuntimeType())
+		if !known {
+			return nil, false
+		}
+		if keep {
+			return nil, true
+		}
 		a.toolStop = &dec.Res
 		return []plan.Option{plan.WithProfileStopped(true)}, true
 	}
