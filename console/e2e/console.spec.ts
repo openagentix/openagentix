@@ -210,6 +210,50 @@ test('Tools: choose a profile and read its tools and who uses it', async ({ page
     await done();
 });
 
+test('Tool registry (demo data): list an item, read a version and its approval history, page the users', async ({
+    page,
+}) => {
+    const done = await watch(page);
+    await signIn(page);
+    await goTo(page, '/registry');
+    await expect(page.getByRole('heading', { level: 1, name: 'Tool registry' })).toBeVisible();
+    await expect(page.getByText('Read-only in this release').first()).toBeVisible();
+    // the platform namespace first: the item the chart seeded, marked as chart managed
+    const seeded = page.getByRole('row', { name: /quickstart-tools/ });
+    await expect(seeded).toContainText('Chart');
+    // a namespace the registry serves
+    await page.getByLabel('Namespace').selectOption('security-tools');
+    const row = page.getByRole('row', { name: /vulndb/ });
+    await expect(row).toContainText('1 approved, 1 draft, 1 retired');
+    await row.getByRole('button', { name: 'vulndb' }).click();
+    const dlg = page.getByRole('dialog');
+    await expect(dlg.getByRole('row', { name: /1\.4\.0/ })).toContainText('Approved');
+    await expect(dlg.getByRole('row', { name: /1\.6\.0/ })).toContainText('Unknown');
+    await dlg.getByRole('button', { name: '1.3.0' }).click();
+    const hist = dlg.getByRole('list', { name: 'Approval history' });
+    const entries = hist.getByRole('listitem');
+    await expect(entries).toHaveCount(2);
+    await expect(entries.nth(0)).toContainText('user:alice@example.invalid');
+    await expect(entries.nth(0)).toContainText('Endpoint owner and tool list reviewed');
+    await expect(entries.nth(1)).toContainText('Retired');
+    await expect(entries.nth(1)).toContainText('The endpoint moved');
+    // no approve button anywhere
+    await expect(page.getByRole('button', { name: /approve/i })).toHaveCount(0);
+    await dlg.getByRole('button', { name: /Find profile versions/ }).click();
+    await expect(dlg).toContainText('lookup');
+    await page.getByRole('button', { name: 'Close' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // a profile: its agents come from the definitions, with the controller's RegistryCurrent
+    await page.getByRole('tab', { name: 'Tool profiles' }).click();
+    await page.getByRole('button', { name: 'lookup' }).click();
+    await dlg.getByRole('button', { name: '3', exact: true }).click();
+    await dlg.getByRole('button', { name: /Find agents/ }).click();
+    await expect(dlg).toContainText('triage-bot');
+    await expect(dlg).toContainText('RegistryCurrent: True (Current)');
+    await expect(dlg).toContainText('RegistryCurrent: unknown');
+    await done();
+});
+
 test('Models, Skills and Memory show catalog data, and Governance shows the policy as YAML', async ({ page }) => {
     const done = await watch(page);
     await signIn(page);

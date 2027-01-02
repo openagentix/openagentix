@@ -271,7 +271,7 @@ html { background: var(--color-canvas); color: var(--color-text-1); font-family:
 
 ### 4.2 Sidebar
 
-Groups, in this order. Group labels are uppercase `text-xs`. Items have a 16 px icon and a label. A page can carry one of two markers after its label, and they mean different things. The **lock** marks a page that shows real data and cannot edit it in this release (Skills, Models, Tools, Memory, Governance); its tooltip is "Read-only in this release". A **dotted circle** marks a page that has no data source yet (Knowledge, Channels and triggers, Schedules, Traces, Costs); its tooltip is "No data source yet". Overview and Agents carry no marker. The footer line spells out both: "read-only in this release" and "no data source yet".
+Groups, in this order. Group labels are uppercase `text-xs`. Items have a 16 px icon and a label. A page can carry one of two markers after its label, and they mean different things. The **lock** marks a page that shows real data and cannot edit it in this release (Skills, Models, Tools, Tool registry, Memory, Governance); its tooltip is "Read-only in this release". A **dotted circle** marks a page that has no data source yet (Knowledge, Channels and triggers, Schedules, Traces, Costs); its tooltip is "No data source yet". Overview and Agents carry no marker. The footer line spells out both: "read-only in this release" and "no data source yet".
 
 | Group | Item | Sub-items (shown when the item is active) |
 |---|---|---|
@@ -280,6 +280,7 @@ Groups, in this order. Group labels are uppercase `text-xs`. Items have a 16 px 
 | Build | Skills | |
 | Connect | Models | Providers and routes, Keys and budgets |
 | Connect | Tools | MCP servers, Tool profiles |
+| Connect | Tool registry | Tool servers, Tool profiles |
 | Connect | Knowledge | Collections, Sources, Graph |
 | Connect | Channels and triggers | |
 | Connect | Schedules | |
@@ -377,6 +378,7 @@ Editable means the console writes the resource. The column follows the ADR 0007 
 | Skills | `/skills` | read-only until `Skill` | catalog `skills` map |
 | Models | `/models` | read-only until `ModelProvider`, `ModelRoute` | gateway resources, metrics |
 | Tools | `/tools` | read-only until `ToolServer`, `ToolProfile` | ToolHive resources, catalog profiles |
+| Tool registry | `/registry` | read-only (slice 1 of ADR 0033; approvals are made with kubectl or Git) | `ToolServer`, `ToolServerVersion`, `ToolProfile`, `ToolProfileVersion`, `RegistryApproval` |
 | Knowledge | `/knowledge` | read-only until `KnowledgeCollection`, `KnowledgeSource` | kb service |
 | Channels and triggers | `/channels` | read-only until `Channel`, `Trigger` | Kourier resources, bridge settings |
 | Schedules | `/schedules` | read-only until `Schedule` | CronJobs in `openagentix-schedules` |
@@ -495,6 +497,15 @@ Tabs: Providers and routes, Keys and budgets.
 
 - MCP servers: cards per backend of the vMCP (`fetch`, `osv`, `knowledge` entry, `delivery` entry), kind (MCPServer or MCPServerEntry), status, tool count, calls in 24 h (`toolhive_mcp_tool_calls_total`). Detail panel: tools with full agent-side names, which profiles offer each, which agents use each, image digest for MCPServers.
 - Tool profiles: cards per profile (`lookup`), its tool server (`toolhive-vmcp-lookup`), code mode, offered tools, agents using it. A profile only chart agents use (a tool group of its own, as `disputes`, `dealer`, `rca`) comes from `chartProfiles` of the platform summary: it has a card marked "Chart agents only", the detail says a built agent cannot select it, and it is never a choice of the builder or of the container form. The Agents table, the agent detail and the Overview tile ("Tool profiles in use") count it. Plus the shared vMCP (`toolhive-vmcp`) with the warning "Filters on the client side only. Built agents cannot use it."
+
+### 6.7b Tool registry (read-only, ADR 0033 Amendment 13)
+
+**Built (issue #435, off by default: it needs `controlPlane.registry.enabled`).** A page in the Connect group, `/registry`, with a lock marker. It shows what the registry controller decided and decides nothing: there is no approve button, and the console may not create an approval while every console user is one identity (ADR 0033 threat table).
+
+- Header notice "Read-only in this release". Two tabs, Tool servers and Tool profiles, and a namespace select that lists only the namespaces the registry serves (the platform namespace is the default). A table per tab: name (with a Chart tag for an item the chart seeded), description (cut, whole text in the title), owner team, Ready, versions by state (servers) or the served version (profiles), and the counts of users. A count the controller did not write is the word `unknown`. The list is paged by the server: "Load more" while the server gives a continue token.
+- Row click opens a side sheet: the item's facts, the versions table (version, state badge, published by, short hash, created; paged, with the number of objects the server looked through), and, for a chosen version, its state as the controller reports it, Accepted, full hash, source (an origin only, never a path or a credential), tools or servers, the **approval history** in time order (state, when, who as the object carries it, mode, reason) and the users of the version, found on request and paged (agents with their `RegistryCurrent`, or profile versions). A state that is missing is `Unknown`. A name in the controller's list of approvals that is not shown (gone, another version's, or an Approved decision with another hash) is counted in a sentence.
+- All text from the cluster is rendered as text (no `{@html}`). States: loading, error with a plain sentence, registry off, empty, unknown.
+- Not built: any write, an approval action, a search across namespaces, the users of a server version outside its own namespace.
 
 ### 6.8 Knowledge (read-only until `KnowledgeCollection`, `KnowledgeSource`)
 

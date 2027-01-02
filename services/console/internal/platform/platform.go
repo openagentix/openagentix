@@ -189,10 +189,20 @@ func (c Catalog) Profile(name string) (Profile, bool) {
 	return Profile{}, false
 }
 
+// RegistryServed is the registry block of the policy file that the console needs: the namespaces whose registry objects the controller serves
+// (ADR 0033 section 5) and the platform namespace. Nothing else of that block (identity lists, the deny list, modes) is read. It is never part of
+// the platform summary. Nil: the file has no registry block, so the registry is off.
+type RegistryServed struct {
+	PlatformNamespace string   `json:"platformNamespace"`
+	Namespaces        []string `json:"namespaces"`
+}
+
 // Both is what one read returns.
 type Both struct {
 	Catalog Catalog
 	Policy  Policy
+	// Registry is read from the policy file by Files and is not in the JSON of any route.
+	Registry *RegistryServed
 }
 
 // Source returns the current catalog and policy.
@@ -239,6 +249,13 @@ func (f *Files) Get() (Both, error) {
 	if err := readJSON(f.PolicyPath, &b.Policy); err != nil {
 		return Both{}, err
 	}
+	var rb struct {
+		Registry *RegistryServed `json:"registry"`
+	}
+	if err := readJSON(f.PolicyPath, &rb); err != nil {
+		return Both{}, err
+	}
+	b.Registry = rb.Registry
 	f.cached, f.stamp, f.have = b, now, true
 	return b, nil
 }

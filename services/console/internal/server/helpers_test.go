@@ -224,6 +224,8 @@ type rigOpt struct {
 	// mod changes the server options after the rig has filled them in; kube changes the backend.
 	mod  func(*server.Options)
 	kube func(*backend.Kube)
+	// after runs once the rig and its fake API exist, before the server is built (the registry tests wire a source to the fake API here).
+	after func(*rig, *server.Options)
 }
 
 func newRig(t *testing.T, opts ...func(*rigOpt)) *rig {
@@ -272,6 +274,9 @@ func newRig(t *testing.T, opts ...func(*rigOpt)) *rig {
 		AuthFailLimit: -1, ValidatePerMinute: -1}
 	if o.mod != nil {
 		o.mod(&sopts)
+	}
+	if o.after != nil {
+		o.after(r, &sopts)
 	}
 	h := server.New(sopts)
 	r.srv = h

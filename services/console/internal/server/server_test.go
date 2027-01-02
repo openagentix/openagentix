@@ -19,7 +19,10 @@ import (
 
 func TestRouteTableIsExactlyTheDocumentedList(t *testing.T) {
 	want := []string{
-		"GET /healthz", "GET /api/v1/session", "GET /api/v1/platform", "GET /api/v1/agents", "GET /api/v1/metrics/summary", "GET /api/v1/schedules", "GET /api/v1/access", "GET /api/v1/knowledge", "GET /api/v1/traces", "GET /api/v1/traces/{traceId}", "POST /api/v1/agents", "POST /api/v1/agents/validate",
+		"GET /healthz", "GET /api/v1/session", "GET /api/v1/platform", "GET /api/v1/agents", "GET /api/v1/metrics/summary", "GET /api/v1/schedules", "GET /api/v1/access", "GET /api/v1/knowledge",
+		"GET /api/v1/registry", "GET /api/v1/registry/{kind}", "GET /api/v1/registry/{kind}/{namespace}/{item}", "GET /api/v1/registry/{kind}/{namespace}/{item}/versions",
+		"GET /api/v1/registry/{kind}/{namespace}/{item}/versions/{version}", "GET /api/v1/registry/{kind}/{namespace}/{item}/versions/{version}/users",
+		"GET /api/v1/traces", "GET /api/v1/traces/{traceId}", "POST /api/v1/agents", "POST /api/v1/agents/validate",
 		"GET /api/v1/agents/{name}", "PUT /api/v1/agents/{name}", "DELETE /api/v1/agents/{name}", "POST /api/v1/agents/{name}/messages", "/",
 	}
 	if !slices.Equal(server.Routes, want) {
