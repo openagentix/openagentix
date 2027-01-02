@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openagentix/openagentix/services/control-plane/internal/catalog"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
 )
@@ -402,5 +403,28 @@ func TestTheGatewayControllerIsGivenOnlyTheOperatorsOrigins(t *testing.T) {
 	n := strings.Count(string(src), "seedOrigins")
 	if n != 3 { // the declaration, the catalog assignment and the status controller's config: nowhere else
 		t.Errorf("seedOrigins is used %d times in main.go, want 3 (declaration, assignment, registryctl.Config): check that no other consumer got it", n)
+	}
+}
+
+// The seed lists of the catalog (ADR 0033 Amendment 11, point 12a). A catalog with no registry section gives no list at all (nil: no chart- version is served and
+// none is retired). A registry section always gives a list, even when the chart's key is missing or null: it fails toward stopping, so the chart- versions of an
+// earlier value are retired and are never served again by a broken catalog.
+func TestSeedListsOfTheCatalog(t *testing.T) {
+	if h, o := seedLists(nil); h != nil || o != nil {
+		t.Errorf("no registry section: want nil lists, got %#v %#v", h, o)
+	}
+	for name, r := range map[string]*catalog.CatalogRegistry{
+		"key missing": {},
+		"null":        {SeedHashes: nil, SeedOrigins: nil},
+		"empty":       {SeedHashes: []string{}},
+	} {
+		h, _ := seedLists(r)
+		if h == nil || len(h) != 0 {
+			t.Errorf("%s: want an empty list that is not nil, got %#v", name, h)
+		}
+	}
+	h, o := seedLists(&catalog.CatalogRegistry{SeedHashes: []string{"sha256:a"}, SeedOrigins: []string{"http://x"}})
+	if len(h) != 1 || len(o) != 1 {
+		t.Errorf("a list is passed on as it is: %#v %#v", h, o)
 	}
 }
