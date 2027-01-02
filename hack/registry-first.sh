@@ -10,9 +10,11 @@
 # Why: Helm builds every object of a release before it creates any, so an object of a kind that the same release creates fails with "no matches for kind"; and a
 # quota that counts a new kind has no status for minutes. The order makes sure that the registry kinds never exist without their guard, and that a Helm that fails
 # later finds the guard already in force. Everything is marked (label managed-by Helm, release annotations) so that Helm adopts it. Nothing here is removed or weakened.
-# The window that is left: the API server compiles a new policy a moment after it stores it (this script waits for the policy's own status, which is written after
-# that), and a request in the same instant can still pass; the CRDs are applied after the wait, and they need seconds to be served, so the policy is ahead of the
-# first request that could create a registry object. Env: KUBECTL, KUBE_CONTEXT, RELEASE, RELEASE_NS, REGISTRY_FIRST_TRIES (60), REGISTRY_FIRST_SLEEP (2), REGISTRY_QUOTA_TRIES (120).
+# The window that is left: the status of a policy is written by the controller manager, and each API server starts to enforce a stored policy a short time after
+# that. This script waits for the policy's status only; it does not wait for the bindings. So a short window is left, far shorter than the time a CRD needs to be
+# served: the CRDs are applied after the wait, so no registry request can come before a CRD is served.
+# Objects that exist already: a guard policy or binding that Helm (or anything else) owns under another release name or namespace is not taken over: the script stops
+# and changes nothing. Only an object with the same release annotations, or with none, is applied again. Env: KUBECTL, KUBE_CONTEXT, RELEASE, RELEASE_NS, REGISTRY_FIRST_TRIES (60), REGISTRY_FIRST_SLEEP (2), REGISTRY_QUOTA_TRIES (120).
 set -uo pipefail
 K=${KUBECTL:-kubectl}
 KC=(); [ -z "${KUBE_CONTEXT:-}" ] || KC=(--context "$KUBE_CONTEXT")
@@ -42,6 +44,22 @@ jq -c --argjson p "$PLURALS" --arg r "$RELEASE" --arg n "$RELEASE_NS" 'select(.k
 jq -c 'select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")' "$W/render" > "$W/quotas"
 
 echo "Registry first: the registry guards, then the kinds, then the quotas, before helm"
+
+# A guard policy or binding that exists already under another Helm release (name or namespace) is not taken over: this script would overwrite the release
+# annotations that Helm uses to tell whose object it is. It stops before it changes anything. The same release, or an object with no release annotation, goes on.
+while IFS=$'\t' read -r gk gn; do
+  [ -n "$gk" ] || continue
+  gres=$(tr '[:upper:]' '[:lower:]' <<<"$gk")
+  if cur=$(kc get "$gres" "$gn" -o json 2>"$W/err"); then
+    own_r=$(jq -r '.metadata.annotations["meta.helm.sh/release-name"] // ""' <<<"$cur")
+    own_n=$(jq -r '.metadata.annotations["meta.helm.sh/release-namespace"] // ""' <<<"$cur")
+    if { [ -n "$own_r" ] && [ "$own_r" != "$RELEASE" ]; } || { [ -n "$own_n" ] && [ "$own_n" != "$RELEASE_NS" ]; }; then
+      fail "the $gk $gn exists already and belongs to the Helm release ${own_r:-?} in the namespace ${own_n:-?}, not to $RELEASE in $RELEASE_NS. It was not changed. Nothing was changed: install with the same release name and namespace, or remove the object if it is not needed."
+    fi
+  elif ! grep -q NotFound "$W/err"; then
+    fail "could not read the $gk $gn: $(head -c 300 "$W/err"). Nothing was changed."
+  fi
+done < <(jq -r '[.kind,.metadata.name]|@tsv' "$W/guards")
 kc get namespace "$REG_NS" >/dev/null 2>&1 || kc create namespace "$REG_NS" >/dev/null || fail "could not create the platform namespace $REG_NS. Nothing was changed."
 while IFS= read -r q; do
   [ -n "$q" ] || continue

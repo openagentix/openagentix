@@ -80,6 +80,7 @@ for a chart- version made by a platform approver identity in the platform namesp
 {{- $host := regexReplaceAll ":[0-9]+$" $auth "" -}}
 {{- $port := regexFind ":[0-9]+$" $auth | trimPrefix ":" -}}
 {{- $origin := printf "%s://%s" $scheme $host -}}
+{{- if and $port (not (regexMatch "^[1-9][0-9]*$" $port)) }}{{ fail (printf "controlPlane.registry.enabled seeds mcp.endpoints[%s] into the registry, and the port of its url must be plain decimal digits with no leading zero (it is %s): Helm and Go would read a leading zero in different ways" $e.name $port) }}{{ end -}}
 {{- if and $port (gt (int $port) 65535) }}{{ fail (printf "controlPlane.registry.enabled seeds mcp.endpoints[%s] into the registry, and the port of its url must be from 1 to 65535 (it is %s)" $e.name $port) }}{{ end -}}
 {{- if and $port (not (and (eq $scheme "http") (eq (int $port) 80))) (not (and (eq $scheme "https") (eq (int $port) 443))) }}{{ $origin = printf "%s:%d" $origin (int $port) }}{{ end -}}
 {{- $origins = append $origins $origin -}}
