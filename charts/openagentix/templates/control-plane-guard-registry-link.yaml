@@ -60,7 +60,7 @@ spec:
         && variables.cur.metadata.labels.all(k, k in ['app.kubernetes.io/managed-by', 'openagentix.io/registry-gateway'])
         && 'app.kubernetes.io/managed-by' in variables.cur.metadata.labels && variables.cur.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane'
         && 'openagentix.io/registry-gateway' in variables.cur.metadata.labels && variables.cur.metadata.labels['openagentix.io/registry-gateway'] == variables.nm
-    - message: "a gateway link: an update may not change a label or the registry namespace, profile or version, and may not take an object that does not carry the labels already (no object is adopted or given to another profile version)"
+    - message: "a gateway object: an update may not change a label or the registry namespace, profile or version, and may not take an object that does not carry the labels already (no object is adopted or given to another profile version)"
       expression: >-
         request.operation != 'UPDATE' || (
           has(oldObject.metadata.labels) && oldObject.metadata.labels == variables.cur.metadata.labels
@@ -82,7 +82,8 @@ spec:
     - message: "a gateway link: the spec holds only description, url, protocol, timeout and actorJwt, with the values of the chart, and the URL is the Service of this gateway in the tools namespace"
       expression: >-
         variables.del || (
-          has(variables.cur.spec) && variables.cur.spec.all(k, k in ['description', 'url', 'protocol', 'timeout', 'actorJwt'])
+          has(variables.cur.spec) && variables.cur.spec.all(k, k in ['description', 'url', 'protocol', 'timeout', 'actorJwt', 'terminateOnClose'])
+          && (!has(variables.cur.spec.terminateOnClose) || variables.cur.spec.terminateOnClose == true)
           && has(variables.cur.spec.description) && variables.cur.spec.description == 'a tool gateway of the governed registry'
           && has(variables.cur.spec.url) && variables.cur.spec.url == {{ printf "http://vmcp-" | toJson }} + variables.nm + {{ printf ".%s.svc.cluster.local:%d/mcp" $tns (int $rg.port) | toJson }}
           && has(variables.cur.spec.protocol) && variables.cur.spec.protocol == 'STREAMABLE_HTTP'

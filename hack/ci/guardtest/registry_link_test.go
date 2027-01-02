@@ -47,6 +47,7 @@ func TestTheGatewayLinkGuardAcceptsTheRightObjectAndRefusesEveryChange(t *testin
 	kg := ok()
 	kg["metadata"].(m)["finalizers"] = []any{"kagent.dev/finalizer"}
 	kg["metadata"].(m)["annotations"].(m)["kagent.dev/x"] = "y"
+	kg["spec"].(m)["terminateOnClose"] = true
 	if v := e.eval(linkReq(gwController, "UPDATE", linkNS, kg, kg)); !v.Allowed {
 		t.Fatalf("the link with the runtime's own finalizer and annotation: %v", v.Why)
 	}
@@ -80,10 +81,11 @@ func TestTheGatewayLinkGuardAcceptsTheRightObjectAndRefusesEveryChange(t *testin
 		"headers": func(o m) {
 			o["spec"].(m)["headersFrom"] = []any{m{"name": "Authorization", "valueFrom": m{"type": "Secret", "name": "x", "key": "y"}}}
 		},
-		"allowedNamespaces": func(o m) { o["spec"].(m)["allowedNamespaces"] = m{"from": "All"} },
-		"no spec url":       func(o m) { delete(o["spec"].(m), "url") },
-		"no actorJwt":       func(o m) { delete(o["spec"].(m), "actorJwt") },
-		"an extra top key":  func(o m) { o["status"] = m{"x": 1} },
+		"allowedNamespaces":      func(o m) { o["spec"].(m)["allowedNamespaces"] = m{"from": "All"} },
+		"terminateOnClose false": func(o m) { o["spec"].(m)["terminateOnClose"] = false },
+		"no spec url":            func(o m) { delete(o["spec"].(m), "url") },
+		"no actorJwt":            func(o m) { delete(o["spec"].(m), "actorJwt") },
+		"an extra top key":       func(o m) { o["status"] = m{"x": 1} },
 	}
 	for name, f := range bad {
 		name, f := name, f

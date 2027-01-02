@@ -15,7 +15,7 @@ func TestTheControlPlaneListOfRefusalSentencesIsTheChartsOwn(t *testing.T) {
 	r := render(t, registrySets...)
 	want := map[string]bool{}
 	for _, p := range r.Policies {
-		if p.Name != gwGuardName && p.Name != gwStatusGuard {
+		if p.Name != gwGuardName && p.Name != gwStatusGuard && p.Name != linkPolicy {
 			continue
 		}
 		for _, v := range p.Spec.Validations {
