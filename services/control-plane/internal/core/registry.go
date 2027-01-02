@@ -103,24 +103,34 @@ func (c *Controller) stringGoverned(d *api.AgentDefinition) stringMode {
 // runs with the access of a tool profile (the resource, its namespace and its name), and reads it.
 type accessRuntime interface {
 	ToolAccessObject(definition string) (kube.Resource, string, string)
-	ToolAccessOf(o kube.Object) bool
+	ToolAccessOf(o kube.Object) (plan.ToolAccess, bool)
 }
 
-// runsWithProfileTools says whether the object that is stored for the agent has the tools of a profile. It reads that one object, and only when the registry says
-// that a seeded version is deprecated (never on a normal pass), because a status field can be older than the object. An object that is not there or is not the
-// definition's own says no; a runtime that cannot say, and a failed read, are errors, and the caller changes nothing.
-func (a *attempt) runsWithProfileTools(runtimeType string) (bool, error) {
+// runsWithProfileTools says whether the object that is stored for the agent carries exactly the tools of the profile that d's string names: for the builtin runtime
+// the stored link is the backend that the tools adapter gives that profile (the function plan.Build uses for a yes), for the container runtime the stored profile label,
+// tool server URL and token audience are those that the plan renders for it. Another profile's tools are not this profile's. It reads that one object, and only when
+// the registry says that a seeded version is deprecated (never on a normal pass), because a status field can be older than the object. An object that is not there
+// or is not the definition's own says no; a runtime that cannot say, and a failed read, are errors, and the caller changes nothing.
+func (a *attempt) runsWithProfileTools(d *api.AgentDefinition) (bool, error) {
+	runtimeType := d.Spec.RuntimeType()
+	prof, known := a.c.cfg.Tools.Profile(d.Spec.ToolProfile)
 	var res kube.Resource
 	var ns, name string
-	var of func(kube.Object) bool
+	var matches func(kube.Object) bool
 	switch r := a.c.rt(runtimeType).(type) {
 	case accessRuntime:
 		res, ns, name = r.ToolAccessObject(a.name)
-		of = r.ToolAccessOf
+		matches = func(o kube.Object) bool {
+			ta, ok := r.ToolAccessOf(o)
+			return ok && known && prof.Workload != nil && ta.Profile == d.Spec.ToolProfile && ta.URL == prof.Workload.URL && ta.Audience == prof.Workload.Audience
+		}
 	case linkRuntime:
 		res, name = r.ToolLinkObject(a.name)
 		ns = a.ns
-		of = func(o kube.Object) bool { _, ok := r.ToolLinkOf(o); return ok }
+		matches = func(o kube.Object) bool {
+			link, ok := r.ToolLinkOf(o)
+			return ok && known && prof.Backend != "" && link == prof.Backend
+		}
 	default:
 		return false, fmt.Errorf("the %s runtime cannot say what an agent runs with", runtimeType)
 	}
@@ -134,17 +144,17 @@ func (a *attempt) runsWithProfileTools(runtimeType string) (bool, error) {
 	if !owned(o, a.d) {
 		return false, nil
 	}
-	return of(o), nil
+	return matches(o), nil
 }
 
-// keepsDeprecated says whether a refusal is only that the seeded version is deprecated and the agent runs with its tools: then they stay (a deprecated version keeps
-// working for what runs and is refused for new use). A new agent, an agent without the tools in its stored object (it was stopped), and every other refusal say no.
-// known is false when the stored object could not be read: nothing is changed then.
-func (a *attempt) keepsDeprecated(dec registrylink.Decision, runtimeType string) (keep, known bool) {
+// keepsDeprecated says whether a refusal is only that the seeded version is deprecated and the agent runs with the tools of that very profile: then they stay (a
+// deprecated version keeps working for what runs and is refused for new use). A new agent, an agent without those tools in its stored object (it was stopped, or runs
+// another profile), and every other refusal say no. known is false when the stored object could not be read: nothing is changed then.
+func (a *attempt) keepsDeprecated(dec registrylink.Decision, d *api.AgentDefinition) (keep, known bool) {
 	if dec.Kind != registrylink.KindRefuse || dec.Res.Code != registry.CodeDeprecated || !a.running {
 		return false, true
 	}
-	has, err := a.runsWithProfileTools(runtimeType)
+	has, err := a.runsWithProfileTools(d)
 	if err != nil {
 		a.c.cfg.Log.Warn("could not read what the agent runs with", "agent", a.name, "outcome", "registry_unknown", "err", err)
 		return false, false
@@ -192,7 +202,7 @@ func (a *attempt) stringStep(mode stringMode) ([]plan.Option, *stepEnd) {
 		if !a.running {
 			return nil, &stepEnd{holds: false, err: a.refusedRef([]string{"toolProfile: " + msg})}
 		}
-		keep, known := a.keepsDeprecated(dec, a.d.Spec.RuntimeType())
+		keep, known := a.keepsDeprecated(dec, a.d)
 		if !known {
 			return nil, a.hold("RegistryUnknown", "what the agent runs with could not be read, so a deprecated version is not judged: nothing is changed, it is tried again", true)
 		}
@@ -229,7 +239,7 @@ func (a *attempt) previousStringOptions(pd *api.AgentDefinition, stateful bool) 
 	case registrylink.KindUse:
 		return nil, true
 	case registrylink.KindRefuse:
-		keep, known := a.keepsDeprecated(dec, pd.Spec.RuntimeType())
+		keep, known := a.keepsDeprecated(dec, pd)
 		if !known {
 			return nil, false
 		}

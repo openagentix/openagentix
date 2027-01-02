@@ -83,14 +83,43 @@ func (a *Adapter) ToolAccessObject(definition string) (kube.Resource, string, st
 	return deployments, a.k.Namespace, definition
 }
 
-// ToolAccessOf is true when the pod template of a Deployment carries the tool profile label, which is there exactly when the plan had workload access.
-func (a *Adapter) ToolAccessOf(o kube.Object) bool {
+// ToolAccessOf is the access that a stored Deployment gives: the profile label of its pod template, the tool server URL of its environment and the audience of its
+// token. ok is false when the pod template carries no profile label. The core compares it with what the plan gives for the profile that the string names.
+func (a *Adapter) ToolAccessOf(o kube.Object) (plan.ToolAccess, bool) {
 	spec, _ := o["spec"].(map[string]any)
 	tmpl, _ := spec["template"].(map[string]any)
 	meta, _ := tmpl["metadata"].(map[string]any)
 	labels, _ := meta["labels"].(map[string]any)
-	v, _ := labels[ToolProfileLabel].(string)
-	return v != ""
+	prof, _ := labels[ToolProfileLabel].(string)
+	if prof == "" {
+		return plan.ToolAccess{}, false
+	}
+	ta := plan.ToolAccess{Profile: prof}
+	pod, _ := tmpl["spec"].(map[string]any)
+	if cs, _ := pod["containers"].([]any); len(cs) > 0 {
+		c, _ := cs[0].(map[string]any)
+		envs, _ := c["env"].([]any)
+		for _, e := range envs {
+			em, _ := e.(map[string]any)
+			if em["name"] == "OPENAGENTIX_MCP_URL" {
+				ta.URL, _ = em["value"].(string)
+			}
+		}
+	}
+	vols, _ := pod["volumes"].([]any)
+	for _, v := range vols {
+		vm, _ := v.(map[string]any)
+		proj, _ := vm["projected"].(map[string]any)
+		srcs, _ := proj["sources"].([]any)
+		for _, src := range srcs {
+			sm, _ := src.(map[string]any)
+			sat, _ := sm["serviceAccountToken"].(map[string]any)
+			if aud, ok := sat["audience"].(string); ok {
+				ta.Audience = aud
+			}
+		}
+	}
+	return ta, true
 }
 
 func (a *Adapter) Ref(p plan.Plan) api.ObjectRef {

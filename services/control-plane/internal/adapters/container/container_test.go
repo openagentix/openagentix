@@ -548,10 +548,28 @@ func TestToolAccessOfTellsAnAgentWithAccessFromOneWithout(t *testing.T) {
 	if res.Kind != "Deployment" || name != "echo-go" || ns != cat().Runtime.Container.Namespace {
 		t.Fatalf("%v %s %s", res, ns, name)
 	}
-	if !a.ToolAccessOf(byKind(render(t, toolsPlan(), cat()), "Deployment")) {
-		t.Fatal("an agent with workload access has the label")
+	ta, ok := a.ToolAccessOf(byKind(render(t, toolsPlan(), cat()), "Deployment"))
+	if !ok || ta.Profile != "lookup" || ta.Audience != "openagentix-vmcp-lookup-workload" || ta.URL != "http://vmcp-tools-lookup-workload.mcp-tools.svc.cluster.local:4483/mcp" {
+		t.Fatalf("the stored access names the profile, the server and the audience: %+v", ta)
 	}
-	if a.ToolAccessOf(byKind(render(t, samplePlan(), cat()), "Deployment")) || a.ToolAccessOf(kube.Object{}) {
-		t.Fatal("an agent without it does not")
+	if _, ok := a.ToolAccessOf(byKind(render(t, samplePlan(), cat()), "Deployment")); ok {
+		t.Fatal("an agent without it has none")
+	}
+	if _, ok := a.ToolAccessOf(kube.Object{}); ok {
+		t.Fatal("nothing stored, no access")
+	}
+}
+
+// Two profiles give two different stored accesses, so the core can tell the profile that runs from another one.
+func TestToolAccessOfTellsOneProfileFromAnother(t *testing.T) {
+	c := cat()
+	a := New(c, nil)
+	p := toolsPlan()
+	first, _ := a.ToolAccessOf(byKind(render(t, p, c), "Deployment"))
+	p.ToolAccess = &plan.ToolAccess{Profile: "other", URL: "http://vmcp-tools-other-workload.mcp-tools.svc.cluster.local:4483/mcp", Audience: "openagentix-vmcp-other-workload",
+		Namespace: p.ToolAccess.Namespace, PodSelector: p.ToolAccess.PodSelector, Port: p.ToolAccess.Port}
+	second, ok := a.ToolAccessOf(byKind(render(t, p, c), "Deployment"))
+	if !ok || first == second || second.Profile != "other" || second.Audience != "openagentix-vmcp-other-workload" || second.URL != p.ToolAccess.URL {
+		t.Fatalf("%+v / %+v", first, second)
 	}
 }

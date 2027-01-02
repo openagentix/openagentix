@@ -57,7 +57,7 @@ func (f *fakeContainerRuntime) Desired(p plan.Plan) ([]kube.Manifest, error) {
 	f.last = p
 	f.mu.Unlock()
 	mk := func(api, kind, name string) kube.Object {
-		return kube.Object{"apiVersion": api, "kind": kind, "metadata": kube.Object{"name": name, "namespace": workloadNS}, "spec": kube.Object{"image": p.Container.Image, "key": p.KeySecret, "toolAccess": p.ToolAccess != nil}}
+		return kube.Object{"apiVersion": api, "kind": kind, "metadata": kube.Object{"name": name, "namespace": workloadNS}, "spec": kube.Object{"image": p.Container.Image, "key": p.KeySecret, "toolAccess": storedAccess(p.ToolAccess)}}
 	}
 	return []kube.Manifest{
 		{Resource: boxes, Object: mk("apps/v1", "Deployment", p.Name), Namespace: workloadNS},
@@ -69,10 +69,22 @@ func (f *fakeContainerRuntime) Desired(p plan.Plan) ([]kube.Manifest, error) {
 func (f *fakeContainerRuntime) ToolAccessObject(definition string) (kube.Resource, string, string) {
 	return boxes, workloadNS, definition
 }
-func (f *fakeContainerRuntime) ToolAccessOf(o kube.Object) bool {
+func (f *fakeContainerRuntime) ToolAccessOf(o kube.Object) (plan.ToolAccess, bool) {
 	spec, _ := o["spec"].(map[string]any)
-	has, _ := spec["toolAccess"].(bool)
-	return has
+	m, _ := spec["toolAccess"].(map[string]any)
+	p, _ := m["profile"].(string)
+	u, _ := m["url"].(string)
+	a, _ := m["audience"].(string)
+	return plan.ToolAccess{Profile: p, URL: u, Audience: a}, p != ""
+}
+
+// storedAccess is what the fake stores of the access of a plan: the profile, the tool server URL and the audience, which is what the real adapter stores (the pod
+// label, the environment and the token volume) and reads back.
+func storedAccess(ta *plan.ToolAccess) any {
+	if ta == nil {
+		return nil
+	}
+	return map[string]any{"profile": ta.Profile, "url": ta.URL, "audience": ta.Audience}
 }
 
 type fakeRoutes struct {
