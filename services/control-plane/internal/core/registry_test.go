@@ -319,6 +319,46 @@ func TestUnknownChangesNothingForARunningAgent(t *testing.T) {
 	}
 }
 
+// Second line of defence: a decision that names a gateway and has no tools is refused by the core. Nothing is written, what runs stays, and the registry
+// condition says Unknown. A new agent is never Ready from that pass.
+func TestADecisionWithAGatewayAndNoToolsWritesNothing(t *testing.T) {
+	for _, k := range []registrylink.Kind{registrylink.KindUse, registrylink.KindKeep, registrylink.KindKeepPrevious} {
+		noTools := func(*api.AgentDefinition, registrylink.RunningLink) registrylink.Decision {
+			d := use("tp-lookup-bbbbbbbbbbbbbbbb")
+			d.Kind, d.Tools = k, nil
+			return d
+		}
+		t.Run("running "+fmt.Sprint(k), func(t *testing.T) {
+			e, fl := running(t)
+			before := e.objectWrites()
+			fl.dec = noTools
+			e.pass(t)
+			st := e.status("a1")
+			if e.objectWrites() != before {
+				t.Fatal("objects were written for a gateway with no tools")
+			}
+			wantCond(t, st, "RegistryCurrent", "Unknown", "RegistryUnknown")
+			if st.Controller.ToolServer != "tp-lookup-aaaaaaaaaaaaaaaa" || len(st.EffectiveTools) != 1 {
+				t.Fatalf("what runs must stay: %+v", st)
+			}
+		})
+		t.Run("new "+fmt.Sprint(k), func(t *testing.T) {
+			e, fl := regEnv(t)
+			fl.dec = noTools
+			e.seed("a1", refSpec)
+			e.pass(t)
+			st := e.status("a1")
+			if e.objectWrites() != 0 || e.exists("widgets", "a1-w") || e.exists("gadgets", "a1-g") || e.keyCount() != 0 {
+				t.Fatal("objects were written for a gateway with no tools")
+			}
+			if c := st.Condition("Ready"); c.Status == "True" {
+				t.Fatalf("Ready from a pass with no tools: %+v", c)
+			}
+			wantCond(t, st, "RegistryCurrent", "Unknown", "RegistryUnknown")
+		})
+	}
+}
+
 // A change of reference that is refused or waits keeps the previous generation (nothing that runs stops), and a gateway wait of a running agent writes nothing.
 func TestChangedReferenceKeepsThePreviousGeneration(t *testing.T) {
 	e, fl := running(t)

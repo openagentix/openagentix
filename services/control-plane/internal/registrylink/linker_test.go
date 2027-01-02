@@ -288,14 +288,26 @@ func TestAnAppliedVersionThatTheRunningGatewayContradictsIsAChange(t *testing.T)
 	}
 }
 
-// A pinned agent whose version had to stop keeps a link to the version it moved to (a deprecated one): the applied reference still names the stopped version,
-// and that is no contradiction, because a stopped version could not be the one running.
-func TestAPinnedAgentMovedOffAStoppedVersionIsNotTreatedAsChanged(t *testing.T) {
+// A pinned agent that runs a version that must stop gets a stop: the decision logic never moves it to another version. So the applied reference never names a
+// stopped version while the running gateway is another version's, except when the reference is forged or stale, and then the gateway wins.
+func TestAPinnedAgentOnAStoppedVersionStops(t *testing.T) {
+	l, _, g := mk(t, item("3", ver("2", api.StateRetired), ver("3", api.StateDeprecated)))
+	run := g.add("2", "h-2", true)
+	d := l.Resolve(context.Background(), def(ref("2"), ref("2")), registrylink.RunningLink{Gateway: run, Found: true})
+	if d.Kind != registrylink.KindStop {
+		t.Fatalf("a pinned agent on a retired version must stop: %+v", d)
+	}
+}
+
+// An applied reference that names a stopped version cannot be the one that runs when the running gateway is another version's: the gateway wins, the reference
+// counts as changed, and the agent keeps what it ran while it waits. It is never answered as an unchanged agent (status never says current for a version that is
+// not the applied one).
+func TestAnAppliedStoppedVersionThatTheRunningGatewayContradictsIsAChange(t *testing.T) {
 	l, _, g := mk(t, item("3", ver("2", api.StateRetired), ver("3", api.StateDeprecated)))
 	run := g.add("3", "h-3", true)
 	d := l.Resolve(context.Background(), def(ref("2"), ref("2")), registrylink.RunningLink{Gateway: run, Found: true})
-	if d.Kind != registrylink.KindKeep && d.Kind != registrylink.KindUse {
-		t.Fatalf("the fallback must stay: %+v", d)
+	if d.Kind != registrylink.KindKeepPrevious || d.Res.Code != registry.CodePreviousGenerationRunning || d.Gateway != run {
+		t.Fatalf("the running gateway must win over a stopped applied version: %+v", d)
 	}
 }
 
@@ -584,19 +596,13 @@ func TestLinkerNeverMoreThanNew(t *testing.T) {
 				t.Fatalf("case %d: a link that proves nothing gave %v", i, d.Kind)
 			}
 			// what is not new is a keep of what runs, and a keep needs the reference to be unchanged: a reference that differs from the applied one waits (KeepPrevious)
-			if !isNew && d.Kind != registrylink.KindKeepPrevious && target != appliedRef && target != linkV && !(appliedRef != "" && appliedRef != linkV && !couldRun(it, appliedRef)) {
+			if !isNew && d.Kind != registrylink.KindKeepPrevious && target != appliedRef && target != linkV {
 				t.Fatalf("case %d: a changed reference (%q over %q) was kept as %v on link %s", i, target, appliedRef, d.Kind, linkV)
 			}
-			// the applied reference names a version that could run and the link is another version's: the reference is a change, never an unchanged keep
-			if !isNew && d.Kind != registrylink.KindKeepPrevious && target != linkV && appliedRef != "" && appliedRef != linkV && couldRun(it, appliedRef) {
+			// the applied reference names a version (whatever its state) and the link is another version's: the reference is a change, never an unchanged keep
+			if !isNew && d.Kind != registrylink.KindKeepPrevious && target != linkV && appliedRef != "" && appliedRef != linkV {
 				t.Fatalf("case %d: the applied reference %q contradicts the link %s and was taken as unchanged (%v)", i, appliedRef, linkV, d.Kind)
 			}
 		}
 	}
-}
-
-// couldRun is the oracle's reading of "this version may be the one that runs": it exists and is not stopped.
-func couldRun(it *registry.ItemResult, version string) bool {
-	v := it.Version(api.VersionObjectName(prof, version))
-	return v != nil && v.KeepRunning.Allowed
 }

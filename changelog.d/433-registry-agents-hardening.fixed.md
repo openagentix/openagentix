@@ -1,0 +1,1 @@
+Hardening after review of the registry link for agents: a definition can hold may-need marks for more than one tool profile at once, a stored applied reference never overrides the gateway an agent runs, and the control plane refuses a tool gateway that comes with no tools.
