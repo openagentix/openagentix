@@ -33,6 +33,7 @@ import (
 	"github.com/openagentix/openagentix/services/console/internal/platform"
 	"github.com/openagentix/openagentix/services/console/internal/playground"
 	"github.com/openagentix/openagentix/services/console/internal/predict"
+	"github.com/openagentix/openagentix/services/console/internal/registry"
 )
 
 // Limits that protect the console itself.
@@ -55,6 +56,12 @@ var Routes = []string{
 	"GET /api/v1/schedules",
 	"GET /api/v1/access",
 	"GET /api/v1/knowledge",
+	"GET /api/v1/registry",
+	"GET /api/v1/registry/{kind}",
+	"GET /api/v1/registry/{kind}/{namespace}/{item}",
+	"GET /api/v1/registry/{kind}/{namespace}/{item}/versions",
+	"GET /api/v1/registry/{kind}/{namespace}/{item}/versions/{version}",
+	"GET /api/v1/registry/{kind}/{namespace}/{item}/versions/{version}/users",
 	"GET /api/v1/traces",
 	"GET /api/v1/traces/{traceId}",
 	"POST /api/v1/agents",
@@ -91,6 +98,8 @@ type Options struct {
 	Access    govern.AccessSource
 	// Knowledge reads the counts the Knowledge page shows; nil: not configured (GET /api/v1/knowledge answers configured: false).
 	Knowledge knowledge.Source
+	// Registry reads the governed registry for the read-only Registry page (ADR 0033 Amendment 13); nil: not configured (GET /api/v1/registry answers configured: false).
+	Registry registry.Source
 	// Playground sends a message to an agent through the A2A gate; nil: the playground is off (POST /agents/{name}/messages
 	// answers 503 and the session says so).
 	Playground playground.Sender
@@ -194,6 +203,12 @@ func New(o Options) *Server {
 	s.handle("GET /api/v1/schedules", s.api(ext.ActionRead, s.schedules))
 	s.handle("GET /api/v1/access", s.api(ext.ActionRead, s.access))
 	s.handle("GET /api/v1/knowledge", s.api(ext.ActionRead, s.knowledge))
+	s.handle("GET /api/v1/registry", s.api(ext.ActionRead, s.registryInfo))
+	s.handle("GET /api/v1/registry/{kind}", s.api(ext.ActionRead, s.registryItems))
+	s.handle("GET /api/v1/registry/{kind}/{namespace}/{item}", s.api(ext.ActionRead, s.registryItem))
+	s.handle("GET /api/v1/registry/{kind}/{namespace}/{item}/versions", s.api(ext.ActionRead, s.registryVersions))
+	s.handle("GET /api/v1/registry/{kind}/{namespace}/{item}/versions/{version}", s.api(ext.ActionRead, s.registryVersion))
+	s.handle("GET /api/v1/registry/{kind}/{namespace}/{item}/versions/{version}/users", s.api(ext.ActionRead, s.registryUsers))
 	s.handle("GET /api/v1/traces", s.api(ext.ActionRead, s.traces))
 	s.handle("GET /api/v1/traces/{traceId}", s.api(ext.ActionRead, s.traceOne))
 	s.handle("POST /api/v1/agents", s.api(ext.ActionCreate, s.create))

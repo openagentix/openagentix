@@ -107,6 +107,12 @@ All routes are **available** unless the table says otherwise.
 | GET | `/api/v1/schedules` | yes | read | The chart's schedules |
 | GET | `/api/v1/knowledge` | yes | read | The Knowledge page: counts and times (**available but off by default**) |
 | GET | `/api/v1/access` | yes | read | The A2A gate's caller rules |
+| GET | `/api/v1/registry` | yes | read | The registry page: whether it is on and which namespaces are served (**available but off by default**) |
+| GET | `/api/v1/registry/{kind}` | yes | read | Tool servers or tool profiles of one namespace, paged |
+| GET | `/api/v1/registry/{kind}/{namespace}/{item}` | yes | read | One item, with counts |
+| GET | `/api/v1/registry/{kind}/{namespace}/{item}/versions` | yes | read | The versions of one item, paged |
+| GET | `/api/v1/registry/{kind}/{namespace}/{item}/versions/{version}` | yes | read | One version with its approval history |
+| GET | `/api/v1/registry/{kind}/{namespace}/{item}/versions/{version}/users` | yes | read | The agents or profile versions that use a version, paged |
 | GET | `/api/v1/traces` | yes | read | Recent agent turns (**available but off by default**) |
 | GET | `/api/v1/traces/{traceId}` | yes | read | The spans of one turn (**available but off by default**) |
 | GET, HEAD | any other path | no | none | The web app (see below) |
@@ -437,6 +443,39 @@ Answer 200: `{"configured": true, "demo": false, "truncated": false, "collection
 | `demo` | boolean | True in demo mode, where the data is invented |
 
 No document text, chunk text, title, source address, entity name, evidence or search result is ever in the answer. Errors, each with one sentence and the request id: 502 `knowledge_refused` (the knowledge base did not accept the console's value), 502 `knowledge_no_route` (no stats route), 503 `knowledge_not_ready` (the console has no value file yet), 503 `knowledge_unavailable` (unreachable, or an answer that is not the contract). The upstream text goes to the console log only.
+
+### GET /api/v1/registry and the routes below it
+
+**Available but off by default** (`controlPlane.registry.enabled`). All of them only read. Allowed in viewer mode. ADR 0033, Amendment 13. Without the registry the first two answer 200 with `"configured": false` and an empty list; the others answer 404 `registry_off`.
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/registry` | `{configured, demo, platformNamespace, namespaces, defaultLimit, maxLimit}`. The namespaces are the ones the controller serves (`registry.namespaces` of the policy file) and the platform namespace |
+| `GET /api/v1/registry/{kind}?namespace=` | `{configured, kind, namespace, items, continue}`. `kind` is `toolservers` or `toolprofiles`. No `namespace`: the platform namespace |
+| `GET /api/v1/registry/{kind}/{namespace}/{item}` | one item |
+| `GET .../{item}/versions` | `{kind, namespace, item, items, continue, scanned}` |
+| `GET .../{item}/versions/{version}` | one version and its `history` |
+| `GET .../{item}/versions/{version}/users` | `{kind, scope, scanned, items, continue, note}` |
+
+Paging: every list takes `limit` (default 50, 1 to 500) and `continue` (the token of the API server, passed on as it came; at most 2048 characters of `A-Za-z0-9_=.+/-`). A `limit` above 500 or a bad token is 400 `invalid` and nothing is read. An expired token is 410 `continue_expired`. `continue` is empty on the last page.
+
+Namespace: it must be one the registry serves. Any other is 403 `namespace_not_served` (the message lists the served ones), never an empty list. Names are checked (an item is a DNS label of at most 40 characters, a version is 1 to 40 of `a-z0-9.-`) before they reach a request path.
+
+| Field | Meaning |
+|---|---|
+| item `ready`, version `accepted`, approval `accepted` | `True`, `False` or `unknown`, from the condition the controller wrote. No status is `unknown` |
+| item `versions` (servers), `usedBy` | counts from the item's status. `null` when the controller wrote none |
+| item `chartManaged` | the chart seeded it (label managed-by Helm, in the platform namespace). It is read-only |
+| version `state` | `Draft`, `Approved`, `Deprecated`, `Lapsed`, `Retired` or `unknown`: the controller's `status.state`, never worked out by the console |
+| version `origin` | scheme, host and port of a remote server. No path, no query |
+| version `history[]` | `name`, `state`, `approver` (as the object carries it, or `platform`), `approverKind`, `reason`, `created`, `accepted`, `evaluatedMode`, `approvedVia` |
+| version `omitted` | names in `status.approvals` that are not shown: gone, another version's, or `Approved` with another hash |
+| user `via` | `pinned` (the user names this version) or `served` (an agent names no version and this one is served) |
+| user `current` | the agent's `RegistryCurrent` condition: `True`, `False` or `unknown` |
+
+What a request reads (`scanned` and the counts above say it): an item list is one list call of at most `limit` objects; an item is one get; a version is one get plus one get per approval name (at most 64); the versions of an item and the users of a version are a walk of at most 5 pages of 100 objects, stopped early when another page could not fit in `limit`. A page can hold fewer items than `limit`, or none, and still have a `continue`. Nothing reads all objects of a cluster.
+
+Never in an answer: a credential header or key, the name of a credential Secret, the name of a tool gateway, a path or query of a server URL, the instructions of an agent. Text from the cluster (descriptions, reasons, messages, identities) is data: cut to at most 1024 characters, JSON-escaped, and shown as text by the web app. The users of a version come from `spec.toolProfileRef` of the definitions, which is what the agent asked for. What runs is the controller's decision (see `RegistryCurrent`).
 
 ### GET /api/v1/access
 

@@ -90,3 +90,30 @@ func TestSummaryContainerRuntimeIsOffByDefault(t *testing.T) {
 		t.Fatalf("%+v", s.Container)
 	}
 }
+
+// The console serves the namespaces the registry serves (ADR 0033, Amendment 13). It reads them from the policy file the controller reads,
+// and only the two fields it needs. The identity lists and the deny list of that block never reach the summary.
+func TestRegistryServedComesFromThePolicyFileAndStaysOutOfTheSummary(t *testing.T) {
+	dir := t.TempDir()
+	cat := write(t, dir, "catalog.json", `{"models":["m"]}`)
+	on := &Files{CatalogPath: cat, PolicyPath: write(t, dir, "on.json", `{"maxAgents":2,"registry":{"platformNamespace":"openagentix","namespaces":["openagentix","team-a"],`+
+		`"platformApproverIdentities":["user:alice@example.invalid"],"breakGlassIdentities":["user:bob@example.invalid"],"blocked":{"origins":["https://blocked.example"]}}}`)}
+	b, err := on.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Registry == nil || b.Registry.PlatformNamespace != "openagentix" || len(b.Registry.Namespaces) != 2 || b.Registry.Namespaces[1] != "team-a" {
+		t.Fatalf("registry: %+v", b.Registry)
+	}
+	raw, _ := json.Marshal(Summarize(b, false))
+	for _, leak := range []string{"alice", "bob", "blocked.example", "team-a", "registry"} {
+		if strings.Contains(string(raw), leak) {
+			t.Errorf("the summary holds %q: %s", leak, raw)
+		}
+	}
+	off := &Files{CatalogPath: cat, PolicyPath: write(t, dir, "off.json", `{"maxAgents":2}`)}
+	b, err = off.Get()
+	if err != nil || b.Registry != nil {
+		t.Fatalf("no registry block must mean nil: %+v %v", b.Registry, err)
+	}
+}

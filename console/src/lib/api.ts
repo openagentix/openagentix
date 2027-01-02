@@ -12,6 +12,13 @@ import type {
     KnowledgeOverview,
     Platform,
     MessageReply,
+    RegistryInfo,
+    RegistryItem,
+    RegistryItemList,
+    RegistryKind,
+    RegistryUserList,
+    RegistryVersionDetail,
+    RegistryVersionList,
     ScheduleList,
     Session,
     Spec,
@@ -174,12 +181,66 @@ async function messageStream(
     }
 }
 
+/** The paging of a registry list: the limit and the token the last answer gave. The server sets the bounds (default 50, at most 500). */
+export interface RegistryPage {
+    limit?: number;
+    continue?: string;
+}
+const pageQuery = (p: RegistryPage): Record<string, string> => ({
+    ...(p.limit ? { limit: String(p.limit) } : {}),
+    ...(p.continue ? { continue: p.continue } : {}),
+});
+const query = (q: Record<string, string>): string => {
+    const e = Object.entries(q);
+    return e.length ? '?' + e.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&') : '';
+};
+const itemPath = (kind: RegistryKind, ns: string, item: string): string =>
+    `/api/v1/registry/${kind}/${encodeURIComponent(ns)}/${encodeURIComponent(item)}`;
+
 export const api = {
     session: (signal?: AbortSignal) => request<Session>('GET', '/api/v1/session', undefined, signal),
     platform: (signal?: AbortSignal) => request<Platform>('GET', '/api/v1/platform', undefined, signal),
     schedules: (signal?: AbortSignal) => request<ScheduleList>('GET', '/api/v1/schedules', undefined, signal),
     knowledge: (signal?: AbortSignal) => request<KnowledgeOverview>('GET', '/api/v1/knowledge', undefined, signal),
     access: (signal?: AbortSignal) => request<AccessList>('GET', '/api/v1/access', undefined, signal),
+    registryInfo: (signal?: AbortSignal) => request<RegistryInfo>('GET', '/api/v1/registry', undefined, signal),
+    registryItems: (kind: RegistryKind, namespace: string, page: RegistryPage = {}, signal?: AbortSignal) =>
+        request<RegistryItemList>(
+            'GET',
+            `/api/v1/registry/${kind}${query({ namespace, ...pageQuery(page) })}`,
+            undefined,
+            signal,
+        ),
+    registryItem: (kind: RegistryKind, ns: string, item: string, signal?: AbortSignal) =>
+        request<RegistryItem>('GET', `${itemPath(kind, ns, item)}`, undefined, signal),
+    registryVersions: (kind: RegistryKind, ns: string, item: string, page: RegistryPage = {}, signal?: AbortSignal) =>
+        request<RegistryVersionList>(
+            'GET',
+            `${itemPath(kind, ns, item)}/versions${query(pageQuery(page))}`,
+            undefined,
+            signal,
+        ),
+    registryVersion: (kind: RegistryKind, ns: string, item: string, version: string, signal?: AbortSignal) =>
+        request<RegistryVersionDetail>(
+            'GET',
+            `${itemPath(kind, ns, item)}/versions/${encodeURIComponent(version)}`,
+            undefined,
+            signal,
+        ),
+    registryUsers: (
+        kind: RegistryKind,
+        ns: string,
+        item: string,
+        version: string,
+        page: RegistryPage = {},
+        signal?: AbortSignal,
+    ) =>
+        request<RegistryUserList>(
+            'GET',
+            `${itemPath(kind, ns, item)}/versions/${encodeURIComponent(version)}/users${query(pageQuery(page))}`,
+            undefined,
+            signal,
+        ),
     metrics: (window: '24h' | '7d', signal?: AbortSignal) =>
         request<MetricsSummary>('GET', `/api/v1/metrics/summary?window=${window}`, undefined, signal),
     traces: (signal?: AbortSignal) => request<{ items: Turn[] }>('GET', '/api/v1/traces', undefined, signal),

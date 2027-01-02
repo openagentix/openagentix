@@ -6,7 +6,17 @@ const marks = () => Object.fromEntries(NAV.flatMap((g) => g.items).map((i) => [i
 describe('sidebar markers', () => {
     it('marks the pages that show real data as read-only', () => {
         const m = marks();
-        for (const id of ['models', 'tools', 'skills', 'memory', 'governance', 'schedules', 'access', 'knowledge'])
+        for (const id of [
+            'models',
+            'tools',
+            'registry',
+            'skills',
+            'memory',
+            'governance',
+            'schedules',
+            'access',
+            'knowledge',
+        ])
             expect(m[id], id).toBe('readonly');
     });
     it('marks the pages without a data source differently', () => {

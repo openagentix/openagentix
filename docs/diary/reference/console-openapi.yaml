@@ -16,6 +16,7 @@ tags:
   - name: session
   - name: agents
   - name: observability
+  - name: registry
 paths:
   /healthz:
     get:
@@ -342,6 +343,219 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "503":
           description: knowledge_not_ready (no value file yet) or knowledge_unavailable (unreachable, or an answer that is not the contract).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/registry:
+    get:
+      tags: [registry]
+      summary: The Registry page. Whether the registry is on and which namespaces the console serves. Read-only.
+      operationId: getRegistry
+      responses:
+        "200":
+          description: The served namespaces. configured is false when the policy file has no registry block.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RegistryInfo"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "429": {$ref: "#/components/responses/TooManyAttempts"}
+  /api/v1/registry/{kind}:
+    parameters:
+      - {name: kind, in: path, required: true, schema: {type: string, enum: [toolservers, toolprofiles]}}
+    get:
+      tags: [registry]
+      summary: The items of one namespace, paged on the server. Counts only, never a list of versions or users.
+      operationId: listRegistryItems
+      parameters:
+        - {name: namespace, in: query, required: false, description: A namespace the registry serves. Default the platform namespace., schema: {type: string, maxLength: 63}}
+        - {name: limit, in: query, required: false, description: "Default 50, 1 to 500. More than 500 is a 400.", schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
+        - {name: continue, in: query, required: false, description: "The token of the API server, as an earlier answer gave it.", schema: {type: string, maxLength: 2048}}
+      responses:
+        "200":
+          description: The answer. A status the controller did not write is the word unknown, never a guess.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RegistryItemList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403":
+          description: namespace_not_served. The namespace is not one the registry serves (the message lists them).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: not_found, registry_off or kinds_missing.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "410":
+          description: continue_expired. Start the list again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429": {$ref: "#/components/responses/TooManyAttempts"}
+        "502":
+          description: cluster_error. The Kubernetes text is only in the console log.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/registry/{kind}/{namespace}/{item}:
+    parameters:
+        - {name: kind, in: path, required: true, schema: {type: string, enum: [toolservers, toolprofiles]}}
+        - {name: namespace, in: path, required: true, description: A namespace the registry serves., schema: {type: string, maxLength: 63}}
+        - {name: item, in: path, required: true, description: "A DNS label, at most 40 characters.", schema: {type: string, maxLength: 40}}
+    get:
+      tags: [registry]
+      summary: One item with the conditions and counts the controller wrote.
+      operationId: getRegistryItem
+      responses:
+        "200":
+          description: The answer. A status the controller did not write is the word unknown, never a guess.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RegistryItem"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403":
+          description: namespace_not_served. The namespace is not one the registry serves (the message lists them).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: not_found, registry_off or kinds_missing.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "410":
+          description: continue_expired. Start the list again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429": {$ref: "#/components/responses/TooManyAttempts"}
+        "502":
+          description: cluster_error. The Kubernetes text is only in the console log.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/registry/{kind}/{namespace}/{item}/versions:
+    parameters:
+        - {name: kind, in: path, required: true, schema: {type: string, enum: [toolservers, toolprofiles]}}
+        - {name: namespace, in: path, required: true, description: A namespace the registry serves., schema: {type: string, maxLength: 63}}
+        - {name: item, in: path, required: true, description: "A DNS label, at most 40 characters.", schema: {type: string, maxLength: 40}}
+    get:
+      tags: [registry]
+      summary: The versions of one item, paged. One request looks through at most 5 pages of 100 version objects of the namespace.
+      operationId: listRegistryVersions
+      parameters:
+        - {name: limit, in: query, required: false, description: "Default 50, 1 to 500. More than 500 is a 400.", schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
+        - {name: continue, in: query, required: false, description: "The token of the API server, as an earlier answer gave it.", schema: {type: string, maxLength: 2048}}
+      responses:
+        "200":
+          description: The answer. A status the controller did not write is the word unknown, never a guess.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RegistryVersionList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403":
+          description: namespace_not_served. The namespace is not one the registry serves (the message lists them).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: not_found, registry_off or kinds_missing.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "410":
+          description: continue_expired. Start the list again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429": {$ref: "#/components/responses/TooManyAttempts"}
+        "502":
+          description: cluster_error. The Kubernetes text is only in the console log.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/registry/{kind}/{namespace}/{item}/versions/{version}:
+    parameters:
+        - {name: kind, in: path, required: true, schema: {type: string, enum: [toolservers, toolprofiles]}}
+        - {name: namespace, in: path, required: true, description: A namespace the registry serves., schema: {type: string, maxLength: 63}}
+        - {name: item, in: path, required: true, description: "A DNS label, at most 40 characters.", schema: {type: string, maxLength: 40}}
+        - {name: version, in: path, required: true, description: "1 to 40 of a-z 0-9 . -", schema: {type: string, maxLength: 40}}
+    get:
+      tags: [registry]
+      summary: One version with the approvals its status lists, oldest first.
+      operationId: getRegistryVersion
+      responses:
+        "200":
+          description: The answer. A status the controller did not write is the word unknown, never a guess.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RegistryVersionDetail"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403":
+          description: namespace_not_served. The namespace is not one the registry serves (the message lists them).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: not_found, registry_off or kinds_missing.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "410":
+          description: continue_expired. Start the list again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429": {$ref: "#/components/responses/TooManyAttempts"}
+        "502":
+          description: cluster_error. The Kubernetes text is only in the console log.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /api/v1/registry/{kind}/{namespace}/{item}/versions/{version}/users:
+    parameters:
+        - {name: kind, in: path, required: true, schema: {type: string, enum: [toolservers, toolprofiles]}}
+        - {name: namespace, in: path, required: true, description: A namespace the registry serves., schema: {type: string, maxLength: 63}}
+        - {name: item, in: path, required: true, description: "A DNS label, at most 40 characters.", schema: {type: string, maxLength: 40}}
+        - {name: version, in: path, required: true, description: "1 to 40 of a-z 0-9 . -", schema: {type: string, maxLength: 40}}
+    get:
+      tags: [registry]
+      summary: The agents (of a profile version) or profile versions (of a server version) that use a version, paged.
+      operationId: listRegistryUsers
+      parameters:
+        - {name: limit, in: query, required: false, description: "Default 50, 1 to 500. More than 500 is a 400.", schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
+        - {name: continue, in: query, required: false, description: "The token of the API server, as an earlier answer gave it.", schema: {type: string, maxLength: 2048}}
+      responses:
+        "200":
+          description: The answer. A status the controller did not write is the word unknown, never a guess.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RegistryUserList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403":
+          description: namespace_not_served. The namespace is not one the registry serves (the message lists them).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: not_found, registry_off or kinds_missing.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "410":
+          description: continue_expired. Start the list again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429": {$ref: "#/components/responses/TooManyAttempts"}
+        "502":
+          description: cluster_error. The Kubernetes text is only in the console log.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -953,6 +1167,153 @@ components:
       properties:
         name: {type: string}
         count: {type: integer}
+    RegistryInfo:
+      type: object
+      required: [configured, demo, platformNamespace, namespaces, defaultLimit, maxLimit]
+      properties:
+        configured: {type: boolean}
+        demo: {type: boolean}
+        platformNamespace: {type: string}
+        namespaces: {type: array, items: {type: string}}
+        defaultLimit: {type: integer}
+        maxLimit: {type: integer}
+    RegistryCondition:
+      type: object
+      properties:
+        type: {type: string}
+        status: {type: string}
+        reason: {type: string}
+        message: {type: string, maxLength: 1030}
+        lastTransitionTime: {type: string}
+    RegistryItem:
+      type: object
+      description: A tool server or a tool profile. Counts only. Text fields are data from the cluster, cut and escaped.
+      required: [kind, namespace, name, description, ownerTeam, created, chartManaged, ready, readyReason, conditions, versions, servedVersion, usedBy]
+      properties:
+        kind: {type: string, enum: [toolservers, toolprofiles]}
+        namespace: {type: string}
+        name: {type: string}
+        description: {type: string}
+        ownerTeam: {type: string}
+        created: {type: string}
+        chartManaged: {type: boolean}
+        ready: {type: string, enum: ["True", "False", unknown]}
+        readyReason: {type: string}
+        conditions: {type: array, items: {$ref: "#/components/schemas/RegistryCondition"}}
+        versions:
+          description: Counts by state of a tool server. Null when the controller wrote none, and always null for a profile.
+          type: [object, "null"]
+          properties:
+            approved: {type: integer}
+            draft: {type: integer}
+            deprecated: {type: integer}
+            lapsed: {type: integer}
+            retired: {type: integer}
+        servedVersion: {type: string}
+        usedBy:
+          type: object
+          properties:
+            profiles: {type: [integer, "null"]}
+            agents: {type: [integer, "null"]}
+    RegistryItemList:
+      type: object
+      required: [configured, kind, namespace, items, continue]
+      properties:
+        configured: {type: boolean}
+        kind: {type: string}
+        namespace: {type: string}
+        items: {type: array, items: {$ref: "#/components/schemas/RegistryItem"}}
+        continue: {type: string, description: The token for the next page. Empty on the last page.}
+    RegistryVersion:
+      type: object
+      description: One version as the controller's status reports it. The origin has no path and no query. No credential and no Secret name.
+      required: [kind, namespace, item, version, hash, state, publishedBy, created, accepted, acceptedReason, reachable, source, origin, transport, toolsCount, approvals, chartManaged]
+      properties:
+        kind: {type: string}
+        namespace: {type: string}
+        item: {type: string}
+        version: {type: string}
+        hash: {type: string, description: "sha256:<64 hex>, or empty when unknown."}
+        state: {type: string, enum: [Draft, Approved, Deprecated, Lapsed, Retired, unknown]}
+        publishedBy: {type: string}
+        created: {type: string}
+        accepted: {type: string, enum: ["True", "False", unknown]}
+        acceptedReason: {type: string}
+        reachable: {type: string, enum: ["true", "false", unknown, ""]}
+        source: {type: string, enum: [remote, image, ""]}
+        origin: {type: string}
+        transport: {type: string}
+        toolsCount: {type: integer}
+        approvals: {type: integer}
+        chartManaged: {type: boolean}
+    RegistryVersionList:
+      type: object
+      required: [kind, namespace, item, items, continue, scanned]
+      properties:
+        kind: {type: string}
+        namespace: {type: string}
+        item: {type: string}
+        items: {type: array, items: {$ref: "#/components/schemas/RegistryVersion"}}
+        continue: {type: string}
+        scanned: {type: integer, description: How many version objects of the namespace this request looked through.}
+    RegistryApproval:
+      type: object
+      description: One RegistryApproval as the object carries it. The identity is shown as it is, and is not written to a log.
+      required: [name, state, approver, approverKind, reason, created, accepted, acceptedReason, evaluatedMode, approvedVia]
+      properties:
+        name: {type: string}
+        state: {type: string}
+        approver: {type: string}
+        approverKind: {type: string, enum: [user, platform]}
+        reason: {type: string}
+        created: {type: string}
+        accepted: {type: string, enum: ["True", "False", unknown]}
+        acceptedReason: {type: string}
+        evaluatedMode: {type: string}
+        approvedVia: {type: string}
+    RegistryVersionDetail:
+      description: A version plus what it holds and its approval history.
+      allOf:
+        - $ref: "#/components/schemas/RegistryVersion"
+        - type: object
+          required: [conditions, tools, servers, agentTools, codeMode, image, history, omitted]
+          properties:
+            conditions: {type: array, items: {$ref: "#/components/schemas/RegistryCondition"}}
+            tools:
+              type: array
+              items: {type: object, properties: {name: {type: string}, effect: {type: string}}}
+            servers:
+              type: array
+              items: {type: object, properties: {namespace: {type: string}, name: {type: string}, hash: {type: string}, toolsCount: {type: integer}}}
+            agentTools: {type: array, items: {type: string}}
+            codeMode: {type: boolean}
+            image: {type: string}
+            history: {type: array, items: {$ref: "#/components/schemas/RegistryApproval"}}
+            omitted: {type: integer, description: "Names in status.approvals that are not shown: gone, another version's, or Approved with another hash."}
+    RegistryUser:
+      type: object
+      required: [kind, namespace, name, version, via, current, currentReason, currentMessage, ready, state]
+      properties:
+        kind: {type: string, enum: [agent, toolprofileversion]}
+        namespace: {type: string}
+        name: {type: string}
+        version: {type: string}
+        via: {type: string, enum: [pinned, served]}
+        current: {type: string, description: "The agent's RegistryCurrent condition: True, False or unknown. Empty for a profile version."}
+        currentReason: {type: string}
+        currentMessage: {type: string}
+        ready: {type: string}
+        state: {type: string}
+    RegistryUserList:
+      type: object
+      required: [kind, scope, scanned, items, continue, note]
+      properties:
+        kind: {type: string, enum: [agents, toolprofileversions]}
+        scope: {type: string, enum: [agents-namespace, namespace, platform]}
+        scanned: {type: integer}
+        items: {type: array, items: {$ref: "#/components/schemas/RegistryUser"}}
+        continue: {type: string}
+        note: {type: string}
     AccessList:
       type: object
       required: [configured, namespace, items]
