@@ -78,7 +78,7 @@ spec:
           && ['openagentix.io/registry-namespace', 'openagentix.io/registry-profile'].all(k, k in variables.cur.metadata.annotations && type(variables.cur.metadata.annotations[k]) == string && variables.cur.metadata.annotations[k].matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && variables.cur.metadata.annotations[k].size() <= 253)
           && 'openagentix.io/registry-version' in variables.cur.metadata.annotations && type(variables.cur.metadata.annotations['openagentix.io/registry-version']) == string && variables.cur.metadata.annotations['openagentix.io/registry-version'].matches('^[A-Za-z0-9._+-]{1,128}$'))
     - message: "a gateway link: the object holds only apiVersion, kind, metadata and spec"
-      expression: "variables.del || variables.cur.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec'])"
+      expression: "variables.del || variables.cur.all(k, k in ['apiVersion', 'kind', 'metadata', 'spec'] || (k == 'status' && request.operation == 'UPDATE'))"
     - message: "a gateway link: the spec holds only description, url, protocol, timeout and actorJwt, with the values of the chart, and the URL is the Service of this gateway in the tools namespace"
       expression: >-
         variables.del || (

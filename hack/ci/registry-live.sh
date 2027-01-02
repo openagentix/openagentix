@@ -240,7 +240,8 @@ echo "# 5 the control: a gateway deleted by hand while its version is served com
 $K delete virtualmcpserver "$GW" -n "$TNS" --wait=true >/dev/null 2>&1
 back() { [ -n "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)" ]; }
 check "the uid of the gateway before the delete was read (the control for the comparison below)" "$([ -n "$GWUID" ] && echo yes || echo no)" yes
-wait_for "$WAIT" "the gateway is there" back && { NEWUID=$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null); check "the served gateway is made again (a uid that was read, and not the old one)" "$([ -n "$NEWUID" ] && [ -n "$GWUID" ] && [ "$NEWUID" != "$GWUID" ] && echo new || echo "same or empty (old '$GWUID', now '$NEWUID')")" new; } || bad "the served gateway is made again" "not within ${WAIT} s"
+wait_for "$WAIT" "the gateway is there" back && { NEWUID=$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null); check "the served gateway is made again (a uid that was read, and not the old one)" "$([ -n "$NEWUID" ] && [ -n "$GWUID" ] && [ "$NEWUID" != "$GWUID" ] && echo new || echo "same or empty (old '$GWUID', now '$NEWUID')")" new; } || { bad "the served gateway is made again" "not within ${WAIT} s"
+  $K logs -n "$CPNS" deploy/openagentix-control-plane --tail=60 2>&1 | /usr/bin/grep -E 'render_refused|pass_failed|gateway|link' | tail -12 | cut -c1-500 | sed 's/^/       log: /'; }
 wait_for "$WAIT" ready gw_ready || bad "the made-again gateway is Ready" "not within ${WAIT} s"
 
 echo "# 5b agents get their tools through the registry (ADR 0033 Amendment 10, mode self)"
@@ -257,6 +258,8 @@ agentdef regagent - | $K apply -f - >"$PRIV/ad" 2>&1 || { bad "the agent with to
 agent_applied() { [ "$(adcond regagent Applied | cut -d' ' -f1)" = True ]; }
 if wait_for "$WAIT" "applied" agent_applied; then ok "the agent regagent is Applied"; obs "regagent was Applied $(( $(now) - A0 )) s after it was made"; else
   bad "the agent regagent is Applied" "conditions: $($K get agentdefinition.openagentix.io regagent -n "$AKNS" -o json 2>&1 | jq -c '.status.conditions' | head -c 900)"
+  $K get agentdefinition.openagentix.io regagent -n "$AKNS" -o json 2>&1 | jq -r '.status.violations[]?|"       violation: "+(.message//.|tostring)' | head -5 | cut -c1-400
+  $K logs -n "$CPNS" deploy/openagentix-control-plane --tail=40 2>&1 | /usr/bin/grep -E 'regagent|render_refused|pass_failed|gateway' | tail -12 | cut -c1-400 | sed 's/^/       log: /'
 fi
 check "RegistryCurrent is True with the reason Current" "$(adcond regagent RegistryCurrent)" "True Current"
 TJ=$(jget agenttemplate.api.kagent.dev regagent-template -n "$AKNS")

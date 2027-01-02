@@ -1,6 +1,7 @@
 package registrygw_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -202,3 +203,33 @@ func TestAChangedLinkIsWrittenAgain(t *testing.T) {
 }
 
 var _ registrygw.LinkAdapter = (*fakeLink)(nil)
+
+// The served gateway is deleted by hand (and the cluster's garbage collection takes its children): the gateway is made again with its link in place, and the
+// link is not written again with a different uid.
+func TestAServedGatewayDeletedByHandComesBackWithItsLink(t *testing.T) {
+	e := linkedEnv(t)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	g1 := e.gateway("lookup", "1")
+	until(t, "gateway", func() bool { return e.has(g1) })
+	e.report(g1, true)
+	until(t, "served", func() bool { return e.served("lookup") == "1" })
+	until(t, "its link", func() bool { return len(e.links()) == 1 })
+	until(t, "its children", func() bool { return len(e.srv.List("networkpolicies", tools)) == 1 })
+	old, _ := e.srv.Get("virtualmcpservers", tools, g1)
+	oldUID := kube.Meta(kube.Object(old)).String("uid")
+	vm := kube.Resource{Group: "toolhive.stacklok.dev", Version: "v1beta1", Plural: "virtualmcpservers", Kind: "VirtualMCPServer", Namespaced: true}
+	if err := e.cl.Delete(context.Background(), vm, tools, g1); err != nil {
+		t.Fatal(err)
+	}
+	// the fake server, like the cluster, removes the children of the deleted gateway
+	until(t, "the gateway is made again with a new uid", func() bool {
+		o, ok := e.srv.Get("virtualmcpservers", tools, g1)
+		return ok && kube.Meta(kube.Object(o)).String("uid") != oldUID
+	})
+	until(t, "its children are made again", func() bool { return len(e.srv.List("networkpolicies", tools)) == 1 })
+	if n := len(e.links()); n != 1 {
+		t.Fatalf("%d links", n)
+	}
+}

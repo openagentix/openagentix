@@ -48,6 +48,8 @@ func TestTheGatewayLinkGuardAcceptsTheRightObjectAndRefusesEveryChange(t *testin
 	kg["metadata"].(m)["finalizers"] = []any{"kagent.dev/finalizer"}
 	kg["metadata"].(m)["annotations"].(m)["kagent.dev/x"] = "y"
 	kg["spec"].(m)["terminateOnClose"] = true
+	// the runtime keeps the tools it found in the status of the object: an update is judged with it
+	kg["status"] = m{"conditions": []any{m{"type": "Accepted", "status": "True"}}, "discoveredTools": []any{m{"name": "x"}}}
 	if v := e.eval(linkReq(gwController, "UPDATE", linkNS, kg, kg)); !v.Allowed {
 		t.Fatalf("the link with the runtime's own finalizer and annotation: %v", v.Why)
 	}
@@ -85,7 +87,8 @@ func TestTheGatewayLinkGuardAcceptsTheRightObjectAndRefusesEveryChange(t *testin
 		"terminateOnClose false": func(o m) { o["spec"].(m)["terminateOnClose"] = false },
 		"no spec url":            func(o m) { delete(o["spec"].(m), "url") },
 		"no actorJwt":            func(o m) { delete(o["spec"].(m), "actorJwt") },
-		"an extra top key":       func(o m) { o["status"] = m{"x": 1} },
+		"a status on a create":   func(o m) { o["status"] = m{"x": 1} },
+		"an extra top key":       func(o m) { o["x"] = m{"x": 1} },
 	}
 	for name, f := range bad {
 		name, f := name, f
