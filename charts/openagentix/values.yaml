@@ -809,7 +809,7 @@ controlPlane:
     maxAgents: 5                      # definitions in total; the oldest keep their place
     allowedModels: []                 # gateway.models names
     requireToolProfile: true          # every definition names a tool profile (the shared vMCP filters on the client side only, ADR 0006)
-    allowedProfiles: []               # mcp.profiles names. With controlPlane.registry.enabled it also takes namespace/name and namespace/* of a served registry namespace (ADR 0033 Amendment 6); no agent uses that form yet
+    allowedProfiles: []               # mcp.profiles names. With controlPlane.registry.enabled it also takes namespace/name and namespace/* of a served registry namespace (ADR 0033 Amendments 6 and 10): an agent of the builtin runtime may name a registry profile in spec.toolProfileRef only when this list admits it
     allowKnowledge: true              # an AgentDefinition may set `spec.knowledge.enabled: true` (it still needs knowledge.enabled and a profile that offers the tools)
     allowNotify: false                # an AgentDefinition may set `spec.notify.enabled: true`; needs notify.enabled. Creating a way to message a person stays an opt-in
     allowedSkills: []                 # names of the top-level `skills`

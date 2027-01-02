@@ -258,7 +258,7 @@ agentdef regagent - | $K apply -f - >"$PRIV/ad" 2>&1 || { bad "the agent with to
 agent_applied() { [ "$(adcond regagent Applied | cut -d' ' -f1)" = True ]; }
 if wait_for "$WAIT" "applied" agent_applied; then ok "the agent regagent is Applied"; obs "regagent was Applied $(( $(now) - A0 )) s after it was made"; else
   bad "the agent regagent is Applied" "conditions: $($K get agentdefinition.openagentix.io regagent -n "$AKNS" -o json 2>&1 | jq -c '.status.conditions' | head -c 900)"
-  $K get agentdefinition.openagentix.io regagent -n "$AKNS" -o json 2>&1 | jq -r '.status.violations[]?|"       violation: "+(.message//.|tostring)' | head -5 | cut -c1-400
+  $K get agentdefinition.openagentix.io regagent -n "$AKNS" -o json 2>&1 | jq -r '.status.violations[]?|"       violation: "+tostring' | head -5 | cut -c1-400
   $K logs -n "$CPNS" deploy/openagentix-control-plane --tail=40 2>&1 | /usr/bin/grep -E 'regagent|render_refused|pass_failed|gateway' | tail -12 | cut -c1-400 | sed 's/^/       log: /'
 fi
 check "RegistryCurrent is True with the reason Current" "$(adcond regagent RegistryCurrent)" "True Current"
@@ -283,7 +283,9 @@ check "the waiting agent made no key Secret" "$($K get secret -n "$AKNS" -o name
 check "the waiting agent made no ModelConfig" "$(count modelconfig.api.kagent.dev gateway-regwait -n "$AKNS")" 0
 check "a new draft version does not move the running agent (its template still points at the first gateway)" "$(jget agenttemplate.api.kagent.dev regagent-template -n "$AKNS" | jq -r '.spec.tools[0].mcp.server.name' 2>/dev/null)" "$GW"
 check "the running agent is still Applied after the draft was published" "$(adcond regagent Applied | cut -d' ' -f1)" True
-$K delete agentdefinition.openagentix.io regwait -n "$AKNS" --wait=false >/dev/null 2>&1
+$K delete agentdefinition.openagentix.io regwait -n "$AKNS" --wait=true --timeout=120s >/dev/null 2>&1
+# the policy of the quick start allows 3 agents: the waiting agent is gone before the next one is made, so that a refusal below is the registry's and not the count
+check "the waiting agent is gone (the control for the agent limit of the policy)" "$(count agentdefinition.openagentix.io regwait -n "$AKNS")" 0
 
 echo "# 5c deprecate: the running agent keeps its tools, a new reference is refused"
 approve ToolProfileVersion lookup.1 "" lookup-1-deprecated Deprecated >/dev/null || bad "the approver deprecates the profile version" "apply failed"
@@ -295,6 +297,7 @@ check "the deprecated version's agent stays Applied" "$(adcond regagent Applied 
 agentdef regnew 1 | $K apply -f - >/dev/null 2>&1 || bad "the agent regnew (version 1, deprecated) is accepted by the API server" "apply failed"
 refused_new() { [ "$(adcond regnew Accepted | cut -d' ' -f1)" = False ]; }
 wait_for "$WAIT" "refused" refused_new && ok "a new agent that names the deprecated version is refused (Accepted=False)" || bad "a new agent that names the deprecated version is refused" "Accepted: '$(adcond regnew Accepted)'"
+check "the refusal says that the version is deprecated (the registry's reason, not the agent limit)" "$($K get agentdefinition.openagentix.io regnew -n "$AKNS" -o json 2>/dev/null | jq -r '[.status.violations[]?|select(test("deprecated"))]|length')" 1
 check "the refused new agent wrote no AgentTemplate" "$(count agenttemplate.api.kagent.dev regnew-template -n "$AKNS")" 0
 $K delete agentdefinition.openagentix.io regnew -n "$AKNS" --wait=false >/dev/null 2>&1
 
