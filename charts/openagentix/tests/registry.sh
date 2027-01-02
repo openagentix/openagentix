@@ -270,3 +270,29 @@ for bad in 0 1001 -3 1.5 '"x"'; do
 done
 eq "a status rate of 1000 is accepted" "$(rgfail "${RGV[@]}" --set controlPlane.registry.agentStatusRate=1000)" rendered
 eq "the catalog carries the link settings of the gateways" "$(jq -c '.tools.toolhive.registryGateways|[.linkTimeout,.linkTokenSeconds]' <<<"$(q "$DA" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-catalog")|.data["catalog.json"]|fromjson')")" '["60s",3600]'
+
+echo "# registry (ADR 0033 Amendment 13): the console reads the registry, read-only"
+DCR=$(docs "${CP9[@]}" "${RGV[@]}" --set console.enabled=true --set 'controlPlane.registry.namespaces={team-a,security-tools}')
+CRR='.[]|select(.kind=="Role" and .metadata.name=="openagentix-console-registry")'
+CRB='.[]|select(.kind=="RoleBinding" and .metadata.name=="openagentix-console-registry")'
+eq "console and registry on: one Role in each served namespace (the platform namespace too)" "$(q "$DCR" "[$CRR|.metadata.namespace]|sort|join(\",\")")" "openagentix-system,security-tools,team-a"
+eq "the Role gets and lists the five registry kinds, nothing else" "$(q "$DCR" "[$CRR|.rules|tojson]|unique|join(\";\")")" '[{"apiGroups":["openagentix.io"],"resources":["toolservers","toolserverversions","toolprofiles","toolprofileversions","registryapprovals"],"verbs":["get","list"]}]'
+eq "the Role has no watch, no write, no Secret, no wildcard and no status subresource" "$(q "$DCR" "[$CRR|.rules[]|(.resources+.verbs+.apiGroups)[]|select(.==\"secrets\" or .==\"*\" or .==\"watch\" or .==\"create\" or .==\"update\" or .==\"patch\" or .==\"delete\" or (.|tostring|endswith(\"/status\")))]|length")" 0
+eq "each RoleBinding binds that Role to the console ServiceAccount only, in its own namespace" "$(q "$DCR" "[$CRB|[.metadata.namespace,.roleRef.kind,.roleRef.name,(.subjects|map(.kind+\":\"+.namespace+\"/\"+.name)|join(\",\"))]|join(\" \")]|sort|join(\";\")")" "openagentix-system Role openagentix-console-registry ServiceAccount:openagentix-system/openagentix-console;security-tools Role openagentix-console-registry ServiceAccount:openagentix-system/openagentix-console;team-a Role openagentix-console-registry ServiceAccount:openagentix-system/openagentix-console"
+eq "the console ServiceAccount has no registry right outside these Roles (no ClusterRole)" "$(q "$DCR" '[.[]|select(.kind=="ClusterRoleBinding")|select(any(.subjects[]?;.name=="openagentix-console"))]|length')" 0
+eq "the console still has no permission on Secrets anywhere, registry on" "$(q "$DCR" '[.[]|select(.kind=="RoleBinding" or .kind=="ClusterRoleBinding")|select(any(.subjects[]?;.name=="openagentix-console"))|.roleRef.name] as $names|[.[]|select((.kind=="Role" or .kind=="ClusterRole") and (.metadata.name|IN($names[])))|.rules[]|select(.resources|index("secrets") or index("*"))]|length')" 0
+eq "no new chart value: the console reads the served list from the policy file it already mounts" "$(q "$DCR" '.[]|select(.kind=="Deployment" and .metadata.name=="openagentix-console")|[.spec.template.spec.containers[0].env[]|select(.name|test("REGISTRY"))]|length')" 0
+eq "the policy file the console mounts holds the served list" "$(jq -c '.registry|[.platformNamespace,.namespaces]' <<<"$(q "$DCR" '.[]|select(.kind=="ConfigMap" and .metadata.name=="openagentix-control-plane-policy")|.data["policy.json"]|fromjson')")" '["openagentix-system",["openagentix-system","team-a","security-tools"]]'
+DCV=$(docs "${CP9[@]}" "${RGV[@]}" --set console.enabled=true --set console.viewer=true)
+eq "viewer mode gets the same read Role" "$(q "$DCV" "[$CRR|.rules[].verbs[]]|sort|join(\",\")")" "get,list"
+eq "registry on, console off: no console registry Role or binding" "$(count "$(docs "${CP9[@]}" "${RGV[@]}")" '.metadata.name=="openagentix-console-registry"')" 0
+eq "registry off, console on: no console registry Role or binding" "$(count "$(docs "${CP9[@]}" --set console.enabled=true)" '.metadata.name=="openagentix-console-registry"')" 0
+CRX=$(mktemp)
+cat >"$CRX" <<'YAML'
+controlPlane:
+  registry:
+    enabled: false
+    namespaces: [team-a]
+YAML
+eq "registry off with its values set and the console on: byte-identical to registry values unset" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set console.enabled=true -f "$CRX" 2>&1 | shasum -a 256)" "$(helm template openagentix "$CHART" -n openagentix-system "${CP9[@]}" --set console.enabled=true 2>&1 | shasum -a 256)"
+rm -f "$CRX"

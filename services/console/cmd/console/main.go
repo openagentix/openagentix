@@ -26,6 +26,7 @@ import (
 	"github.com/openagentix/openagentix/services/console/internal/observe"
 	"github.com/openagentix/openagentix/services/console/internal/platform"
 	"github.com/openagentix/openagentix/services/console/internal/playground"
+	"github.com/openagentix/openagentix/services/console/internal/registry"
 	"github.com/openagentix/openagentix/services/console/internal/server"
 	"github.com/openagentix/openagentix/services/console/web"
 )
@@ -61,6 +62,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	}
 	var (
 		sch  govern.ScheduleSource
+		reg  registry.Source
 		acc  govern.AccessSource
 		be   backend.Backend
 		plat platform.Source
@@ -75,6 +77,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		plat = platform.Static{Value: fake.Platform()}
 		be = fake.New(nil, cfg.DevFakeSettle)
 		sch, acc = fake.Schedules{}, fake.Access{}
+		reg = fake.Registry{}
 		if cfg.TokenFile != "" {
 			ta := &builtin.TokenAuth{Path: cfg.TokenFile}
 			auth, sessionKey = ta, ta.PlaygroundKey
@@ -113,6 +116,9 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		kb := backend.NewKube(kc, ns, cfg.KagentAPI, plat)
 		kb.Cap = cfg.ListMax
 		be = kb
+		// the registry page: always wired in the real mode; the served namespaces come from the policy file the controller reads, and a policy
+		// without a registry block answers configured: false (ADR 0033 Amendment 13)
+		reg = &registry.Kube{C: kc, Platform: plat, AgentsNamespace: ns}
 		if cfg.SchedulesNamespace != "" {
 			sch = govern.KubeSchedules{C: kc, Namespace: cfg.SchedulesNamespace}
 		}
@@ -160,7 +166,7 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		Knowledge:  know,
 		Playground: play, PlaygroundTimeout: cfg.PlaygroundTimeout, PlaygroundAgents: playAgents(cfg), PlaygroundGrants: grants,
 		PlaygroundStream: cfg.PlaygroundStream, PlaygroundMaxTurns: cfg.PlaygroundMaxTurns,
-		Observe: obs, Schedules: sch, Access: acc,
+		Observe: obs, Schedules: sch, Access: acc, Registry: reg,
 		Backend: be, Platform: plat, Authenticator: auth, Authorizer: builtin.RoleAuthz{Viewer: cfg.Viewer},
 		Audit:  builtin.LogAudit{Log: slog.New(slog.NewJSONHandler(d.Stdout, nil))},
 		Static: web.FS(), Log: d.Log, Demo: cfg.DevFake, Namespace: ns, Context: cfg.Context, Version: version, RequestTimeout: cfg.RequestTimeout,

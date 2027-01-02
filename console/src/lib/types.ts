@@ -377,4 +377,113 @@ export interface AccessList {
     items: Caller[];
 }
 
+/** The registry routes (ADR 0033 Amendment 13). Read-only. A fact the controller did not write is the word unknown or null. */
+export type RegistryKind = 'toolservers' | 'toolprofiles';
+export interface RegistryInfo {
+    configured: boolean;
+    demo: boolean;
+    platformNamespace: string;
+    namespaces: string[];
+    defaultLimit: number;
+    maxLimit: number;
+}
+export interface RegistryCondition {
+    type: string;
+    status: string;
+    reason: string;
+    message: string;
+    lastTransitionTime: string;
+}
+export interface RegistryItem {
+    kind: RegistryKind;
+    namespace: string;
+    name: string;
+    description: string;
+    ownerTeam: string;
+    created: string;
+    chartManaged: boolean;
+    ready: 'True' | 'False' | 'unknown';
+    readyReason: string;
+    conditions: RegistryCondition[];
+    versions: { approved: number; draft: number; deprecated: number; lapsed: number; retired: number } | null;
+    servedVersion: string;
+    usedBy: { profiles: number | null; agents: number | null };
+}
+export interface RegistryItemList {
+    configured: boolean;
+    kind: RegistryKind;
+    namespace: string;
+    items: RegistryItem[];
+    continue: string;
+}
+export interface RegistryVersion {
+    kind: RegistryKind;
+    namespace: string;
+    item: string;
+    version: string;
+    hash: string;
+    state: string;
+    publishedBy: string;
+    created: string;
+    accepted: 'True' | 'False' | 'unknown';
+    acceptedReason: string;
+    reachable: string;
+    source: string;
+    origin: string;
+    transport: string;
+    toolsCount: number;
+    approvals: number;
+    chartManaged: boolean;
+}
+export interface RegistryVersionList {
+    kind: RegistryKind;
+    namespace: string;
+    item: string;
+    items: RegistryVersion[];
+    continue: string;
+    scanned: number;
+}
+export interface RegistryApproval {
+    name: string;
+    state: string;
+    approver: string;
+    approverKind: 'user' | 'platform';
+    reason: string;
+    created: string;
+    accepted: 'True' | 'False' | 'unknown';
+    acceptedReason: string;
+    evaluatedMode: string;
+    approvedVia: string;
+}
+export interface RegistryVersionDetail extends RegistryVersion {
+    conditions: RegistryCondition[];
+    tools: { name: string; effect: string }[];
+    servers: { namespace: string; name: string; hash: string; toolsCount: number }[];
+    agentTools: string[];
+    codeMode: boolean;
+    image: string;
+    history: RegistryApproval[];
+    omitted: number;
+}
+export interface RegistryUser {
+    kind: 'agent' | 'toolprofileversion';
+    namespace: string;
+    name: string;
+    version: string;
+    via: 'pinned' | 'served';
+    current: string;
+    currentReason: string;
+    currentMessage: string;
+    ready: string;
+    state: string;
+}
+export interface RegistryUserList {
+    kind: 'agents' | 'toolprofileversions';
+    scope: string;
+    scanned: number;
+    items: RegistryUser[];
+    continue: string;
+    note: string;
+}
+
 export const CONDITION_ORDER = ['Accepted', 'KeyReady', 'Applied', 'Ready'] as const;
