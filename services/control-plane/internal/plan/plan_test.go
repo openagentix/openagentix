@@ -488,3 +488,34 @@ func TestAStoppedStringProfileKeepsTheAgentAndRemovesTheTools(t *testing.T) {
 }
 
 func reflect_equal(a, b Plan) bool { return reflect.DeepEqual(a, b) }
+
+// ADR 0033 Amendment 12: a stopped string profile leaves a container agent without workload access, whatever the catalog says, and the revision tells the stop apart.
+func TestAStoppedStringProfileLeavesAContainerAgentWithoutWorkloadAccess(t *testing.T) {
+	c := cat(t)
+	openLookup(c)
+	d := containerDef()
+	d.Spec.ToolProfile = "lookup"
+	on, err := Build(d, c, tools{c}, pol())
+	if err != nil || !on.GrantsProfileAccess() {
+		t.Fatalf("%v %+v", err, on)
+	}
+	off, err := Build(d, c, tools{c}, pol(), WithProfileStopped(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.ToolAccess != nil || off.GrantsProfileAccess() || off.Revision == on.Revision {
+		t.Fatalf("stopped: no access and another revision: %+v", off)
+	}
+	// the catalog is not read for a stopped agent: a profile that is not open to containers does not fail the build
+	c.Tools.Toolhive.Profiles[0].Workload = nil
+	if _, err := Build(d, c, tools{c}, pol(), WithProfileStopped(true)); err != nil {
+		t.Fatal(err)
+	}
+	// false changes nothing
+	c2 := cat(t)
+	openLookup(c2)
+	same, _ := Build(d, c2, tools{c2}, pol(), WithProfileStopped(false))
+	if !reflect.DeepEqual(same, on) {
+		t.Fatal("WithProfileStopped(false) changed the plan")
+	}
+}

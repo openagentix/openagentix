@@ -38,6 +38,9 @@ var (
 // Runtime types a catalog or a policy may name.
 var knownRuntimes = []string{api.RuntimeBuiltin, api.RuntimeContainer}
 
+// RuntimeTypes lists the runtime types a definition may name. A test over it makes a new runtime type show up wherever a rule has to hold for every runtime.
+func RuntimeTypes() []string { return slices.Clone(knownRuntimes) }
+
 // RuntimeAdapter is the adapter name for runtime type t ("" when none). Absent adapters.runtimes means {builtin: adapters.runtime}.
 func (c *Catalog) RuntimeAdapter(t string) string {
 	if t == "" {

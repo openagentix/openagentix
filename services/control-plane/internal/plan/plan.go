@@ -119,7 +119,7 @@ func Build(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, 
 		return Plan{}, err
 	}
 	if s.RuntimeType() == api.RuntimeContainer {
-		return buildContainer(d, c, tr, pol, secret)
+		return buildContainer(d, c, tr, pol, secret, bo.stopped)
 	}
 	p := Plan{
 		RuntimeType: api.RuntimeBuiltin,
@@ -194,6 +194,18 @@ func Build(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, 
 	return p, nil
 }
 
+// GrantsProfileAccess says whether the plan gives the agent access to the tools of a tool profile: a backend and tools for the builtin runtime, workload access
+// for the container runtime. A runtime type that is not listed here says yes, so that a new runtime is noticed by the test that checks a stop (ADR 0033 Amendment 12).
+func (p Plan) GrantsProfileAccess() bool {
+	switch p.RuntimeType {
+	case api.RuntimeBuiltin:
+		return p.ToolBackend != "" || len(p.Tools) > 0
+	case api.RuntimeContainer:
+		return p.ToolAccess != nil
+	}
+	return true
+}
+
 // Option changes what Build does for a definition that names a registry tool profile.
 type Option func(*buildOpts)
 
@@ -219,7 +231,7 @@ func WithProfileStopped(stopped bool) Option {
 
 // buildContainer is Build for a container agent: no prompt, no tool list, no skills (the policy refused them). A tool profile, when
 // named, resolves to how a container reaches it; a profile that is unknown or not open to container agents fails the build.
-func buildContainer(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, pol *catalog.Policy, secret string) (Plan, error) {
+func buildContainer(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, pol *catalog.Policy, secret string, stopped bool) (Plan, error) {
 	s := d.Spec
 	cr := s.Runtime.Container
 	if cr == nil {
@@ -238,7 +250,8 @@ func buildContainer(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolR
 		Container: &ContainerSpec{Image: cr.Image, Port: cr.Port, Env: slices.Clone(cr.Env), Resources: pol.ResolveContainerResources(cr.Resources)},
 	}
 	slices.SortFunc(p.Container.Env, func(a, b api.EnvVar) int { return strings.Compare(a.Name, b.Name) })
-	if s.ToolProfile != "" {
+	if s.ToolProfile != "" && !stopped {
+		// stopped: the registry stopped the chart profile that the string names (ADR 0033 Amendment 12); the same agent without the workload access
 		prof, ok := tr.Profile(s.ToolProfile)
 		switch {
 		case !ok:
@@ -303,6 +316,8 @@ func revision(s api.Spec, p Plan, defaultTTL int) string {
 		Container *containerHash `json:",omitempty"`
 		// Link is the tool gateway of a registry tool profile; it is in the hash only for an agent that names one (ADR 0033 Amendment 10), so no other revision changes
 		Link string `json:",omitempty"`
+		// NoAccess is in the hash for a container agent that names a string profile and got no workload access because the registry stopped it, so a stop changes the revision
+		NoAccess bool `json:",omitempty"`
 	}{V: 1, Model: p.Model, ToolProfile: s.ToolProfile, Prompt: p.Prompt, Tools: sorted(p.Tools), Egress: sorted(p.Egress), Skills: []skill{}}
 	for _, sk := range p.Skills {
 		in.Skills = append(in.Skills, skill{sk.Name, sk.Ref})
@@ -320,6 +335,7 @@ func revision(s api.Spec, p Plan, defaultTTL int) string {
 		in.Link = p.ToolBackend
 	}
 	if p.Container != nil {
+		in.NoAccess = s.ToolProfile != "" && p.ToolAccess == nil
 		in.Runtime = p.RuntimeType
 		env := slices.Clone(p.Container.Env)
 		if env == nil {

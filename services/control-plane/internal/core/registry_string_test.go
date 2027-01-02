@@ -128,8 +128,9 @@ func TestAProfileThatWasNotSeededStaysOnTheCatalogPath(t *testing.T) {
 	}
 }
 
-// A container agent names a profile by the string too, and reaches it another way: the registry is not asked (the reference stays refused for it).
-func TestAContainerAgentsStringIsNotTheRegistrys(t *testing.T) {
+// A container agent names a profile by the string too, and reaches it another way; the registry has its say over it as over a builtin agent (Amendment 12). Its
+// tests are in registry_string_container_test.go. The reference stays refused for a container agent.
+func TestAContainerAgentsStringIsTheRegistrysToo(t *testing.T) {
 	e, fl := strEnv(t)
 	if fl.sresolves != nil {
 		t.Fatal("setup")
@@ -137,8 +138,8 @@ func TestAContainerAgentsStringIsNotTheRegistrys(t *testing.T) {
 	d := &api.AgentDefinition{}
 	d.Spec.ToolProfile = "lookup"
 	d.Spec.Runtime = api.Runtime{Type: api.RuntimeContainer}
-	if e.c.stringGoverned(d) != stringNot {
-		t.Fatal("a container agent's string is not the registry's")
+	if e.c.stringGoverned(d) != stringViaRegistry {
+		t.Fatal("a container agent's string of a seeded profile is the registry's")
 	}
 	d.Spec.Runtime = api.Runtime{}
 	if e.c.stringGoverned(d) != stringViaRegistry {

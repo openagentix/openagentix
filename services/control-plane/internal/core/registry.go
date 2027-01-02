@@ -73,7 +73,7 @@ func (c *Controller) registryOn() bool {
 type stringMode int
 
 const (
-	// stringNot: the catalog answers, as it always did: the registry is off, the definition is not of the builtin runtime, it names no string profile, or the profile
+	// stringNot: the catalog answers, as it always did: the registry is off, the definition names no string profile, or the profile
 	// is not one that the chart seeded (knowledge, notify, diagnostics, or a profile that lists a server no profile uses).
 	stringNot stringMode = iota
 	// stringViaRegistry: the chart seeded the profile, so the registry decides whether it may be used.
@@ -83,9 +83,10 @@ const (
 	stringListUnknown
 )
 
-// stringGoverned says how the string toolProfile of a definition is answered. It reads the catalog, which is the chart's fact about what it seeded, and nothing else.
+// stringGoverned says how the string toolProfile of a definition is answered, for every runtime: it is the one place that decides, and plan.Build gets the answer as
+// WithProfileStopped, so a runtime cannot read the profile from the catalog without passing it. It reads the catalog, which is the chart's fact about what it seeded, and nothing else.
 func (c *Controller) stringGoverned(d *api.AgentDefinition) stringMode {
-	if d.Spec.ToolProfile == "" || d.Spec.ToolProfileRef != nil || d.Spec.RuntimeType() != api.RuntimeBuiltin || !c.registryOn() {
+	if d.Spec.ToolProfile == "" || d.Spec.ToolProfileRef != nil || !c.registryOn() {
 		return stringNot
 	}
 	r := c.cfg.Catalog.Registry
