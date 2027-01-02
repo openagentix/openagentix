@@ -31,6 +31,10 @@
 #      version is approved whose render the guard now refuses, and the profile says RenderRefused. The controller made, changed and removed nothing for that version (no object, no
 #      log line of a write, the objects of another gateway unchanged by uid and by the time of the controller's own writes), it tried again at a growing wait (the log
 #      lines of the refusals are counted against the schedule), and after the guard is restored the seven objects are made.
+#  13. the seeded items (ADR 0033 section 6 and Amendment 11): the quick start's tool server osv and profile lookup exist in the platform namespace as registry items, each with one
+#      chart- version, a platform approval named after the hash, Helm's marks and the keep annotation; the controller computes for each version the hash that the chart wrote (the
+#      chart and the Go function agree on a real cluster), reports it Approved and Accepted, serves the profile's seeded version, and the catalog's seed list holds every hash; a chart-
+#      version from a user who is not a platform approver identity is refused, and so is a platform approval from one.
 # Exit 1 when a check fails. Env: KUBECTL, REGISTRY_LIVE_WAIT (seconds to wait for a state, default 300), GONE_BOUND (default 120), QUIET (seconds of the quiet period, default 45), REGISTRY_LIVE_BACKOFF_WINDOW (seconds that the refused version is watched, default 90).
 set -u
 [ "${REGISTRY_LIVE:-0}" = 1 ] || { echo "registry-live: set REGISTRY_LIVE=1 to run this against the current cluster (it is opt-in)"; exit 0; }
@@ -86,6 +90,28 @@ check "the quick start's osv proxy Service exists (the remote server of the proo
 REMOTE="http://mcp-osv-proxy.$OSVNS.svc.cluster.local:8080/mcp"
 if [ "$FAIL" -gt 0 ]; then echo; echo "registry-live: passed=$PASS failed=$FAIL (the cluster is not as the proof needs it)"; exit 1; fi
 
+echo "# 0b the seeded items: made by Helm at the install (ADR 0033 section 6, Amendment 11)"
+SEEDL=$($K get toolservers.openagentix.io,toolprofiles.openagentix.io,toolserverversions.openagentix.io,toolprofileversions.openagentix.io,registryapprovals.openagentix.io -n "$CPNS" -o json 2>/dev/null)
+check "the platform namespace holds the seeded tool server osv and the profile lookup (one item each)" "$(jq -r '[.items[]|select((.kind=="ToolServer" and .metadata.name=="osv") or (.kind=="ToolProfile" and .metadata.name=="lookup"))]|length' <<<"$SEEDL")" 2
+SSV=$(jq -r '.items[]|select(.kind=="ToolServerVersion" and .spec.toolServer=="osv")|.metadata.name' <<<"$SEEDL"); SPV=$(jq -r '.items[]|select(.kind=="ToolProfileVersion" and .spec.toolProfile=="lookup")|.metadata.name' <<<"$SEEDL")
+check "the seeded server version is named osv.chart-<8 hex>" "$(printf '%s' "$SSV" | /usr/bin/grep -cE '^osv\.chart-[0-9a-f]{8}$')" 1
+check "the seeded profile version is named lookup.chart-<8 hex>" "$(printf '%s' "$SPV" | /usr/bin/grep -cE '^lookup\.chart-[0-9a-f]{8}$')" 1
+check "every seeded object keeps on uninstall, is labelled managed-by Helm and is owned by the release (the installer's step made the CRDs and quotas first)" "$(jq -r '[.items[]|select(.metadata.annotations["helm.sh/resource-policy"]=="keep" and .metadata.labels["app.kubernetes.io/managed-by"]=="Helm" and .metadata.annotations["meta.helm.sh/release-name"]!=null)]|length' <<<"$SEEDL")" 6
+SAPPR=$(jq -c '[.items[]|select(.kind=="RegistryApproval")]' <<<"$SEEDL")
+check "each seeded version has one platform approval named chart-<its full hash>, state Approved" "$(jq -r '[.[]|select(.spec.approver.platform!=null and .spec.state=="Approved" and .metadata.name=="chart-"+(.spec.subject.hash|sub("^sha256:";"")))]|length' <<<"$SAPPR")" 2
+SSVH=$(jq -r --arg n "$SSV" '.[]|select(.spec.subject.name==$n)|.spec.subject.hash' <<<"$SAPPR"); SPVH=$(jq -r --arg n "$SPV" '.[]|select(.spec.subject.name==$n)|.spec.subject.hash' <<<"$SAPPR")
+seeded_ok() { [ "$($K get toolserverversion.openagentix.io "$SSV" -n "$CPNS" -o jsonpath='{.status.state}' 2>/dev/null)" = Approved ] && [ "$($K get toolprofileversion.openagentix.io "$SPV" -n "$CPNS" -o jsonpath='{.status.state}' 2>/dev/null)" = Approved ]; }
+wait_for "$WAIT" seeded seeded_ok && ok "the controller reports both seeded versions Approved" || bad "the controller reports both seeded versions Approved" "server: $($K get toolserverversion.openagentix.io "$SSV" -n "$CPNS" -o jsonpath='{.status.state}{" "}{.status.conditions[*].message}' 2>/dev/null | head -c 400); profile: $($K get toolprofileversion.openagentix.io "$SPV" -n "$CPNS" -o jsonpath='{.status.state}{" "}{.status.conditions[*].message}' 2>/dev/null | head -c 400)"
+check "the hash that the controller computed (Go) is the hash that the chart wrote into the approval (Helm): server version" "$($K get toolserverversion.openagentix.io "$SSV" -n "$CPNS" -o jsonpath='{.status.hash}' 2>/dev/null)" "$SSVH"
+check "the hash that the controller computed (Go) is the hash that the chart wrote into the approval (Helm): profile version" "$($K get toolprofileversion.openagentix.io "$SPV" -n "$CPNS" -o jsonpath='{.status.hash}' 2>/dev/null)" "$SPVH"
+check "both seeded versions are Accepted" "$($K get toolserverversion.openagentix.io "$SSV" -n "$CPNS" -o jsonpath='{.status.conditions[?(@.type=="Accepted")].status}' 2>/dev/null)/$($K get toolprofileversion.openagentix.io "$SPV" -n "$CPNS" -o jsonpath='{.status.conditions[?(@.type=="Accepted")].status}' 2>/dev/null)" True/True
+check "the catalog's seed list holds both hashes and no other" "$($K get configmap openagentix-control-plane-catalog -n "$CPNS" -o jsonpath='{.data.catalog\.json}' 2>/dev/null | jq -c '.registry.seedHashes|sort')" "$(jq -nc --arg a "$SSVH" --arg b "$SPVH" '[$a,$b]|sort')"
+seeded_served() { [ "$($K get toolprofile.openagentix.io lookup -n "$CPNS" -o jsonpath='{.status.servedVersion}' 2>/dev/null)" = "${SPV#lookup.}" ]; }
+wait_for "$WAIT" served seeded_served && ok "the seeded profile lookup serves its seeded version (it is not held for a gateway of this controller: the chart's own gateway serves it)" || bad "the seeded profile lookup serves its seeded version" "servedVersion: $($K get toolprofile.openagentix.io lookup -n "$CPNS" -o jsonpath='{.status.servedVersion}{" "}{.status.conditions[*].reason}' 2>/dev/null)"
+check "the seeded tool server osv is Ready" "$($K get toolserver.openagentix.io osv -n "$CPNS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" True
+check "the seeded profile says Unknown, not True, for a gateway this controller does not read" "$($K get toolprofile.openagentix.io lookup -n "$CPNS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}/{.status.conditions[?(@.type=="Ready")].reason}' 2>/dev/null)" Unknown/GatewayUnknown
+check "the controller renders no gateway of the registry for a seeded item" "$(count virtualmcpserver -n "$TNS" -l "openagentix.io/registry-namespace=$CPNS")" 0
+
 # What the API server keeps of a link (the runtime's CRD defaults fields): the closed guard of the link must list every key that the defaulted object holds, or the
 # controller's own write is refused. The defaulted spec of the shape the controller writes is read from a dry run (nothing is stored).
 DEFLINK=$(jq -nc '{apiVersion:"api.kagent.dev/v1alpha3",kind:"RemoteMCPServer",metadata:{name:"registry-live-defaults",namespace:"kagent"},spec:{description:"x",url:"http://x.mcp-tools.svc.cluster.local:4483/mcp",protocol:"STREAMABLE_HTTP",timeout:"60s",actorJwt:{audiences:["x"],expirationSeconds:3600}}}' | $K create --dry-run=server -o json -f - 2>&1)
@@ -124,6 +150,13 @@ mustapply() { local out; if out=$(apply_retry "$2"); then ok "$1"; return 0; fi
 mustapply "the publisher makes the tool server item" "$KP" < <(item ToolServer osv)
 mustapply "the publisher makes the tool profile item" "$KP" < <(item ToolProfile lookup)
 mustapply "the publisher makes the tool server version" "$KP" < <(jq -nc --arg ns "$RNS" --arg u "$PUB" --arg url "$REMOTE" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolServerVersion",metadata:{name:"osv.1.0.0",namespace:$ns},spec:{toolServer:"osv",version:"1.0.0",publishedBy:$u,source:{remote:{url:$url,transport:"streamable-http",credential:{header:"Authorization",key:"value"}}},tools:[{name:"query_vulnerability",effect:"read"}]}}')
+
+# a chart- version and a platform approval are the platform's (ADR 0033 Amendment 11): the same objects as the seeded ones, from users who are not platform approver identities
+jq -nc --arg ns "$RNS" --arg u "$PUB" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolServerVersion",metadata:{name:"osv.chart-aaaaaaaa",namespace:$ns},spec:{toolServer:"osv",version:"chart-aaaaaaaa",publishedBy:$u,source:{remote:{url:"https://mcp.example/mcp",transport:"streamable-http"}},tools:[{name:"q",effect:"read"}]}}' > "$PRIV/chart-tsv.json"
+OUT=$($KP create --dry-run=server --validate=false -f "$PRIV/chart-tsv.json" 2>&1); check "a chart- version from a user who is not a platform approver identity is refused" "$(printf '%s' "$OUT" | /usr/bin/grep -c 'version strings that start with chart- are reserved')" 1
+OUT=$($KP create --dry-run=server --validate=false -f <(jq '.spec.publishedBy="platform:chart"' "$PRIV/chart-tsv.json") 2>&1); check "and the fixed publisher platform:chart does not let it through" "$(printf '%s' "$OUT" | /usr/bin/grep -c 'version strings that start with chart- are reserved\|publishedBy must be')" 1
+jq -nc --arg ns "$RNS" '{apiVersion:"openagentix.io/v1alpha1",kind:"RegistryApproval",metadata:{name:"osv-platform-try",namespace:$ns},spec:{subject:{kind:"ToolServerVersion",name:"osv.1.0.0",hash:"sha256:0000000000000000000000000000000000000000000000000000000000000000"},state:"Approved",approver:{platform:{}},reason:"live proof"}}' > "$PRIV/plat-ra.json"
+OUT=$($KA create --dry-run=server --validate=false -f "$PRIV/plat-ra.json" 2>&1); check "a platform approval from a user who is not a platform approver identity is refused" "$(printf '%s' "$OUT" | /usr/bin/grep -c 'approver.platform is accepted only from the platform approver identities')" 1
 have_hash() { [ -n "$($K get "$1" -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)" ]; }
 wait_for 120 "hash" have_hash toolserverversion.openagentix.io/osv.1.0.0; SVHASH=$($K get toolserverversion.openagentix.io/osv.1.0.0 -n "$RNS" -o jsonpath='{.status.hash}' 2>/dev/null)
 check "the controller computed the hash of the server version" "$(printf '%s' "$SVHASH" | /usr/bin/grep -cE '^sha256:[0-9a-f]{64}$')" 1

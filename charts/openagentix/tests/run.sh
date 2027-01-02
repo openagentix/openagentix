@@ -2762,6 +2762,8 @@ done
 . "$(dirname "$0")/agent-access.sh"   # ADR 0016, slice 3b: AgentAccess (controlPlane.agentAccess)
 # shellcheck source=charts/openagentix/tests/registry.sh
 . "$(dirname "$0")/registry.sh"   # ADR 0033, slice 1: registry kinds, guard and Roles (controlPlane.registry)
+# shellcheck source=charts/openagentix/tests/registry-seeds.sh
+. "$(dirname "$0")/registry-seeds.sh"   # ADR 0033 section 6 and Amendment 11: the registry seeded by content hash (needs Go, to run the hash function)
 
 echo
 echo "passed=$PASS failed=$FAIL"

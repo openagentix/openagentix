@@ -6,6 +6,12 @@
 # The e2e workflow runs it on request (workflow_dispatch, input `registry_live`).
 mcp:
   serversNamespace: openagentix-mcp-servers
+  # ADR 0033 Amendment 11: the chart seeds the quick start's tool server osv and profile lookup into the registry, and the registry takes an image by digest only. This is the
+  # digest of the quick start's image (ghcr.io/stackloklabs/osv-mcp/server 0.2.1 when it was written). A list is replaced, not merged, so the whole entry is written.
+  servers:
+    - name: osv
+      image: ghcr.io/stackloklabs/osv-mcp/server@sha256:480569fef607f85bc02217ffbf0c5b87a4cd38e2c20712b5a348a7386d0cfd03
+      port: 8080
   virtual:
     ownServiceAccounts: true
     incomingAuth:
@@ -27,6 +33,9 @@ controlPlane:
     registry:
       approval:
         defaultMode: self
+      # Helm makes the seeded objects as the user of the installer: on the kind cluster of this job that is the admin of the kubeconfig that kind writes. The guard admits it
+      # as a platform approver identity, for the chart- versions and the platform approvals of the seeded items (ADR 0033 Amendment 11).
+      platformApproverIdentities: [kubernetes-admin]
       breakGlassIdentities: [break-glass-ci]   # the proof's own clean-up deletes registry objects as this user (each use is a logged API request)
       allowedRemoteOrigins:
         - http://mcp-osv-proxy.openagentix-mcp-servers.svc.cluster.local:8080

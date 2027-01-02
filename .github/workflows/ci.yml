@@ -104,6 +104,12 @@ jobs:
           jq --version
           hack/ci/install-tools.sh yq
           yq --version
+      # the seeding test runs the Go function of the registry hash (tools/oa-registry) over every rendered version (ADR 0033 Amendment 11)
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/oa-registry/go.mod
+          cache: true
+          cache-dependency-path: tools/oa-registry/go.sum
       - run: helm lint charts/openagentix
       - run: charts/openagentix/tests/run.sh
       - name: bank use case values and seed tests

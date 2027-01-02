@@ -1353,6 +1353,12 @@ jobs:
         run: |
           set -o pipefail
           ./install.sh 2>&1 | tee install.log
+      - name: smoke (the seeded registry items only)
+        env:
+          SMOKE_REGISTRY_ONLY: "1"
+        run: |
+          set -o pipefail
+          hack/ci/smoke.sh 2>&1 | tee smoke.log
       - name: live check (right after the install)
         env:
           REGISTRY_LIVE: "1"
@@ -1363,7 +1369,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## Registry tool gateways on a real cluster (ADR 0033 Amendment 7)"
+            echo "## Registry tool gateways and seeded items on a real cluster (ADR 0033 Amendments 7 and 11)"
             echo '```'
             grep -E 'observed:|passed=|FAIL' live.log 2>/dev/null || echo "did not run"
             echo '```'
@@ -1384,6 +1390,7 @@ jobs:
             kind-logs
             live.log
             install.log
+            smoke.log
           retention-days: 7
 
   # Opt-in (workflow_dispatch with the input `console_builder`; CONSOLE_BUILDER_LIVE=1 for the script): the console's agent builder and Playground in a real browser (issue #1).

@@ -629,7 +629,7 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 {{- $r := ((.Values.controlPlane | default dict).policy | default dict).registry | default dict -}}
 {{- $a := $r.approval | default dict -}}
 {{- $b := $r.blocked | default dict -}}
-{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) "allowedRemoteOrigins" ($r.allowedRemoteOrigins | default list) "quota" (include "oa.regQuota" . | fromJson) "gateways" (include "oa.regGatewayCaps" . | fromJson) "agentStatusRate" (int64 (default 20 $r2.agentStatusRate)) | toJson -}}
+{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) "allowedRemoteOrigins" (concat ($r.allowedRemoteOrigins | default list) (index (include "oa.regSeeds" . | fromJson) "origins") | uniq) "quota" (include "oa.regQuota" . | fromJson) "gateways" (include "oa.regGatewayCaps" . | fromJson) "agentStatusRate" (int64 (default 20 $r2.agentStatusRate)) | toJson -}}
 {{- end -}}
 
 {{/* The caps of the tool gateways the controller renders (ADR 0033 Amendment 7, point 4), as JSON {maxPerNamespace, max}. The defaults are the design targets of section 7. */}}
@@ -953,7 +953,7 @@ the users from the render and fails if one is missing. */ -}}
     "reservedNames" $reserved -}}
 {{- if include "oa.epOn" . }}{{ $_ := set $cat.namespaces "endpoints" (include "oa.epNamespaces" . | fromJsonArray) }}{{ end -}}
 {{- if $chartProfiles }}{{ $_ := set $cat.tools.toolhive "chartProfiles" $chartProfiles }}{{ end -}}
-{{- if include "oa.regOn" . }}{{ $_ := set $cat.tools.toolhive "registryGateways" (include "oa.regGatewaySettings" . | fromJson) }}{{ end -}}
+{{- if include "oa.regOn" . }}{{ $_ := set $cat.tools.toolhive "registryGateways" (include "oa.regGatewaySettings" . | fromJson) }}{{ $_ := set $cat "registry" (dict "seedHashes" (index (include "oa.regSeeds" . | fromJson) "hashes")) }}{{ end -}}
 {{- if include "oa.serversNs" . }}{{ $_ := set $cat.namespaces "servers" (include "oa.serversNs" .) }}{{ end -}}
 {{- if include "oa.caOn" . -}}
 {{- $ca := .Values.controlPlane.containerAgents -}}

@@ -1,0 +1,61 @@
+{{- /*
+The objects that the chart seeds into the governed registry (ADR 0033 section 6 and Amendment 11). Renders nothing unless controlPlane.enabled and
+controlPlane.registry.enabled are true, so with the registry off the chart renders byte-identically to a chart without this file.
+For each entry of mcp.servers, mcp.endpoints and mcp.profiles that the registry can hold (see the helper oa.regSeeds): the item, its one version object chart-<first 8 hex of
+the hash of its spec without the version field>, and a RegistryApproval named after the full hash with approver: {platform: {}}. Every object carries helm.sh/resource-policy: keep,
+so Helm never tries to delete one (the admission guard would refuse it): when a value changes, the next run renders a new version and approval, and the old ones stay in
+the cluster. The controller treats a chart- version whose hash is not in the seed list (the catalog, registry.seedHashes) as Retired.
+The objects are made by Helm as the user who runs the installer, so that user must be listed in controlPlane.policy.registry.platformApproverIdentities.
+*/ -}}
+{{- $_ := include "oa.regCheck" . }}
+{{- if include "oa.regOn" . }}
+{{- $seeds := include "oa.regSeeds" . | fromJson }}
+{{- /* ADR 0033 Amendment 11: Helm makes the seeded objects as the user who runs the installer, and the admission guard accepts approver.platform and a chart- version only from a listed platform approver identity */}}
+{{- if and $seeds.items (not (((((.Values.controlPlane).policy).registry).platformApproverIdentities) | default list)) }}{{ fail "controlPlane.registry.enabled seeds mcp.servers, mcp.endpoints and mcp.profiles into the registry (ADR 0033 section 6), and the admission guard lets only a platform approver identity do that: list the user who runs the installer (kubectl auth whoami) in controlPlane.policy.registry.platformApproverIdentities" }}{{ end }}
+{{- $cpns := include "oa.cpNamespace" . }}
+{{- range $s := $seeds.skipped }}
+# not seeded: {{ $s.from }}: {{ $s.why }}
+{{- end }}
+{{- range $s := $seeds.items }}
+---
+# {{ $s.from }} (seeded, {{ $s.hash }})
+apiVersion: openagentix.io/v1alpha1
+kind: {{ $s.itemKind }}
+metadata:
+  name: {{ $s.itemName }}
+  namespace: {{ $cpns }}
+  labels: {{- include "oa.regSeedLabels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  description: {{ $s.description | quote }}
+  owner: {team: platform}
+---
+apiVersion: openagentix.io/v1alpha1
+kind: {{ $s.versionKind }}
+metadata:
+  name: {{ $s.versionName }}
+  namespace: {{ $cpns }}
+  labels: {{- include "oa.regSeedLabels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec: {{- $s.spec | toYaml | nindent 2 }}
+---
+apiVersion: openagentix.io/v1alpha1
+kind: RegistryApproval
+metadata:
+  name: {{ $s.approvalName }}
+  namespace: {{ $cpns }}
+  labels: {{- include "oa.regSeedLabels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  subject:
+    kind: {{ $s.versionKind }}
+    name: {{ $s.versionName }}
+    hash: {{ $s.hash | quote }}
+  state: Approved
+  approver: {platform: {}}
+  reason: "Seeded by the chart: the entry is in the chart values, and the platform team applies them."
+{{- end }}
+{{- end }}
