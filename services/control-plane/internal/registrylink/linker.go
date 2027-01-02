@@ -51,6 +51,12 @@ type Gateways interface {
 	// Need says which version of which profile a definition needs a gateway for (and replaces what it said before for that definition); Release withdraws it.
 	Need(def, ns, profile, version string)
 	Release(def string)
+	// MayNeed says that a definition gave no answer (Unknown), so it may need a gateway of the profile: no gateway of that profile is removed for "nobody needs
+	// it" until the definition has a definite answer (Need or Release clears it). Unknown is never "no".
+	MayNeed(def, ns, profile string)
+	// NeedsKnown tells the gateway controller whether the needs it was given are complete: true after the core finished one full pass over every definition in
+	// this process, false when it could not list them. Until it is true no gateway is removed for "nobody needs it" (a stop of the decision logic still removes).
+	NeedsKnown(known bool)
 }
 
 // Config of the linker.
@@ -133,6 +139,10 @@ func (l *Linker) SetWake(f func(defs []string)) {
 	l.mu.Unlock()
 }
 
+// NeedsKnown is called by the core at the end of a full pass (true: it listed every definition and every one that names a tool profile got an answer) and when
+// its list fails (false). It is passed on to the gateway controller.
+func (l *Linker) NeedsKnown(known bool) { l.cfg.Gateways.NeedsKnown(known) }
+
 // Touch is called by the gateway controller when what it says of a gateway of the profile item changed: the definitions that use the item are woken, as for an
 // event of the registry.
 func (l *Linker) Touch(k registryctl.Key) { l.changed(k) }
@@ -213,6 +223,7 @@ func (l *Linker) Resolve(ctx context.Context, d *api.AgentDefinition, link Runni
 	def := d.Metadata.Namespace + "/" + d.Metadata.Name
 	cfg := l.cfg
 	if !cfg.Reg.Ready() || !cfg.Gateways.Ready() {
+		l.mayNeed(def, d)
 		return unknown("the registry is not ready yet (its caches are not in sync): nothing is changed, try again")
 	}
 	in := registry.ResolveInput{
@@ -234,7 +245,14 @@ func (l *Linker) Resolve(ctx context.Context, d *api.AgentDefinition, link Runni
 			gf, ok = l.identify(ar, link.Gateway)
 		}
 		if ok && gf.Namespace == ar.Namespace && gf.Profile == ar.Name && gf.Version != "" && gf.Hash != "" {
-			run := &registry.Running{Ref: registry.Reference{Namespace: ar.Namespace, Name: ar.Name, Version: ar.Version}, Profile: gf.Profile, Version: gf.Version, Hash: gf.Hash}
+			arVersion := ar.Version
+			if arVersion != "" && arVersion != gf.Version && l.couldRun(ar) {
+				// The applied reference pins a version that may keep running, and the running gateway is another version's: the gateway says what runs, and
+				// the reference counts as changed, so it gets what a new agent with it gets (ADR 0033 Amendment 10, point 2). A pinned agent that was moved off a
+				// version that had to stop is not this case: that version could not be the one that runs.
+				arVersion = gf.Version
+			}
+			run := &registry.Running{Ref: registry.Reference{Namespace: ar.Namespace, Name: ar.Name, Version: arVersion}, Profile: gf.Profile, Version: gf.Version, Hash: gf.Hash}
 			in.New, in.Running, runGW = false, run, link.Gateway
 			if ar.Namespace == ref.Namespace && ar.Name == ref.Name {
 				in.RunningProfile = in.Profile // one copy: the same pointer for both inputs (Amendment 10, point 2)
@@ -250,6 +268,9 @@ func (l *Linker) Resolve(ctx context.Context, d *api.AgentDefinition, link Runni
 	l.index(def, keys...)
 	res := registry.Resolve(in)
 	dec := l.decide(ctx, def, in, res, runGW)
+	if dec.Kind == KindUnknown {
+		l.mayNeed(def, d)
+	}
 	// Remember whether this was a stop, and tell the gateway controller what the definition needs: a version that keeps running or is used, and nothing else.
 	l.mu.Lock()
 	switch dec.Kind {
@@ -285,6 +306,27 @@ func (l *Linker) identify(ar *api.ToolProfileRef, gateway string) (GatewayFact, 
 	return GatewayFact{}, false
 }
 
+// couldRun says whether a version that the applied reference pins may keep running: it exists and the decision logic does not stop it. A version that is gone
+// or must stop cannot be the one that runs.
+func (l *Linker) couldRun(ar *api.ToolProfileRef) bool {
+	p, pres := l.cfg.Reg.Profile(ar.Namespace, ar.Name)
+	if pres == registryctl.NotLoaded || p == nil {
+		return true // nothing is known: the gateway wins, which is the safe side (the reference is treated as changed and waits or is refused like a new one)
+	}
+	v := p.Version(api.VersionObjectName(ar.Name, ar.Version))
+	return v != nil && v.KeepRunning.Allowed
+}
+
+// mayNeed tells the gateway controller that a definition without an answer may need gateways of the profiles it names (its reference and its applied one).
+func (l *Linker) mayNeed(def string, d *api.AgentDefinition) {
+	if ref := d.Spec.ToolProfileRef; ref != nil {
+		l.cfg.Gateways.MayNeed(def, ref.Namespace, ref.Name)
+	}
+	if ar := appliedRef(d); ar != nil && (d.Spec.ToolProfileRef == nil || ar.Namespace != d.Spec.ToolProfileRef.Namespace || ar.Name != d.Spec.ToolProfileRef.Name) {
+		l.cfg.Gateways.MayNeed(def, ar.Namespace, ar.Name)
+	}
+}
+
 func (l *Linker) decide(ctx context.Context, def string, in registry.ResolveInput, res registry.Resolution, runGW string) Decision {
 	running := in.Running != nil
 	d := Decision{Res: res, Running: running}
@@ -318,10 +360,15 @@ func (l *Linker) decide(ctx context.Context, def string, in registry.ResolveInpu
 	ready := ok && gf.Ready && gf.Namespace == res.Namespace && gf.Profile == res.Profile && gf.Version == res.Version && len(gf.Tools) > 0
 	if res.Outcome == registry.OutcomeKeep && res.Code == registry.CodePreviousGenerationRunning {
 		// the previous generation keeps running, with the link it has
-		d.Kind, d.Gateway = KindKeepPrevious, runGW
-		if g, ok := l.cfg.Gateways.Gateway(runGW); ok {
-			d.Tools = slices.Clone(g.Tools)
+		g, ok := l.cfg.Gateways.Gateway(runGW)
+		if !ok || !g.Ready || len(g.Tools) == 0 {
+			// the running gateway is not in the cache (after a restart, or removed by hand) or cannot be read as ready: nothing is written, because a template
+			// with the name of a gateway and no tools would make the agent look new on the next pass. The need is registered, so the gateway is made again.
+			d.Kind, d.Gateway = KindGatewayWait, runGW
+			d.Message = "the tool gateway that the agent runs with is being restored: the tools stay as they are and nothing is changed"
+			return d
 		}
+		d.Kind, d.Gateway, d.Tools = KindKeepPrevious, runGW, slices.Clone(g.Tools)
 		return d
 	}
 	if !ready {

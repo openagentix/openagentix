@@ -343,3 +343,27 @@ func TestTheLinkPolicyHoldsNoLimitThatIsNotNamed(t *testing.T) {
 		t.Errorf("the link policy holds %d size or length comparisons, the table names 7: %v", len(found), found)
 	}
 }
+
+// An update by the controller may not move a link to another profile version: the registry namespace, profile and version annotations are as they were.
+// Each value is valid on its own (a create with it is allowed), so only the rule about updates refuses it.
+func TestTheGatewayLinkGuardRefusesAnUpdateThatChangesTheIdentity(t *testing.T) {
+	e, tns := gwEngine(t)
+	for name, f := range map[string]func(o m){
+		"another version":   func(o m) { o["metadata"].(m)["annotations"].(m)["openagentix.io/registry-version"] = "4" },
+		"another profile":   func(o m) { o["metadata"].(m)["annotations"].(m)["openagentix.io/registry-profile"] = "docs" },
+		"another namespace": func(o m) { o["metadata"].(m)["annotations"].(m)["openagentix.io/registry-namespace"] = "team-b" },
+	} {
+		name, f := name, f
+		t.Run(name, func(t *testing.T) {
+			next := linkObject(tns)
+			f(next)
+			if v := e.eval(linkReq(gwController, "CREATE", linkNS, next, nil)); !v.Allowed {
+				t.Fatalf("control: a create with this value is allowed: %v", v.Why)
+			}
+			v := e.eval(linkReq(gwController, "UPDATE", linkNS, next, linkObject(tns)))
+			if v.Allowed || !v.Rule || !contains(v.Matched, linkPolicy) {
+				t.Fatalf("allowed=%v rule=%v matched=%v why=%v, want refused by the link policy", v.Allowed, v.Rule, v.Matched, v.Why)
+			}
+		})
+	}
+}

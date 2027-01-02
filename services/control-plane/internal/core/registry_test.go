@@ -10,6 +10,7 @@ import (
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
+	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
 	"github.com/openagentix/openagentix/services/control-plane/internal/plan"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registry"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registrylink"
@@ -55,6 +56,13 @@ type fakeLinker struct {
 	calls     map[string]int
 	forgotten []string
 	wake      func([]string)
+	known     []bool
+}
+
+func (f *fakeLinker) NeedsKnown(k bool) {
+	f.mu.Lock()
+	f.known = append(f.known, k)
+	f.mu.Unlock()
 }
 
 func (f *fakeLinker) Resolve(_ context.Context, d *api.AgentDefinition, link registrylink.RunningLink) registrylink.Decision {
@@ -419,6 +427,7 @@ func TestEventCostBounded(t *testing.T) {
 		woken = append(woken, fmt.Sprintf("kagent/a%04d", i))
 	}
 	e.srv.ResetRequests()
+	e.c.mark("kagent/ghost") // the linker knows a definition that no longer exists: a full pass forgets it, a targeted pass must not sweep
 	e.c.Wake(woken)
 	only := e.c.takeDirty()
 	if len(only) != n/profs {
@@ -427,6 +436,13 @@ func TestEventCostBounded(t *testing.T) {
 	if _, err := e.c.reconcileSet(context.Background(), true, only); err != nil {
 		t.Fatal(err)
 	}
+	fl.mu.Lock()
+	for _, f := range fl.forgotten {
+		if f == "kagent/ghost" {
+			t.Fatal("a pass over the woken definitions swept the linker: a sweep is the work of a full pass")
+		}
+	}
+	fl.mu.Unlock()
 	lists := 0
 	for _, r := range e.srv.Requests() {
 		if r.Method == "GET" && strings.HasSuffix(r.Path, "/agentdefinitions") && !strings.Contains(r.Query, "continue=") { // the first page of a list (a list is read in pages)
@@ -479,5 +495,81 @@ func TestStatusPatchesOfAnEventPassArePaced(t *testing.T) {
 	e.pass(t)
 	if time.Since(start) > 500*time.Millisecond {
 		t.Fatalf("a full pass was paced")
+	}
+}
+
+// ---- the restart rule: the needs are known after one full pass (ADR 0033 Amendment 10, point 12) ----
+
+func (fl *fakeLinker) lastKnown() (bool, int) {
+	fl.mu.Lock()
+	defer fl.mu.Unlock()
+	if len(fl.known) == 0 {
+		return false, 0
+	}
+	return fl.known[len(fl.known)-1], len(fl.known)
+}
+
+// A full pass that gave every running agent an answer says the needs are known; a targeted pass says nothing.
+func TestTheNeedsAreKnownAfterAFullPassThatAnsweredEveryAgent(t *testing.T) {
+	e, fl := running(t) // one full pass (ReconcileAll) over a running agent that names a profile
+	if k, n := fl.lastKnown(); !k || n == 0 {
+		t.Fatalf("known %v (%d calls)", k, n)
+	}
+	_, before := fl.lastKnown()
+	if _, err := e.c.reconcileSet(context.Background(), false, map[string]bool{"kagent/a1": true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, after := fl.lastKnown(); after != before {
+		t.Fatalf("a targeted pass must not say that the needs are known (%d -> %d)", before, after)
+	}
+}
+
+// An agent that runs with a profile and was not handled (it waits for its retry) or got no answer keeps the needs unknown.
+func TestTheNeedsStayUnknownWhileARunningAgentGotNoAnswer(t *testing.T) {
+	e, fl := running(t)
+	fl.mu.Lock()
+	fl.known = nil
+	fl.mu.Unlock()
+	e.c.noteFailure("kagent/a1", 1, true) // it backs off: the next full pass (honouring the back-off) does not handle it
+	if _, err := e.c.reconcileSet(context.Background(), true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if k, n := fl.lastKnown(); n != 0 {
+		t.Fatalf("an unhandled agent that runs with a profile: the needs are not known, but NeedsKnown(%v) was called", k)
+	}
+}
+
+// An agent that runs with a profile and whose running link cannot be read (so the linker is not asked) has no answer: the needs stay unknown.
+func TestTheNeedsStayUnknownWhenTheRunningLinkCannotBeRead(t *testing.T) {
+	e, fl := running(t)
+	fl.mu.Lock()
+	fl.known = nil
+	fl.mu.Unlock()
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "GET" && strings.Contains(r.Path, "/gadgets/") {
+			return 500, map[string]any{"kind": "Status", "code": 500, "reason": "InternalError"}, true
+		}
+		return 0, nil, false
+	}
+	_, _ = e.c.reconcileSet(context.Background(), false, nil)
+	if k, n := fl.lastKnown(); n != 0 {
+		t.Fatalf("the link of a running agent could not be read: the needs are not known, but NeedsKnown(%v) was called", k)
+	}
+}
+
+// When the definitions cannot be listed the needs are not known.
+func TestTheNeedsAreNotKnownWhenTheListFails(t *testing.T) {
+	e, fl := running(t)
+	e.srv.Intercept = func(r kubetest.Request) (int, any, bool) {
+		if r.Method == "GET" && strings.Contains(r.Path, "/agentdefinitions") {
+			return 500, map[string]any{"kind": "Status", "code": 500, "reason": "InternalError"}, true
+		}
+		return 0, nil, false
+	}
+	if _, err := e.c.reconcileSet(context.Background(), false, nil); err == nil {
+		t.Fatal("the list must fail")
+	}
+	if k, _ := fl.lastKnown(); k {
+		t.Fatal("NeedsKnown(false) must be the last word after a failed list")
 	}
 }

@@ -180,9 +180,10 @@ type failure struct {
 
 // passState is what one pass reads once: the gateway's key entries.
 type passState struct {
-	loaded  bool
-	entries map[string]keys.Entry
-	err     error
+	resolved map[string]bool // the definitions that the registry linker gave an answer in this pass (ADR 0033 Amendment 10, point 12)
+	loaded   bool
+	entries  map[string]keys.Entry
+	err      error
 }
 
 // New builds a controller; zero Config fields get defaults.
@@ -569,8 +570,12 @@ func (c *Controller) reconcileSet(ctx context.Context, honourBackoff bool, only 
 	defer func() { c.ps = nil }()
 	raws, rv, err := c.cfg.Kube.List(ctx, definitions, c.cfg.Namespace, "")
 	if err != nil {
+		if c.cfg.Registry != nil {
+			c.cfg.Registry.NeedsKnown(false) // the definitions cannot be listed: what the agents need is not known
+		}
 		return "", err
 	}
+	complete := true           // every definition that names a tool profile (by its spec or its applied spec) is handled and gets an answer in this pass
 	live := map[string]bool{}  // by defKey
 	users := map[string]bool{} // gateway user ids of every listed definition
 	seen := map[string]int64{}
@@ -587,6 +592,7 @@ func (c *Controller) reconcileSet(ctx context.Context, honourBackoff bool, only 
 		d, err := api.FromObject(raw)
 		if err != nil {
 			c.cfg.Log.Warn("skipping an object that is not a valid AgentDefinition", "outcome", "undecodable", "agent", name, "err", err)
+			complete = false // it may name a tool profile: what it needs is not known
 			continue
 		}
 		items = append(items, item{d: d, raw: raw, wasAccepted: d.Status.Condition(api.CondAccepted).Status == "True", running: runs(d.Status)})
@@ -677,6 +683,17 @@ func (c *Controller) reconcileSet(ctx context.Context, honourBackoff bool, only 
 		return rv, errors.Join(errs...)
 	}
 	c.forgetLinks(live)
+	if c.cfg.Registry != nil && complete {
+		for _, it := range items {
+			if namesToolProfile(it.d) && !it.d.Deleting() && !c.ps.resolved[defKey(it.d.Metadata.Namespace, it.d.Metadata.Name)] {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			c.cfg.Registry.NeedsKnown(true)
+		}
+	}
 	if c.cfg.Routes != nil {
 		c.smu.Lock()
 		keep := make([]string, 0, len(c.routeSet))

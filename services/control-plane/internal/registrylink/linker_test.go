@@ -58,10 +58,12 @@ type fakeGW struct {
 	ready bool
 	gws   map[string]registrylink.GatewayFact
 	need  map[string]string
+	may   map[string]string
+	known []bool
 }
 
 func newGW() *fakeGW {
-	return &fakeGW{ready: true, gws: map[string]registrylink.GatewayFact{}, need: map[string]string{}}
+	return &fakeGW{ready: true, gws: map[string]registrylink.GatewayFact{}, need: map[string]string{}, may: map[string]string{}}
 }
 func (g *fakeGW) Ready() bool { return g.ready }
 func (g *fakeGW) Name(ns, profile, version string) string {
@@ -73,8 +75,11 @@ func (g *fakeGW) Gateway(name string) (registrylink.GatewayFact, bool) {
 }
 func (g *fakeGW) Need(def, ns, profile, version string) {
 	g.need[def] = ns + "/" + profile + "/" + version
+	delete(g.may, def)
 }
-func (g *fakeGW) Release(def string) { delete(g.need, def) }
+func (g *fakeGW) Release(def string)              { delete(g.need, def); delete(g.may, def) }
+func (g *fakeGW) MayNeed(def, ns, profile string) { g.may[def] = ns + "/" + profile }
+func (g *fakeGW) NeedsKnown(k bool)               { g.known = append(g.known, k) }
 
 func (g *fakeGW) add(version, hash string, ready bool) string {
 	n := g.Name(team, prof, version)
@@ -244,6 +249,107 @@ func TestRetiredVersionWhoseGatewayIsAlreadyGoneStillStops(t *testing.T) {
 	}
 }
 
+// After a restart a version that only an agent's need kept has no gateway in the cache for a moment. An agent that keeps it while a change waits must not be
+// handed the name of a gateway that is not there (a template with that name and no tools makes the agent look new on the next pass). It is a hold that
+// writes nothing, and the need is registered so that the gateway is made again (ADR 0033 Amendment 10, point 12).
+func TestAKeepWhoseGatewayIsNotThereIsAHoldAndRegistersTheNeed(t *testing.T) {
+	l, _, g := mk(t, item("2", ver("1", api.StateApproved), ver("2", api.StateApproved), ver("3", api.StateDraft)))
+	g.add("2", "h-2", true)
+	run := g.Name(team, prof, "1")
+	d := l.Resolve(context.Background(), def(ref("3"), ref("1")), registrylink.RunningLink{Gateway: run, Found: true})
+	if d.Kind != registrylink.KindGatewayWait || !d.Running || len(d.Tools) != 0 {
+		t.Fatalf("want a hold of a running agent, got %+v", d)
+	}
+	if g.need["agents/a1"] != team+"/"+prof+"/1" {
+		t.Fatalf("the need of version 1 must be registered so that its gateway is made again, have %q", g.need["agents/a1"])
+	}
+	// the gateway is back and ready: the agent continues on the SAME version, with its tools
+	g.add("1", "h-1", true)
+	d = l.Resolve(context.Background(), def(ref("3"), ref("1")), registrylink.RunningLink{Gateway: run, Found: true})
+	if d.Kind != registrylink.KindKeepPrevious || d.Gateway != run || len(d.Tools) == 0 {
+		t.Fatalf("after the gateway is back: %+v", d)
+	}
+	// a gateway that is there and not ready is the same hold
+	g.gws[run] = registrylink.GatewayFact{Namespace: team, Profile: prof, Version: "1", Hash: "h-1", Ready: false}
+	if d = l.Resolve(context.Background(), def(ref("3"), ref("1")), registrylink.RunningLink{Gateway: run, Found: true}); d.Kind != registrylink.KindGatewayWait {
+		t.Fatalf("not ready: %+v", d)
+	}
+}
+
+// The applied reference is a claim that a status writer could change. When it names a version that could still be running (it may keep running) and the
+// running gateway is another version's, the gateway wins: the reference counts as changed, and gets what a new agent with it gets (here: it waits).
+func TestAnAppliedVersionThatTheRunningGatewayContradictsIsAChange(t *testing.T) {
+	l, _, g := mk(t, item("2", ver("1", api.StateApproved), ver("2", api.StateApproved), ver("3", api.StateDraft)))
+	run := g.add("1", "h-1", true)
+	g.add("2", "h-2", true)
+	d := l.Resolve(context.Background(), def(ref("3"), ref("3")), registrylink.RunningLink{Gateway: run, Found: true})
+	if d.Kind == registrylink.KindUse || d.Kind != registrylink.KindKeepPrevious || d.Gateway != run || d.Res.Code == registry.CodeAccepted {
+		t.Fatalf("a forged applied version 3 over a running version 1: %+v", d)
+	}
+}
+
+// A pinned agent whose version had to stop keeps a link to the version it moved to (a deprecated one): the applied reference still names the stopped version,
+// and that is no contradiction, because a stopped version could not be the one running.
+func TestAPinnedAgentMovedOffAStoppedVersionIsNotTreatedAsChanged(t *testing.T) {
+	l, _, g := mk(t, item("3", ver("2", api.StateRetired), ver("3", api.StateDeprecated)))
+	run := g.add("3", "h-3", true)
+	d := l.Resolve(context.Background(), def(ref("2"), ref("2")), registrylink.RunningLink{Gateway: run, Found: true})
+	if d.Kind != registrylink.KindKeep && d.Kind != registrylink.KindUse {
+		t.Fatalf("the fallback must stay: %+v", d)
+	}
+}
+
+// A running version whose version object is gone is a stop (decision M2): the input that says so must be wired.
+func TestARunningVersionWhoseObjectIsGoneStops(t *testing.T) {
+	l, r, g := mk(t, item("1", ver("1", api.StateApproved)))
+	run := g.add("1", "h-1", true)
+	r.gone = true
+	d := l.Resolve(context.Background(), def(ref("1"), ref("1")), registrylink.RunningLink{Gateway: run, Found: true})
+	if d.Kind != registrylink.KindStop {
+		t.Fatalf("a gone running version must stop: %+v", d)
+	}
+}
+
+// Unknown is never a no: a definition whose answer is Unknown may need its profile's gateways, and says so to the gateway controller (restart rule). A definite
+// answer takes the mark away.
+func TestAnUnknownAnswerMarksTheProfileAsMaybeNeeded(t *testing.T) {
+	l, r, g := mk(t, item("1", ver("1", api.StateApproved)))
+	gw := g.add("1", "h-1", true)
+	r.ready = false
+	d := l.Resolve(context.Background(), def(ref("1"), ref("1")), registrylink.RunningLink{Gateway: gw, Found: true})
+	if d.Kind != registrylink.KindUnknown || g.may["agents/a1"] != team+"/"+prof {
+		t.Fatalf("unknown must mark the profile: %+v may=%v", d, g.may)
+	}
+	r.ready = true
+	if d = l.Resolve(context.Background(), def(ref("1"), ref("1")), registrylink.RunningLink{Gateway: gw, Found: true}); d.Kind != registrylink.KindUse {
+		t.Fatalf("%+v", d)
+	}
+	if len(g.may) != 0 {
+		t.Fatalf("a definite answer takes the mark away: %v", g.may)
+	}
+}
+
+// The same when the registry is ready but the profile is not in the cache (the decision logic says Unknown).
+func TestAnUnknownDecisionMarksTheProfileAsMaybeNeeded(t *testing.T) {
+	l, r, g := mk(t, item("1", ver("1", api.StateApproved)))
+	gw := g.add("1", "h-1", true)
+	r.item = nil
+	d := l.Resolve(context.Background(), def(ref("1"), ref("1")), registrylink.RunningLink{Gateway: gw, Found: true})
+	if d.Kind != registrylink.KindUnknown || g.may["agents/a1"] != team+"/"+prof {
+		t.Fatalf("unknown must mark the profile: %+v may=%v", d, g.may)
+	}
+}
+
+// NeedsKnown is passed on to the gateway controller as the core says it.
+func TestNeedsKnownIsPassedOn(t *testing.T) {
+	l, _, g := mk(t, item("1", ver("1", api.StateApproved)))
+	l.NeedsKnown(true)
+	l.NeedsKnown(false)
+	if len(g.known) != 2 || !g.known[0] || g.known[1] {
+		t.Fatalf("%v", g.known)
+	}
+}
+
 // A deprecated version: an agent that runs it keeps it (a fallback is a use), and a new reference to it is refused.
 func TestDeprecatedFallbackIsUse(t *testing.T) {
 	ctx := context.Background()
@@ -407,11 +513,15 @@ func oracleNew(it *registry.ItemResult, want string) (version string, ok bool) {
 	return pick(v)
 }
 
+// The link (the gateway the running template names), the applied reference and the presence of the gateways in the cache vary independently, as they can
+// after a restart, a hand deletion or a forged status. Whatever the linker hands out is what a new agent with the reference gets, or the version that the
+// LINK names (never the version the applied reference claims), and always with a gateway that is in the cache, ready, with tools.
 func TestLinkerNeverMoreThanNew(t *testing.T) {
 	ctx := context.Background()
 	states := []string{api.StateApproved, api.StateDraft, api.StateDeprecated, api.StateLapsed, api.StateRetired}
 	rnd := rand.New(rand.NewSource(7))
-	for i := 0; i < 4000; i++ {
+	pick := func(n int) string { return string(rune('0' + 1 + rnd.Intn(n))) }
+	for i := 0; i < 6000; i++ {
 		// two or three versions in random states, a random served one among those that are approved
 		n := 2 + rnd.Intn(2)
 		var vs []registry.VersionResult
@@ -424,41 +534,69 @@ func TestLinkerNeverMoreThanNew(t *testing.T) {
 			vs = append(vs, v)
 		}
 		it := item(served, vs...)
-		l, r, g := mk(t, it)
-		_ = r
+		l, _, g := mk(t, it)
+		names := map[string]string{} // gateway name -> version
 		for _, v := range vs {
-			g.add(v.Version, v.Hash, true)
+			names[g.Name(team, prof, v.Version)] = v.Version
+			if rnd.Intn(5) != 0 { // a gateway may be absent from the cache
+				g.add(v.Version, v.Hash, rnd.Intn(8) != 0)
+			}
 		}
-		// the version an agent runs was approved when it started: a version that is a draft now is a lapsed one, and is a version that never ran if it was never approved
-		applied := string(rune('0' + 1 + rnd.Intn(n)))
-		if v := it.Version(api.VersionObjectName(prof, applied)); v.State == api.StateDraft {
+		// the version the link names: a version that is a draft now was never running (or is lapsed), so it is not what an agent runs
+		linkV := pick(n)
+		if it.Version(api.VersionObjectName(prof, linkV)).State == api.StateDraft {
 			continue
 		}
-		target := []string{"", string(rune('0' + 1 + rnd.Intn(n)))}[rnd.Intn(2)]
-		running := registrylink.RunningLink{Gateway: g.Name(team, prof, applied), Found: rnd.Intn(5) != 0}
-		d := l.Resolve(ctx, def(ref(target), ref(applied)), running)
+		appliedRef := []string{"", pick(n)}[rnd.Intn(2)] // independent of the link: the applied spec is a claim
+		target := []string{"", pick(n)}[rnd.Intn(2)]
+		running := registrylink.RunningLink{Gateway: g.Name(team, prof, linkV), Found: rnd.Intn(5) != 0}
+		d := l.Resolve(ctx, def(ref(target), ref(appliedRef)), running)
 		wantV, wantOK := oracleNew(it, target)
 		switch d.Kind {
 		case registrylink.KindUse, registrylink.KindKeep, registrylink.KindKeepPrevious:
-			// what is handed to the agent is either what a new agent would get, or what it already runs and may keep (never a stopped or unapproved version)
-			got := d.Res.Version
-			if d.Kind == registrylink.KindKeepPrevious {
-				got = applied
+			got, known := names[d.Gateway]
+			if !known {
+				t.Fatalf("case %d: handed the gateway %q that is no version's", i, d.Gateway)
+			}
+			if gf, ok := g.gws[d.Gateway]; !ok || !gf.Ready || len(d.Tools) == 0 {
+				t.Fatalf("case %d: handed %s (%v) without a ready gateway with tools: %+v (in cache %v)", i, got, d.Kind, d, ok)
 			}
 			for _, v := range vs {
 				if v.Version == got && (v.State == api.StateRetired || v.State == api.StateDraft) {
-					t.Fatalf("case %d: handed %s version %s (applied %s, target %q, found %v)", i, v.State, got, applied, target, running.Found)
+					t.Fatalf("case %d: handed %s version %s (link %s, applied %q, target %q, found %v)", i, v.State, got, linkV, appliedRef, target, running.Found)
 				}
 			}
 			isNew := wantOK && got == wantV
-			keeps := running.Found && got == applied && (d.Kind == registrylink.KindKeep || d.Kind == registrylink.KindKeepPrevious || d.Kind == registrylink.KindUse)
-			if !isNew && !keeps {
-				t.Fatalf("case %d: got %s (%v): not what a new agent gets (%q, %v) and not what runs (applied %s found %v)", i, got, d.Kind, wantV, wantOK, applied, running.Found)
+			keeps := running.Found && got == linkV
+			// the designed fallback: what runs had to stop (retired), and the agent moves to a deprecated version, which counts (TestDeprecatedFallbackIsUse)
+			fallback := running.Found && d.Kind == registrylink.KindUse && d.Res.Code == registry.CodeDeprecated &&
+				it.Version(api.VersionObjectName(prof, linkV)).State == api.StateRetired && it.Version(api.VersionObjectName(prof, got)).State == api.StateDeprecated
+			if !isNew && !keeps && !fallback {
+				t.Fatalf("case %d: got %s (%v): not what a new agent gets (%q, %v) and not what the link runs (%s, found %v); applied %q target %q; versions %+v; served %q; dec %+v", i, got, d.Kind, wantV, wantOK, linkV, running.Found, appliedRef, target, func() (o []string) {
+					for _, v := range vs {
+						o = append(o, v.Version+":"+v.State)
+					}
+					return
+				}(), served, d.Res)
 			}
-			// a forged link (not found) must give exactly a new agent's answer
+			// a link that proves nothing gives exactly a new agent's answer
 			if !running.Found && d.Kind != registrylink.KindUse {
 				t.Fatalf("case %d: a link that proves nothing gave %v", i, d.Kind)
 			}
+			// what is not new is a keep of what runs, and a keep needs the reference to be unchanged: a reference that differs from the applied one waits (KeepPrevious)
+			if !isNew && d.Kind != registrylink.KindKeepPrevious && target != appliedRef && target != linkV && !(appliedRef != "" && appliedRef != linkV && !couldRun(it, appliedRef)) {
+				t.Fatalf("case %d: a changed reference (%q over %q) was kept as %v on link %s", i, target, appliedRef, d.Kind, linkV)
+			}
+			// the applied reference names a version that could run and the link is another version's: the reference is a change, never an unchanged keep
+			if !isNew && d.Kind != registrylink.KindKeepPrevious && target != linkV && appliedRef != "" && appliedRef != linkV && couldRun(it, appliedRef) {
+				t.Fatalf("case %d: the applied reference %q contradicts the link %s and was taken as unchanged (%v)", i, appliedRef, linkV, d.Kind)
+			}
 		}
 	}
+}
+
+// couldRun is the oracle's reading of "this version may be the one that runs": it exists and is not stopped.
+func couldRun(it *registry.ItemResult, version string) bool {
+	v := it.Version(api.VersionObjectName(prof, version))
+	return v != nil && v.KeepRunning.Allowed
 }

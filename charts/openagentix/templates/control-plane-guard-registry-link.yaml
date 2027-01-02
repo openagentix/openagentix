@@ -17,7 +17,6 @@ A delete is judged by the labels and the name only. Executed in hack/ci/guardtes
 {{- if include "oa.regOn" . }}
 {{- $ns := include "oa.cpNamespace" . }}
 {{- $sa := "openagentix-control-plane" }}
-{{- $kns := .Values.kagent.namespace }}
 {{- $tns := .Values.mcp.namespace }}
 {{- $rg := include "oa.regGatewaySettings" . | fromJson }}
 {{- $gw := "^tp-[a-z0-9-]{1,20}-[0-9a-f]{16}$" }}
@@ -39,9 +38,8 @@ spec:
         operations: {{ include "oa.regGatewayOperations" . }}
         resources: [remotemcpservers]
   {{- include "oa.cpGuardHead" (dict "ns" $ns "sa" $sa) }}
-    - name: only-the-agents-namespace
-      expression: {{ printf "request.namespace == %s" ($kns | toJson) | toJson }}
-    # the same objects that control-plane-guard.yaml (guard-other) steps aside for: the ones that carry the controller's labels. Any other write stays refused there.
+    # the same objects that control-plane-guard.yaml (guard-other) steps aside for: the ones that carry the controller's labels, in the agents namespace (the namespace of
+    # the kind is part of the one list oa.regGatewayKinds, so a link in another namespace is not released here). Any other write stays refused there.
     - name: a-registry-link-object
       expression: {{ include "oa.regGatewayMine" . | trimPrefix "!" | toJson }}
   variables:

@@ -205,6 +205,19 @@ func (s *Server) matching(method, sub string, dry bool) []Request {
 	return out
 }
 
+// History returns, oldest first, every version of one object that an event of the server carried (added, modified, deleted). A test uses it to replay a late event.
+func (s *Server) History(plural, ns, name string) []Object {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Object
+	for _, ev := range s.events[plural+"/"+ns] {
+		if meta(ev.obj)["name"] == name {
+			out = append(out, deepCopy(ev.obj))
+		}
+	}
+	return out
+}
+
 func key(plural, ns, name string) string { return plural + "/" + ns + "/" + name }
 
 func (s *Server) bump(o Object) {

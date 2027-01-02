@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
@@ -232,4 +233,62 @@ func TestAServedGatewayDeletedByHandComesBackWithItsLink(t *testing.T) {
 	if n := len(e.links()); n != 1 {
 		t.Fatalf("%d links", n)
 	}
+}
+
+// scene2 is a profile that serves version 2 while version 1 keeps its gateway (it is not served, so a need would have to keep it).
+func scene2(t *testing.T, e *env) (g1, g2 string) {
+	t.Helper()
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	g1 = e.gateway("lookup", "1")
+	until(t, "gateway 1", func() bool { return e.has(g1) })
+	e.report(g1, true)
+	until(t, "served 1", func() bool { return e.served("lookup") == "1" })
+	e.rec.Need("agents/a1", team, "lookup", "1")
+	e.publishApproved("lookup", "2", server, h)
+	g2 = e.gateway("lookup", "2")
+	until(t, "gateway 2", func() bool { return e.has(g2) })
+	e.report(g2, true)
+	until(t, "served 2", func() bool { return e.served("lookup") == "2" })
+	return g1, g2
+}
+
+// Until the core says that the needs are known, a version that is kept by nothing the process knows of is not removed for "nobody needs it" (the restart rule,
+// ADR 0033 Amendment 10, point 12). When they are known it goes. Its link goes with it.
+func TestNothingIsRemovedForNoNeedUntilTheNeedsAreKnown(t *testing.T) {
+	e := linkedEnv(t)
+	e.gateClosed = true
+	g1, _ := scene2(t, e)
+	e.rec.Release("agents/a1") // as after a restart: no need is registered
+	stays(t, "the gateway and the link of version 1 stay while the needs are unknown", 800*time.Millisecond, func() bool {
+		_, l := e.srv.Get("remoteservers", agents, g1)
+		return e.has(g1) && l
+	})
+	e.rec.NeedsKnown(true)
+	until(t, "version 1 goes when the needs are known", func() bool { return !e.has(g1) })
+	until(t, "its link goes", func() bool { _, ok := e.srv.Get("remoteservers", agents, g1); return !ok })
+	// and the gate closes again when the list fails
+	e.rec.NeedsKnown(false)
+}
+
+// A definition without an answer may need its profile: no gateway of that profile is removed for "nobody needs it" while the mark stands, even when the needs are
+// known. A definite answer (a need, or a release) takes the mark away.
+func TestAnUnknownDefinitionKeepsTheGatewaysOfItsProfile(t *testing.T) {
+	e := linkedEnv(t)
+	g1, _ := scene2(t, e)
+	e.rec.MayNeed("agents/a2", team, "lookup")
+	e.rec.Release("agents/a1")
+	stays(t, "version 1 stays while a definition may need the profile", 800*time.Millisecond, func() bool { return e.has(g1) })
+	e.rec.Release("agents/a2")
+	until(t, "version 1 goes when the mark is gone", func() bool { return !e.has(g1) })
+}
+
+// A stop of the decision logic does not wait for the needs: a retired version is removed at once, with the needs unknown.
+func TestARetiredVersionIsRemovedEvenWhileTheNeedsAreUnknown(t *testing.T) {
+	e := linkedEnv(t)
+	e.gateClosed = true
+	g1, _ := scene2(t, e)
+	e.approve(team, "ap-retire-1", "ToolProfileVersion", "lookup.1", "", "Retired")
+	until(t, "a retired version goes whatever the needs are", func() bool { return !e.has(g1) })
 }

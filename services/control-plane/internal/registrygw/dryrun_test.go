@@ -304,6 +304,7 @@ func TestAMissingChildIsNotWrittenWhileTheCheckRefusesIt(t *testing.T) {
 		o, _ := e.srv.Get("virtualmcpservers", tools, gw)
 		return sealed(o) && len(e.srv.List("networkpolicies", tools)) == 1
 	})
+	e.quiet(300 * time.Millisecond)
 	first, _ := e.srv.Get("virtualmcpservers", tools, gw)
 	refuse.Store(true)
 	if err := e.cl.Delete(context.Background(), policyKind, tools, gw); err != nil {

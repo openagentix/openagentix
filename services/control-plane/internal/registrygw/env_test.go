@@ -55,6 +55,9 @@ type env struct {
 	wg     sync.WaitGroup
 	tweak  func(*registrygw.Config) // a change to the reconciler's configuration, applied by restart
 	link   registrygw.LinkAdapter   // the link of each gateway (ADR 0033 Amendment 10), nil for no link
+	// gateClosed keeps the restart rule closed (the needs of the agents are not known): a gateway is not removed for "nobody needs it". The tests that are not about
+	// that rule start as a process does after the core finished its first full pass.
+	gateClosed bool
 }
 
 // agents is the namespace of the links.
@@ -200,6 +203,9 @@ func (e *env) restart(c registrygw.KubeClient, ad *toolhive.Adapter) {
 }
 
 func (e *env) start() {
+	if !e.gateClosed {
+		e.rec.NeedsKnown(true)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
 	e.wg.Add(2)
@@ -381,3 +387,29 @@ func (e *env) writes(plural string) int {
 }
 
 var registryApprovals = kube.Resource{Group: api.Group, Version: api.Version, Plural: api.RegistryApprovalPlural, Kind: api.RegistryApprovalKind, Namespaced: true}
+
+// quiet waits until the controller has sent no write to the tools namespace for a window, so that a baseline taken after it does not count the end of the
+// controller's own first render as somebody else's write. It fails when the writes do not stop.
+func (e *env) quiet(window time.Duration) {
+	e.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	last := len(e.srv.Requests())
+	at := time.Now()
+	for time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		n := 0
+		for _, r := range e.srv.Requests()[last:] {
+			if r.Method != "GET" && !r.DryRun() {
+				n++
+			}
+		}
+		last = len(e.srv.Requests())
+		if n > 0 {
+			at = time.Now()
+		}
+		if time.Since(at) >= window {
+			return
+		}
+	}
+	e.t.Fatalf("the writes to the cluster did not go quiet")
+}

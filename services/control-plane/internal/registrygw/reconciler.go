@@ -84,6 +84,10 @@ type Reconciler struct {
 	warned   map[string]bool                       // what was already logged once (a name that is not ours, a collision); bounded
 	need     map[string]needEntry                  // definition -> the profile version it needs a gateway for (Amendment 10, point 5); bounded by the definitions
 	needBy   map[registryctl.Key]map[string]string // profile item -> definition -> version; the same, by profile item
+	wrote    map[string][]string                   // gateway name -> the resourceVersions that the controller's own writes of it returned, oldest first (at most maxWrote): an event that carries an older one of them is stale
+	known    bool                                  // the needs are complete: the core finished one full pass in this process (NeedsKnown); until then no gateway is removed for "nobody needs it"
+	maybe    map[string]registryctl.Key            // definition -> a profile item it may need (its answer was Unknown); bounded by the definitions
+	maybeBy  map[registryctl.Key]map[string]bool   // the same, by profile item
 	memo     map[string]gwMemo                     // gateway name -> what the last pass saw of it (tool names, ready); bounded by the gateways, removed with them
 	onGW     func(registryctl.Key)                 // called when what the linker reads of a gateway changed
 
@@ -150,7 +154,7 @@ func New(cfg Config) *Reconciler {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	r := &Reconciler{cfg: cfg, allowed: map[string]bool{}, gws: map[string]*ownGW{}, byProf: map[registryctl.Key]map[string]*ownGW{}, perNS: map[string]int{}, waiting: map[registryctl.Key]struct{}{},
-		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, need: map[string]needEntry{}, needBy: map[registryctl.Key]map[string]string{}, memo: map[string]gwMemo{}, collided: map[string]gate{}, passFail: map[registryctl.Key]int{}, q: newQueue(), syncCh: make(chan struct{})}
+		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, need: map[string]needEntry{}, needBy: map[registryctl.Key]map[string]string{}, memo: map[string]gwMemo{}, maybe: map[string]registryctl.Key{}, maybeBy: map[registryctl.Key]map[string]bool{}, wrote: map[string][]string{}, collided: map[string]gate{}, passFail: map[registryctl.Key]int{}, q: newQueue(), syncCh: make(chan struct{})}
 	for _, o := range cfg.AllowedOrigins {
 		if n, ok := registry.NormalOrigin(o); ok {
 			r.allowed[n] = true
@@ -394,6 +398,10 @@ func (r *Reconciler) upsert(kind int, o kube.Object) {
 	}
 	g := &ownGW{name: name, id: id, uid: kube.Meta(o).String("uid"), obj: o}
 	r.mu.Lock()
+	if r.staleEvent(name, o) {
+		r.mu.Unlock() // a late copy of a version that the controller's own later write replaced: the cache keeps what the write made
+		return
+	}
 	if old := r.gws[name]; old != nil && !sameVersion(old.id, id) {
 		r.mu.Unlock()
 		r.warnOnce("twice/"+name, func() {
@@ -455,6 +463,7 @@ func (r *Reconciler) remove(kind int, o kube.Object) {
 func (r *Reconciler) drop(name string) {
 	r.mu.Lock()
 	old := r.gws[name]
+	delete(r.wrote, name)
 	r.unset(name)
 	r.mu.Unlock()
 	if old != nil {
@@ -754,8 +763,18 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 
 	// 1. what nobody asks for is removed at once: a retired, blocked, lapsed or gone version, a namespace that is not served. The set of wanted versions is
 	// computed from the decision logic at every pass, never from what exists, so a gateway that is gone is not made again unless it is wanted.
+	// The restart rule (Amendment 10, point 12): the needs of the agents are in memory, so until the core has finished one full pass in this process (and for a
+	// profile that a definition without an answer may need), a gateway that only a need could keep is not removed for "nobody needs it". A stop of the decision
+	// logic (retired, blocked, gone, a namespace that is not served) does not depend on needs and removes at once.
+	retain := r.retained(k, res, have)
 	for ver, g := range have {
 		if wantSet[ver] {
+			continue
+		}
+		if retain[ver] {
+			r.warnOnce("retain/"+g.name, func() {
+				r.cfg.Log.Info("a tool gateway is kept until the needs of the agents are known", "outcome", "gateway_retained", "namespace", k.NS, "profile", k.Name, "version", ver, "gateway", g.name)
+			})
 			continue
 		}
 		if err := r.deleteByName(ctx, g.name); err != nil {
@@ -766,7 +785,17 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 	}
 	// a link whose version is not wanted goes too: a link has no owner reference, so it does not go with its gateway. This rule also removes an orphan (a link
 	// whose gateway is gone, by a crash or by hand) at the start, when every cache is in sync (Amendment 10, point 6).
-	if err := r.removeLinks(ctx, k, wantSet); err != nil {
+	keepLinks := wantSet
+	if len(retain) > 0 {
+		keepLinks = map[string]bool{}
+		for v := range wantSet {
+			keepLinks[v] = true
+		}
+		for v := range retain {
+			keepLinks[v] = true
+		}
+	}
+	if err := r.removeLinks(ctx, k, keepLinks); err != nil {
 		return err
 	}
 	if len(want) == 0 && len(skipped) == 0 {
@@ -1020,11 +1049,110 @@ func (r *Reconciler) Gateway(name string) (registrylink.GatewayFact, bool) {
 	return f, true
 }
 
+// needsOpen says whether a gateway of the profile item may be removed because no definition needs it: the needs are known, and no definition without an
+// answer may need the profile.
+func (r *Reconciler) needsOpen(k registryctl.Key) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.known && len(r.maybeBy[k]) == 0
+}
+
+// retained lists the versions of a profile item whose gateway or link the restart rule keeps although nothing wants them: those the decision logic would let
+// keep running (so a need could hold them). res is nil for a namespace that is not served, which keeps nothing.
+func (r *Reconciler) retained(k registryctl.Key, res *registry.ItemResult, have map[string]*ownGW) map[string]bool {
+	if res == nil || r.needsOpen(k) {
+		return nil
+	}
+	out := map[string]bool{}
+	mark := func(ver string) {
+		if v := res.Version(api.VersionObjectName(k.Name, ver)); v != nil && v.KeepRunning.Allowed && !strings.HasPrefix(ver, "chart-") {
+			out[ver] = true
+		}
+	}
+	for ver := range have {
+		mark(ver)
+	}
+	r.mu.Lock()
+	for _, kid := range r.kids {
+		if kid.id.Namespace == k.NS && kid.id.Profile == k.Name {
+			mark(kid.id.Version)
+		}
+	}
+	r.mu.Unlock()
+	return out
+}
+
+// NeedsKnown is told by the core: true after a full pass over every definition in this process gave every definition that names a tool profile an answer,
+// false when the core could not list the definitions. While it is false no gateway is removed for "nobody needs it". When it turns true every profile item that
+// has a gateway or a link is looked at again, so that what nobody needs goes.
+func (r *Reconciler) NeedsKnown(known bool) {
+	r.mu.Lock()
+	was := r.known
+	r.known = known
+	var keys []registryctl.Key
+	if known && !was {
+		seen := map[registryctl.Key]bool{}
+		for k := range r.byProf {
+			seen[k] = true
+		}
+		for _, kid := range r.kids {
+			seen[registryctl.Key{NS: kid.id.Namespace, Kind: api.ToolProfileKind, Name: kid.id.Profile}] = true
+		}
+		for k := range seen {
+			keys = append(keys, k)
+		}
+	}
+	r.mu.Unlock()
+	for _, k := range keys {
+		r.q.add(k)
+	}
+}
+
+// MayNeed says that a definition has no answer, so it may need a gateway of the profile item: none is removed for "nobody needs it" until the definition has an
+// answer (Need or Release).
+func (r *Reconciler) MayNeed(def, ns, profile string) {
+	k := registryctl.Key{NS: ns, Kind: api.ToolProfileKind, Name: profile}
+	r.mu.Lock()
+	if old, had := r.maybe[def]; had && old == k {
+		r.mu.Unlock()
+		return
+	}
+	old, had := r.maybe[def]
+	r.dropMaybe(def)
+	r.maybe[def] = k
+	if r.maybeBy[k] == nil {
+		r.maybeBy[k] = map[string]bool{}
+	}
+	r.maybeBy[k][def] = true
+	r.mu.Unlock()
+	if had {
+		r.q.add(old)
+	}
+}
+
+// dropMaybe removes the mark of a definition. Callers hold r.mu.
+func (r *Reconciler) dropMaybe(def string) {
+	old, had := r.maybe[def]
+	if !had {
+		return
+	}
+	delete(r.maybe, def)
+	delete(r.maybeBy[old], def)
+	if len(r.maybeBy[old]) == 0 {
+		delete(r.maybeBy, old)
+	}
+}
+
 // Need says that a definition needs the gateway of a profile version (and replaces what it needed before); Release withdraws it. A change asks for a pass over
 // the profile items it concerns, so that a gateway is made for a version an agent names, and goes when nobody needs it any more and it is not served.
 func (r *Reconciler) Need(def, ns, profile, version string) {
 	e := needEntry{ns, profile, version}
 	r.mu.Lock()
+	mk, wasMaybe := r.maybe[def]
+	r.dropMaybe(def)
+	if wasMaybe {
+		defer r.q.add(mk)
+	}
 	old, had := r.need[def]
 	if had && old == e {
 		r.mu.Unlock()
@@ -1047,6 +1175,11 @@ func (r *Reconciler) Need(def, ns, profile, version string) {
 // Release withdraws what a definition needed.
 func (r *Reconciler) Release(def string) {
 	r.mu.Lock()
+	mk, wasMaybe := r.maybe[def]
+	r.dropMaybe(def)
+	if wasMaybe {
+		defer r.q.add(mk)
+	}
 	old, had := r.need[def]
 	delete(r.need, def)
 	r.dropNeedIndex(def, old, had)
@@ -1362,7 +1495,39 @@ func (r *Reconciler) write(ctx context.Context, m kube.Manifest) (kube.Object, e
 	if err != nil {
 		return nil, classify(err, false)
 	}
+	if m.Resource == r.resources()[0] {
+		r.noteWrite(kube.Meta(o).String("name"), kube.Meta(o).String("resourceVersion"))
+	}
 	return o, nil
+}
+
+// maxWrote bounds the resourceVersions kept for one gateway (a render writes it a handful of times).
+const maxWrote = 32
+
+// noteWrite records the resourceVersion that a write of a gateway returned. The API allows only "equal" to be asked of a resourceVersion, so the cache does not
+// order them: it knows which versions are its own, older writes, and a watch event that carries one of those is a late copy of something that was replaced.
+func (r *Reconciler) noteWrite(name, rv string) {
+	if name == "" || rv == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l := append(r.wrote[name], rv)
+	if len(l) > maxWrote {
+		l = l[len(l)-maxWrote:]
+	}
+	r.wrote[name] = l
+}
+
+// staleEvent says whether an event of a gateway carries a resourceVersion that an earlier write of the controller returned and that a later write replaced.
+// Callers hold r.mu.
+func (r *Reconciler) staleEvent(name string, o kube.Object) bool {
+	l := r.wrote[name]
+	rv := kube.Meta(o).String("resourceVersion")
+	if len(l) < 2 || rv == "" || rv == l[len(l)-1] {
+		return false
+	}
+	return slices.Contains(l[:len(l)-1], rv)
 }
 
 // classify turns the error of an apply or a dry run into errNameTaken, a renderRefused, or the error as it is.

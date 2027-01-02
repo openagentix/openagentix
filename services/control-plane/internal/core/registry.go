@@ -20,6 +20,31 @@ type RegistryLinker interface {
 	Resolve(ctx context.Context, d *api.AgentDefinition, link registrylink.RunningLink) registrylink.Decision
 	Forget(def string)
 	SetWake(func(defs []string))
+	// NeedsKnown tells the linker (and through it the gateway controller) whether the core has given every definition that names a tool profile an answer in
+	// this process: true after a full pass that did, false when the definitions cannot be listed. Until it is true nothing is removed for "nobody needs it".
+	NeedsKnown(known bool)
+}
+
+// namesToolProfile says whether an agent runs with a registry tool profile: the spec that runs (the applied one) names it. A definition that never ran has no
+// gateway that only it keeps, so it does not hold the needs back.
+func namesToolProfile(d *api.AgentDefinition) bool {
+	if d.Status.Controller.AppliedSpec == "" {
+		return false
+	}
+	var s api.Spec
+	return json.Unmarshal([]byte(d.Status.Controller.AppliedSpec), &s) == nil && s.ToolProfileRef != nil
+}
+
+// resolve asks the linker and records that the definition got an answer in this pass.
+func (a *attempt) resolve(d *api.AgentDefinition, link registrylink.RunningLink) registrylink.Decision {
+	dec := a.c.cfg.Registry.Resolve(a.ctx, d, link)
+	if a.c.ps != nil {
+		if a.c.ps.resolved == nil {
+			a.c.ps.resolved = map[string]bool{}
+		}
+		a.c.ps.resolved[a.key] = true
+	}
+	return dec
 }
 
 // linkRuntime is optional on a Runtime: the runtime can say which rendered object holds the link of an agent's tools, and read the tool server it names from it.
@@ -171,7 +196,7 @@ func (a *attempt) registryStep() ([]plan.Option, *stepEnd) {
 		c.cfg.Log.Warn("could not read the rendered tool link", "agent", a.name, "outcome", "registry_unknown", "err", lerr)
 		dec = registrylink.Decision{Kind: registrylink.KindUnknown, Message: "the tool link that the agent runs with could not be read: nothing is changed, it is tried again"}
 	} else {
-		dec = c.cfg.Registry.Resolve(a.ctx, a.d, link)
+		dec = a.resolve(a.d, link)
 	}
 	prev, hasPrev := a.appliedSpec()
 	legacy := a.running && hasPrev && prev.ToolProfileRef == nil // what runs came from toolProfile: the registry has no say over it
@@ -269,7 +294,7 @@ func (a *attempt) previousOptions(pd *api.AgentDefinition) ([]plan.Option, bool)
 	if err != nil {
 		return nil, false
 	}
-	dec := a.c.cfg.Registry.Resolve(a.ctx, pd, link)
+	dec := a.resolve(pd, link)
 	switch dec.Kind {
 	case registrylink.KindUse, registrylink.KindKeep, registrylink.KindKeepPrevious:
 		return []plan.Option{plan.WithRegistryTools(dec.Gateway, dec.Tools)}, true
