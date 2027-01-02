@@ -145,5 +145,17 @@ done
 printf '%s\n' 'wait_for() { local t=$1; shift; shift; [ $# -gt 0 ] || { echo "wait_for: no command"; exit 2; }; "$@"; }' 'x() { :; }' 'wait_for 5 back && echo' > "$TMP/ctl.sh"
 check "the control: a wait_for call with no command is found by the shape check" "! python3 -I '$TMP/waitshape.py' '$TMP/ctl.sh' >/dev/null 2>&1"
 
+echo "# 6 the live proof of the string toolProfile (ADR 0033 Amendment 12) has the shape it needs"
+# Offline: the scripts are read, not run. The section must be the last one (a retired seeded version is never served again, so nothing after it may use the seeded profile),
+# it must stop the seeded version the supported way (a platform approval in state Retired), and it must wait for the stop with a bound and look at the agent's objects and key.
+RL=hack/ci/registry-live.sh
+check "registry-live.sh has a section 12 for the string toolProfile, and it is the last section" "[ \"\$(grep -c '^echo \"# 12 a string toolProfile' $RL)\" = 1 ] && [ \"\$(grep '^echo \"# [0-9]' $RL | tail -1 | cut -c1-12)\" = 'echo \"# 12 a' ]"
+check "section 12 retires the seeded version with a platform approval in state Retired" "sed -n '/^echo \"# 12 a string/,\$p' $RL | grep -q 'state:\"Retired\",approver:{platform:{}}'"
+check "section 12 waits for the stop within the bound and checks ToolRetired and RegistryCurrent" "sed -n '/^echo \"# 12 a string/,\$p' $RL | grep -q 'wait_for \"\$GONE_BOUND\"' && sed -n '/^echo \"# 12 a string/,\$p' $RL | grep -q 'False ToolRetired'"
+check "section 12 checks that the agent, its template and its key stay, and that the controller made no gateway for the seeded profile" "sed -n '/^echo \"# 12 a string/,\$p' $RL | grep -q 'the agent and its key stay' && sed -n '/^echo \"# 12 a string/,\$p' $RL | grep -q 'made no gateway for the seeded profile'"
+check "the clean-up of registry-live.sh removes the retirement approval" "grep -q 'delete registryapproval.openagentix.io chart-retire-ci' $RL"
+check "smoke.sh checks, with the registry on, that the quick start agent is Ready and its RegistryCurrent is True/Current" "grep -q 'True/Current' hack/ci/smoke.sh && grep -q 'the quick start agent is Ready (its string toolProfile resolved through the registry)' hack/ci/smoke.sh"
+check "smoke.sh does that check only inside the registry check (with the registry off it is skipped, as before)" "[ \"\$(grep -c 'RegistryCurrent' hack/ci/smoke.sh)\" -ge 2 ] && awk '/^registry_check\\(\\)/{f=1} f&&/True\\/Current/{print \"in\"; exit} /^}/{f=0}' hack/ci/smoke.sh | grep -q in"
+
 echo; echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -2,6 +2,7 @@ package registrygw_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/kubetest"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registrylink"
 )
 
 // fakeLink is a runtime's link: one object for each gateway, in the agents namespace.
@@ -277,20 +279,19 @@ func TestNothingIsRemovedForNoNeedUntilTheNeedsAreKnown(t *testing.T) {
 func TestAnUnknownDefinitionKeepsTheGatewaysOfItsProfile(t *testing.T) {
 	e := linkedEnv(t)
 	g1, _ := scene2(t, e)
-	e.rec.MayNeed("agents/a2", team, "lookup")
+	e.rec.SetMayNeed("agents/a2", []registrylink.Mark{{Namespace: team, Profile: "lookup"}})
 	e.rec.Release("agents/a1")
 	stays(t, "version 1 stays while a definition may need the profile", 800*time.Millisecond, func() bool { return e.has(g1) })
 	e.rec.Release("agents/a2")
 	until(t, "version 1 goes when the mark is gone", func() bool { return !e.has(g1) })
 }
 
-// A definition can hold marks for more than one profile at once (the linker marks the profile of the spec and the one the agent runs). A second mark never
-// drops the first, and a definite answer clears all of them.
-func TestAMarkForASecondProfileDoesNotDropTheFirst(t *testing.T) {
+// A definition can hold marks for more than one profile at once (the linker marks the profile of the spec and the one the agent runs), set as one set. A definite
+// answer clears all of them.
+func TestTwoMarksOfOneDefinitionHoldTheGatewayUntilADefiniteAnswer(t *testing.T) {
 	e := linkedEnv(t)
 	g1, _ := scene2(t, e)
-	e.rec.MayNeed("agents/a2", team, "lookup")
-	e.rec.MayNeed("agents/a2", team, "other")
+	e.rec.SetMayNeed("agents/a2", []registrylink.Mark{{Namespace: team, Profile: "lookup"}, {Namespace: team, Profile: "other"}})
 	e.rec.Release("agents/a1")
 	stays(t, "version 1 stays while the definition may need both profiles", 800*time.Millisecond, func() bool {
 		_, l := e.srv.Get("remoteservers", agents, g1)
@@ -307,4 +308,60 @@ func TestARetiredVersionIsRemovedEvenWhileTheNeedsAreUnknown(t *testing.T) {
 	g1, _ := scene2(t, e)
 	e.approve(team, "ap-retire-1", "ToolProfileVersion", "lookup.1", "", "Retired")
 	until(t, "a retired version goes whatever the needs are", func() bool { return !e.has(g1) })
+}
+
+// The marks of a definition are a set that one call replaces (ADR 0033 Amendment 12): a profile that is not in the new set loses its mark and is looked at again, so
+// that what nobody needs goes. The marks do not pile up with every edit of the reference.
+func TestReplacingTheMarksDropsTheProfilesThatAreNotInTheNewSet(t *testing.T) {
+	e := linkedEnv(t)
+	g1, _ := scene2(t, e)
+	e.rec.NeedsKnown(true)
+	e.rec.Release("agents/a1")
+	a, b, c := registrylink.Mark{Namespace: team, Profile: "lookup"}, registrylink.Mark{Namespace: team, Profile: "other"}, registrylink.Mark{Namespace: team, Profile: "third"}
+	e.rec.SetMayNeed("agents/a2", []registrylink.Mark{a, b})
+	stays(t, "version 1 stays while the set names its profile", 400*time.Millisecond, func() bool { return e.has(g1) })
+	for i := 0; i < 50; i++ { // edits of the reference: the set is replaced, never added to
+		e.rec.SetMayNeed("agents/a2", []registrylink.Mark{a, {Namespace: team, Profile: fmt.Sprintf("p%d", i)}})
+		if n := e.rec.MarkCountForTest("agents/a2"); n > 2 {
+			t.Fatalf("after %d edits the definition holds %d marks, want at most 2", i+1, n)
+		}
+	}
+	e.rec.SetMayNeed("agents/a2", []registrylink.Mark{b, c})
+	until(t, "the profile that lost its mark is looked at again and its gateway goes", func() bool { return !e.has(g1) })
+	e.rec.SetMayNeed("agents/a2", nil)
+	if n := e.rec.MarkCountForTest("agents/a2"); n != 0 {
+		t.Fatalf("an empty set leaves no mark: %d", n)
+	}
+	if n := e.rec.MarkIndexSizeForTest(); n != 0 {
+		t.Fatalf("the index by profile is empty when no definition has a mark: %d", n)
+	}
+}
+
+// A mark that stays is never absent in between: while the set is replaced again and again with the same profile in it, the profile is never open to "nobody needs
+// it", and its gateway never goes.
+func TestAMarkThatStaysIsNeverAbsentWhileTheSetIsReplaced(t *testing.T) {
+	e := linkedEnv(t)
+	g1, _ := scene2(t, e)
+	e.rec.NeedsKnown(true)
+	e.rec.Release("agents/a1")
+	a := registrylink.Mark{Namespace: team, Profile: "lookup"}
+	e.rec.SetMayNeed("agents/a2", []registrylink.Mark{a})
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			e.rec.SetMayNeed("agents/a2", []registrylink.Mark{a, {Namespace: team, Profile: fmt.Sprintf("p%d", i%5)}})
+		}
+	}()
+	stays(t, "the profile is never open while its mark stays, and version 1 stays", 800*time.Millisecond, func() bool {
+		return !e.rec.OpenForTest(team, "lookup") && e.has(g1)
+	})
+	close(stop)
+	<-done
 }

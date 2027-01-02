@@ -35,6 +35,10 @@
 #      chart- version, a platform approval named after the hash, Helm's marks and the keep annotation; the controller computes for each version the hash that the chart wrote (the
 #      chart and the Go function agree on a real cluster), reports it Approved and Accepted, serves the profile's seeded version, and the catalog's seed list holds every hash; a chart-
 #      version from a user who is not a platform approver identity is refused, and so is a platform approval from one.
+#  12. a string toolProfile of a seeded profile goes through the registry (ADR 0033 Amendment 12): the quick start agent (spec.toolProfile: lookup) is Ready and its RegistryCurrent
+#      is True with the reason Current; its tools are the chart's own tool server (no gateway of the controller) and the controller made no gateway for it; a platform approval
+#      retires the seeded version (the supported way: a platform approver identity, state Retired), and within GONE_BOUND seconds the agent says ToolsAvailable=False (ToolRetired) and
+#      RegistryCurrent=False, its AgentTemplate has no tools, and its objects and its key stay, also after a quiet period. This section runs last: a retired version is never served again.
 # Exit 1 when a check fails. Env: KUBECTL, REGISTRY_LIVE_WAIT (seconds to wait for a state, default 300), GONE_BOUND (default 120), QUIET (seconds of the quiet period, default 45), REGISTRY_LIVE_BACKOFF_WINDOW (seconds that the refused version is watched, default 90).
 set -u
 [ "${REGISTRY_LIVE:-0}" = 1 ] || { echo "registry-live: set REGISTRY_LIVE=1 to run this against the current cluster (it is opt-in)"; exit 0; }
@@ -61,6 +65,7 @@ cleanup() {
   $K delete secret -n "$TNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
   [ -z "${OSVNS:-}" ] || $K delete networkpolicy -n "$OSVNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
   $K delete agentdefinition.openagentix.io regagent regwait regnew -n "${AKNS:-kagent}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  $K delete registryapproval.openagentix.io chart-retire-ci -n "$CPNS" --ignore-not-found --wait=false --as=break-glass-ci >/dev/null 2>&1 || true
   $K delete rolebinding ci-publisher ci-approver -n "$RNS" --ignore-not-found >/dev/null 2>&1
   $K delete serviceaccount -n "$TNS" -l live.example.invalid/collide=1 --ignore-not-found >/dev/null 2>&1
   [ -z "${CP_STOPPED:-}" ] || $K -n "$CPNS" scale deploy/openagentix-control-plane --replicas=1 >/dev/null 2>&1
@@ -595,6 +600,36 @@ $K patch validatingadmissionpolicy "$VAP_NAME" --type=json -p "$VAP_RESTORE" >/d
 check "the guard has its own limit again" "$($K get validatingadmissionpolicy "$VAP_NAME" -o json 2>/dev/null | jq -r --argjson i "${VIDX:-0}" '.spec.validations[$i].expression|contains("{1,1000}")')" true
 seven_ref() { [ "$(of "$REFGW")" = 7 ]; }
 wait_for $((WAIT + 120)) "seven objects of the refused version once the guard is back" seven_ref && ok "the seven objects of the gateway are made after the guard is back (the refusal was the guard's, and the controller tried again)" || bad "the seven objects of the gateway are made after the guard is back" "count: $(of "$REFGW")"
+echo "# 12 a string toolProfile of a seeded profile goes through the registry (ADR 0033 Amendment 12)"
+# The quick start agent names the profile lookup by the string. The chart seeded lookup, so the registry answers for it: the agent keeps the chart's own tool server, and a
+# stop of the seeded version takes the tools away and nothing else. This section is last because a retired version is never served again (the seeded profile lookup of this
+# cluster is spent). It is the supported way to stop a seeded version: a platform approval in state Retired, made by a platform approver identity (the admin of this cluster).
+QS=quickstart
+qs_current() { [ "$(adcond $QS RegistryCurrent)" = "True Current" ]; }
+wait_for "$WAIT" "the quick start agent says RegistryCurrent=True" qs_current && ok "the quick start agent's registry condition is True, reason Current (its string toolProfile resolved through the registry)" || bad "the quick start agent's registry condition is True, reason Current" "RegistryCurrent: '$(adcond $QS RegistryCurrent)'; conditions: $($K get agentdefinition.openagentix.io $QS -n "$AKNS" -o json 2>&1 | jq -c '.status.conditions' | head -c 700)"
+check "the quick start agent is Ready" "$(adcond $QS Ready | cut -d' ' -f1)" True
+obs "quickstart: Ready=$(adcond $QS Ready) ToolsAvailable=$(adcond $QS ToolsAvailable) RegistryCurrent=$(adcond $QS RegistryCurrent)"
+QT=$(jget agenttemplate.api.kagent.dev $QS-template -n "$AKNS")
+QSRV=$(jq -r '.spec.tools[0].mcp.server.name' <<<"$QT" 2>/dev/null)
+check "the agent's tool server is the chart's own (a RemoteMCPServer that the controller did not make, and not a gateway of the controller)" "$(jget remotemcpserver.api.kagent.dev "$QSRV" -n "$AKNS" | jq -r '[.metadata.labels["openagentix.io/registry-gateway"]==null, (.metadata.name|startswith("tp-")|not)]|all' 2>/dev/null)" true
+check "the agent has its tools (the chart's profile: more than none)" "$(jq -r '(.spec.tools[0].mcp.tools|length)>0' <<<"$QT" 2>/dev/null)" true
+check "the controller made no gateway for the seeded profile (it renders none for a seeded version)" "$(count virtualmcpserver -n "$TNS" -l "openagentix.io/registry-namespace=$CPNS")" 0
+QKEY=$($K get secret -n "$AKNS" -o name 2>/dev/null | /usr/bin/grep -c "^secret/$QS-virtual-key" | tr -d ' ')
+check "the control for the stop: the agent's key Secret exists" "$QKEY" 1
+QUID=$($K get agentdefinition.openagentix.io $QS -n "$AKNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)
+# the supported way to stop a seeded version: a platform approval in state Retired (a platform approver identity; a deny-list entry needs the controller restarted)
+jq -nc --arg ns "$CPNS" --arg n "$SPV" '{apiVersion:"openagentix.io/v1alpha1",kind:"RegistryApproval",metadata:{name:"chart-retire-ci",namespace:$ns},spec:{subject:{kind:"ToolProfileVersion",name:$n},state:"Retired",approver:{platform:{}},reason:"live proof of a stop of a seeded version"}}' | apply_retry "$K" >"$PRIV/ret" 2>&1 && ok "a platform approver retires the seeded profile version $SPV" || bad "a platform approver retires the seeded profile version" "$(head -c 400 "$PRIV/ret")"
+R0=$(now)
+qs_stopped() { [ "$(adcond $QS ToolsAvailable)" = "False ToolRetired" ]; }
+if wait_for "$GONE_BOUND" "the agent's tools stop" qs_stopped; then obs "the quick start agent said ToolsAvailable=False (ToolRetired) $(( $(now) - R0 )) s after the seeded version was retired (bound: $GONE_BOUND s)"; ok "the agent loses its profile tools within the bound: ToolsAvailable=False, reason ToolRetired"
+else bad "the agent loses its profile tools within the bound" "ToolsAvailable: '$(adcond $QS ToolsAvailable)', RegistryCurrent: '$(adcond $QS RegistryCurrent)'"
+  $K logs -n "$CPNS" deploy/openagentix-control-plane --tail=40 2>&1 | /usr/bin/grep -E "$QS|registry_|pass_failed" | tail -10 | cut -c1-400 | sed 's/^/       log: /'; fi
+check "the registry condition says so: RegistryCurrent=False, reason ToolRetired" "$(adcond $QS RegistryCurrent)" "False ToolRetired"
+check "the agent's AgentTemplate has no tools any more" "$(jget agenttemplate.api.kagent.dev $QS-template -n "$AKNS" | jq -r '(.spec.tools//[])|length' 2>/dev/null)" 0
+check "the agent and its key stay (the definition has the same uid, the template, the key Secret; no PolicyRemoved)" "$([ "$($K get agentdefinition.openagentix.io $QS -n "$AKNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)" = "$QUID" ] && [ "$(count agenttemplate.api.kagent.dev -n "$AKNS" --field-selector metadata.name=$QS-template)" = 1 ] && [ "$($K get secret -n "$AKNS" -o name 2>/dev/null | /usr/bin/grep -c "^secret/$QS-virtual-key" | tr -d ' ')" = "$QKEY" ] && [ "$(adcond $QS Applied | cut -d' ' -f2)" != PolicyRemoved ] && echo stays || echo changed)" stays
+sleep "$QUIET"
+check "after a quiet period of $QUIET s the tools are still gone and the agent still stands" "$(adcond $QS ToolsAvailable) / $(jget agenttemplate.api.kagent.dev $QS-template -n "$AKNS" | jq -r '(.spec.tools//[])|length' 2>/dev/null)" "False ToolRetired / 0"
+
 echo
 echo "registry-live: passed=$PASS failed=$FAIL"
 [ "$FAIL" = 0 ]

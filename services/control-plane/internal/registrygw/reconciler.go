@@ -1108,25 +1108,47 @@ func (r *Reconciler) NeedsKnown(known bool) {
 	}
 }
 
-// MayNeed says that a definition has no answer, so it may need a gateway of the profile item: none is removed for "nobody needs it" until the definition has an
-// answer (Need or Release). A definition can hold marks for several profile items at once; a new mark never drops an earlier one, and a definite answer clears them all.
-func (r *Reconciler) MayNeed(def, ns, profile string) {
-	k := registryctl.Key{NS: ns, Kind: api.ToolProfileKind, Name: profile}
+// SetMayNeed says that a definition has no answer, so it may need a gateway of each profile item in marks: none is removed for "nobody needs it" until the
+// definition has an answer (Need or Release). It replaces the marks the definition had with this set, in one step under the lock: a profile that is in both sets
+// is never without its mark in between, and only a profile that lost its mark is put in the queue, so that what nobody needs goes. Repeated calls never pile up
+// marks (ADR 0033 Amendment 12, point 8); the set is cut at maxMarks, which the linker does not reach (it names two).
+func (r *Reconciler) SetMayNeed(def string, marks []registrylink.Mark) {
+	want := map[registryctl.Key]bool{}
+	for _, m := range marks {
+		if len(want) < maxMarks {
+			want[registryctl.Key{NS: m.Namespace, Kind: api.ToolProfileKind, Name: m.Profile}] = true
+		}
+	}
 	r.mu.Lock()
-	if r.maybe[def][k] {
-		r.mu.Unlock()
-		return
+	var lost []registryctl.Key
+	for k := range r.maybe[def] {
+		if !want[k] {
+			lost = append(lost, k)
+			delete(r.maybeBy[k], def)
+			if len(r.maybeBy[k]) == 0 {
+				delete(r.maybeBy, k)
+			}
+		}
 	}
-	if r.maybe[def] == nil {
-		r.maybe[def] = map[registryctl.Key]bool{}
+	if len(want) == 0 {
+		delete(r.maybe, def)
+	} else {
+		r.maybe[def] = want
+		for k := range want {
+			if r.maybeBy[k] == nil {
+				r.maybeBy[k] = map[string]bool{}
+			}
+			r.maybeBy[k][def] = true
+		}
 	}
-	r.maybe[def][k] = true
-	if r.maybeBy[k] == nil {
-		r.maybeBy[k] = map[string]bool{}
-	}
-	r.maybeBy[k][def] = true
 	r.mu.Unlock()
+	for _, k := range lost {
+		r.q.add(k)
+	}
 }
+
+// maxMarks bounds the marks of one definition.
+const maxMarks = 4
 
 // dropMaybe removes every mark of a definition and returns the profile items that had one. Callers hold r.mu.
 func (r *Reconciler) dropMaybe(def string) []registryctl.Key {

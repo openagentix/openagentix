@@ -8,11 +8,12 @@ the Go function of the controller (tools/oa-registry). Argument: the spec as a d
 {{- printf "sha256:%s" (printf "openagentix.io/registry-hash/v1\n%s" (toJson .) | sha256sum) -}}
 {{- end -}}
 
-{{/* What the chart seeds, as JSON: {items, hashes, origins, skipped}.
+{{/* What the chart seeds, as JSON: {items, hashes, origins, profiles, skipped}.
 items:   one entry for each seeded entry of mcp.servers, mcp.endpoints and mcp.profiles: the item (kind, name, description), its one version object (name, spec), the hash
          of that spec, the name of its approval, and where it came from.
 hashes:  the full hashes of all versions, sorted (the seed list the controller reads, in the catalog).
 origins: the origin of each seeded endpoint in the normal form of an origin (they go to the catalog's registry.seedOrigins, and never into the operator's allowedRemoteOrigins) (scheme, host, port unless it is the default of the scheme), sorted.
+profiles: the names of the seeded tool profiles, sorted (the catalog's registry.seedProfiles: a string toolProfile of one of these names goes through the registry, ADR 0033 Amendment 12).
 skipped: the entries that are not seeded, with the reason.
 A tool server (an entry of mcp.servers or mcp.endpoints) is seeded when at least one profile lists a tool of it: a version must name at least one tool, and the chart
 has no other list of tool names. The tool names of the version are the union over the profiles, as "unknown" effect. A profile is seeded when every backend it lists is a
@@ -34,6 +35,7 @@ for a chart- version made by a platform approver identity in the platform namesp
 {{- $items := list -}}
 {{- $hashes := list -}}
 {{- $origins := list -}}
+{{- $profiles := list -}}
 {{- $skipped := list -}}
 {{- $sv := dict -}}
 {{- $digestRef := "^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[0-9a-f]{64}$" -}}
@@ -103,9 +105,10 @@ for a chart- version made by a platform approver identity in the platform namesp
 {{- $vn := printf "%s.%s" $p.name $ver -}}
 {{- $items = append $items (dict "from" (printf "mcp.profiles[%s]" $p.name) "itemKind" "ToolProfile" "itemName" (toString $p.name) "description" (printf "The tool profile %s of mcp.profiles. Seeded by the chart." $p.name) "versionKind" "ToolProfileVersion" "versionName" $vn "spec" $spec "hash" $h "approvalName" (printf "chart-%s" (trimPrefix "sha256:" $h))) -}}
 {{- $hashes = append $hashes $h -}}
+{{- $profiles = append $profiles (toString $p.name) -}}
 {{- end -}}
 {{- end -}}
-{{- dict "items" $items "hashes" ($hashes | uniq | sortAlpha) "origins" ($origins | uniq | sortAlpha) "skipped" $skipped | toJson -}}
+{{- dict "items" $items "hashes" ($hashes | uniq | sortAlpha) "origins" ($origins | uniq | sortAlpha) "profiles" ($profiles | uniq | sortAlpha) "skipped" $skipped | toJson -}}
 {{- end -}}
 
 {{/* The labels of a seeded object. managed-by Helm is the label that ADR 0033 section 6 names; it means "chart-managed" only in the platform namespace. The chart version is left out on purpose, so that a new chart release changes no seeded object. */}}
