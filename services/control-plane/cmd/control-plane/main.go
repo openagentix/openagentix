@@ -112,14 +112,17 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	// The tool gateways of the registry (ADR 0033 Amendment 7): only when the registry is on and the catalog has the gateway settings, which the chart renders
 	// only for the same value. The gateway controller reads the registry controller and never a Secret.
 	var regCtrl *registryctl.Controller
-	var seedHashes []string // the chart-seeded versions in force (ADR 0033 Amendment 11): absent or empty serves no chart- version
+	var seedHashes, seedOrigins []string // the chart-seeded versions in force (ADR 0033 Amendment 11): nil (no list) serves no chart- version; a list that is there and empty retires them
 	if cat.Registry != nil {
-		seedHashes = cat.Registry.SeedHashes
+		seedHashes, seedOrigins = cat.Registry.SeedHashes, cat.Registry.SeedOrigins
+		if seedHashes == nil {
+			seedHashes = []string{} // the key is in the catalog (the chart always renders it with the registry on): an empty list means nothing is seeded now
+		}
 	}
 	var gwCtrl *registrygw.Reconciler
 	if pol.Registry != nil {
 		gateways := cat.Tools.Toolhive != nil && cat.Tools.Toolhive.RegistryGateways != nil
-		if regCtrl, err = registryctl.New(registryctl.Config{Kube: cl, Policy: pol.Registry, Log: d.Log, StatusRate: 50, Backoff: cfg.Backoff, GatewayGate: gateways, Seeds: seedHashes}); err != nil {
+		if regCtrl, err = registryctl.New(registryctl.Config{Kube: cl, Policy: pol.Registry, Log: d.Log, StatusRate: 50, Backoff: cfg.Backoff, GatewayGate: gateways, Seeds: seedHashes, SeedOrigins: seedOrigins}); err != nil {
 			return fmt.Errorf("policy: %w", err)
 		}
 		if gateways {

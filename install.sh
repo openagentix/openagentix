@@ -1148,47 +1148,13 @@ if [ "${SKIP_SKILL:-0}" != 1 ] && jq -e 'select(.kind=="AgentTemplate")|.spec.sk
   echo "skill pinned at $REG/skills/openagentix-canary@$DIGEST"
 fi
 
-# --- 5b. the registry: its CRDs and its quotas before the chart, when the chart seeds objects of those kinds (ADR 0033 Amendment 11) ----
+# --- 5b. the registry: its guards, its kinds and its quotas before the chart, when the chart seeds objects of those kinds (ADR 0033 Amendment 11, point 9) ----
 # Helm builds every object of a release before it creates any, so it cannot create a tool server in the release that creates the tool server kind ("no matches for
-# kind"). And a quota that counts a kind has no status for a while after its CRD appears ("status unknown for quota"), so every create of that kind is refused. So, when
-# the render holds a registry object, the five CRDs are applied and established first, with the marks that make Helm take them over (as for agentdefinitions below), and
-# the quotas of the served namespaces are applied and counted. The chart then creates the objects (the guard admits the user who runs this script only when it is listed
-# in controlPlane.policy.registry.platformApproverIdentities: the chart refuses the render otherwise). Nothing here runs with the registry off.
-REG_SEEDED=$(jq -r 'select(.apiVersion=="openagentix.io/v1alpha1" and (.kind|test("^(ToolServer|ToolProfile|ToolServerVersion|ToolProfileVersion|RegistryApproval)$")))|.metadata.namespace' <<<"$RENDERED" | sort -u | head -1)
-if [ -n "$REG_SEEDED" ]; then
-  log "registry: CRDs and quotas first (the chart seeds objects of these kinds)"
-  REG_CRD_JSON=$(jq -c 'select(.kind=="CustomResourceDefinition" and .spec.group=="openagentix.io" and (.spec.names.plural|test("^(toolservers|toolserverversions|toolprofiles|toolprofileversions|registryapprovals)$")))' <<<"$RENDERED")
-  [ "$(printf '%s\n' "$REG_CRD_JSON" | jq -s length)" = 5 ] || die "the render has $(printf '%s\n' "$REG_CRD_JSON" | jq -s length) registry CRDs, not 5"
-  $K get namespace "$REG_SEEDED" >/dev/null 2>&1 || $K create namespace "$REG_SEEDED" >/dev/null || die "could not create the platform namespace $REG_SEEDED"
-  printf '%s\n' "$REG_CRD_JSON" | $K apply --server-side --force-conflicts -f - >/dev/null || die "could not apply the registry CRDs"
-  for crd in $(printf '%s\n' "$REG_CRD_JSON" | jq -r '.metadata.name'); do
-    $K wait --for=condition=Established "crd/$crd" --timeout=120s >/dev/null || die "the CRD $crd is not established"
-    $K label crd "$crd" app.kubernetes.io/managed-by=Helm --overwrite >/dev/null
-    $K annotate crd "$crd" meta.helm.sh/release-name=$RELEASE meta.helm.sh/release-namespace="$RELEASE_NS" --overwrite >/dev/null
-  done
-  for rqns in $(jq -r 'select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")|.metadata.namespace' <<<"$RENDERED"); do
-    $K get namespace "$rqns" >/dev/null 2>&1 && continue
-    die "the served registry namespace $rqns does not exist: make it before the install (controlPlane.registry.namespaces)"
-  done
-  jq -c 'select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")' <<<"$RENDERED" | $K apply -f - >/dev/null || die "could not apply the registry quotas"
-  for rqns in $(jq -r 'select(.kind=="ResourceQuota" and .metadata.name=="openagentix-registry")|.metadata.namespace' <<<"$RENDERED"); do
-    for rq_try in $(seq 1 120); do
-      [ "$($K -n "$rqns" get resourcequota openagentix-registry -o json 2>/dev/null | jq '(.status.used // {})|length')" = 5 ] && break
-      # the quota controller learns a new kind at its next discovery pass and can back off after a failed first sync: a change of the quota's spec makes it sync at once
-      if [ $((rq_try % 15)) = 0 ]; then
-        rq_hard=$($K -n "$rqns" get resourcequota openagentix-registry -o json 2>/dev/null | jq -r '.spec.hard["count/toolservers.openagentix.io"] // empty')
-        if [[ "$rq_hard" =~ ^[0-9]+$ ]]; then
-          for rq_v in $((rq_hard + 1)) "$rq_hard"; do
-            $K -n "$rqns" patch resourcequota openagentix-registry --type merge -p "{\"spec\":{\"hard\":{\"count/toolservers.openagentix.io\":\"$rq_v\"}}}" >/dev/null 2>&1 || true
-          done
-        fi
-      fi
-      sleep 3
-    done
-    [ "$($K -n "$rqns" get resourcequota openagentix-registry -o json 2>/dev/null | jq '(.status.used // {})|length')" = 5 ] || die "the quota controller did not count the registry kinds in $rqns in six minutes: $K -n $rqns get resourcequota openagentix-registry -o yaml"
-  done
-  log "registry: CRDs established, quotas counted"
-fi
+# kind"), and a quota that counts a kind has no status for minutes after the kind appears. hack/registry-first.sh makes that ground from this same render: the platform
+# namespace, then the registry guard policies and their bindings (so the kinds never exist without their guard, and a Helm that fails later finds the guard in force),
+# then the five CRDs, then the quotas, each waited for. The guard admits the user who runs this script only when it is listed in
+# controlPlane.policy.registry.platformApproverIdentities (the chart refuses the render otherwise). Nothing runs with the registry off.
+printf '%s\n' "$RENDERED" | KUBECTL=$K KUBE_CONTEXT=$CTX RELEASE=$RELEASE RELEASE_NS=$RELEASE_NS bash hack/registry-first.sh || die "the registry's guards, kinds and quotas could not be made before the chart (see above). The chart was not applied."
 
 # --- 6a. adopt hand-applied objects the chart now owns (label + annotations; nothing is deleted or recreated) ----
 # PodDisruptionBudgets are never adopted (ADR 0024): no earlier chart had them, so one that exists is someone else's, and Helm stops on a same-name budget

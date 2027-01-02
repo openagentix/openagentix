@@ -75,6 +75,8 @@ jobs:
         run: go vet ./...
       - name: go test
         working-directory: ${{ matrix.dir }}
+        env:
+          OA_REGISTRY_REQUIRE_DRIFT: "1"   # tools/oa-registry: the copy of the hash code is compared with the controller's file, and a skip is a failure (ADR 0033 Amendment 11)
         run: go test ./... -race -count=1 -coverprofile=coverage.out -covermode=atomic
       - name: coverage summary
         working-directory: ${{ matrix.dir }}

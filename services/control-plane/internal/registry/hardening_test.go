@@ -409,7 +409,7 @@ func TestD6AnApprovalIsJudgedUnderSelfOnlyWhenItAndItsVersionAreOlderThanTheDate
 func TestD7AnEmptyOrMissingSeedListServesNoChartVersion(t *testing.T) {
 	v := serverVersion("vulndb", "chart-deadbeef", "system:serviceaccount:platform:applier", 0)
 	pn := Namespace{Name: platformNS, Mode: api.ModeSelf}
-	for name, seeds := range map[string]map[string]bool{"missing": nil, "empty": {}} {
+	for name, seeds := range map[string]map[string]bool{"missing": nil} { // an empty list retires the versions: TestAnEmptySeedListRetiresAndAMissingOneOnlyHolds
 		r := EvaluateItem(ItemInput{Policy: Policy{AllowOrigins: testAllow}, Namespace: pn, PlatformNamespace: platformNS, Kind: api.ToolServerKind, Name: "vulndb", Exists: true,
 			Versions: []Version{v}, Approvals: []Approval{platformApproval("p", 1, v, "")}, Seeds: seeds})
 		got := r.Versions[0]

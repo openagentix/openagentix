@@ -21,6 +21,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,8 +62,11 @@ type Config struct {
 	// Amendment 7, point 4): the served version moves only after the new gateway works. Off, the version is served as soon as it counts.
 	GatewayGate bool
 	// Seeds is the list of the full hashes of the chart-seeded versions in force (the catalog's registry.seedHashes, ADR 0033 Amendment 11). A chart- version of
-	// the platform namespace is served only when its hash is in the list; one whose hash is not is Retired. An empty list serves none (fails closed).
+	// the platform namespace is served only when its hash is in the list; one whose hash is not is Retired, and so is every one when the list is there and empty. A nil list
+	// means no list is known: nothing is served and nothing is retired (fails closed).
 	Seeds []string
+	// SeedOrigins are the origins of the chart's seeded endpoints (the catalog's registry.seedOrigins, Amendment 11, point 7). They admit a seeded version only.
+	SeedOrigins []string
 	// Trace, when set, is called with the key of every item evaluation, before it runs. It is for tests.
 	Trace func(Key)
 	// AfterFunc starts a timer (time.AfterFunc). A test replaces it. It returns a function that stops the timer.
@@ -255,7 +259,8 @@ func New(cfg Config) (*Controller, error) {
 		phases: map[string]*phaseEntry{}, phaseLock: map[string]*sync.Mutex{}, profHash: map[Key][32]byte{},
 		lastServed: map[Key]string{}, storedServed: map[Key]string{}, held: map[Key]registry.Held{}, facts: map[Key]*GatewayFacts{},
 	}
-	if len(cfg.Seeds) > 0 {
+	c.pol.SeedOrigins = slices.Clone(cfg.SeedOrigins) // a list of their own, never a part of the operator's allow-list (Amendment 11, point 7)
+	if cfg.Seeds != nil {                             // a list that is there and empty means nothing is seeded now; only a missing (nil) list means none is known (Amendment 11, point 9)
 		c.seeds = make(map[string]bool, len(cfg.Seeds))
 		for _, h := range cfg.Seeds {
 			c.seeds[h] = true

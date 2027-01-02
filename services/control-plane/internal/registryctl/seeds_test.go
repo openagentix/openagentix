@@ -91,3 +91,31 @@ func TestASeededProfileIsServedWithTheGatewayGateOn(t *testing.T) {
 		t.Errorf("a reference to the seeded profile resolves: %v %+v", pres, res)
 	}
 }
+
+// A list that is there and empty says that nothing is seeded now: the chart- versions of an earlier value are retired, as with a shorter list. A list that is not
+// there (nil) only holds them (ADR 0033 Amendment 11, point 9).
+func TestAnEmptySeedListRetiresAChartVersion(t *testing.T) {
+	e := newEnv(t, policy(), func(c *Config) { c.Seeds = []string{} })
+	name, _ := e.seeded("osv", "chart-0a1b2c3d")
+	e.start()
+	e.waitStatus("toolserverversions", plat, name, stateIs("Retired"))
+}
+
+// The origins of the seeded endpoints are not the operator's allow-list: the seeded version on such an origin is served, and a team version on the same origin stays
+// blocked by the allow-list (ADR 0033 Amendment 11, point 7).
+func TestASeedOriginAdmitsTheSeededVersionAndNotATeamVersion(t *testing.T) {
+	pol := policy()
+	pol.AllowedRemoteOrigins = nil
+	spec := serverSpec("vuln", "chart-0a1b2c3d", "platform:chart", "https://mcp.vuln.example/mcp")
+	hash := hashOfSpec(spec)
+	e := newEnv(t, pol, func(c *Config) { c.Seeds = []string{hash}; c.SeedOrigins = []string{"https://mcp.vuln.example"} })
+	sname, _ := e.seeded("vuln", "chart-0a1b2c3d")
+	e.item("toolservers", team, "vuln")
+	tname, th := e.serverVersion(team, "vuln", "1", "alice")
+	e.approve(team, "a1", api.ToolServerVersionKind, tname, th, api.StateApproved, "alice")
+	e.start()
+	e.waitStatus("toolserverversions", plat, sname, has("Accepted", "True", ""))
+	e.waitStatus("toolservers", plat, "vuln", has("Ready", "True", ""))
+	e.waitStatus("toolserverversions", team, tname, has("Accepted", "False", "OriginNotAllowed"))
+	e.waitStatus("toolservers", team, "vuln", has("Ready", "False", "Blocked"))
+}

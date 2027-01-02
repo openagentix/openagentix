@@ -27,6 +27,7 @@ type engine struct {
 	gitOps            map[string]bool
 	denyDigests       map[string]bool
 	denyOrigins       map[string]bool
+	seedOrigins       map[string]bool // normal forms of the origins of the chart's seeded endpoints: they admit a seeded version and no other (Amendment 11, point 7)
 	allowOrigins      map[string]bool // normal forms of the origins that may count (an http entry outside the cluster is left out: it could never count)
 	stopped           map[KnownKey]string
 	known             map[KnownKey]bool
@@ -57,6 +58,7 @@ func newEngine(ns Namespace, platformNS string, p Policy, now time.Time, known m
 		denyDigests:       map[string]bool{},
 		denyOrigins:       map[string]bool{},
 		allowOrigins:      map[string]bool{},
+		seedOrigins:       map[string]bool{},
 		known:             known,
 		seeds:             seeds,
 		held:              held,
@@ -77,6 +79,11 @@ func newEngine(ns Namespace, platformNS string, p Policy, now time.Time, known m
 	for _, o := range p.AllowOrigins {
 		if n, ok := normalOrigin(o); ok && originUsable(n) { // an entry that cannot count is reported by InvalidDenyEntries
 			e.allowOrigins[n] = true
+		}
+	}
+	for _, o := range p.SeedOrigins {
+		if n, ok := normalOrigin(o); ok && originUsable(n) {
+			e.seedOrigins[n] = true
 		}
 	}
 	return e
@@ -455,7 +462,7 @@ func (e *engine) evalVersion(v Version, itemExists bool, approvals []Approval) V
 		res.Blocked, res.BlockedBy = true, "digest"
 	case p.origin != "" && e.denyOrigins[p.origin]:
 		res.Blocked, res.BlockedBy = true, "origin"
-	case p.origin != "" && !e.allowOrigins[p.origin]:
+	case p.origin != "" && !e.allowOrigins[p.origin] && !(e.seedOrigins[p.origin] && e.isSeeded(res.Version, res.Hash)):
 		// a remote origin that the allow-list does not name (and an http origin outside the cluster, which no entry can admit) never counts
 		res.Blocked, res.BlockedBy = true, BlockedByAllowList
 	}
@@ -557,7 +564,9 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 	sort.Strings(res.ApprovalNames)
 
 	isSeed := e.platform && strings.HasPrefix(res.Version, seedPrefix)
-	seedRetired := isSeed && len(e.seeds) > 0 && res.Hash != "" && !e.seeds[res.Hash]
+	// A list that is there and empty says that nothing is seeded now, so the chart- versions of an earlier value are retired, as with a shorter list. A list that is
+	// missing (nil) says nothing is known yet: see seedUnknown below (ADR 0033 Amendment 11, point 9).
+	seedRetired := isSeed && e.seeds != nil && res.Hash != "" && !e.seeds[res.Hash]
 	// The memory of stops (ItemInput.Stopped) only ever says no. A remembered Retired holds while the namespace is terminating or its phase is unknown.
 	// A remembered Deprecated holds only a version that the approvals alone would make Approved, and then it is Deprecated again: in every other case the
 	// decision without the memory stands, which is never more permissive.
@@ -614,7 +623,12 @@ func (e *engine) decideState(res *VersionResult, approvals []Approval, vi versio
 		}
 	}
 	// a seed list that is not loaded is unknown, not an answer: a chart- version of the platform namespace is not served until it is
-	res.seedUnknown = isSeed && len(e.seeds) == 0
+	res.seedUnknown = isSeed && e.seeds == nil
+}
+
+// isSeeded says whether a version is a chart-seeded one in force: a chart- version of the platform namespace whose hash is in the seed list.
+func (e *engine) isSeeded(version, hash string) bool {
+	return e.platform && strings.HasPrefix(version, seedPrefix) && hash != "" && e.seeds[hash]
 }
 
 // checkPins judges every server version a profile version pins. A pin is usable only when the server version has a counting

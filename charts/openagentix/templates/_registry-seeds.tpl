@@ -12,7 +12,7 @@ the Go function of the controller (tools/oa-registry). Argument: the spec as a d
 items:   one entry for each seeded entry of mcp.servers, mcp.endpoints and mcp.profiles: the item (kind, name, description), its one version object (name, spec), the hash
          of that spec, the name of its approval, and where it came from.
 hashes:  the full hashes of all versions, sorted (the seed list the controller reads, in the catalog).
-origins: the origin of each seeded endpoint in the normal form of the origin allow-list (scheme, host, port unless it is the default of the scheme), sorted.
+origins: the origin of each seeded endpoint in the normal form of an origin (they go to the catalog's registry.seedOrigins, and never into the operator's allowedRemoteOrigins) (scheme, host, port unless it is the default of the scheme), sorted.
 skipped: the entries that are not seeded, with the reason.
 A tool server (an entry of mcp.servers or mcp.endpoints) is seeded when at least one profile lists a tool of it: a version must name at least one tool, and the chart
 has no other list of tool names. The tool names of the version are the union over the profiles, as "unknown" effect. A profile is seeded when every backend it lists is a
@@ -47,7 +47,9 @@ for a chart- version made by a platform approver identity in the platform namesp
 {{- if not (regexMatch $digestRef (toString $s.image)) }}{{ fail (printf "controlPlane.registry.enabled seeds mcp.servers[%s] into the registry, which takes an image by digest only: write image: <repository>@sha256:<64 hex> (a tag, or a tag with a digest, is refused; ADR 0033 Amendment 11). Got %q" $s.name (toString $s.image)) }}{{ end -}}
 {{- $tools := list -}}
 {{- range $t := ($tl | uniq | sortAlpha) }}{{ $tools = append $tools (dict "name" $t "effect" "unknown") }}{{ end -}}
-{{- $base := dict "toolServer" (toString $s.name) "publishedBy" $by "source" (dict "image" (dict "reference" (toString $s.image) "port" (int64 (default 8080 $s.port)))) "tools" $tools -}}
+{{- $sport := 8080 -}}{{- if hasKey $s "port" }}{{ $sport = $s.port }}{{ end -}}
+{{- if not (and (or (kindIs "float64" $sport) (kindIs "int" $sport) (kindIs "int64" $sport)) (eq (float64 $sport) (floor (float64 $sport))) (ge (float64 $sport) 1.0) (le (float64 $sport) 65535.0)) }}{{ fail (printf "controlPlane.registry.enabled seeds mcp.servers[%s] into the registry, and its port must be a whole number from 1 to 65535 (it is %v)" $s.name $sport) }}{{ end -}}
+{{- $base := dict "toolServer" (toString $s.name) "publishedBy" $by "source" (dict "image" (dict "reference" (toString $s.image) "port" (int64 $sport))) "tools" $tools -}}
 {{- $ver := printf "chart-%s" (include "oa.regSeedHash" $base | trimPrefix "sha256:" | trunc 8) -}}
 {{- $spec := merge (dict "version" $ver) $base -}}
 {{- $h := include "oa.regSeedHash" $spec -}}
@@ -76,6 +78,7 @@ for a chart- version made by a platform approver identity in the platform namesp
 {{- $host := regexReplaceAll ":[0-9]+$" $auth "" -}}
 {{- $port := regexFind ":[0-9]+$" $auth | trimPrefix ":" -}}
 {{- $origin := printf "%s://%s" $scheme $host -}}
+{{- if and $port (gt (int $port) 65535) }}{{ fail (printf "controlPlane.registry.enabled seeds mcp.endpoints[%s] into the registry, and the port of its url must be from 1 to 65535 (it is %s)" $e.name $port) }}{{ end -}}
 {{- if and $port (not (and (eq $scheme "http") (eq (int $port) 80))) (not (and (eq $scheme "https") (eq (int $port) 443))) }}{{ $origin = printf "%s:%d" $origin (int $port) }}{{ end -}}
 {{- $origins = append $origins $origin -}}
 {{- $items = append $items (dict "from" (printf "mcp.endpoints[%s]" $e.name) "itemKind" "ToolServer" "itemName" (toString $e.name) "description" (printf "The tool endpoint %s of mcp.endpoints. Seeded by the chart." $e.name) "versionKind" "ToolServerVersion" "versionName" $vn "spec" $spec "hash" $h "approvalName" (printf "chart-%s" (trimPrefix "sha256:" $h))) -}}

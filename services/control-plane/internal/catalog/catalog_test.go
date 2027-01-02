@@ -637,3 +637,30 @@ func TestRegistrySeedHashesLoadAndAreChecked(t *testing.T) {
 		}
 	}
 }
+
+// The origins of the seeded endpoints are in the catalog next to the hashes, in a list of their own (ADR 0033 Amendment 11, point 7): checked at load, and never a part
+// of the policy's allowedRemoteOrigins that the gateway controller and every team evaluation read. An empty seed list stays a list that is there (non-nil): it says
+// that nothing is seeded now (point 9).
+func TestRegistrySeedOriginsLoadAreCheckedAndStayOutOfThePolicy(t *testing.T) {
+	base, _ := os.ReadFile("../../testdata/catalog.json")
+	with := func(body string) string {
+		return strings.Replace(string(base), `"skills":`, `"registry": {`+body+`}, "skills":`, 1)
+	}
+	c, err := LoadCatalog(write(t, with(`"seedHashes": [], "seedOrigins": ["https://mcp.seeded.example", "http://records.svc.cluster.local:8080"]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Registry.SeedHashes == nil || len(c.Registry.SeedOrigins) != 2 {
+		t.Fatalf("an empty list is there, not nil: %+v", c.Registry)
+	}
+	pr := (&PolicyRegistry{AllowedRemoteOrigins: []string{"https://operator.example"}}).RegistryPolicy()
+	if len(pr.AllowOrigins) != 1 || len(pr.SeedOrigins) != 0 {
+		t.Fatalf("the policy's origin lists hold what the operator wrote and no seed origin: %+v", pr)
+	}
+	for name, list := range map[string]string{"no scheme": `["mcp.seeded.example"]`, "a path": `["https://mcp.seeded.example/mcp"]`, "a wildcard": `["https://*.example"]`,
+		"twice": `["https://a.example", "https://a.example"]`} {
+		if _, err := LoadCatalog(write(t, with(`"seedHashes": [], "seedOrigins": `+list))); err == nil {
+			t.Errorf("%s: want a refusal", name)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registry"
 	"io"
 	"net"
 	"net/netip"
@@ -303,6 +304,9 @@ type Catalog struct {
 type CatalogRegistry struct {
 	// SeedHashes are the full content hashes (sha256:<64 hex>) of the chart-seeded versions. An empty list is valid and fails closed: no chart- version is served.
 	SeedHashes []string `json:"seedHashes"`
+	// SeedOrigins are the origins of the seeded endpoints (scheme://host[:port], normal form). They are not the operator's allowedRemoteOrigins: they admit a seeded
+	// version (a chart- version of the platform namespace whose hash is in SeedHashes) and no other, and they never reach the tool gateway controller.
+	SeedOrigins []string `json:"seedOrigins,omitempty"`
 }
 
 // MaxSeedHashes bounds the list: the chart seeds one version per tool server, endpoint and profile, and the quota of the platform namespace is the limit behind it.
@@ -324,6 +328,19 @@ func (r *CatalogRegistry) validate() []error {
 			errs = append(errs, fmt.Errorf("registry.seedHashes[%d] is listed twice", i))
 		}
 		seen[h] = true
+	}
+	if len(r.SeedOrigins) > MaxSeedHashes {
+		errs = append(errs, fmt.Errorf("registry.seedOrigins lists %d origins, at most %d", len(r.SeedOrigins), MaxSeedHashes))
+	}
+	seenO := map[string]bool{}
+	for i, o := range r.SeedOrigins {
+		if n, ok := registry.NormalOrigin(o); !ok || n != o {
+			errs = append(errs, fmt.Errorf("registry.seedOrigins[%d] is not an origin in normal form (scheme://host[:port], lower case, no path, no wildcard)", i))
+		}
+		if seenO[o] {
+			errs = append(errs, fmt.Errorf("registry.seedOrigins[%d] is listed twice", i))
+		}
+		seenO[o] = true
 	}
 	return errs
 }
