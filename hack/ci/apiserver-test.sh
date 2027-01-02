@@ -87,13 +87,13 @@ jq_cat() { jq -r "$1" <<<"$CAT"; }
 
 echo "# the CRDs and the policy objects"
 if [ -n "${KAGENT_CRDS_DIR:-}" ]; then
-  for f in "$KAGENT_CRDS_DIR"/api.kagent.dev_{modelconfigs,harnesses,agenttemplates,egresspolicies,agents}.yaml; do kubectl apply --server-side -f "$f" >/dev/null; done
+  for f in "$KAGENT_CRDS_DIR"/api.kagent.dev_{modelconfigs,harnesses,agenttemplates,egresspolicies,agents,remotemcpservers}.yaml; do kubectl apply --server-side -f "$f" >/dev/null; done
   echo "  (kagent's real CRDs from $KAGENT_CRDS_DIR)"
 else
   kubectl apply --server-side -f hack/ci/apiserver/kagent-crds.yaml >/dev/null
 fi
 jq -c 'select(.kind=="CustomResourceDefinition")' "$TMP/render.jsonl" | kubectl apply --server-side --validate=strict -f - >/dev/null
-for c in agentdefinitions.openagentix.io modelconfigs.api.kagent.dev harnesses.api.kagent.dev agenttemplates.api.kagent.dev egresspolicies.api.kagent.dev agents.api.kagent.dev; do
+for c in agentdefinitions.openagentix.io modelconfigs.api.kagent.dev harnesses.api.kagent.dev agenttemplates.api.kagent.dev egresspolicies.api.kagent.dev agents.api.kagent.dev remotemcpservers.api.kagent.dev; do
   # (kubectl wait fails while status.conditions does not exist yet, so the condition is polled)
   for _ in $(seq 1 90); do
     [ "$(kubectl get crd "$c" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)" = True ] && break
@@ -929,7 +929,7 @@ for qns in openagentix-system "$RGT"; do
 done
 jq -c 'select(.kind=="ValidatingAdmissionPolicy" or .kind=="ValidatingAdmissionPolicyBinding")' "$TMP/rg.jsonl" > "$TMP/rg-policies.jsonl"
 allowed "the policies of the guard with the registry on are accepted (server-side apply, strict validation)" bash -c "kubectl apply --server-side --force-conflicts --validate=strict -f - < '$TMP/rg-policies.jsonl'"
-for p in openagentix-registry-guard openagentix-control-plane-guard-registry openagentix-control-plane-guard-registry-gateway openagentix-registry-gateway-status openagentix-registry-gateway-identity; do
+for p in openagentix-registry-guard openagentix-control-plane-guard-registry openagentix-control-plane-guard-registry-gateway openagentix-registry-gateway-status openagentix-registry-gateway-identity openagentix-control-plane-guard-registry-link; do
   j=""
   for _ in $(seq 1 90); do
     j=$(kubectl get validatingadmissionpolicy "$p" -o json)
@@ -1150,6 +1150,19 @@ allowed "the same account without the identity is accepted (control)" bash -c "k
 refused "the identity label of an account of the controller cannot be removed by an account that is not the controller" "belong to the controller" kubectl -n "$TNS" label serviceaccount "$GW" openagentix.io/registry-gateway- --dry-run=server
 refused "the identity annotation of an account of the controller cannot be changed by an account that is not the controller" "belong to the controller" kubectl -n "$TNS" annotate serviceaccount "$GW" openagentix.io/registry-version=9 --overwrite --dry-run=server
 allowed "another annotation of an account of the controller can be written by an account that is not the controller (control)" kubectl -n "$TNS" annotate serviceaccount "$GW" x.example.invalid/y=1 --overwrite --dry-run=server
+# the link of a gateway (ADR 0033 Amendment 10): the one object the controller writes in the agents namespace. Its Role rule is applied from the render first.
+jq -c 'select((.kind=="Role" or .kind=="RoleBinding") and .metadata.name=="openagentix-control-plane" and .metadata.namespace=="kagent")' "$TMP/rg.jsonl" | kubectl apply --server-side --force-conflicts -f - >/dev/null
+[ "$(kubectl auth can-i create remotemcpservers.api.kagent.dev -n kagent --as="$SA" 2>/dev/null)" = yes ] && ok "RBAC: with the registry on the controller may create a link (RemoteMCPServer) in the agents namespace" || bad "RBAC: the controller may create a link" "the API server does not say yes"
+[ "$(kubectl auth can-i create remotemcpservers.api.kagent.dev -n "$TNS" --as="$SA" 2>/dev/null)" = no ] && ok "RBAC: ...but not in the tools namespace" || bad "RBAC: ...but not in the tools namespace" ""
+[ "$(kubectl auth can-i get secrets -n kagent --as="$SA" 2>/dev/null)" = no ] && ok "RBAC: ...and it still reads no Secret" || bad "RBAC: it still reads no Secret" ""
+LINK=$(jq -nc --arg gw "$GW" --arg tns "$TNS" --argjson l "{$LBL}" '{apiVersion:"api.kagent.dev/v1alpha3",kind:"RemoteMCPServer",metadata:($l+{name:$gw,namespace:"kagent",annotations:{"openagentix.io/registry-namespace":"team-a","openagentix.io/registry-profile":"lookup","openagentix.io/registry-version":"3"}}),spec:{description:"a tool gateway of the governed registry",url:("http://vmcp-"+$gw+"."+$tns+".svc.cluster.local:4483/mcp"),protocol:"STREAMABLE_HTTP",timeout:"60s",actorJwt:{audiences:[$gw],expirationSeconds:3600}}}')
+refused "a link that points at another host is refused by the link guard" "the URL is the Service of this gateway" bash -c "jq '.spec.url=\"http://evil.example.invalid/mcp\"' <<<'$LINK' | kubectl --as='$SA' create -f -"
+refused "a link with the shared audience is refused by the link guard" "audiences (exactly the name of the gateway)" bash -c "jq '.spec.actorJwt.audiences=[\"openagentix-vmcp\"]' <<<'$LINK' | kubectl --as='$SA' create -f -"
+refused "a link with a key that is not listed is refused by the link guard" "the spec holds only description, url, protocol, timeout and actorJwt" bash -c "jq '.spec.headersFrom=[{name:\"x\"}]' <<<'$LINK' | kubectl --as='$SA' create -f -"
+refused "a link with another name is refused by the link guard" "the name must be the derived name" bash -c "jq '.metadata.name=\"toolhive-vmcp\"|.metadata.labels[\"openagentix.io/registry-gateway\"]=\"toolhive-vmcp\"' <<<'$LINK' | kubectl --as='$SA' create -f -"
+allowed "the link with the derived name, URL and audience is created as the controller" bash -c "kubectl --as='$SA' create -f - <<<'$LINK'"
+refused "an account that is not the controller cannot change the identity of the link" "belong to the controller" kubectl -n kagent annotate remotemcpserver "$GW" openagentix.io/registry-version=9 --overwrite --dry-run=server
+allowed "the controller deletes the link" kubectl --as="$SA" -n kagent delete remotemcpserver "$GW"
 # garbage collection follows the owner reference: the controller deletes the gateway and the API server removes the entry, the auth config, the account and the binding
 allowed "the controller deletes the gateway" kubectl --as="$SA" -n "$TNS" delete virtualmcpserver "$GW"
 GC=no

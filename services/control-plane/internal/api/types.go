@@ -51,6 +51,9 @@ const (
 	// CondToolsAvailable is informational and present only on a definition that declares tools. It does not change Ready
 	// (ADR 0007, Amendment 4): True means the runtime reports the profile's tool server offers every declared tool.
 	CondToolsAvailable = "ToolsAvailable"
+	// CondRegistryCurrent is informational and present only on a definition that names spec.toolProfileRef (ADR 0033 Amendment 10): True when the agent
+	// uses a version of its tool profile that is current, False when it runs a version that is deprecated, lapsed or stopped.
+	CondRegistryCurrent = "RegistryCurrent"
 )
 
 // Condition types in the order status shows them.

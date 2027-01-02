@@ -21,6 +21,9 @@ controlPlane:
     enabled: true
     namespaces: [registry-ci]
   policy:
+    # The quick start lists the chart's profile lookup. An agent may name a registry profile only when the policy admits it (ADR 0033 Amendment 6): this proof's
+    # served namespace, every profile of it.
+    allowedProfiles: [lookup, "registry-ci/*"]
     registry:
       approval:
         defaultMode: self

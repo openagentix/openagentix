@@ -25,6 +25,7 @@ import (
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/plan"
 	"github.com/openagentix/openagentix/services/control-plane/internal/policy"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registry"
 )
 
 // Runtime turns a plan into the objects of an agent runtime and reports on them.
@@ -129,6 +130,10 @@ type Config struct {
 	MinRecreateInterval time.Duration
 	// WatchOpenTimeout bounds opening the watch (30 s); the resync timer runs independently of it.
 	WatchOpenTimeout time.Duration
+	// Registry resolves spec.toolProfileRef (ADR 0033 Amendment 10). nil: the registry is off, and a definition that names toolProfileRef is refused as before.
+	Registry RegistryLinker
+	// StatusGap is the shortest time between two status patches of a pass that a registry event started (1/controlPlane.registry.agentStatusRate). 0 is no pacing.
+	StatusGap time.Duration
 }
 
 type Controller struct {
@@ -146,6 +151,14 @@ type Controller struct {
 	// routeSet is the set of definitions (defKey) whose status says a container agent runs: what the gate's route list must hold.
 	// It is seeded from the statuses at list time and updated as each definition is handled, under smu.
 	routeSet map[string]bool
+	// dirty is the set of definitions that a registry event woke (defKey), wakeCh tells Run, and linked is the set the linker knows (so that a deleted definition is
+	// forgotten). targeted is true while a pass over the woken definitions runs; pmu guards lastPatch, the time of the last patch of such a pass.
+	dirty     map[string]bool
+	wakeCh    chan struct{}
+	linked    map[string]bool
+	targeted  bool
+	pmu       sync.Mutex
+	lastPatch time.Time
 }
 
 func (c *Controller) noteRoute(key string, want bool) {
@@ -167,9 +180,10 @@ type failure struct {
 
 // passState is what one pass reads once: the gateway's key entries.
 type passState struct {
-	loaded  bool
-	entries map[string]keys.Entry
-	err     error
+	resolved map[string]bool // the definitions that the registry linker gave an answer in this pass (ADR 0033 Amendment 10, point 12)
+	loaded   bool
+	entries  map[string]keys.Entry
+	err      error
 }
 
 // New builds a controller; zero Config fields get defaults.
@@ -209,7 +223,7 @@ func New(cfg Config) *Controller {
 	if cfg.Runtime == nil {
 		cfg.Runtime = rts[api.RuntimeBuiltin]
 	}
-	return &Controller{cfg: cfg, seen: map[string]int64{}, seenLabels: map[string]string{}, last: map[string]string{}, fails: map[string]*failure{}, routeSet: map[string]bool{}}
+	return &Controller{cfg: cfg, seen: map[string]int64{}, seenLabels: map[string]string{}, last: map[string]string{}, fails: map[string]*failure{}, routeSet: map[string]bool{}, wakeCh: make(chan struct{}, 1), linked: map[string]bool{}}
 }
 
 // runtimeFor is the runtime of a type; unknown is an error (the plan cannot be rendered).
@@ -276,7 +290,11 @@ func (c *Controller) Ready() bool { return c.ready.Load() }
 // Run lists, reconciles, then watches; any change to a definition's spec, a new or a deleted definition, a 410 Gone, an
 // error or the resync timer starts the next pass. Passes start at least MinInterval apart. It returns when ctx is done.
 func (c *Controller) Run(ctx context.Context) error {
-	var lastStart time.Time
+	var lastStart, lastFull time.Time
+	var only map[string]bool // the woken definitions when the last wait ended by a registry event; nil for a full pass
+	if c.cfg.Registry != nil {
+		c.cfg.Registry.SetWake(c.Wake)
+	}
 	for ctx.Err() == nil {
 		if !lastStart.IsZero() {
 			if wait := c.cfg.MinInterval - time.Since(lastStart); wait > 0 {
@@ -285,7 +303,13 @@ func (c *Controller) Run(ctx context.Context) error {
 			}
 		}
 		lastStart = time.Now()
-		rv, err := c.reconcile(ctx, true)
+		if only == nil {
+			lastFull = lastStart
+			c.takeDirty() // a full pass looks at everything
+		} else {
+			only = mergeDirty(only, c.takeDirty())
+		}
+		rv, err := c.reconcileSet(ctx, true, only)
 		if rv == "" {
 			c.cfg.Log.Error("list failed", "outcome", "list_failed", "err", err)
 			sleep(ctx, c.cfg.Backoff)
@@ -295,11 +319,17 @@ func (c *Controller) Run(ctx context.Context) error {
 			c.cfg.Log.Error("pass finished with errors", "outcome", "retry", "err", err)
 		}
 		c.ready.Store(true)
-		wait := c.cfg.Resync
+		wait := max(c.cfg.Resync-time.Since(lastFull), 0) // the resync is measured from the last full pass: a run of registry events cannot postpone it
 		if at, ok := c.nextRetry(); ok {
 			wait = min(wait, max(time.Until(at), 0))
 		}
-		c.watch(ctx, rv, wait)
+		if c.watch(ctx, rv, wait) {
+			if only = c.takeDirty(); len(only) == 0 {
+				only = nil
+			}
+		} else {
+			only = nil
+		}
 	}
 	return ctx.Err()
 }
@@ -315,7 +345,7 @@ func sleep(ctx context.Context, d time.Duration) {
 
 // watch waits for something worth a new pass. The resync timer and the open deadline both run while the watch is being
 // opened, so a hung open ends in a new pass.
-func (c *Controller) watch(ctx context.Context, rv string, wait time.Duration) {
+func (c *Controller) watch(ctx context.Context, rv string, wait time.Duration) (woken bool) {
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	started := time.Now()
@@ -348,6 +378,8 @@ func (c *Controller) watch(ctx context.Context, rv string, wait time.Duration) {
 	case <-openTimer.C:
 		c.cfg.Log.Warn("watch open timed out", "outcome", "watch_failed")
 		return
+	case <-c.wakeCh:
+		return true
 	case o := <-oc:
 		if o.err != nil {
 			if !errors.Is(o.err, kube.ErrGone) {
@@ -381,6 +413,8 @@ func (c *Controller) watch(ctx context.Context, rv string, wait time.Duration) {
 			return
 		case <-timer.C:
 			return
+		case <-c.wakeCh:
+			return true
 		case e := <-evs:
 			if c.relevant(e) {
 				return
@@ -514,14 +548,34 @@ func runs(st api.Status) bool {
 }
 
 func (c *Controller) reconcile(ctx context.Context, honourBackoff bool) (string, error) {
+	return c.reconcileSet(ctx, honourBackoff, nil)
+}
+
+func mergeDirty(a, b map[string]bool) map[string]bool {
+	for k := range b {
+		a[k] = true
+	}
+	return a
+}
+
+// reconcileSet is reconcile over every definition, or, when only is not nil, over the definitions in it. A pass over some definitions still lists them all (one
+// list: the places under maxAgents are counted from it), handles only those named, and does not sweep the gateway or the route list, which are duties of a full
+// pass. Its status patches are paced (Config.StatusGap).
+func (c *Controller) reconcileSet(ctx context.Context, honourBackoff bool, only map[string]bool) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.targeted = only != nil
+	defer func() { c.targeted = false }()
 	c.ps = &passState{}
 	defer func() { c.ps = nil }()
 	raws, rv, err := c.cfg.Kube.List(ctx, definitions, c.cfg.Namespace, "")
 	if err != nil {
+		if c.cfg.Registry != nil {
+			c.cfg.Registry.NeedsKnown(false) // the definitions cannot be listed: what the agents need is not known
+		}
 		return "", err
 	}
+	complete := true           // every definition that names a tool profile (by its spec or its applied spec) is handled and gets an answer in this pass
 	live := map[string]bool{}  // by defKey
 	users := map[string]bool{} // gateway user ids of every listed definition
 	seen := map[string]int64{}
@@ -538,6 +592,7 @@ func (c *Controller) reconcile(ctx context.Context, honourBackoff bool) (string,
 		d, err := api.FromObject(raw)
 		if err != nil {
 			c.cfg.Log.Warn("skipping an object that is not a valid AgentDefinition", "outcome", "undecodable", "agent", name, "err", err)
+			complete = false // it may name a tool profile: what it needs is not known
 			continue
 		}
 		items = append(items, item{d: d, raw: raw, wasAccepted: d.Status.Condition(api.CondAccepted).Status == "True", running: runs(d.Status)})
@@ -608,7 +663,8 @@ func (c *Controller) reconcile(ctx context.Context, honourBackoff bool) (string,
 	for _, it := range items {
 		d := it.d
 		ns, key := d.Metadata.Namespace, defKey(d.Metadata.Namespace, d.Metadata.Name)
-		if honourBackoff && c.backingOff(key, d.Metadata.Generation) {
+		if (only != nil && !only[key]) || (honourBackoff && only == nil && c.backingOff(key, d.Metadata.Generation)) {
+			// not handled in this pass (it was not woken, or it waits for its retry): it holds its place as it did
 			if (it.wasAccepted || it.running) && !d.Deleting() {
 				holdsPlace(it)
 			}
@@ -621,6 +677,21 @@ func (c *Controller) reconcile(ctx context.Context, honourBackoff bool) (string,
 		}
 		if holds {
 			holdsPlace(it)
+		}
+	}
+	if only != nil {
+		return rv, errors.Join(errs...)
+	}
+	c.forgetLinks(live)
+	if c.cfg.Registry != nil && complete {
+		for _, it := range items {
+			if namesToolProfile(it.d) && !it.d.Deleting() && !c.ps.resolved[defKey(it.d.Metadata.Namespace, it.d.Metadata.Name)] {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			c.cfg.Registry.NeedsKnown(true)
 		}
 	}
 	if c.cfg.Routes != nil {
@@ -751,6 +822,10 @@ type attempt struct {
 	starting bool
 	// earlierC: how many container agents hold a place ahead of this definition in its namespace
 	earlierC int
+	// earlier: the definitions of the namespace that hold a place ahead of this one
+	earlier []string
+	// toolStop is the registry's answer when it stopped the profile tools of a running agent
+	toolStop *registry.Resolution
 }
 
 // recreateDelay says whether creating the runtime agent now would come too soon after its last creation: only when the agent is
@@ -792,6 +867,7 @@ func (a *attempt) unknownIfAbsent(t, reason string) {
 func (a *attempt) finish(outcome string, r retry, kv ...any) error {
 	a.c.logOutcome(a.ns, a.name, outcome, kv...)
 	a.c.noteRoute(a.key, routeWanted(a.st))
+	a.c.pace(a.ctx)
 	if err := a.c.patchStatus(a.ctx, a.d, a.st); err != nil {
 		a.c.noteFailure(a.key, a.gen, true)
 		return err
@@ -847,14 +923,24 @@ func (c *Controller) one(ctx context.Context, raw kube.Object, d *api.AgentDefin
 	a.running = runs(a.st)
 
 	// 1. accept or refuse
-	violations := policy.Validate(policy.Input{Def: d, Catalog: c.cfg.Catalog, Policy: c.cfg.Policy, Tools: c.cfg.Tools, Earlier: earlier, EarlierContainers: earlierC})
+	a.earlier = earlier
+	violations := policy.Validate(policy.Input{Def: d, Catalog: c.cfg.Catalog, Policy: c.cfg.Policy, Tools: c.cfg.Tools, Earlier: earlier, EarlierContainers: earlierC, RegistryRefs: c.registryOn()})
 	if len(violations) > 0 {
 		err := a.refused(violations, earlier)
 		return a.keptPrevious, err // the previous generation still runs: the definition keeps its place
 	}
 	a.st.Violations = nil
 	a.set(api.CondAccepted, "True", "Accepted", "")
-	return true, a.apply()
+	if d.Spec.ToolProfileRef == nil {
+		a.st.RemoveCondition(api.CondRegistryCurrent)
+		c.unlink(a.key)
+		return true, a.apply()
+	}
+	opts, end := a.registryStep()
+	if end != nil {
+		return end.holds || a.keptPrevious, end.err
+	}
+	return true, a.apply(opts...)
 }
 
 // objectError says which object a write failed on.
@@ -912,9 +998,9 @@ func definitionLabels(name string, p plan.Plan) map[string]string {
 }
 
 // apply is the accepted path: render, check names, key, apply, prune, report.
-func (a *attempt) apply() error {
+func (a *attempt) apply(opts ...plan.Option) error {
 	c, ctx, d, name := a.c, a.ctx, a.d, a.name
-	p, err := plan.Build(d, c.cfg.Catalog, c.cfg.Tools, c.cfg.Policy)
+	p, err := plan.Build(d, c.cfg.Catalog, c.cfg.Tools, c.cfg.Policy, opts...)
 	if err != nil {
 		a.set(api.CondApplied, "False", "RenderFailed", err.Error())
 		a.set(api.CondReady, "False", "NotApplied", "")
@@ -1115,6 +1201,7 @@ func (a *attempt) apply() error {
 
 	// 6. readiness. ToolsAvailable is informational: it never changes Ready (ADR 0007, Amendment 4).
 	a.toolsCondition(rt, p)
+	a.applyToolStop()
 	rd, err := rt.Readiness(ctx, p)
 	switch {
 	case err != nil:
@@ -1279,8 +1366,13 @@ func (a *attempt) refused(violations []string, earlier []string) error {
 	if havePrev && a.st.Controller.AppliedSpec != specJSON(a.d.Spec) { // the refusal comes from the author's edit
 		pd := *a.d
 		pd.Spec = prev
-		if len(policy.Validate(policy.Input{Def: &pd, Catalog: c.cfg.Catalog, Policy: c.cfg.Policy, Tools: c.cfg.Tools, Earlier: earlier, EarlierContainers: a.earlierC})) == 0 {
-			if pp, err := plan.Build(&pd, c.cfg.Catalog, c.cfg.Tools, c.cfg.Policy); err == nil {
+		if len(policy.Validate(policy.Input{Def: &pd, Catalog: c.cfg.Catalog, Policy: c.cfg.Policy, Tools: c.cfg.Tools, Earlier: earlier, EarlierContainers: a.earlierC, RegistryRefs: c.registryOn()})) == 0 {
+			if opts, ok := a.previousOptions(&pd); !ok {
+				// the previous spec names a registry tool profile and the registry gave no answer that can be used: nothing is written and nothing is removed
+				a.keptPrevious = true
+				a.set(api.CondRegistryCurrent, "Unknown", "RegistryUnknown", "the registry gave no answer for the previous generation: nothing is changed, it is tried again")
+				return a.finish("registry_hold", retryFlat, "violations", len(violations))
+			} else if pp, err := plan.Build(&pd, c.cfg.Catalog, c.cfg.Tools, c.cfg.Policy, opts...); err == nil {
 				return a.keepPrevious(pp, violations)
 			}
 		}
@@ -1600,6 +1692,7 @@ func (c *Controller) addFinalizer(ctx context.Context, raw kube.Object, ns, name
 func (c *Controller) finalize(ctx context.Context, d *api.AgentDefinition) error {
 	name, ns := d.Metadata.Name, d.Metadata.Namespace
 	key, user := defKey(ns, name), plan.GatewayUser(ns, name)
+	c.unlink(key)
 	if !d.HasFinalizer(api.FinalizerGatewayKey) {
 		c.forget(key)
 		return nil

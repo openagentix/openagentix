@@ -56,6 +56,7 @@ cleanup() {
   $K delete toolprofileversions.openagentix.io,toolprofiles.openagentix.io,toolserverversions.openagentix.io,toolservers.openagentix.io,registryapprovals.openagentix.io -n "$RNS" --all --ignore-not-found --wait=false --as=break-glass-ci >/dev/null 2>&1 || true
   $K delete secret -n "$TNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
   [ -z "${OSVNS:-}" ] || $K delete networkpolicy -n "$OSVNS" -l openagentix.io/registry-live=1 --ignore-not-found >/dev/null 2>&1
+  $K delete agentdefinition.openagentix.io regagent regwait regnew -n "${AKNS:-kagent}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   $K delete rolebinding ci-publisher ci-approver -n "$RNS" --ignore-not-found >/dev/null 2>&1
   $K delete serviceaccount -n "$TNS" -l live.example.invalid/collide=1 --ignore-not-found >/dev/null 2>&1
   [ -z "${CP_STOPPED:-}" ] || $K -n "$CPNS" scale deploy/openagentix-control-plane --replicas=1 >/dev/null 2>&1
@@ -85,6 +86,13 @@ check "the quick start's osv proxy Service exists (the remote server of the proo
 REMOTE="http://mcp-osv-proxy.$OSVNS.svc.cluster.local:8080/mcp"
 if [ "$FAIL" -gt 0 ]; then echo; echo "registry-live: passed=$PASS failed=$FAIL (the cluster is not as the proof needs it)"; exit 1; fi
 
+# What the API server keeps of a link (the runtime's CRD defaults fields): the closed guard of the link must list every key that the defaulted object holds, or the
+# controller's own write is refused. The defaulted spec of the shape the controller writes is read from a dry run (nothing is stored).
+DEFLINK=$(jq -nc '{apiVersion:"api.kagent.dev/v1alpha3",kind:"RemoteMCPServer",metadata:{name:"registry-live-defaults",namespace:"kagent"},spec:{description:"x",url:"http://x.mcp-tools.svc.cluster.local:4483/mcp",protocol:"STREAMABLE_HTTP",timeout:"60s",actorJwt:{audiences:["x"],expirationSeconds:3600}}}' | $K create --dry-run=server -o json -f - 2>&1)
+obs "a link as the API server keeps it (spec keys): $(jq -r '.spec|keys|join(" ")' <<<"$DEFLINK" 2>/dev/null || echo "not readable: $(printf '%s' "$DEFLINK" | head -c 300)")"
+obs "the defaulted spec: $(jq -c '.spec' <<<"$DEFLINK" 2>/dev/null | head -c 600)"
+obs "the metadata keys the API server adds: $(jq -r '.metadata|keys|join(" ")' <<<"$DEFLINK" 2>/dev/null)"
+check "the defaulted link holds only keys that the link guard allows" "$(jq -r '[.spec|keys[]|select(IN("description","url","protocol","timeout","actorJwt","terminateOnClose")|not)]|join(" ")' <<<"$DEFLINK" 2>/dev/null || echo unreadable)" ""
 # The installer wrote the IdP's CA into the ConfigMap that the identity settings name (ci-apiserver-ca); the gateways of this job must verify the API server's keys, so the
 # API server's CA goes in its place (the same step as hack/ci/tool-accounts-live.sh). Before any gateway exists, so that no pod has read the other CA.
 $K get configmap kube-root-ca.crt -n "$TNS" -o json | jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"ci-apiserver-ca",namespace:.metadata.namespace},data:{"ca.crt":.data["ca.crt"]}}' | $K apply -f - >/dev/null 2>&1 || bad "the CA of the API server is put in ci-apiserver-ca" "apply failed"
@@ -232,8 +240,66 @@ echo "# 5 the control: a gateway deleted by hand while its version is served com
 $K delete virtualmcpserver "$GW" -n "$TNS" --wait=true >/dev/null 2>&1
 back() { [ -n "$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null)" ]; }
 check "the uid of the gateway before the delete was read (the control for the comparison below)" "$([ -n "$GWUID" ] && echo yes || echo no)" yes
-wait_for "$WAIT" "the gateway is there" back && { NEWUID=$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null); check "the served gateway is made again (a uid that was read, and not the old one)" "$([ -n "$NEWUID" ] && [ -n "$GWUID" ] && [ "$NEWUID" != "$GWUID" ] && echo new || echo "same or empty (old '$GWUID', now '$NEWUID')")" new; } || bad "the served gateway is made again" "not within ${WAIT} s"
+wait_for "$WAIT" "the gateway is there" back && { NEWUID=$($K get virtualmcpserver "$GW" -n "$TNS" -o jsonpath='{.metadata.uid}' 2>/dev/null); check "the served gateway is made again (a uid that was read, and not the old one)" "$([ -n "$NEWUID" ] && [ -n "$GWUID" ] && [ "$NEWUID" != "$GWUID" ] && echo new || echo "same or empty (old '$GWUID', now '$NEWUID')")" new; } || { bad "the served gateway is made again" "not within ${WAIT} s"
+  $K logs -n "$CPNS" deploy/openagentix-control-plane --tail=60 2>&1 | /usr/bin/grep -E 'render_refused|pass_failed|gateway|link' | tail -12 | cut -c1-500 | sed 's/^/       log: /'; }
 wait_for "$WAIT" ready gw_ready || bad "the made-again gateway is Ready" "not within ${WAIT} s"
+
+echo "# 5b agents get their tools through the registry (ADR 0033 Amendment 10, mode self)"
+# The quick start's control plane is on, the registry is on: an AgentDefinition with toolProfileRef is accepted. Its tools are the gateway's link and every tool of the
+# version. The agent's own running link is read from its AgentTemplate, and the gateway's identity from the gateway's annotations (nothing from the definition's status).
+AKNS=kagent
+MODEL=$($K get configmap openagentix-control-plane-catalog -n "$CPNS" -o jsonpath='{.data.catalog\.json}' 2>/dev/null | jq -r '.models[0]' 2>/dev/null)
+check "the control for the agents: the catalog names a model" "$([ -n "$MODEL" ] && [ "$MODEL" != null ] && echo yes || echo no)" yes
+agentdef() { # agentdef <name> <profile version or ->: an AgentDefinition that names the tool profile lookup
+  jq -nc --arg n "$1" --arg ns "$AKNS" --arg m "$MODEL" --arg rns "$RNS" --arg v "$2" '{apiVersion:"openagentix.io/v1alpha1",kind:"AgentDefinition",metadata:{name:$n,namespace:$ns,labels:{"openagentix.io/team":"registry-ci","openagentix.io/project":"live"}},spec:({description:"live proof of toolProfileRef",model:$m,instructions:"You look up known vulnerabilities with the tool you have. Answer in one sentence.",toolProfileRef:({namespace:$rns,name:"lookup"}+(if $v=="-" then {} else {version:$v} end))})}'; }
+adcond() { $K get agentdefinition.openagentix.io "$1" -n "$AKNS" -o json 2>/dev/null | jq -r --arg t "$2" '.status.conditions[]?|select(.type==$t)|[.status,.reason]|join(" ")' 2>/dev/null; }
+A0=$(now)
+agentdef regagent - | $K apply -f - >"$PRIV/ad" 2>&1 || { bad "the agent with toolProfileRef is accepted by the API server" "$(head -c 400 "$PRIV/ad")"; }
+agent_applied() { [ "$(adcond regagent Applied | cut -d' ' -f1)" = True ]; }
+if wait_for "$WAIT" "applied" agent_applied; then ok "the agent regagent is Applied"; obs "regagent was Applied $(( $(now) - A0 )) s after it was made"; else
+  bad "the agent regagent is Applied" "conditions: $($K get agentdefinition.openagentix.io regagent -n "$AKNS" -o json 2>&1 | jq -c '.status.conditions' | head -c 900)"
+  $K get agentdefinition.openagentix.io regagent -n "$AKNS" -o json 2>&1 | jq -r '.status.violations[]?|"       violation: "+tostring' | head -5 | cut -c1-400
+  $K logs -n "$CPNS" deploy/openagentix-control-plane --tail=40 2>&1 | /usr/bin/grep -E 'regagent|render_refused|pass_failed|gateway' | tail -12 | cut -c1-400 | sed 's/^/       log: /'
+fi
+check "RegistryCurrent is True with the reason Current" "$(adcond regagent RegistryCurrent)" "True Current"
+TJ=$(jget agenttemplate.api.kagent.dev regagent-template -n "$AKNS")
+check "the AgentTemplate's tool server is the gateway of the served version" "$(jq -r '.spec.tools[0].mcp.server|[.kind,.name]|join(" ")' <<<"$TJ" 2>/dev/null)" "RemoteMCPServer $GW"
+check "the AgentTemplate lists the tool of the version by its agent side name" "$(jq -r '.spec.tools[0].mcp.tools|join(" ")' <<<"$TJ" 2>/dev/null)" "${ENT}_query_vulnerability"
+LJ=$(jget remotemcpserver.api.kagent.dev "$GW" -n "$AKNS")
+check "the link (RemoteMCPServer) of the gateway exists in the agents namespace with the controller's labels" "$(jq -r '[.metadata.labels["app.kubernetes.io/managed-by"],.metadata.labels["openagentix.io/registry-gateway"]]|join(" ")' <<<"$LJ" 2>/dev/null)" "openagentix-control-plane $GW"
+check "the link's URL is the Service of the gateway in the tools namespace" "$(jq -r '.spec.url' <<<"$LJ" 2>/dev/null)" "http://vmcp-$GW.$TNS.svc.cluster.local:4483/mcp"
+check "the link's audience is the gateway's name" "$(jq -r '.spec.actorJwt.audiences|join(" ")' <<<"$LJ" 2>/dev/null)" "$GW"
+check "the link carries no owner reference and the three identity annotations" "$(jq -r '[(.metadata.ownerReferences//[]|length),(.metadata.annotations|[.["openagentix.io/registry-namespace"],.["openagentix.io/registry-profile"],.["openagentix.io/registry-version"]]|join("/"))]|join(" ")' <<<"$LJ" 2>/dev/null)" "0 $RNS/lookup/1"
+obs "regagent: Ready=$(adcond regagent Ready) ToolsAvailable=$(adcond regagent ToolsAvailable)"
+check "the agent's key Secret exists (the agent was built, not only accepted)" "$($K get secret -n "$AKNS" -o name 2>/dev/null | /usr/bin/grep -c '^secret/regagent-virtual-key' | tr -d ' ')" 1
+# a new agent that names a version that is not approved starts nothing and makes no key
+jq -nc --arg ns "$RNS" --arg u "$PUB" --arg h "$SVHASH" '{apiVersion:"openagentix.io/v1alpha1",kind:"ToolProfileVersion",metadata:{name:"lookup.2",namespace:$ns},spec:{toolProfile:"lookup",version:"2",publishedBy:$u,codeMode:false,servers:[{toolServerVersion:{namespace:$ns,name:"osv.1.0.0",hash:$h},tools:["query_vulnerability"]}]}}' | apply_retry "$KP" >/dev/null || bad "the publisher makes a second profile version (a draft)" "apply failed"
+agentdef regwait 2 | $K apply -f - >/dev/null 2>&1 || bad "the agent regwait (version 2, not approved) is accepted by the API server" "apply failed"
+waiting() { [ "$(adcond regwait Ready)" = "False AwaitingApproval" ]; }
+wait_for "$WAIT" "awaiting approval" waiting && ok "a new agent that names a version that is not approved says Ready=False, reason AwaitingApproval" || bad "a new agent that names a version that is not approved says AwaitingApproval" "Ready: '$(adcond regwait Ready)'"
+sleep "$NAP"; sleep "$NAP"
+check "the waiting agent wrote no AgentTemplate" "$(count agenttemplate.api.kagent.dev -n "$AKNS" --field-selector metadata.name=regwait-template)" 0
+check "the waiting agent made no key Secret" "$($K get secret -n "$AKNS" -o name 2>/dev/null | /usr/bin/grep -c '^secret/regwait-virtual-key' | tr -d ' ')" 0
+check "the waiting agent made no ModelConfig" "$(count modelconfig.api.kagent.dev -n "$AKNS" --field-selector metadata.name=gateway-regwait)" 0
+check "a new draft version does not move the running agent (its template still points at the first gateway)" "$(jget agenttemplate.api.kagent.dev regagent-template -n "$AKNS" | jq -r '.spec.tools[0].mcp.server.name' 2>/dev/null)" "$GW"
+check "the running agent is still Applied after the draft was published" "$(adcond regagent Applied | cut -d' ' -f1)" True
+$K delete agentdefinition.openagentix.io regwait -n "$AKNS" --wait=true --timeout=120s >/dev/null 2>&1
+# the policy of the quick start allows 3 agents: the waiting agent is gone before the next one is made, so that a refusal below is the registry's and not the count
+check "the waiting agent is gone (the control for the agent limit of the policy)" "$(count agentdefinition.openagentix.io -n "$AKNS" --field-selector metadata.name=regwait)" 0
+
+echo "# 5c deprecate: the running agent keeps its tools, a new reference is refused"
+approve ToolProfileVersion lookup.1 "" lookup-1-deprecated Deprecated >/dev/null || bad "the approver deprecates the profile version" "apply failed"
+depr() { [ "$(adcond regagent RegistryCurrent)" = "False Deprecated" ]; }
+D0=$(now)
+wait_for "$WAIT" deprecated depr && { ok "the running agent says RegistryCurrent=False, reason Deprecated"; obs "the agent said Deprecated $(( $(now) - D0 )) s after the approval was applied"; } || bad "the running agent says RegistryCurrent=False, reason Deprecated" "RegistryCurrent: '$(adcond regagent RegistryCurrent)'"
+check "the deprecated version's agent keeps its tools (the template still points at the gateway)" "$(jget agenttemplate.api.kagent.dev regagent-template -n "$AKNS" | jq -r '.spec.tools[0].mcp.server.name' 2>/dev/null)" "$GW"
+check "the deprecated version's agent stays Applied" "$(adcond regagent Applied | cut -d' ' -f1)" True
+agentdef regnew 1 | $K apply -f - >/dev/null 2>&1 || bad "the agent regnew (version 1, deprecated) is accepted by the API server" "apply failed"
+refused_new() { [ "$(adcond regnew Accepted | cut -d' ' -f1)" = False ]; }
+wait_for "$WAIT" "refused" refused_new && ok "a new agent that names the deprecated version is refused (Accepted=False)" || bad "a new agent that names the deprecated version is refused" "Accepted: '$(adcond regnew Accepted)'"
+check "the refusal says that the version is deprecated (the registry's reason, not the agent limit)" "$($K get agentdefinition.openagentix.io regnew -n "$AKNS" -o json 2>/dev/null | jq -r '[.status.violations[]?|select(test("deprecated"))]|length')" 1
+check "the refused new agent wrote no AgentTemplate" "$(count agenttemplate.api.kagent.dev -n "$AKNS" --field-selector metadata.name=regnew-template)" 0
+$K delete agentdefinition.openagentix.io regnew -n "$AKNS" --wait=false >/dev/null 2>&1
 
 echo "# 6 retire: the gateway goes, and stays gone"
 # the credential value is searched for before the retirement, while the gateway exists
@@ -248,11 +314,22 @@ check "the control for the patterns: each form of the value is found in a file t
 check "the canary credential value (whole, bare token, and the base64 of each) is in no object, event or log (searched by value, from a file)" "$(/usr/bin/grep -c -F -f "$PRIV/vals" "$PRIV/dump" | tr -d ' ')" 0
 approve ToolProfileVersion lookup.1 "" lookup-1-retired Retired >/dev/null || bad "the approver retires the profile version" "apply failed"
 R0=$(now)
+stopped() { [ "$(adcond regagent ToolsAvailable)" = "False ToolRetired" ]; }
 gone() { [ "$(count virtualmcpserver -n "$TNS" -l "openagentix.io/registry-gateway=$GW")" = 0 ]; }
 if wait_for $((GONE_BOUND * 2)) "gateway gone" gone; then
   T=$(( $(now) - R0 )); obs "the gateway was gone $T s after the retirement was applied (bound: $GONE_BOUND s)"
   check "the gateway is gone within the stated bound" "$([ "$T" -le "$GONE_BOUND" ] && echo within || echo "over ($T s)")" within
 else bad "the gateway is gone" "still there after $((GONE_BOUND * 2)) s"; fi
+if wait_for $((GONE_BOUND * 2)) "agent tools stopped" stopped; then
+  T=$(( $(now) - R0 )); obs "the agent said ToolsAvailable=False, reason ToolRetired $T s after the retirement was applied (bound: $GONE_BOUND s)"
+  check "the agent's tools stop within the stated bound" "$([ "$T" -le "$GONE_BOUND" ] && echo within || echo "over ($T s)")" within
+else bad "the agent says ToolsAvailable=False, reason ToolRetired" "ToolsAvailable: '$(adcond regagent ToolsAvailable)'"; fi
+check "a retired version takes only the tools: the agent still exists and its key Secret stays" "$($K get secret -n "$AKNS" -o name 2>/dev/null | /usr/bin/grep -c '^secret/regagent-virtual-key' | tr -d ' ')/$(count agentdefinition.openagentix.io -n "$AKNS" --field-selector metadata.name=regagent)" "1/1"
+check "a retired version's agent has no tool from the profile in its template" "$(jget agenttemplate.api.kagent.dev regagent-template -n "$AKNS" | jq -r '(.spec.tools//[])|length' 2>/dev/null)" 0
+check "a retired version's agent is not deleted by the registry (no PolicyRemoved)" "$(adcond regagent Accepted | cut -d' ' -f1)" True
+link_gone() { [ "$(count remotemcpserver.api.kagent.dev -n "$AKNS" --field-selector metadata.name=$GW)" = 0 ]; }
+wait_for 120 "link gone" link_gone
+check "the link goes with its gateway" "$(count remotemcpserver.api.kagent.dev -n "$AKNS" --field-selector metadata.name=$GW)" 0
 owned() { count mcpserverentry.toolhive.stacklok.dev,mcpexternalauthconfig.toolhive.stacklok.dev,mcpgroup.toolhive.stacklok.dev,serviceaccount,rolebinding.rbac.authorization.k8s.io,networkpolicy.networking.k8s.io -n "$TNS" -l "openagentix.io/registry-gateway=$GW"; }
 none_owned() { [ "$(owned)" = 0 ]; }
 wait_for 120 "nothing owned" none_owned

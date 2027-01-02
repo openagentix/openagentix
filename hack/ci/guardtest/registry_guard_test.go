@@ -732,8 +732,8 @@ func TestRegistryPoliciesAreWiredSafely(t *testing.T) {
 		}
 	}
 	// the two of slice 1, the output guard of the tool gateways (ADR 0033 Amendment 7), the status policy and the identity policy (Amendment 8)
-	if len(found) != 5 || !found["openagentix-control-plane-guard-registry-gateway"] || !found[gwStatusGuard] || !found[gwIdentityPolicy] {
-		t.Fatalf("want the two registry policies, the gateway policy, the gateway status policy and the identity policy, got %v", found)
+	if len(found) != 6 || !found["openagentix-control-plane-guard-registry-gateway"] || !found[gwStatusGuard] || !found[gwIdentityPolicy] || !found["openagentix-control-plane-guard-registry-link"] {
+		t.Fatalf("want the two registry policies, the gateway policy, the gateway status policy, the identity policy and the link policy (Amendment 10), got %v", found)
 	}
 	// the registry kinds are left to the policies above: the controller's catch-all policy excludes them
 	for _, p := range r.Policies {

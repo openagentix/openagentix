@@ -7,6 +7,13 @@ RoleBinding: one subject, the account of the same name in the tools namespace, a
 VirtualMCPServer: backends are discovered (no outgoing auth of its own), and the config holds only the aggregation (prefixed names, a tool that no filter lists is denied, plain filters) and an audit that never copies request or response data (with the three values that the upstream CRD defaults, and only those values)
 VirtualMCPServer: calls need the shared identity settings of the chart with the gateway's own name as audience, and the allow list must be inline call_tool and list_tools statements only
 VirtualMCPServer: only the listed spec keys, run as the account of the same name on the group of the same name, with no pod template, a cluster-internal service and no telemetry settings
+a gateway link: actorJwt holds only audiences (exactly the name of the gateway) and expirationSeconds (the chart's value)
+a gateway link: the annotations are the registry namespace, profile and version, and nothing else apart from the runtime's own (kagent.dev/...)
+a gateway link: the labels must be exactly the managed-by label of the control plane and openagentix.io/registry-gateway, and that label must be the name of the object
+a gateway link: the metadata holds only the name, namespace, labels, annotations, a finalizer of the runtime's own domain (kagent.dev/) and what the API server adds (no owner reference)
+a gateway link: the name must be the derived name of a gateway (tp-<profile>-<16 hex>)
+a gateway link: the object holds only apiVersion, kind, metadata and spec
+a gateway link: the spec holds only description, url, protocol, timeout and actorJwt, with the values of the chart, and the URL is the Service of this gateway in the tools namespace
 a gateway object: a finalizer may be one of the upstream's own (a name under toolhive.stacklok.dev/) on its own kinds, and nothing else
 a gateway object: an owner reference is one VirtualMCPServer of the gateway's own name, on the six kinds that the gateway owns; the gateway has none
 a gateway object: an update may not change a label or the registry namespace, profile or version, and may not take an object that does not carry the labels already (no object is adopted or given to another profile version)

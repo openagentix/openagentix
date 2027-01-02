@@ -24,6 +24,9 @@ type Gateway struct {
 	Name     string
 	Audience string
 	Servers  []GatewayServer
+	// LinkFingerprint is a short hash of what the link to the gateway says (the runtime's tool server object, Amendment 10). The adapter mixes it into the seal, so
+	// a changed link makes the gateway written again. Empty when there is no link.
+	LinkFingerprint string
 }
 
 // GatewayServer is one server version a gateway draws tools from.
@@ -59,6 +62,15 @@ type Rendered struct {
 	Fingerprint string
 }
 
+// LinkAdapter is what the runtime adapter provides to link a gateway to the agents (ADR 0033 Amendment 10, point 6): one object for each gateway, in the agents
+// namespace, with the gateway's own name. The reconciler adds the name, the namespace, the labels and the annotations; the adapter gives the kind and the spec.
+type LinkAdapter interface {
+	// LinkResource is the kind of the link.
+	LinkResource() kube.Resource
+	// LinkSpec is the spec of the link to the gateway reachable at url, for callers whose token has the given audience.
+	LinkSpec(url, audience string) map[string]any
+}
+
 // Identity is what a gateway object says about the profile version it was made for.
 type Identity struct {
 	Namespace, Profile, Version, Hash, Fingerprint string
@@ -75,6 +87,8 @@ type State struct {
 type Adapter interface {
 	// GatewayName is the derived name of the gateway for a profile version.
 	GatewayName(namespace, profile, version string) string
+	// LinkURL is where a caller reaches the gateway of that name.
+	LinkURL(gateway string) string
 	// GatewayObjects renders a gateway. With an owner uid the children name the primary as their owner.
 	GatewayObjects(g Gateway, ownerUID string) (Rendered, error)
 	// GatewayResources lists every kind the adapter writes, the gateway's own kind first. The controller can write nothing else.
@@ -133,22 +147,42 @@ type clusterKube struct {
 	c        KubeClient
 	ns       string
 	res      []kube.Resource
+	nss      []string // the namespace of each kind: the tools namespace, except for the link kinds
 	selector string
-	allowed  map[string]bool // "group/plural"
+	allowed  map[string]string // "group/plural" -> the one namespace it may be written in
 }
 
-// NewKube returns the implementation of Kube for the tools namespace. resources are the kinds the adapter writes, the gateway's own first. It refuses a
-// list that holds Secrets, so no mistake in an adapter can give the controller a way to write one.
-func NewKube(c KubeClient, toolsNamespace string, resources []kube.Resource, selector string) (Kube, error) {
+// NamespacedKind is a kind the controller writes in a namespace other than the tools namespace: the link of a gateway, in the agents namespace.
+type NamespacedKind struct {
+	Resource  kube.Resource
+	Namespace string
+}
+
+// NewKube returns the implementation of Kube for the tools namespace. resources are the kinds the adapter writes, the gateway's own first; extra are the kinds
+// that are written in one other namespace each (after the others, in order). It refuses a list that holds Secrets, so no mistake in an adapter can give the
+// controller a way to write one, and it refuses to write a kind outside its own namespace.
+func NewKube(c KubeClient, toolsNamespace string, resources []kube.Resource, selector string, extra ...NamespacedKind) (Kube, error) {
 	if toolsNamespace == "" || len(resources) == 0 {
 		return nil, errors.New("registry gateways: a tools namespace and the kinds to write are required")
 	}
-	k := &clusterKube{c: c, ns: toolsNamespace, res: append([]kube.Resource(nil), resources...), selector: selector, allowed: map[string]bool{}}
-	for _, r := range resources {
+	k := &clusterKube{c: c, ns: toolsNamespace, res: append([]kube.Resource(nil), resources...), selector: selector, allowed: map[string]string{}}
+	for range resources {
+		k.nss = append(k.nss, toolsNamespace)
+	}
+	for _, x := range extra {
+		if x.Namespace == "" {
+			return nil, errors.New("registry gateways: a kind in another namespace needs its namespace")
+		}
+		k.res, k.nss = append(k.res, x.Resource), append(k.nss, x.Namespace)
+	}
+	for i, r := range k.res {
 		if strings.EqualFold(r.Plural, "secrets") || strings.EqualFold(r.Kind, "Secret") || !r.Namespaced {
 			return nil, fmt.Errorf("registry gateways: the kind %s/%s is refused: the controller never writes a Secret and writes namespaced kinds only", r.Group, r.Plural)
 		}
-		k.allowed[r.Group+"/"+r.Plural] = true
+		if _, dup := k.allowed[r.Group+"/"+r.Plural]; dup {
+			return nil, fmt.Errorf("registry gateways: the kind %s/%s is listed twice", r.Group, r.Plural)
+		}
+		k.allowed[r.Group+"/"+r.Plural] = k.nss[i]
 	}
 	return k, nil
 }
@@ -159,44 +193,54 @@ func (k *clusterKube) List(ctx context.Context, kind int) ([]kube.Object, string
 	if kind < 0 || kind >= len(k.res) {
 		return nil, "", ErrNotAllowed
 	}
-	return k.c.ListAll(ctx, k.res[kind], k.ns, k.selector, 500, 10000)
+	return k.c.ListAll(ctx, k.res[kind], k.nss[kind], k.selector, 500, 10000)
 }
 
 func (k *clusterKube) Watch(ctx context.Context, kind int, rv string) (*kube.Stream, error) {
 	if kind < 0 || kind >= len(k.res) {
 		return nil, ErrNotAllowed
 	}
-	return k.c.WatchSelected(ctx, k.res[kind], k.ns, k.selector, rv)
+	return k.c.WatchSelected(ctx, k.res[kind], k.nss[kind], k.selector, rv)
 }
 
 func (k *clusterKube) GetGateway(ctx context.Context, name string) (kube.Object, error) {
 	return k.c.Get(ctx, k.res[0], k.ns, name)
 }
 
-func (k *clusterKube) ok(m kube.Manifest) bool {
-	return k.allowed[m.Resource.Group+"/"+m.Resource.Plural] && (m.Namespace == "" || m.Namespace == k.ns)
+// nsOf is the one namespace a manifest may be written in ("" when its kind is not one the controller writes), and ok says the manifest is in it.
+func (k *clusterKube) nsOf(m kube.Manifest) string {
+	ns, known := k.allowed[m.Resource.Group+"/"+m.Resource.Plural]
+	if !known || (m.Namespace != "" && m.Namespace != ns) {
+		return ""
+	}
+	return ns
 }
 
+func (k *clusterKube) ok(m kube.Manifest) bool { return k.nsOf(m) != "" }
+
 func (k *clusterKube) Apply(ctx context.Context, m kube.Manifest) (kube.Object, error) {
-	if !k.ok(m) {
+	ns := k.nsOf(m)
+	if ns == "" {
 		return nil, ErrNotAllowed
 	}
-	return k.c.ApplyObject(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), m.Object)
+	return k.c.ApplyObject(ctx, m.Resource, ns, kube.Meta(m.Object).String("name"), m.Object)
 }
 
 func (k *clusterKube) DryRunApply(ctx context.Context, m kube.Manifest) error {
-	if !k.ok(m) {
+	ns := k.nsOf(m)
+	if ns == "" {
 		return ErrNotAllowed
 	}
-	return k.c.ApplyDryRun(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), m.Object)
+	return k.c.ApplyDryRun(ctx, m.Resource, ns, kube.Meta(m.Object).String("name"), m.Object)
 }
 
 func (k *clusterKube) Lookup(ctx context.Context, m kube.Manifest) (kube.Object, error) {
-	if !k.ok(m) {
+	ns := k.nsOf(m)
+	if ns == "" {
 		return nil, ErrNotAllowed
 	}
 	name := kube.Meta(m.Object).String("name")
-	items, err := k.c.ListNamed(ctx, m.Resource, k.ns, name)
+	items, err := k.c.ListNamed(ctx, m.Resource, ns, name)
 	if err != nil {
 		return nil, err
 	}
@@ -209,8 +253,9 @@ func (k *clusterKube) Lookup(ctx context.Context, m kube.Manifest) (kube.Object,
 }
 
 func (k *clusterKube) DeleteIfUID(ctx context.Context, m kube.Manifest, uid string) error {
-	if !k.ok(m) || uid == "" {
+	ns := k.nsOf(m)
+	if ns == "" || uid == "" {
 		return ErrNotAllowed
 	}
-	return k.c.DeleteUID(ctx, m.Resource, k.ns, kube.Meta(m.Object).String("name"), uid)
+	return k.c.DeleteUID(ctx, m.Resource, ns, kube.Meta(m.Object).String("name"), uid)
 }

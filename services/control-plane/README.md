@@ -167,6 +167,9 @@ mapped to `RuntimeNotReady` with its own word at the start of the message.
 | `Ready` | `RuntimePending` | False | the runtime reports no verdict yet |
 | `Ready` | `RuntimeNotReady` | False | the runtime reports the agent not ready; its own words are in the message |
 | `Ready` | `RuntimeRejected` | False | the runtime refused the agent; its own words are in the message |
+| `Ready` | `AwaitingApproval` | False | the definition names a registry tool profile whose version is not approved yet (or its approval does not count): nothing is written and no key is made; the message names the mode, the Role that can approve and the contact (ADR 0033 Amendment 10) |
+| `Ready` | `ToolGatewayNotReady` | False | the approved version's tool gateway is not ready yet: nothing is written until it is, so the agent never starts with its tools missing |
+| `Ready` | `RegistryUnknown` | False | the registry's caches are not in sync, or a fact is missing: nothing is changed, and the pass is tried again (an answer that is not an answer is neither a yes nor a stop) |
 | `ToolsAvailable` | `ToolsAvailable` | True | the profile's tool server is ready and every backend the profile draws its tools from is ready, or the runtime reports that its tool server offers every tool the definition declares |
 | `ToolsAvailable` | `ToolsMissing` | False | a backend of the profile's tool server is not ready, or the runtime lists no tool for the profile's tool server or lists it without a declared tool; the message names what is missing (the agent can still be Ready and answers without those tools) |
 | `ToolsAvailable` | `ToolServerNotReady` | False | the profile's tool server reports that it is not ready, or the runtime reports that it does not accept it |

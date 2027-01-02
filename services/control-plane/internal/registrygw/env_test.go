@@ -54,6 +54,28 @@ type env struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	tweak  func(*registrygw.Config) // a change to the reconciler's configuration, applied by restart
+	link   registrygw.LinkAdapter   // the link of each gateway (ADR 0033 Amendment 10), nil for no link
+	// gateClosed keeps the restart rule closed (the needs of the agents are not known): a gateway is not removed for "nobody needs it". The tests that are not about
+	// that rule start as a process does after the core finished its first full pass.
+	gateClosed bool
+}
+
+// agents is the namespace of the links.
+const agents = "agents"
+
+// linkKube is NewKube's extra kinds for a link adapter.
+func linkKube(l registrygw.LinkAdapter) []registrygw.NamespacedKind {
+	if l == nil {
+		return nil
+	}
+	return []registrygw.NamespacedKind{{Resource: l.LinkResource(), Namespace: agents}}
+}
+
+// linkCfg sets the link in a reconciler's configuration.
+func linkCfg(cfg *registrygw.Config, l registrygw.LinkAdapter) {
+	if l != nil {
+		cfg.Link, cfg.AgentsNamespace = l, agents
+	}
 }
 
 func policy() *catalog.PolicyRegistry {
@@ -117,6 +139,11 @@ func newEnv(t *testing.T, caps registrygw.Caps) *env { return newEnvWith(t, caps
 
 // newEnvWith is newEnv with a change to the tools adapter before anything uses it.
 func newEnvWith(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter)) *env {
+	return newEnvLinked(t, caps, tweak, nil)
+}
+
+// newEnvLinked is newEnvWith with a link adapter: the reconciler then writes one link object for each gateway, in the agents namespace.
+func newEnvLinked(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter), link registrygw.LinkAdapter) *env {
 	t.Helper()
 	srv := kubetest.New()
 	t.Cleanup(srv.Close)
@@ -124,8 +151,8 @@ func newEnvWith(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter
 		srv.StatusSchema(plural, sc)
 	}
 	cl := kube.New(srv.URL, http.DefaultClient, func() (string, error) { return "", nil })
-	e := &env{t: t, srv: srv, cl: cl, log: &safeBuf{}}
-	for _, ns := range []string{plat, team, team2} {
+	e := &env{t: t, srv: srv, cl: cl, log: &safeBuf{}, link: link}
+	for _, ns := range []string{plat, team, team2, agents} {
 		srv.SeedNamespace(ns, "Active")
 	}
 	lg := slog.New(slog.NewJSONHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -137,12 +164,14 @@ func newEnvWith(t *testing.T, caps registrygw.Caps, tweak func(*toolhive.Adapter
 	if tweak != nil {
 		tweak(ad)
 	}
-	k, err := registrygw.NewKube(cl, tools, ad.GatewayResources(), ad.GatewaySelector())
+	k, err := registrygw.NewKube(cl, tools, ad.GatewayResources(), ad.GatewaySelector(), linkKube(link)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.ctl, e.ad, e.caps = ctl, ad, caps
-	e.rec = registrygw.New(registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins})
+	cfg := registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins}
+	linkCfg(&cfg, link)
+	e.rec = registrygw.New(cfg)
 	t.Cleanup(e.stop)
 	return e
 }
@@ -160,12 +189,13 @@ func (e *env) restart(c registrygw.KubeClient, ad *toolhive.Adapter) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	k, err := registrygw.NewKube(c, tools, ad.GatewayResources(), ad.GatewaySelector())
+	k, err := registrygw.NewKube(c, tools, ad.GatewayResources(), ad.GatewaySelector(), linkKube(e.link)...)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	e.ctl, e.ad = ctl, ad
 	cfg := registrygw.Config{Reg: ctl, Tools: ad, Kube: k, Caps: e.caps, Log: lg, Backoff: 20 * time.Millisecond, MaxBackoff: testMaxBackoff, AllowedOrigins: policy().AllowedRemoteOrigins}
+	linkCfg(&cfg, e.link)
 	if e.tweak != nil {
 		e.tweak(&cfg)
 	}
@@ -173,6 +203,9 @@ func (e *env) restart(c registrygw.KubeClient, ad *toolhive.Adapter) {
 }
 
 func (e *env) start() {
+	if !e.gateClosed {
+		e.rec.NeedsKnown(true)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
 	e.wg.Add(2)
@@ -354,3 +387,29 @@ func (e *env) writes(plural string) int {
 }
 
 var registryApprovals = kube.Resource{Group: api.Group, Version: api.Version, Plural: api.RegistryApprovalPlural, Kind: api.RegistryApprovalKind, Namespaced: true}
+
+// quiet waits until the controller has sent no write to the tools namespace for a window, so that a baseline taken after it does not count the end of the
+// controller's own first render as somebody else's write. It fails when the writes do not stop.
+func (e *env) quiet(window time.Duration) {
+	e.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	last := len(e.srv.Requests())
+	at := time.Now()
+	for time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		n := 0
+		for _, r := range e.srv.Requests()[last:] {
+			if r.Method != "GET" && !r.DryRun() {
+				n++
+			}
+		}
+		last = len(e.srv.Requests())
+		if n > 0 {
+			at = time.Now()
+		}
+		if time.Since(at) >= window {
+			return
+		}
+	}
+	e.t.Fatalf("the writes to the cluster did not go quiet")
+}

@@ -2,8 +2,7 @@
 The identity of a registry tool gateway is the controller's alone (ADR 0033 Amendment 8). Every object the controller makes for a gateway carries the label
 openagentix.io/registry-gateway, the managed-by label with the value openagentix-control-plane, and annotations under openagentix.io/registry-. The controller
 reads them to decide which objects are its own: it deletes what it made, and leaves alone what it did not. So an account that could copy them onto an object of its
-own could have that object adopted, written over or deleted. This policy closes that: in the tools namespace, on the seven kinds of a gateway (one list,
-oa.regGatewayKinds), no account other than the controller may create an object that carries any of them, or change them on an update (set, change or remove).
+own could have that object adopted, written over or deleted. This policy closes that: on the seven kinds of a gateway in the tools namespace and on the link of a gateway in the agents namespace (one list, oa.regGatewayKinds, each kind with its own namespace), no account other than the controller may create an object that carries any of them, or change them on an update (set, change or remove).
 An update that leaves them as they are passes, so the upstream operator (finalizers, status, a storage migration that writes every object again) is not judged
 by it. The upstream operator does not copy the labels or annotations of a gateway onto any object of the seven kinds (ToolHive 0.67.1, checked in the source:
 it builds its own labels, and makes no account, binding or policy when the gateway names its own account, which the guard of the gateway requires).
@@ -36,8 +35,8 @@ spec:
         resources: {{ $k.resources | toJson }}
       {{- end }}
   matchConditions:
-    - name: only-the-tools-namespace
-      expression: {{ printf "request.namespace == %s" ($tns | toJson) | toJson }}
+    - name: only-the-places-of-the-gateway-kinds
+      expression: {{ include "oa.regGatewayPlaces" . | toJson }}
     - name: not-the-controller
       expression: {{ printf "request.userInfo.username != %s" (printf "system:serviceaccount:%s:%s" $ns $sa | toJson) | toJson }}
   variables:

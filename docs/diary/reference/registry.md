@@ -8,7 +8,7 @@ description: Reference for the registry kinds ToolServer, ToolServerVersion, Too
 
 The registry is a governed list of tool servers and tool profiles. A team publishes a version, a person approves it, and agents may use only what is approved. The design is [ADR 0033](https://github.com/openagentix/openagentix/blob/main/docs/decisions/0033-governed-tool-registry.md), with Amendment 1.
 
-Status of this API: **available but off by default. The controller writes status and renders a tool gateway for each served team profile version (ADR 0033 Amendment 7); no agent uses those gateways yet.** The five kinds, their admission guard and their Roles exist behind the chart value `controlPlane.registry.enabled`. With the registry on, the controller watches the five kinds and writes their status: the state of every version, which approvals count, the Accepted and Ready conditions. **That is all it does.** It does not render a tool gateway object from a version, it does not resolve a reference, and an agent cannot refer to a registry profile: `spec.toolProfileRef` is refused with "not available yet". So an approval or a retirement changes what status says and nothing that runs. Nothing is proven on a cluster beyond the API server tests of the CRDs and the guard and the offline tests listed in [what works](../what-works.md). The version is `v1alpha1`, so fields may change. Read the [API conventions](./api-conventions.md).
+Status of this API: **available but off by default. The controller writes status, renders a tool gateway for each served team profile version (ADR 0033 Amendment 7) and, for an agent of the builtin runtime, resolves `spec.toolProfileRef` and gives the agent the tools of that gateway (Amendment 10).** The five kinds, their admission guard and their Roles exist behind the chart value `controlPlane.registry.enabled`. With the registry on, the controller watches the five kinds and writes their status: the state of every version, which approvals count, the Accepted and Ready conditions. **That is all it does.** It does not render a tool gateway object from a version, it does not resolve a reference, and an agent cannot refer to a registry profile: `spec.toolProfileRef` is refused with "not available yet". So an approval or a retirement changes what status says and nothing that runs. Nothing is proven on a cluster beyond the API server tests of the CRDs and the guard and the offline tests listed in [what works](../what-works.md). The version is `v1alpha1`, so fields may change. Read the [API conventions](./api-conventions.md).
 
 Parts of this page are generated from the code, between `generated:begin` and `generated:end` comments. Do not edit them by hand: run `hack/docs/gen-reference.sh`. A test fails when a page and the code differ.
 
@@ -23,6 +23,7 @@ It needs `controlPlane.enabled: true`, `mcp.virtual.ownServiceAccounts: true` an
 | `controlPlane.registry.namespaces` | `[]` |
 | `controlPlane.registry.maxGatewaysPerNamespace` | `20` |
 | `controlPlane.registry.maxGateways` | `200` |
+| `controlPlane.registry.agentStatusRate` | `20` |
 | `controlPlane.registry.quota` | `{"toolServers":1000,"toolServerVersions":10000,"toolProfiles":2000,"toolProfileVersions":10000,"registryApprovals":50000}` |
 <!-- generated:end rg-switch-defaults -->
 
@@ -647,4 +648,4 @@ These are the reasons the logic returns. When the controller writes them to stat
 
 ## What is not built
 
-The controller writes status and does nothing else with these kinds: it does not render a tool gateway object, it does not resolve `toolProfileRef` (the decision logic's `Resolve` is not called), and it creates no approval. The chart does not seed any item. The console does not show them. The remote source is the only source a team may publish. `spec.sharing` is reserved and refused. The conditions `Synced`, the status fields `credentialSecret`, `gateway` and the agent-side `tools`, and a count of agents are not set. See [what works](../what-works.md) for the record.
+The controller writes status, renders the tool gateways and resolves `toolProfileRef` for builtin agents (Amendment 10). It creates no approval. The container runtime still refuses `toolProfileRef`. The chart does not seed any item. The console does not show them. The remote source is the only source a team may publish. `spec.sharing` is reserved and refused. The conditions `Synced`, the status fields `credentialSecret`, `gateway` and the agent-side `tools`, and a count of agents are not set. See [what works](../what-works.md) for the record.

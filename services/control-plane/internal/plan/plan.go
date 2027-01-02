@@ -105,7 +105,11 @@ func GatewayUser(namespace, name string) string { return namespace + "." + name 
 
 // Build composes the plan. The prompt follows the chart: with no addition the instructions pass through unchanged,
 // otherwise each part is trimmed and joined by a newline, in the order knowledge, notify, memory. pol may be nil.
-func Build(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, pol *catalog.Policy) (Plan, error) {
+func Build(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, pol *catalog.Policy, opts ...Option) (Plan, error) {
+	var bo buildOpts
+	for _, o := range opts {
+		o(&bo)
+	}
 	s := d.Spec
 	if d.Metadata.Namespace == "" {
 		return Plan{}, fmt.Errorf("definition %s has no namespace", d.Metadata.Name)
@@ -156,6 +160,15 @@ func Build(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, 
 		p.Memory = &Memory{TTLDays: s.Memory.TTLDays}
 	}
 	p.Tools = tools
+	if s.ToolProfileRef != nil {
+		// a registry tool profile (ADR 0033 Amendment 10): what the agent gets was decided by the registry and is given here; nothing is read from the
+		// catalog's profiles. With no decision (a stop) the agent has no profile tools.
+		if !bo.registry {
+			return Plan{}, fmt.Errorf("definition %s names toolProfileRef and the registry gave no answer for it", d.Metadata.Name)
+		}
+		p.ToolBackend, p.Tools = bo.backend, slices.Clone(bo.tools)
+		tools = nil
+	}
 	if len(tools) > 0 {
 		if s.ToolProfile == "" {
 			return Plan{}, fmt.Errorf("definition %s has tools but no toolProfile: the shared tool server is not an option", d.Metadata.Name)
@@ -174,6 +187,22 @@ func Build(d *api.AgentDefinition, c *catalog.Catalog, tr catalog.ToolResolver, 
 	}
 	p.Revision = revision(s, p, c.Memory.DefaultTTLDays)
 	return p, nil
+}
+
+// Option changes what Build does for a definition that names a registry tool profile.
+type Option func(*buildOpts)
+
+type buildOpts struct {
+	registry bool
+	backend  string
+	tools    []string
+}
+
+// WithRegistryTools gives the answer of the registry for spec.toolProfileRef: the opaque reference of the tool server (the tool gateway's link) and the
+// tool names as the agent sees them. Both empty is a stop: the agent has no profile tools. Without this option a definition that names toolProfileRef does
+// not build.
+func WithRegistryTools(backend string, tools []string) Option {
+	return func(o *buildOpts) { o.registry, o.backend, o.tools = true, backend, tools }
 }
 
 // buildContainer is Build for a container agent: no prompt, no tool list, no skills (the policy refused them). A tool profile, when
@@ -260,6 +289,8 @@ func revision(s api.Spec, p Plan, defaultTTL int) string {
 		// revision is the same as it was before the container runtime existed.
 		Runtime   string         `json:",omitempty"`
 		Container *containerHash `json:",omitempty"`
+		// Link is the tool gateway of a registry tool profile; it is in the hash only for an agent that names one (ADR 0033 Amendment 10), so no other revision changes
+		Link string `json:",omitempty"`
 	}{V: 1, Model: p.Model, ToolProfile: s.ToolProfile, Prompt: p.Prompt, Tools: sorted(p.Tools), Egress: sorted(p.Egress), Skills: []skill{}}
 	for _, sk := range p.Skills {
 		in.Skills = append(in.Skills, skill{sk.Name, sk.Ref})
@@ -272,6 +303,9 @@ func revision(s api.Spec, p Plan, defaultTTL int) string {
 		if in.MemoryTTL == 0 {
 			in.MemoryTTL = defaultTTL
 		}
+	}
+	if s.ToolProfileRef != nil {
+		in.Link = p.ToolBackend
 	}
 	if p.Container != nil {
 		in.Runtime = p.RuntimeType

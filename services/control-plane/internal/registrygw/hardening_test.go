@@ -73,6 +73,7 @@ func TestTwoIdentitiesWithOneGatewayNameNeverShareTheObject(t *testing.T) {
 	until(t, "the first team's gateway", func() bool { return e.has(gw) })
 	e.report(gw, true)
 	until(t, "team ready", func() bool { s, _, _ := e.ready("lookup"); return s == "True" })
+	e.quiet(300 * time.Millisecond)
 	before, _ := e.srv.Get("virtualmcpservers", tools, gw)
 	writesBefore := e.requestsOn("PATCH", gw)
 
@@ -507,4 +508,26 @@ func TestTheGatewayOfTheServedVersionIsMadeAgainWhenANewerVersionIsNotReady(t *t
 	if e.served("lookup") == "2" {
 		t.Errorf("version 2 is served with a gateway that is not ready")
 	}
+}
+
+// A late watch event of the draft (no seal yet) must not replace the cache entry that the controller's own seal write made. Before the fix the entry went back
+// to "no fingerprint" and the next pass wrote the gateway again, for nothing (the flake of TestTwoIdentitiesWithOneGatewayNameNeverShareTheObject).
+func TestALateEventOfTheDraftDoesNotUndoTheSeal(t *testing.T) {
+	e := newEnv(t, bigCaps)
+	server, h := e.scene("lookup")
+	e.publishApproved("lookup", "1", server, h)
+	e.start()
+	gw := e.gateway("lookup", "1")
+	until(t, "the gateway", func() bool { return e.has(gw) })
+	e.report(gw, true)
+	until(t, "ready", func() bool { s, _, _ := e.ready("lookup"); return s == "True" })
+	e.quiet(300 * time.Millisecond)
+	hist := e.srv.History("virtualmcpservers", tools, gw)
+	if len(hist) < 2 {
+		t.Fatalf("want at least the draft and the sealed version in the history, have %d", len(hist))
+	}
+	draft := hist[0]
+	before := e.requestsOn("PATCH", gw)
+	e.rec.DeliverForTest(0, draft)
+	stays(t, "no write of the gateway after a late event of the draft", 800*time.Millisecond, func() bool { return e.requestsOn("PATCH", gw) == before })
 }

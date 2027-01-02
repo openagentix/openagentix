@@ -30,6 +30,7 @@ import (
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registryctl"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registrygw"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registrylink"
 	"github.com/openagentix/openagentix/services/control-plane/internal/routes"
 )
 
@@ -99,12 +100,6 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		runtimes[api.RuntimeContainer] = container.New(cat, cl)
 		routeList = &routes.Store{Kube: cl, Namespace: cat.Runtime.Container.GateNamespace, Name: routes.DefaultName}
 	}
-	ctrl := core.New(core.Config{
-		Namespace: cat.Namespaces.Agents, Catalog: cat, Policy: pol,
-		Kube: cl, Secrets: &keys.KubeSecrets{C: cl},
-		Runtime: runtimes[api.RuntimeBuiltin], Runtimes: runtimes, Routes: routeList, Gateway: agentgateway.New(cl, cat.Namespaces.Gateway), Tools: toolhive.NewWithReader(cat, cl),
-		Log: d.Log, Mint: d.Mint, Resync: cfg.Resync, Backoff: cfg.Backoff, MinInterval: cfg.MinInterval, MinRecreateInterval: cfg.MinRecreateInterval,
-	})
 
 	// AgentAccess (ADR 0016): only when the policy has an access block, which the chart renders only for controlPlane.agentAccess.enabled.
 	var accessCtrl *access.Controller
@@ -125,14 +120,37 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 		}
 		if gateways {
 			adapter := toolhive.New(cat)
-			gk, err := registrygw.NewKube(cl, cat.Namespaces.Tools, adapter.GatewayResources(), adapter.GatewaySelector())
+			link, _ := runtimes[api.RuntimeBuiltin].(registrygw.LinkAdapter)
+			var extra []registrygw.NamespacedKind
+			if link != nil {
+				extra = append(extra, registrygw.NamespacedKind{Resource: link.LinkResource(), Namespace: cat.Namespaces.Agents})
+			}
+			gk, err := registrygw.NewKube(cl, cat.Namespaces.Tools, adapter.GatewayResources(), adapter.GatewaySelector(), extra...)
 			if err != nil {
 				return fmt.Errorf("registry gateways: %w", err)
 			}
 			gwCtrl = registrygw.New(registrygw.Config{Reg: regCtrl, Tools: adapter, Kube: gk, Log: d.Log, Backoff: cfg.Backoff, StartSpread: cfg.Backoff, AllowedOrigins: pol.Registry.AllowedRemoteOrigins,
+				Link: link, AgentsNamespace: cat.Namespaces.Agents,
 				Caps: registrygw.Caps{PerNamespace: pol.Registry.Gateways.PerNamespace(), Total: pol.Registry.Gateways.Total()}})
 		}
 	}
+
+	// The agents' side of the registry (ADR 0033 Amendment 10): only when the gateway controller runs, because an agent gets its tools from a gateway.
+	var registryLinker core.RegistryLinker
+	var statusGap time.Duration
+	if gwCtrl != nil {
+		l := registrylink.New(registrylink.Config{Reg: regCtrl, Gateways: gwCtrl, Platform: pol.Registry.PlatformNamespace, Served: pol.Registry.Namespaces, Allow: pol.AllowedProfiles})
+		gwCtrl.OnGatewayChange(l.Touch)
+		registryLinker = l
+		statusGap = time.Second / time.Duration(pol.Registry.StatusRate())
+	}
+	ctrl := core.New(core.Config{
+		Namespace: cat.Namespaces.Agents, Catalog: cat, Policy: pol,
+		Kube: cl, Secrets: &keys.KubeSecrets{C: cl},
+		Runtime: runtimes[api.RuntimeBuiltin], Runtimes: runtimes, Routes: routeList, Gateway: agentgateway.New(cl, cat.Namespaces.Gateway), Tools: toolhive.NewWithReader(cat, cl),
+		Registry: registryLinker, StatusGap: statusGap,
+		Log: d.Log, Mint: d.Mint, Resync: cfg.Resync, Backoff: cfg.Backoff, MinInterval: cfg.MinInterval, MinRecreateInterval: cfg.MinRecreateInterval,
+	})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })

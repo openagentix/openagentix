@@ -211,6 +211,10 @@ type RegistryGateways struct {
 	IdentityConfig string `json:"identityConfig"` // the chart's shared identity settings in the tools namespace
 	Port           int    `json:"port"`
 	PrefixFormat   string `json:"prefixFormat"` // must be "{workload}_": the tool names an agent sees are <entry>_<tool>
+	// LinkTimeout and LinkTokenSeconds are the settings of the link (the runtime's tool server object, one for each gateway, in the agents namespace): how long a
+	// call may take, and the lifetime of the token its callers present (ADR 0033 Amendment 10, point 6). They are the values the chart's own links use.
+	LinkTimeout      string `json:"linkTimeout"`
+	LinkTokenSeconds int    `json:"linkTokenSeconds"`
 	// Peers are the callers a gateway admits (its network policy): the egress proxy of the agent sandboxes and the runtime's controller. At most two.
 	Peers []GatewayPeer `json:"peers"`
 }
@@ -220,6 +224,8 @@ type GatewayPeer struct {
 	Namespace string            `json:"namespace"`
 	PodLabels map[string]string `json:"podLabels"`
 }
+
+var linkTimeoutRE = regexp.MustCompile(`^[1-9][0-9]{0,3}[sm]$`)
 
 var nsLabelNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
@@ -233,6 +239,12 @@ func (g *RegistryGateways) validate() []error {
 	}
 	if g.Port < 1 || g.Port > 65535 {
 		errs = append(errs, errors.New("tools.toolhive.registryGateways.port must be between 1 and 65535"))
+	}
+	if !linkTimeoutRE.MatchString(g.LinkTimeout) {
+		errs = append(errs, errors.New("tools.toolhive.registryGateways.linkTimeout must be a duration such as 60s"))
+	}
+	if g.LinkTokenSeconds < 300 || g.LinkTokenSeconds > 3600 {
+		errs = append(errs, errors.New("tools.toolhive.registryGateways.linkTokenSeconds must be between 300 and 3600"))
 	}
 	if g.PrefixFormat != "{workload}_" {
 		errs = append(errs, errors.New(`tools.toolhive.registryGateways.prefixFormat must be "{workload}_"`))

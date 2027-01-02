@@ -446,3 +446,46 @@ func (a *Adapter) remoteServer(ctx context.Context, ns, name string) (kube.Objec
 	close(f.done)
 	return o, err
 }
+
+// LinkResource is the kind of the link that the registry gateway controller writes for each tool gateway (ADR 0033 Amendment 10, point 6): the runtime's own
+// tool server object, in the agents namespace, named as the gateway. It is the same kind the chart writes for a tool profile, and the only one an agent's tools
+// can point at.
+func (a *Adapter) LinkResource() kube.Resource { return remoteServers }
+
+// LinkSpec is the spec of the link to the gateway at url, for callers whose token has the given audience. The timeout and the lifetime of the token are the
+// chart's (tools.toolhive.registryGateways), the same values its own links use.
+func (a *Adapter) LinkSpec(url, audience string) map[string]any {
+	timeout, seconds := "60s", 3600
+	if t := a.cat.Tools.Toolhive; t != nil && t.RegistryGateways != nil {
+		timeout, seconds = t.RegistryGateways.LinkTimeout, t.RegistryGateways.LinkTokenSeconds
+	}
+	return map[string]any{
+		"description": "a tool gateway of the governed registry",
+		"url":         url,
+		"protocol":    "STREAMABLE_HTTP",
+		"timeout":     timeout,
+		"actorJwt":    map[string]any{"audiences": []any{audience}, "expirationSeconds": int64(seconds)},
+	}
+}
+
+// ToolLinkObject names the object that says which tool server an agent's tools point at (its AgentTemplate): the resource and the name. The core reads it to
+// learn what runs. It is an object the controller made and labelled, and it is read only after the core checked that it is the definition's own.
+func (a *Adapter) ToolLinkObject(definition string) (kube.Resource, string) {
+	return agentTemplates, templateName(definition)
+}
+
+// ToolLinkOf is the name of the tool server that the tools of a rendered AgentTemplate point at. ok is false when it has no tools, or points at anything
+// but a RemoteMCPServer by name.
+func (a *Adapter) ToolLinkOf(o kube.Object) (string, bool) {
+	spec, _ := o["spec"].(map[string]any)
+	tools, _ := spec["tools"].([]any)
+	if len(tools) != 1 {
+		return "", false
+	}
+	t, _ := tools[0].(map[string]any)
+	mcp, _ := t["mcp"].(map[string]any)
+	srv, _ := mcp["server"].(map[string]any)
+	name, _ := srv["name"].(string)
+	kind, _ := srv["kind"].(string)
+	return name, kind == "RemoteMCPServer" && name != ""
+}

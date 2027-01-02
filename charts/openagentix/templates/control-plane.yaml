@@ -140,7 +140,13 @@ rules:
   # declares (condition ToolsAvailable, issue #307). Read-only: the controller never writes it. No list, no watch.
   - apiGroups: [api.kagent.dev]
     resources: [remotemcpservers]
+  {{- if include "oa.regOn" . }}
+    # ADR 0033 Amendment 10: with the registry on the controller also writes one such object for each tool gateway (its link): create, patch, delete, and list and watch
+    # to find its own. A stated widening, in this namespace and on this one kind.
+    verbs: [get, list, watch, create, patch, delete]
+  {{- else }}
     verbs: [get]
+  {{- end }}
   # The virtual key of a built agent: created once with the key in the request body, deleted when it must be replaced. No get, no list, no
   # update: the controller can never read a key back.
   - apiGroups: [""]

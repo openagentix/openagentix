@@ -37,6 +37,20 @@ type PolicyRegistry struct {
 	Quota PolicyRegistryQuota `json:"quota"`
 	// Gateways are the caps of the tool gateways the controller renders (ADR 0033 Amendment 7, point 4). 0 means the default of the ADR (section 7).
 	Gateways PolicyRegistryGateways `json:"gateways"`
+	// AgentStatusRate is the most status patches of AgentDefinitions in one second when a registry event starts the pass (ADR 0033 Amendment 10, point 9).
+	// 0 means the default of 20.
+	AgentStatusRate int `json:"agentStatusRate"`
+}
+
+// DefaultAgentStatusRate is the default of AgentStatusRate.
+const DefaultAgentStatusRate = 20
+
+// StatusRate is the most agent status patches a second (the default when 0).
+func (r *PolicyRegistry) StatusRate() int {
+	if r.AgentStatusRate > 0 {
+		return r.AgentStatusRate
+	}
+	return DefaultAgentStatusRate
 }
 
 // PolicyRegistryGateways are the caps on the tool gateways (one pod each): per served namespace, and in the cluster.
@@ -261,6 +275,9 @@ func (r *PolicyRegistry) validate() []error {
 		if q.v < 0 || q.v > 1000000 {
 			errs = append(errs, fmt.Errorf("registry.quota.%s %d must be between 0 (the default) and 1000000", q.name, q.v))
 		}
+	}
+	if r.AgentStatusRate < 0 || r.AgentStatusRate > 1000 {
+		errs = append(errs, fmt.Errorf("registry.agentStatusRate %d must be between 0 (the default) and 1000", r.AgentStatusRate))
 	}
 	if g := r.Gateways; g.MaxPerNamespace < 0 || g.MaxPerNamespace > 100000 || g.Max < 0 || g.Max > 100000 {
 		errs = append(errs, fmt.Errorf("registry.gateways.maxPerNamespace %d and registry.gateways.max %d must be between 0 (the default) and 100000", g.MaxPerNamespace, g.Max))

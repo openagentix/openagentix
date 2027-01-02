@@ -345,14 +345,24 @@ spec:
           has(variables.cur.spec.modelConfig) && variables.cur.spec.modelConfig.all(k, k in ['name']) &&
           (!has(variables.cur.spec.tools) || variables.cur.spec.tools.all(t, t.all(k, k in ['mcp']) && has(t.mcp) && t.mcp.all(k, k in ['server', 'tools']) && has(t.mcp.server) && t.mcp.server.all(k, k in ['kind', 'name']))) &&
           (!has(variables.cur.spec.skills) || variables.cur.spec.skills.all(s, s.all(k, k in ['name', 'source']) && has(s.source) && s.source.all(k, k in ['oci']))))
+    {{- /* With the registry on (ADR 0033 Amendment 10) an entry may also name the link of a tool gateway (tp-<profile>-<16 hex>) with tool names ts-<server>-<16 hex>_<tool>. */}}
     # Every tool entry is an MCP tool of a profile's RemoteMCPServer, and its tool list is a subset of THAT server's own tools (the profile's), never absent (absent
     # means every tool of the server). kagent-tool-server (which holds a cluster-admin token), kagent-api and the shared vMCP are not on the list. The skills are the
     # digest-pinned references of the catalog (a skill is code that runs in the agent's sandbox).
     - message: "an AgentTemplate written by the control plane may only use the tool servers of the tool profiles, with a subset of that profile's tools, and the skills of the platform catalog"
       expression: |-
         variables.del || (
+{{- if include "oa.regOn" $ }}
+          (!has(variables.cur.spec.tools) || variables.cur.spec.tools.all(t, has(t.mcp.server.kind) && t.mcp.server.kind == 'RemoteMCPServer' && has(t.mcp.server.name) &&
+            has(t.mcp.tools) && type(t.mcp.tools) == list && (
+              (t.mcp.server.name in {{ $servers | toJson }} && t.mcp.tools.all(n, type(n) == string && n in {{ $serverTools | toJson }}[t.mcp.server.name]))
+              || (t.mcp.server.name.matches('^tp-[a-z0-9-]{1,20}-[0-9a-f]{16}$') && variables.cur.spec.tools.size() == 1 && t.mcp.tools.size() <= 300
+                  && t.mcp.tools.all(n, type(n) == string && n.startsWith('ts-') && n.matches('^ts-[a-z0-9-]{1,20}-[0-9a-f]{16}_[A-Za-z0-9_.-]{1,64}$')))
+            ))) &&
+{{- else }}
           (!has(variables.cur.spec.tools) || variables.cur.spec.tools.all(t, has(t.mcp.server.kind) && t.mcp.server.kind == 'RemoteMCPServer' && has(t.mcp.server.name) && t.mcp.server.name in {{ $servers | toJson }} &&
             has(t.mcp.tools) && type(t.mcp.tools) == list && t.mcp.tools.all(n, type(n) == string && n in {{ $serverTools | toJson }}[t.mcp.server.name]))) &&
+{{- end }}
           (!has(variables.cur.spec.skills) || variables.cur.spec.skills.all(s, has(s.source.oci) && s.source.oci in {{ $skillRefs | toJson }})))
     # <agent>-template, on the agent's own ModelConfig gateway-<agent> (the adapter writes spec.modelConfig.name, never a namespace).
     - message: "an AgentTemplate written by the control plane must be named <agent>-template and use the ModelConfig gateway-<agent>"

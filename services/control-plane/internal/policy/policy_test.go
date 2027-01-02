@@ -556,3 +556,43 @@ func TestSecretShapesInCollectionsDestinationsAndSkillVersions(t *testing.T) {
 		}
 	}
 }
+
+// ADR 0033 Amendment 10: with the registry wired (Input.RegistryRefs) a builtin agent may name toolProfileRef; what it gets is the tools of the version, so it lists
+// none, and the features that add the chart's tools are refused with it. The container runtime keeps the refusal.
+func TestToolProfileRefWithTheRegistryOn(t *testing.T) {
+	c, p := load(t)
+	build := func(mut func(*api.AgentDefinition)) []string {
+		d := good()
+		d.Spec.ToolProfile, d.Spec.Tools = "", nil
+		d.Spec.ToolProfileRef = &api.ToolProfileRef{Namespace: "security-tools", Name: "lookup"}
+		p.RequireToolProfile = true // the reference satisfies it
+		if mut != nil {
+			mut(d)
+		}
+		return Validate(Input{Def: d, Catalog: c, Policy: p, Tools: fakeTools{c}, RegistryRefs: true})
+	}
+	if v := build(nil); len(v) != 0 {
+		t.Fatalf("a reference alone is accepted: %q", v)
+	}
+	if v := build(func(d *api.AgentDefinition) { d.Spec.Tools = []string{"osv_query_vulnerability"} }); !has(v, "leave tools empty") {
+		t.Fatalf("tools with a reference: %q", v)
+	}
+	if v := build(func(d *api.AgentDefinition) { d.Spec.Knowledge = api.Knowledge{Enabled: true} }); !has(v, "knowledge adds tools") {
+		t.Fatalf("knowledge with a reference: %q", v)
+	}
+	if v := build(func(d *api.AgentDefinition) { d.Spec.Notify = api.Notify{Enabled: true} }); !has(v, "notify adds tools") {
+		t.Fatalf("notify with a reference: %q", v)
+	}
+	// the registry off: as before
+	d := good()
+	d.Spec.ToolProfile, d.Spec.Tools = "", nil
+	d.Spec.ToolProfileRef = &api.ToolProfileRef{Namespace: "security-tools", Name: "lookup"}
+	if v := Validate(Input{Def: d, Catalog: c, Policy: p, Tools: fakeTools{c}}); !has(v, "not available yet") {
+		t.Fatalf("registry off: %q", v)
+	}
+	// the container runtime: as before, even with the registry on
+	d.Spec.Runtime = api.Runtime{Type: api.RuntimeContainer, Container: &api.ContainerRuntime{Image: "reg.example/x@sha256:" + strings.Repeat("a", 64), Port: 8080}}
+	if v := Validate(Input{Def: d, Catalog: c, Policy: p, Tools: fakeTools{c}, RegistryRefs: true}); !has(v, "toolProfileRef: referring to a registry tool profile is not available yet") {
+		t.Fatalf("container: %q", v)
+	}
+}

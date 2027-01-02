@@ -451,9 +451,13 @@ func TestLabelsNeverDecideAcceptance(t *testing.T) {
 // map it into the table first.
 func TestEveryReasonTheCoreSetsIsInTheTable(t *testing.T) {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "core.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
+	var files []*ast.File
+	for _, name := range []string{"core.go", "registry.go"} {
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
 	}
 	typeOf := func(e ast.Expr) string {
 		if se, ok := e.(*ast.SelectorExpr); ok {
@@ -470,6 +474,8 @@ func TestEveryReasonTheCoreSetsIsInTheTable(t *testing.T) {
 				return api.CondSynced
 			case "CondToolsAvailable":
 				return api.CondToolsAvailable
+			case "CondRegistryCurrent":
+				return api.CondRegistryCurrent
 			}
 		}
 		return ""
@@ -484,53 +490,58 @@ func TestEveryReasonTheCoreSetsIsInTheTable(t *testing.T) {
 	checked := 0
 	// the functions that map a runtime-supplied reason into the table before setting it
 	mapped := map[string]bool{"setReadyFromRuntime": true, "setGen": true, "set": true, "unknownIfAbsent": true,
-		"toolsCondition": true} // toolsCondition checks the runtime's reason with api.ValidReason before setting it
+		"toolsCondition": true, // toolsCondition checks the runtime's reason with api.ValidReason before setting it
+		// registry.go: applyToolStop maps the code of a stop with toolReason (three reasons of the table), setCurrent checks the code with api.ValidReason, and hold
+		// is called with a literal reason of the Ready table only (TestRegistryHoldReasonsAreInTheTable reads the calls)
+		"applyToolStop": true, "setCurrent": true, "hold": true}
 	var fn string
-	ast.Inspect(f, func(n ast.Node) bool {
-		if fd, ok := n.(*ast.FuncDecl); ok {
-			fn = fd.Name.Name
-			return true
-		}
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		var typ, reasonArg = "", ast.Expr(nil)
-		switch sel.Sel.Name {
-		case "set", "setGen":
-			if len(call.Args) >= 3 {
-				typ, reasonArg = typeOf(call.Args[0]), call.Args[2]
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if fd, ok := n.(*ast.FuncDecl); ok {
+				fn = fd.Name.Name
+				return true
 			}
-		case "unknownIfAbsent":
-			if len(call.Args) >= 2 {
-				typ, reasonArg = typeOf(call.Args[0]), call.Args[1]
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
 			}
-		default:
-			return true
-		}
-		if typ == "" {
-			if !mapped[fn] { // the helpers take the type as a parameter; their callers are checked
-				t.Errorf("%s: a condition set with a type that is not an api.Cond* constant", fset.Position(call.Pos()))
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			var typ, reasonArg = "", ast.Expr(nil)
+			switch sel.Sel.Name {
+			case "set", "setGen":
+				if len(call.Args) >= 3 {
+					typ, reasonArg = typeOf(call.Args[0]), call.Args[2]
+				}
+			case "unknownIfAbsent":
+				if len(call.Args) >= 2 {
+					typ, reasonArg = typeOf(call.Args[0]), call.Args[1]
+				}
+			default:
+				return true
+			}
+			if typ == "" {
+				if !mapped[fn] { // the helpers take the type as a parameter; their callers are checked
+					t.Errorf("%s: a condition set with a type that is not an api.Cond* constant", fset.Position(call.Pos()))
+				}
+				return true
+			}
+			r, isLit := lit(reasonArg)
+			if !isLit {
+				if !mapped[fn] {
+					t.Errorf("%s: reason of %s is not a literal and %s is not a function that maps it into the table", fset.Position(call.Pos()), typ, fn)
+				}
+				return true
+			}
+			checked++
+			if !api.ValidReason(typ, r) {
+				t.Errorf("%s: the code sets %s reason %q, which is not in the table (api/reasons.go)", fset.Position(call.Pos()), typ, r)
 			}
 			return true
-		}
-		r, isLit := lit(reasonArg)
-		if !isLit {
-			if !mapped[fn] {
-				t.Errorf("%s: reason of %s is not a literal and %s is not a function that maps it into the table", fset.Position(call.Pos()), typ, fn)
-			}
-			return true
-		}
-		checked++
-		if !api.ValidReason(typ, r) {
-			t.Errorf("%s: the code sets %s reason %q, which is not in the table (api/reasons.go)", fset.Position(call.Pos()), typ, r)
-		}
-		return true
-	})
+		})
+	}
 	if checked < 20 {
 		t.Fatalf("the scan looked at only %d calls: the test is broken", checked)
 	}

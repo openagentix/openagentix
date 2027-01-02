@@ -66,6 +66,9 @@ type Input struct {
 	Earlier []string
 	// EarlierContainers is how many of those use the container runtime (policy.runtimes.container.maxAgents counts them).
 	EarlierContainers int
+	// RegistryRefs is true when the controller resolves toolProfileRef (the registry is on and the core has a linker). Only then is a toolProfileRef of a
+	// builtin agent accepted here; the registry itself decides whether it may be used (ADR 0033 Amendment 10). A container agent never gets it.
+	RegistryRefs bool
 }
 
 // Validate returns the violations, in a fixed order; empty means accepted.
@@ -151,9 +154,24 @@ func Validate(in Input) []string {
 		}
 	}
 
-	// ADR 0033: a reference to a registry tool profile is refused on every runtime until the controller acts on it (never silently ignored)
-	if s.ToolProfileRef != nil {
-		add("toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile")
+	// ADR 0033: a reference to a registry tool profile is refused on every runtime until the controller acts on it (never silently ignored). The builtin
+	// runtime accepts it when the registry is on (Amendment 10): the agent then gets every tool of the version, so it lists none itself, and the features that
+	// add the chart's tools to a profile are not available with it.
+	if ref := s.ToolProfileRef; ref != nil {
+		switch {
+		case container || !in.RegistryRefs:
+			add("toolProfileRef: referring to a registry tool profile is not available yet; use toolProfile")
+		default:
+			if len(s.Tools) > 0 {
+				add("toolProfileRef: the agent gets every tool of the profile version, so leave tools empty")
+			}
+			if s.Knowledge.Enabled {
+				add("toolProfileRef: knowledge adds tools of the platform's profiles and is not available with a registry tool profile yet; use toolProfile")
+			}
+			if s.Notify.Enabled {
+				add("toolProfileRef: notify adds tools of the platform's profiles and is not available with a registry tool profile yet; use toolProfile")
+			}
+		}
 	}
 
 	// model
@@ -204,7 +222,7 @@ func validateBuiltin(in Input, add func(string, ...any)) {
 			add("%s adds tools, so it needs a toolProfile: the shared tool server filters on the client side only", what)
 		}
 	}
-	if s.ToolProfile == "" {
+	if s.ToolProfile == "" && !(s.ToolProfileRef != nil && in.RegistryRefs) {
 		switch {
 		case len(s.Tools) > 0:
 			add("the definition lists tools but names no toolProfile: the shared tool server filters on the client side only")

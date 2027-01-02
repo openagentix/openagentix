@@ -176,6 +176,13 @@ func (s *Server) Requests() []Request {
 	return append([]Request(nil), s.log...)
 }
 
+// ResetRequests empties the request log, so that a test can count what one step of its own sent.
+func (s *Server) ResetRequests() {
+	s.mu.Lock()
+	s.log = nil
+	s.mu.Unlock()
+}
+
 // DryRun says whether the request asked for a dry run (dryRun=All): the API server runs authorization, admission and validation for it and stores nothing.
 func (r Request) DryRun() bool {
 	v, _ := url.ParseQuery(r.Query)
@@ -193,6 +200,19 @@ func (s *Server) matching(method, sub string, dry bool) []Request {
 	for _, r := range s.Requests() {
 		if r.Method == method && strings.Contains(r.Path, sub) && r.DryRun() == dry {
 			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// History returns, oldest first, every version of one object that an event of the server carried (added, modified, deleted). A test uses it to replay a late event.
+func (s *Server) History(plural, ns, name string) []Object {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Object
+	for _, ev := range s.events[plural+"/"+ns] {
+		if meta(ev.obj)["name"] == name {
+			out = append(out, deepCopy(ev.obj))
 		}
 	}
 	return out

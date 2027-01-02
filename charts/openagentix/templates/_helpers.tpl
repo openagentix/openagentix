@@ -625,10 +625,11 @@ reach a vMCP or an unauthenticated backend proxy around the profile. */}}
 
 {{/* The registry block of the policy file the controller reads (only with the registry on; catalog.PolicyRegistry): the served namespaces, the modes, the identity lists and the deny list. */}}
 {{- define "oa.regPolicyFile" -}}
+{{- $r2 := (((.Values.controlPlane | default dict).registry) | default dict) -}}
 {{- $r := ((.Values.controlPlane | default dict).policy | default dict).registry | default dict -}}
 {{- $a := $r.approval | default dict -}}
 {{- $b := $r.blocked | default dict -}}
-{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) "allowedRemoteOrigins" ($r.allowedRemoteOrigins | default list) "quota" (include "oa.regQuota" . | fromJson) "gateways" (include "oa.regGatewayCaps" . | fromJson) | toJson -}}
+{{- dict "platformNamespace" (include "oa.cpNamespace" .) "namespaces" (include "oa.regNamespaces" . | fromJsonArray) "approval" (dict "defaultMode" ($a.defaultMode | default "self") "namespaces" ($a.namespaces | default dict)) "platformApproverIdentities" ($r.platformApproverIdentities | default list) "breakGlassIdentities" ($r.breakGlassIdentities | default list) "gitOpsIdentities" ($r.gitOpsIdentities | default list) "blocked" (dict "digests" ($b.digests | default list) "origins" ($b.origins | default list)) "allowedRemoteOrigins" ($r.allowedRemoteOrigins | default list) "quota" (include "oa.regQuota" . | fromJson) "gateways" (include "oa.regGatewayCaps" . | fromJson) "agentStatusRate" (int64 (default 20 $r2.agentStatusRate)) | toJson -}}
 {{- end -}}
 
 {{/* The caps of the tool gateways the controller renders (ADR 0033 Amendment 7, point 4), as JSON {maxPerNamespace, max}. The defaults are the design targets of section 7. */}}
@@ -643,7 +644,7 @@ chart's shared identity settings, the port, the prefix and the two callers a gat
 {{- $n := .Values.networkPolicy -}}
 {{- $peers := list (dict "namespace" $n.substrate.namespace "podLabels" $n.substrate.egressPodLabels) -}}
 {{- if .Values.kagent.enabled }}{{ $peers = append $peers (dict "namespace" .Values.kagent.namespace "podLabels" $n.controllerPodLabels) }}{{ end -}}
-{{- dict "role" "openagentix-registry-gateway" "identityConfig" .Values.mcp.virtual.incomingAuth.oidc.name "port" (int .Values.mcp.virtual.port) "prefixFormat" .Values.mcp.virtual.prefixFormat "peers" $peers | toJson -}}
+{{- dict "role" "openagentix-registry-gateway" "identityConfig" .Values.mcp.virtual.incomingAuth.oidc.name "port" (int .Values.mcp.virtual.port) "prefixFormat" .Values.mcp.virtual.prefixFormat "linkTimeout" (toString .Values.kagent.remoteMCPServer.timeout) "linkTokenSeconds" (int .Values.mcp.virtual.incomingAuth.oidc.tokenExpirationSeconds) "peers" $peers | toJson -}}
 {{- end -}}
 
 {{/* The object counts of the ResourceQuota of a served namespace (controlPlane.registry.quota), as JSON {toolServers, toolServerVersions, toolProfiles, toolProfileVersions, registryApprovals}. The defaults are the design targets of ADR 0033 section 7. */}}
@@ -675,6 +676,9 @@ chart's shared identity settings, the port, the prefix and the two callers a gat
 {{- end -}}
 {{- end -}}
 {{- if gt (int64 (index (include "oa.regGatewayCaps" . | fromJson) "maxPerNamespace")) (int64 (index (include "oa.regGatewayCaps" . | fromJson) "max")) }}{{ fail "controlPlane.registry.maxGatewaysPerNamespace must not be more than controlPlane.registry.maxGateways" }}{{ end -}}
+{{- if hasKey $r "agentStatusRate" -}}
+{{- if not (and (or (kindIs "float64" $r.agentStatusRate) (kindIs "int64" $r.agentStatusRate) (kindIs "int" $r.agentStatusRate)) (eq (float64 (int64 $r.agentStatusRate)) (float64 $r.agentStatusRate)) (ge (int64 $r.agentStatusRate) 1) (le (int64 $r.agentStatusRate) 1000)) }}{{ fail (printf "controlPlane.registry.agentStatusRate must be a whole number from 1 to 1000, got %v" $r.agentStatusRate) }}{{ end -}}
+{{- end -}}
 {{- $qt := $r.quota | default dict -}}
 {{- if not (kindIs "map" $qt) }}{{ fail "controlPlane.registry.quota must be a map of the five counts: toolServers, toolServerVersions, toolProfiles, toolProfileVersions, registryApprovals" }}{{ end -}}
 {{- range $k, $v := $qt -}}
@@ -1492,7 +1496,8 @@ other guard must look at the request. */ -}}
 guards are both made from it, so a kind cannot be released by the step-aside and be missing from the guard that judges it (a same-named resource of another
 group was, in the first version). It is a JSON list of {group, resources}. */ -}}
 {{- define "oa.regGatewayKinds" -}}
-{{- toJson (list (dict "group" "toolhive.stacklok.dev" "resources" (list "virtualmcpservers" "mcpgroups" "mcpserverentries" "mcpexternalauthconfigs")) (dict "group" "" "resources" (list "serviceaccounts")) (dict "group" "rbac.authorization.k8s.io" "resources" (list "rolebindings")) (dict "group" "networking.k8s.io" "resources" (list "networkpolicies"))) -}}
+{{- $t := .Values.mcp.namespace -}}
+{{- toJson (list (dict "group" "toolhive.stacklok.dev" "namespace" $t "resources" (list "virtualmcpservers" "mcpgroups" "mcpserverentries" "mcpexternalauthconfigs")) (dict "group" "" "namespace" $t "resources" (list "serviceaccounts")) (dict "group" "rbac.authorization.k8s.io" "namespace" $t "resources" (list "rolebindings")) (dict "group" "networking.k8s.io" "namespace" $t "resources" (list "networkpolicies")) (dict "group" "api.kagent.dev" "namespace" .Values.kagent.namespace "link" true "resources" (list "remotemcpservers"))) -}}
 {{- end -}}
 
 {{- /* The operations the gateway guard matches, as a JSON list: ONE list. The guard's resourceRules and the step-aside are both made from it, so an operation that the
@@ -1506,8 +1511,18 @@ gateway guard does not judge (a CONNECT) is never released from the other guards
 {{- $pairs := list -}}
 {{- range $k := (include "oa.regGatewayKinds" . | fromJsonArray) -}}
 {{- $rs := list -}}{{- range $r := $k.resources -}}{{- $rs = append $rs (printf "'%s'" $r) -}}{{- end -}}
-{{- $pairs = append $pairs (printf "(request.resource.group == '%s' && request.resource.resource in [%s])" $k.group (join ", " $rs)) -}}
+{{- $pairs = append $pairs (printf "(request.namespace == %s && request.resource.group == '%s' && request.resource.resource in [%s])" ($k.namespace | toJson) $k.group (join ", " $rs)) -}}
 {{- end -}}
 {{- $ops := list -}}{{- range $op := (include "oa.regGatewayOperations" . | fromJsonArray) -}}{{- $ops = append $ops (printf "'%s'" $op) -}}{{- end -}}
-{{- printf "!((!has(request.subResource) || request.subResource == '') && request.operation in [%s] && request.namespace == %s && (%s) && has(%s.metadata.labels) && 'openagentix.io/registry-gateway' in %s.metadata.labels && 'app.kubernetes.io/managed-by' in %s.metadata.labels && %s.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane')" (join ", " $ops) (.Values.mcp.namespace | toJson) (join " || " $pairs) $o $o $o $o -}}
+{{- printf "!((!has(request.subResource) || request.subResource == '') && request.operation in [%s] && (%s) && has(%s.metadata.labels) && 'openagentix.io/registry-gateway' in %s.metadata.labels && 'app.kubernetes.io/managed-by' in %s.metadata.labels && %s.metadata.labels['app.kubernetes.io/managed-by'] == 'openagentix-control-plane')" (join ", " $ops) (join " || " $pairs) $o $o $o $o -}}
+{{- end -}}
+
+{{- /* Where the identity policy looks: each kind of oa.regGatewayKinds in its own namespace (the tools namespace, and the agents namespace for the link). */ -}}
+{{- define "oa.regGatewayPlaces" -}}
+{{- $pairs := list -}}
+{{- range $k := (include "oa.regGatewayKinds" . | fromJsonArray) -}}
+{{- $rs := list -}}{{- range $r := $k.resources -}}{{- $rs = append $rs (printf "'%s'" $r) -}}{{- end -}}
+{{- $pairs = append $pairs (printf "(request.namespace == %s && request.resource.group == '%s' && request.resource.resource in [%s])" ($k.namespace | toJson) $k.group (join ", " $rs)) -}}
+{{- end -}}
+{{- join " || " $pairs -}}
 {{- end -}}

@@ -567,7 +567,7 @@ func TestChartProfilesAreListedButNeverResolved(t *testing.T) {
 // The tools adapter's settings for the registry's tool gateways (ADR 0033 Amendment 7): present only with the registry on, and checked at load.
 func TestRegistryGatewaySettingsLoadAndAreChecked(t *testing.T) {
 	base, _ := os.ReadFile("../../testdata/catalog.json")
-	good := `"registryGateways": {"role": "openagentix-registry-gateway", "identityConfig": "substrate-actor-jwt", "port": 4483, "prefixFormat": "{workload}_",
+	good := `"registryGateways": {"role": "openagentix-registry-gateway", "identityConfig": "substrate-actor-jwt", "port": 4483, "prefixFormat": "{workload}_", "linkTimeout": "60s", "linkTokenSeconds": 3600,
       "peers": [{"namespace": "ate-system", "podLabels": {"app": "atenet-egress"}}, {"namespace": "kagent", "podLabels": {"app.kubernetes.io/name": "kagent"}}]}, `
 	with := func(rg string) string { return strings.Replace(string(base), `"profiles": [`, rg+`"profiles": [`, 1) }
 	c, err := LoadCatalog(write(t, with(good)))
@@ -586,6 +586,8 @@ func TestRegistryGatewaySettingsLoadAndAreChecked(t *testing.T) {
 		"bad role":           {`"role": "openagentix-registry-gateway"`, `"role": "a/b"`, "role"},
 		"no identity config": {`"identityConfig": "substrate-actor-jwt"`, `"identityConfig": ""`, "identityConfig"},
 		"bad port":           {`"port": 4483`, `"port": 0`, "port"},
+		"bad link timeout":   {`"linkTimeout": "60s"`, `"linkTimeout": "a b"`, "linkTimeout"},
+		"low token lifetime": {`"linkTokenSeconds": 3600`, `"linkTokenSeconds": 10`, "linkTokenSeconds"},
 		"prefix":             {`"prefixFormat": "{workload}_"`, `"prefixFormat": "{workload}-"`, "prefixFormat"},
 		"no peers":           {`"peers": [{"namespace": "ate-system", "podLabels": {"app": "atenet-egress"}}, {"namespace": "kagent", "podLabels": {"app.kubernetes.io/name": "kagent"}}]`, `"peers": []`, "peers"},
 		"three peers":        {`{"namespace": "kagent", "podLabels": {"app.kubernetes.io/name": "kagent"}}]`, `{"namespace": "kagent", "podLabels": {"app.kubernetes.io/name": "kagent"}}, {"namespace": "x", "podLabels": {"a": "b"}}]`, "peers"},
