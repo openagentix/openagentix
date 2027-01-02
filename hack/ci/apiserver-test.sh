@@ -887,7 +887,12 @@ kubectl get namespace "$RGT" >/dev/null 2>&1 || kubectl create namespace "$RGT" 
 RGARGS=("${ARGS[@]}" --set controlPlane.registry.enabled=true --set mcp.virtual.ownServiceAccounts=true --set mcp.serversNamespace=mcp-servers
         --set "controlPlane.registry.namespaces={openagentix-system,$RGT}"
         --set 'controlPlane.policy.registry.platformApproverIdentities={system:serviceaccount:openagentix-system:platform-applier}'
-        --set 'controlPlane.policy.registry.breakGlassIdentities={break-glass-admin}')
+        --set 'controlPlane.policy.registry.breakGlassIdentities={break-glass-admin}'
+        # the chart seeds its tool servers into the registry and takes an image by digest only (ADR 0033 Amendment 11): the two default servers, by digest
+        --set mcp.servers[0].name=fetch --set mcp.servers[0].port=8080
+        --set mcp.servers[0].image=ghcr.io/stackloklabs/gofetch/server@sha256:d56aa500838435127d77b1123648460ca1086b795186d7afc621b1c3ae0dd18c
+        --set mcp.servers[1].name=osv --set mcp.servers[1].port=8080
+        --set mcp.servers[1].image=ghcr.io/stackloklabs/osv-mcp/server@sha256:480569fef607f85bc02217ffbf0c5b87a4cd38e2c20712b5a348a7386d0cfd03)
 helm "${RGARGS[@]}" | yq -c 'select(.!=null)' > "$TMP/rg.jsonl"
 # the tools namespace of the registry gateways (ADR 0033 Amendment 7): the gateway Role is rendered there, and it must exist before the Roles are applied
 TNS=$(jq -r 'select(.kind=="Role" and .metadata.name=="openagentix-registry-gateway")|.metadata.namespace' "$TMP/rg.jsonl")

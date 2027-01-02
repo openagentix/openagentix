@@ -1,0 +1,36 @@
+# Values of tests/registry-seeds.sh (ADR 0033 section 6 and Amendment 11): the registry on, two tool servers by digest (one that a profile uses and one that no profile
+# uses), one endpoint, and three profiles (one on the server, one on the endpoint, one that lists the knowledge base and so is not seeded).
+controlPlane:
+  enabled: true
+  registry: {enabled: true}
+  apiServerCIDRs: [172.18.0.0/24]
+  policy:
+    registry:
+      platformApproverIdentities: [kubernetes-admin]
+networkPolicy: {enabled: true}
+mcp:
+  serversNamespace: mcp-servers
+  virtual: {ownServiceAccounts: true}
+  servers:
+    - name: osv
+      image: ghcr.io/stackloklabs/osv-mcp/server@sha256:480569fef607f85bc02217ffbf0c5b87a4cd38e2c20712b5a348a7386d0cfd03
+      port: 8080
+    - name: fetch
+      image: ghcr.io/stackloklabs/gofetch/server@sha256:d56aa500838435127d77b1123648460ca1086b795186d7afc621b1c3ae0dd18c
+      port: 8080
+  endpoints:
+    - name: records
+      url: http://records.records-ns.svc.cluster.local:8080/mcp
+      group: disputes
+      auth: {header: {name: Authorization, secret: {name: records-mcp-auth, key: value}}}
+      ingress: {podSelector: {app: records}, port: 8080}
+  profiles:
+    - name: lookup
+      tools: {osv: [query_vulnerability, get_vulnerability]}
+    - name: lookup-more
+      codeMode: true
+      tools: {osv: [query_vulnerability]}
+    - name: cases
+      tools: {records: [list_cases, get_case]}
+    - name: with-kb
+      tools: {osv: [query_vulnerability], knowledge: [kb_search]}

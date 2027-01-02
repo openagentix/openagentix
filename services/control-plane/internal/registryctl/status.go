@@ -70,7 +70,7 @@ func (c *Controller) itemStatus(k Key, res registry.ItemResult, snap snapshot, s
 	if o == nil {
 		o = &obj{}
 	}
-	status, reason, msg := readyOf(k.Kind, res, snap.facts)
+	status, reason, msg := readyOf(k.Kind, res, snap.facts, c.seededVersion(k.NS, res.Served))
 	conds := c.conditions(k.Kind, o, stamp, api.Condition{Type: "Ready", Status: status, Reason: reason, Message: msg})
 	base := api.RegistryStatusBase{ObservedGeneration: o.Gen, Conditions: conds}
 	if k.Kind == api.ToolServerKind {
@@ -84,10 +84,13 @@ func (c *Controller) itemStatus(k Key, res registry.ItemResult, snap snapshot, s
 // tool gateway can report on it", and the gateways report per profile, not per server (the versions say reachable). A ToolProfile's promise needs a rendered
 // tool gateway that reports ready: with no facts from the gateway controller it is Unknown, never True; with them it is True when the served version's gateway
 // is ready, and False with NotRendered or GatewayNotReady otherwise.
-func readyOf(kind string, res registry.ItemResult, facts *GatewayFacts) (status, reason, msg string) {
+func readyOf(kind string, res registry.ItemResult, facts *GatewayFacts, seeded bool) (status, reason, msg string) {
 	switch {
 	case res.Code == registry.CodeReady && kind == api.ToolServerKind:
 		return "True", "Ready", res.Message
+	case res.Code == registry.CodeReady && seeded:
+		// a chart-seeded version: its tool gateway is the chart's, which this controller does not read, so the fact is unknown and not a guess (ADR 0033 Amendment 11)
+		return "Unknown", "GatewayUnknown", "the version " + res.Served + " is seeded by the chart: it is served, and its tool gateway is the chart's own, which this controller does not read"
 	case res.Code == registry.CodeReady:
 		return profileReady(res, facts)
 	case res.Code == registry.CodeUnknown:

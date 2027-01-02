@@ -1148,6 +1148,14 @@ if [ "${SKIP_SKILL:-0}" != 1 ] && jq -e 'select(.kind=="AgentTemplate")|.spec.sk
   echo "skill pinned at $REG/skills/openagentix-canary@$DIGEST"
 fi
 
+# --- 5b. the registry: its guards, its kinds and its quotas before the chart, when the chart seeds objects of those kinds (ADR 0033 Amendment 11, point 9) ----
+# Helm builds every object of a release before it creates any, so it cannot create a tool server in the release that creates the tool server kind ("no matches for
+# kind"), and a quota that counts a kind has no status for minutes after the kind appears. hack/registry-first.sh makes that ground from this same render: the platform
+# namespace, then the registry guard policies and their bindings (so the kinds never exist without their guard, and a Helm that fails later finds the guard in force),
+# then the five CRDs, then the quotas, each waited for. The guard admits the user who runs this script only when it is listed in
+# controlPlane.policy.registry.platformApproverIdentities (the chart refuses the render otherwise). Nothing runs with the registry off.
+printf '%s\n' "$RENDERED" | KUBECTL=$K KUBE_CONTEXT=$CTX RELEASE=$RELEASE RELEASE_NS=$RELEASE_NS bash hack/registry-first.sh || die "the registry's guards, kinds and quotas could not be made before the chart (see above). The chart was not applied."
+
 # --- 6a. adopt hand-applied objects the chart now owns (label + annotations; nothing is deleted or recreated) ----
 # PodDisruptionBudgets are never adopted (ADR 0024): no earlier chart had them, so one that exists is someone else's, and Helm stops on a same-name budget
 # instead of overwriting it. hack/pdb-check.sh (above) already stopped the install for one that selects our pods.

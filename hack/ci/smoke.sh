@@ -2,6 +2,8 @@
 # Smoke test of the quick start (ADR 0014), run after `PROFILE=quickstart ./install.sh`. Needs kubectl (pointing at the cluster), jq, curl.
 #   1. the agent `quickstart` is Ready, and kagent's own RemoteMCPServer kagent-api is Accepted (the controller reaches itself)
 #   1b. Service model-gateway in agentgateway-system has spec.type ClusterIP (ADR 0023)
+#   1c. with the registry on: the quick start's profile is a seeded registry item, approved by hash and served, and pins an approved server (ADR 0033 Amendment 11);
+#       skipped (and counted) with the registry off, the default. SMOKE_REGISTRY_ONLY=1 runs only this check.
 #   2. a question is answered through the A2A gate, with a tool call through the tool profile (hack/ask.sh)
 #   3. a tool that the profile does not offer gets no data (the tool profile refuses it)
 #   4. a definition that the policy forbids is refused (Accepted=False) and no agent is built for it
@@ -20,6 +22,28 @@ ok(){ pass=$((pass+1)); printf 'ok    %s\n' "$1"; }
 bad(){ fail=$((fail+1)); printf 'FAIL  %s\n' "$1" >&2; [ -z "${2:-}" ] || printf '      %s\n' "$2" >&2; }
 check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected '$3', got '$2'"; fi; }
 
+# 1c. With the registry on (controlPlane.registry.enabled, ADR 0033), the chart seeds the quick start's tool server and profile as registry items with platform approvals
+# (section 6 and Amendment 11). Routing the string spec.toolProfile through the registry is a later change: today the agent's profile is still resolved through the
+# controller's catalog, so this checks what is true now: the profile the agent names exists as a seeded item, is approved by hash, is served, and pins an approved server.
+registry_check() {
+  RNSP=${SMOKE_PLATFORM_NAMESPACE:-openagentix-system}
+  if $K get crd toolprofiles.openagentix.io >/dev/null 2>&1; then
+    QSP=$($K get agentdefinition quickstart -n "$NS" -o jsonpath='{.spec.toolProfile}' 2>/dev/null)
+    SPS=$($K get toolprofile.openagentix.io "$QSP" -n "$RNSP" -o jsonpath='{.status.servedVersion}' 2>/dev/null)
+    check "the quick start profile $QSP is a seeded registry profile and the registry serves a chart- version of it" "$(printf '%s' "$SPS" | grep -cE '^chart-[0-9a-f]{8}$')" 1
+    PVS=$($K get toolprofileversion.openagentix.io "$QSP.$SPS" -n "$RNSP" -o json 2>/dev/null)
+    check "the served version is Approved and Accepted" "$(jq -r '[.status.state, (.status.conditions[]?|select(.type=="Accepted")|.status)]|join(" ")' <<<"$PVS" 2>/dev/null)" "Approved True"
+    check "the approval that counts is a platform approval named after the hash" "$(jq -r '.status.approvals[0] as $a|($a|startswith("chart-")) and ($a=="chart-"+(.status.hash|sub("^sha256:";"")))' <<<"$PVS" 2>/dev/null)" true
+    SSN=$(jq -r '.spec.servers[0].toolServerVersion.name' <<<"$PVS" 2>/dev/null)
+    check "the server version that the profile pins is Approved" "$($K get toolserverversion.openagentix.io "$SSN" -n "$RNSP" -o jsonpath='{.status.state}' 2>/dev/null)" Approved
+  else
+    smoke_skip 4 "the registry is off (controlPlane.registry.enabled is false, the default): the quick start's tool server and profile are not seeded registry items"
+  fi
+}
+
+# SMOKE_REGISTRY_ONLY=1 runs only this check (the registry live job: its tool gateways trust the API server's tokens, so the checks that ask a question do not apply there).
+if [ "${SMOKE_REGISTRY_ONLY:-0}" = 1 ]; then echo "# 1c. the seeded registry items"; registry_check; echo; smoke_summary; [ "$fail" -eq 0 ]; exit; fi
+
 echo "# 1. agent"
 $K wait agentdefinition/quickstart -n "$NS" --for=condition=Ready --timeout=300s >/dev/null 2>&1 && ok "AgentDefinition quickstart is Ready" || bad "AgentDefinition quickstart is not Ready" "$($K get agentdefinition quickstart -n "$NS" -o jsonpath='{.status.conditions}' 2>&1)"
 $K wait agent/quickstart -n "$NS" --for=condition=Ready --timeout=300s >/dev/null 2>&1 && ok "agent quickstart is Ready" || bad "agent quickstart is not Ready"
@@ -30,6 +54,9 @@ $K wait remotemcpserver/kagent-api -n "$NS" --for=condition=Accepted --timeout=9
 
 # ADR 0023: the model gateway Service is ClusterIP by default (no public IP). The chart sets it through AgentgatewayParameters; this reads the live Service.
 check "Service model-gateway in agentgateway-system is ClusterIP (ADR 0023)" "$($K get service model-gateway -n agentgateway-system -o jsonpath='{.spec.type}' 2>/dev/null)" ClusterIP
+
+echo "# 1c. the seeded registry items (with the registry on)"
+registry_check
 
 echo "# 2. a question through the gate, answered with a tool call"
 ANS=$(hack/ask.sh quickstart "Look up known vulnerabilities of lodash 4.17.20 (npm)" 2>&1); RC=$?

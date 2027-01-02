@@ -379,3 +379,28 @@ func TestReadyzNamesTheNamespaceWhosePhaseWasNeverRead(t *testing.T) {
 		t.Fatal("did not shut down")
 	}
 }
+
+// The origins of the chart's seeded endpoints reach the status controller only (ADR 0033 Amendment 11, point 7). The tool gateway controller is given the operator's
+// list and nothing else: it never sees a seed origin, so no gateway of a team can be made private by one, and a seeded version gets no gateway from it.
+func TestTheGatewayControllerIsGivenOnlyTheOperatorsOrigins(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gw string
+	for _, l := range strings.Split(string(src), "\n") {
+		if strings.Contains(l, "registrygw.New(") {
+			gw = l
+		}
+	}
+	if gw == "" {
+		t.Fatal("the call of registrygw.New is not found: update this test with the code")
+	}
+	if !strings.Contains(gw, "AllowedOrigins: pol.Registry.AllowedRemoteOrigins") || strings.Contains(gw, "seedOrigins") || strings.Contains(gw, "SeedOrigins") {
+		t.Errorf("the gateway controller must get pol.Registry.AllowedRemoteOrigins and no seed origin: %s", gw)
+	}
+	n := strings.Count(string(src), "seedOrigins")
+	if n != 3 { // the declaration, the catalog assignment and the status controller's config: nowhere else
+		t.Errorf("seedOrigins is used %d times in main.go, want 3 (declaration, assignment, registryctl.Config): check that no other consumer got it", n)
+	}
+}

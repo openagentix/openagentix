@@ -1,0 +1,85 @@
+{
+ "description": "Fixed vectors of oa-registry hash: a version object as YAML, and the hash of its stored spec (or the error text it must contain). Made with an independent Python implementation of ADR 0033 'The hash'.",
+ "vectors": [
+  {
+   "name": "server-remote-html-escape",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServerVersion\nmetadata:\n  name: vulndb.1.4.0\n  namespace: security-tools\nspec:\n  toolServer: vulndb\n  version: \"1.4.0\"\n  publishedBy: \"user:example-publisher\"\n  source:\n    remote:\n      url: \"https://mcp.vulndb.example/mcp?a=1&b=<x>&c=>\"\n      transport: streamable-http\n      credential: {header: Authorization, key: value}\n  tools:\n    - {name: query_vulnerability, effect: read}\n",
+   "hash": "sha256:a7866f8d36097d5f11ef730f1a72d960fa78bab33d6f3c53b0e5ce13665676be",
+   "canonical": "{\"publishedBy\":\"user:example-publisher\",\"source\":{\"remote\":{\"credential\":{\"header\":\"Authorization\",\"key\":\"value\"},\"transport\":\"streamable-http\",\"url\":\"https://mcp.vulndb.example/mcp?a=1\\u0026b=\\u003cx\\u003e\\u0026c=\\u003e\"}},\"toolServer\":\"vulndb\",\"tools\":[{\"effect\":\"read\",\"name\":\"query_vulnerability\"}],\"version\":\"1.4.0\"}",
+   "why": "& < > in a URL become \\u0026 \\u003c \\u003e"
+  },
+  {
+   "name": "server-remote-key-order-and-layout",
+   "input": "kind: ToolServerVersion\napiVersion: openagentix.io/v1alpha1\nspec:\n  tools:\n    - effect: read\n      name: query_vulnerability\n  source:\n    remote:\n      credential: {key: value, header: Authorization}\n      transport: streamable-http\n      url: \"https://mcp.vulndb.example/mcp?a=1&b=<x>&c=>\"\n  publishedBy: \"user:example-publisher\"\n  version: \"1.4.0\"\n  toolServer: vulndb\nmetadata: {name: vulndb.1.4.0, namespace: security-tools}\n",
+   "hash": "sha256:a7866f8d36097d5f11ef730f1a72d960fa78bab33d6f3c53b0e5ce13665676be",
+   "canonical": "{\"publishedBy\":\"user:example-publisher\",\"source\":{\"remote\":{\"credential\":{\"header\":\"Authorization\",\"key\":\"value\"},\"transport\":\"streamable-http\",\"url\":\"https://mcp.vulndb.example/mcp?a=1\\u0026b=\\u003cx\\u003e\\u0026c=\\u003e\"}},\"toolServer\":\"vulndb\",\"tools\":[{\"effect\":\"read\",\"name\":\"query_vulnerability\"}],\"version\":\"1.4.0\"}",
+   "why": "the same content in another key order and layout"
+  },
+  {
+   "name": "server-null-is-dropped",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServerVersion\nmetadata: {name: vulndb.1.4.0}\nspec:\n  toolServer: vulndb\n  version: \"1.4.0\"\n  publishedBy: \"user:example-publisher\"\n  source:\n    image: null\n    remote:\n      url: \"https://mcp.vulndb.example/mcp?a=1&b=<x>&c=>\"\n      transport: streamable-http\n      credential: {header: Authorization, key: value}\n  tools:\n    - {name: query_vulnerability, effect: read}\n",
+   "hash": "sha256:a7866f8d36097d5f11ef730f1a72d960fa78bab33d6f3c53b0e5ce13665676be",
+   "canonical": "{\"publishedBy\":\"user:example-publisher\",\"source\":{\"remote\":{\"credential\":{\"header\":\"Authorization\",\"key\":\"value\"},\"transport\":\"streamable-http\",\"url\":\"https://mcp.vulndb.example/mcp?a=1\\u0026b=\\u003cx\\u003e\\u0026c=\\u003e\"}},\"toolServer\":\"vulndb\",\"tools\":[{\"effect\":\"read\",\"name\":\"query_vulnerability\"}],\"version\":\"1.4.0\"}",
+   "why": "a null member is dropped, as the API server drops it"
+  },
+  {
+   "name": "server-image-seeded",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServerVersion\nmetadata: {name: osv.chart-0a1b2c3d}\nspec:\n  toolServer: osv\n  version: chart-0a1b2c3d\n  publishedBy: platform:chart\n  source:\n    image: {reference: \"ghcr.io/stackloklabs/osv-mcp/server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", port: 8080}\n  tools:\n    - {name: query_vulnerability, effect: unknown}\n    - {name: \"ü é\", effect: unknown}\n",
+   "hash": "sha256:18309446e6f65feac1771643a06273651ea726f1e8b8b7b1bdedd1c86c5cfe9e",
+   "canonical": "{\"publishedBy\":\"platform:chart\",\"source\":{\"image\":{\"port\":8080,\"reference\":\"ghcr.io/stackloklabs/osv-mcp/server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},\"toolServer\":\"osv\",\"tools\":[{\"effect\":\"unknown\",\"name\":\"query_vulnerability\"},{\"effect\":\"unknown\",\"name\":\"ü é\"}],\"version\":\"chart-0a1b2c3d\"}",
+   "why": "an image source and a non-ASCII tool name"
+  },
+  {
+   "name": "profile",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolProfileVersion\nmetadata: {name: lookup.chart-11223344}\nspec:\n  toolProfile: lookup\n  version: chart-11223344\n  publishedBy: platform:chart\n  codeMode: false\n  servers:\n    - toolServerVersion:\n        namespace: openagentix-system\n        name: osv.chart-0a1b2c3d\n        hash: \"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n      tools: [query_vulnerability, get_vulnerability]\n",
+   "hash": "sha256:8eff9ec060f047a91da44907bee08047627935afd4a1737b0641d28502dd551d",
+   "canonical": "{\"codeMode\":false,\"publishedBy\":\"platform:chart\",\"servers\":[{\"toolServerVersion\":{\"hash\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"name\":\"osv.chart-0a1b2c3d\",\"namespace\":\"openagentix-system\"},\"tools\":[\"query_vulnerability\",\"get_vulnerability\"]}],\"toolProfile\":\"lookup\",\"version\":\"chart-11223344\"}",
+   "why": "false is written as false, list order is kept"
+  },
+  {
+   "name": "unknown-top-field",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServerVersion\nmetadata:\n  name: vulndb.1.4.0\n  namespace: security-tools\nspec:\n  toolServer: vulndb\n  version: \"1.4.0\"\n  publishedBy: \"user:example-publisher\"\n  source:\n    remote:\n      url: \"https://mcp.vulndb.example/mcp?a=1&b=<x>&c=>\"\n      transport: streamable-http\n      credential: {header: Authorization, key: value}\n  extra: 1\n  tools:\n    - {name: query_vulnerability, effect: read}\n",
+   "error": "spec.extra"
+  },
+  {
+   "name": "unknown-nested-field",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServerVersion\nmetadata:\n  name: vulndb.1.4.0\n  namespace: security-tools\nspec:\n  toolServer: vulndb\n  version: \"1.4.0\"\n  publishedBy: \"user:example-publisher\"\n  source:\n    remote:\n      url: \"https://mcp.vulndb.example/mcp?a=1&b=<x>&c=>\"\n      transport: streamable-http\n      timeout: 5\n      credential: {header: Authorization, key: value}\n  tools:\n    - {name: query_vulnerability, effect: read}\n",
+   "error": "spec.source.remote.timeout"
+  },
+  {
+   "name": "unknown-field-in-a-list-item",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServerVersion\nmetadata:\n  name: vulndb.1.4.0\n  namespace: security-tools\nspec:\n  toolServer: vulndb\n  version: \"1.4.0\"\n  publishedBy: \"user:example-publisher\"\n  source:\n    remote:\n      url: \"https://mcp.vulndb.example/mcp?a=1&b=<x>&c=>\"\n      transport: streamable-http\n      credential: {header: Authorization, key: value}\n  tools:\n    - {name: query_vulnerability, effect: read, note: x}\n",
+   "error": "spec.tools[0].note"
+  },
+  {
+   "name": "yes-is-not-a-bool",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolProfileVersion\nmetadata: {name: lookup.chart-11223344}\nspec:\n  toolProfile: lookup\n  version: chart-11223344\n  publishedBy: platform:chart\n  codeMode: yes\n  servers:\n    - toolServerVersion:\n        namespace: openagentix-system\n        name: osv.chart-0a1b2c3d\n        hash: \"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n      tools: [query_vulnerability, get_vulnerability]\n",
+   "error": "spec.codeMode"
+  },
+  {
+   "name": "number-in-a-string-field",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServerVersion\nmetadata:\n  name: vulndb.1.4.0\n  namespace: security-tools\nspec:\n  toolServer: vulndb\n  version: 1.4\n  publishedBy: \"user:example-publisher\"\n  source:\n    remote:\n      url: \"https://mcp.vulndb.example/mcp?a=1&b=<x>&c=>\"\n      transport: streamable-http\n      credential: {header: Authorization, key: value}\n  tools:\n    - {name: query_vulnerability, effect: read}\n",
+   "error": "spec.version"
+  },
+  {
+   "name": "float-in-an-integer-field",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServerVersion\nmetadata: {name: osv.chart-0a1b2c3d}\nspec:\n  toolServer: osv\n  version: chart-0a1b2c3d\n  publishedBy: platform:chart\n  source:\n    image: {reference: \"ghcr.io/stackloklabs/osv-mcp/server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", port: 8080.5}\n  tools:\n    - {name: query_vulnerability, effect: unknown}\n    - {name: \"ü é\", effect: unknown}\n",
+   "error": "spec.source.image.port"
+  },
+  {
+   "name": "not-a-version-kind",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServer\nmetadata:\n  name: vulndb.1.4.0\n  namespace: security-tools\nspec:\n  toolServer: vulndb\n  version: \"1.4.0\"\n  publishedBy: \"user:example-publisher\"\n  source:\n    remote:\n      url: \"https://mcp.vulndb.example/mcp?a=1&b=<x>&c=>\"\n      transport: streamable-http\n      credential: {header: Authorization, key: value}\n  tools:\n    - {name: query_vulnerability, effect: read}\n",
+   "error": "ToolServerVersion or ToolProfileVersion"
+  },
+  {
+   "name": "null-in-a-list",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolProfileVersion\nmetadata: {name: lookup.chart-11223344}\nspec:\n  toolProfile: lookup\n  version: chart-11223344\n  publishedBy: platform:chart\n  codeMode: false\n  servers:\n    - toolServerVersion:\n        namespace: openagentix-system\n        name: osv.chart-0a1b2c3d\n        hash: \"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n      tools: [query_vulnerability, null]\n",
+   "error": "spec.servers[0].tools[1]"
+  },
+  {
+   "name": "no-spec",
+   "input": "apiVersion: openagentix.io/v1alpha1\nkind: ToolServerVersion\nmetadata: {name: a.b}\n",
+   "error": "spec"
+  }
+ ]
+}

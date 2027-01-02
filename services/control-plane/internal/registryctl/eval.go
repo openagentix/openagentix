@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/openagentix/openagentix/services/control-plane/internal/api"
@@ -124,7 +125,7 @@ func (c *Controller) itemInput(k Key, snap snapshot, ns registry.Namespace) regi
 	return registry.ItemInput{
 		Namespace: ns, PlatformNamespace: c.platform, Policy: c.pol, Now: c.cfg.Now(),
 		Kind: k.Kind, Name: k.Name, Exists: snap.exists, Versions: snap.versions, Approvals: snap.approvals,
-		Known: snap.known, Stopped: snap.stopped, Servers: snap.servers, LoadedNamespaces: snap.loaded, Held: snap.held,
+		Known: snap.known, Stopped: snap.stopped, Seeds: c.seeds, Servers: snap.servers, LoadedNamespaces: snap.loaded, Held: snap.held,
 	}
 }
 
@@ -298,6 +299,9 @@ func (c *Controller) snapshotLocked(k Key) snapshot {
 			for name := range c.versionsByItem[k] {
 				if name == last {
 					continue
+				}
+				if c.seededVersion(k.NS, versionOf(name, k.Name)) {
+					continue // the chart's own gateway serves it (no gateway of this controller will ever report on it): nothing to wait for (ADR 0033 Amendment 11)
 				}
 				if g, ok := s.facts.version(name); ok && g.Ready == "True" {
 					continue
@@ -594,4 +598,10 @@ func diffPatch(want, found map[string]any) (map[string]any, bool) {
 
 func (c *Controller) String() string {
 	return fmt.Sprintf("registry controller (%d namespaces)", len(c.served))
+}
+
+// seededVersion says whether a version string is a chart-seeded one: a chart- version of the platform namespace (the guard reserves the prefix to the platform
+// approver identities, and the decision logic serves one only when its hash is in the seed list). The controller renders no tool gateway for it: the chart does.
+func (c *Controller) seededVersion(ns, version string) bool {
+	return ns == c.platform && strings.HasPrefix(version, "chart-")
 }

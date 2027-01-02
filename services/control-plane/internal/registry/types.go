@@ -79,6 +79,10 @@ type Policy struct {
 	// A remote server version counts only when its normalised origin equals an entry, and is https unless its host is inside the cluster (ends in
 	// .svc or .svc.cluster.local). Empty means no remote server counts. Image-sourced versions are not affected. The deny list wins.
 	AllowOrigins []string
+	// SeedOrigins are the origins of the chart's seeded endpoints (the catalog's registry.seedOrigins, ADR 0033 Amendment 11, point 7). They are not an allow-list:
+	// an origin here lets a version count only when that version is a chart- version of the platform namespace whose hash is in the seed list. A team version on
+	// the same origin is judged by AllowOrigins alone. They never reach the tool gateway controller.
+	SeedOrigins []string
 }
 
 // Item is an item object (a ToolServer or a ToolProfile). Only its existence and name matter: its spec carries no trust.

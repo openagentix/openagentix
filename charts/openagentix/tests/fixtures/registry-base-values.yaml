@@ -1,0 +1,15 @@
+# The registry on, for the tests of ADR 0033 (tests/registry.sh and the others that render with RGV). With the registry on the chart seeds the entries of mcp.servers and
+# mcp.profiles into it (Amendment 11): a server is an image by digest, and a platform approver identity must be listed (the user who runs the installer).
+# The digests are the ones of the two default images (ghcr.io/stackloklabs/osv-mcp/server 0.2.1 and gofetch/server 2.0.1) when this file was written.
+controlPlane:
+  policy:
+    registry:
+      platformApproverIdentities: [kubernetes-admin]
+mcp:
+  servers:
+    - name: fetch
+      image: ghcr.io/stackloklabs/gofetch/server@sha256:d56aa500838435127d77b1123648460ca1086b795186d7afc621b1c3ae0dd18c
+      port: 8080
+    - name: osv
+      image: ghcr.io/stackloklabs/osv-mcp/server@sha256:480569fef607f85bc02217ffbf0c5b87a4cd38e2c20712b5a348a7386d0cfd03
+      port: 8080
