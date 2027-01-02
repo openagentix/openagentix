@@ -112,13 +112,8 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	// The tool gateways of the registry (ADR 0033 Amendment 7): only when the registry is on and the catalog has the gateway settings, which the chart renders
 	// only for the same value. The gateway controller reads the registry controller and never a Secret.
 	var regCtrl *registryctl.Controller
-	var seedHashes, seedOrigins []string // the chart-seeded versions in force (ADR 0033 Amendment 11): nil (no list) serves no chart- version; a list that is there and empty retires them
-	if cat.Registry != nil {
-		seedHashes, seedOrigins = cat.Registry.SeedHashes, cat.Registry.SeedOrigins
-		if seedHashes == nil {
-			seedHashes = []string{} // the key is in the catalog (the chart always renders it with the registry on): an empty list means nothing is seeded now
-		}
-	}
+	var seedHashes, seedOrigins []string // the chart-seeded versions in force (ADR 0033 Amendment 11, point 12a): nil (no registry section) serves no chart- version and retires none; a list, even an empty one, retires what it leaves out
+	seedHashes, seedOrigins = seedLists(cat.Registry)
 	var gwCtrl *registrygw.Reconciler
 	if pol.Registry != nil {
 		gateways := cat.Tools.Toolhive != nil && cat.Tools.Toolhive.RegistryGateways != nil
@@ -212,4 +207,18 @@ func run(ctx context.Context, getenv func(string) string, d deps) error {
 	defer cancel()
 	_ = hs.Shutdown(sctx)
 	return err
+}
+
+// seedLists turns the catalog's registry section into the lists for the registry controller (ADR 0033 Amendment 11, point 12a). No section: nil lists (no
+// chart- version is served, none is retired). A section always gives a list, also when its key is missing or null (the chart always renders the key with the
+// registry on): an empty list retires the chart- versions, so a broken catalog fails toward stopping, never toward serving.
+func seedLists(r *catalog.CatalogRegistry) (hashes, origins []string) {
+	if r == nil {
+		return nil, nil
+	}
+	hashes, origins = r.SeedHashes, r.SeedOrigins
+	if hashes == nil {
+		hashes = []string{}
+	}
+	return hashes, origins
 }
