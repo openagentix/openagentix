@@ -91,6 +91,16 @@ func (a *Adapter) nameHash(parts ...string) string {
 // collision.
 func (a *Adapter) ForceNameHash(f func(parts ...string) string) { a.hash = f }
 
+// LinkURL is where a caller reaches the gateway of a name: the Service that the upstream makes for it (vmcp- and the name) in the tools namespace, on the
+// gateway's port, at /mcp. The link to a gateway in the agents namespace (ADR 0033 Amendment 10, point 6) points here and nowhere else.
+func (a *Adapter) LinkURL(gateway string) string {
+	port := 0
+	if a.s.RegistryGateways != nil {
+		port = a.s.RegistryGateways.Port
+	}
+	return fmt.Sprintf("http://vmcp-%s.%s.svc.cluster.local:%d/mcp", gateway, a.toolsNS, port)
+}
+
 // GatewayResources lists the seven kinds the controller writes for a gateway, the gateway's own first. The controller can write nothing else.
 func (a *Adapter) GatewayResources() []kube.Resource {
 	return []kube.Resource{virtualServers, groupKind, entryKind, authKind, accountKind, bindingKind, policyKind}
@@ -273,6 +283,9 @@ func (a *Adapter) GatewayObjects(g registrygw.Gateway, ownerUID string) (registr
 			return registrygw.Rendered{}, err
 		}
 		fp.Write(b)
+	}
+	if g.LinkFingerprint != "" {
+		fp.Write([]byte("link:" + g.LinkFingerprint)) // the link is an eighth object: what it says is in the seal too (ADR 0033 Amendment 10)
 	}
 	fingerprint := hex.EncodeToString(fp.Sum(nil))[:16]
 	md := primary.Object["metadata"].(map[string]any)

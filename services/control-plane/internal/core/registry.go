@@ -1,0 +1,318 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/openagentix/openagentix/services/control-plane/internal/api"
+	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
+	"github.com/openagentix/openagentix/services/control-plane/internal/plan"
+	"github.com/openagentix/openagentix/services/control-plane/internal/policy"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registry"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registrylink"
+)
+
+// RegistryLinker is what the core asks of the registry for a definition that names spec.toolProfileRef (ADR 0033 Amendment 10). It is registrylink.Linker. It reads
+// caches only and never writes.
+type RegistryLinker interface {
+	Resolve(ctx context.Context, d *api.AgentDefinition, link registrylink.RunningLink) registrylink.Decision
+	Forget(def string)
+	SetWake(func(defs []string))
+}
+
+// linkRuntime is optional on a Runtime: the runtime can say which rendered object holds the link of an agent's tools, and read the tool server it names from it.
+// Without it a definition cannot name toolProfileRef.
+type linkRuntime interface {
+	ToolLinkObject(definition string) (kube.Resource, string)
+	ToolLinkOf(o kube.Object) (string, bool)
+}
+
+// registryOn says whether definitions of the builtin runtime may name toolProfileRef: the registry is wired and the runtime can read its own link.
+func (c *Controller) registryOn() bool {
+	if c.cfg.Registry == nil {
+		return false
+	}
+	_, ok := c.rt(api.RuntimeBuiltin).(linkRuntime)
+	return ok
+}
+
+// ---- the targeted pass ----
+
+// Wake asks for a pass over the named definitions ("namespace/name") and over nothing else, which is what one registry event costs: one list and the
+// definitions that use the profile. It never blocks.
+func (c *Controller) Wake(defs []string) {
+	c.smu.Lock()
+	if c.dirty == nil {
+		c.dirty = map[string]bool{}
+	}
+	for _, d := range defs {
+		c.dirty[d] = true
+	}
+	c.smu.Unlock()
+	select {
+	case c.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// takeDirty returns the definitions that were woken since the last call, and clears the set.
+func (c *Controller) takeDirty() map[string]bool {
+	c.smu.Lock()
+	defer c.smu.Unlock()
+	d := c.dirty
+	c.dirty = nil
+	return d
+}
+
+// pace waits until a status patch of a targeted pass may go: the patches are at most agentStatusRate a second (controlPlane.registry.agentStatusRate).
+func (c *Controller) pace(ctx context.Context) {
+	if c.cfg.StatusGap <= 0 || !c.targeted {
+		return
+	}
+	c.pmu.Lock()
+	at := c.lastPatch.Add(c.cfg.StatusGap)
+	if now := time.Now(); at.Before(now) {
+		at = now
+	}
+	c.lastPatch = at
+	c.pmu.Unlock()
+	sleep(ctx, time.Until(at))
+}
+
+// ---- one definition ----
+
+// stepEnd says that the pass over a definition is finished without a write of its objects.
+type stepEnd struct {
+	holds bool
+	err   error
+}
+
+// runningLink reads, from the rendered AgentTemplate in the definition's namespace (an object the controller made and owns, and that teams cannot write), the
+// name of the tool server the agent runs with. Found is false when there is none, or it is not the definition's own.
+func (a *attempt) runningLink() (registrylink.RunningLink, error) {
+	lr, ok := a.c.rt(api.RuntimeBuiltin).(linkRuntime)
+	if !ok || !a.running {
+		return registrylink.RunningLink{}, nil
+	}
+	res, name := lr.ToolLinkObject(a.name)
+	o, err := a.c.cfg.Kube.Get(a.ctx, res, a.ns, name)
+	if err != nil {
+		if kube.IsNotFound(err) {
+			return registrylink.RunningLink{}, nil
+		}
+		return registrylink.RunningLink{}, err
+	}
+	if !owned(o, a.d) {
+		return registrylink.RunningLink{}, nil
+	}
+	gw, ok := lr.ToolLinkOf(o)
+	return registrylink.RunningLink{Gateway: gw, Found: ok}, nil
+}
+
+// appliedSpec is the spec of the applied generation, from status.controller. It says only what the controller wrote there; it never says what runs.
+func (a *attempt) appliedSpec() (api.Spec, bool) {
+	var s api.Spec
+	if a.st.Controller.AppliedSpec == "" || json.Unmarshal([]byte(a.st.Controller.AppliedSpec), &s) != nil {
+		return s, false
+	}
+	return s, true
+}
+
+// toolReason is the ToolsAvailable reason of a stop.
+func toolReason(code string) string {
+	switch code {
+	case registry.CodeToolRetired:
+		return "ToolRetired"
+	case registry.CodeToolBlocked:
+		return "ToolBlocked"
+	}
+	return "ToolStopped"
+}
+
+// applyToolStop says, when the registry stopped the profile tools of a running agent, that the tools are not available and why: the agent and its key stay
+// (ADR 0033 Amendment 10, point 3).
+func (a *attempt) applyToolStop() {
+	if s := a.toolStop; s != nil {
+		a.set(api.CondToolsAvailable, "False", toolReason(s.Code), s.Message)
+	}
+}
+
+// setCurrent sets the RegistryCurrent condition from the answer of the decision logic.
+func (a *attempt) setCurrent(res registry.Resolution) {
+	switch {
+	case res.Outcome == registry.OutcomeRefused:
+		reason := res.Code
+		if !api.ValidReason(api.CondRegistryCurrent, reason) {
+			reason = toolReason(res.Code)
+		}
+		a.set(api.CondRegistryCurrent, "False", reason, res.Message)
+	case res.Current:
+		a.set(api.CondRegistryCurrent, "True", "Current", res.Message)
+	default:
+		reason := res.CurrentCode
+		if !api.ValidReason(api.CondRegistryCurrent, reason) || reason == "Current" {
+			reason = "Lapsed"
+		}
+		a.set(api.CondRegistryCurrent, "False", reason, res.CurrentMessage)
+	}
+}
+
+// registryStep decides what a definition that names toolProfileRef gets, before anything is written. It returns the options of the plan when the pass goes on
+// to apply, or stepEnd when it is over. Nothing here removes an agent's objects or key: a reason of the registry is never a reason to remove an agent
+// (the stop of profile tools is a write of the same agent without them).
+func (a *attempt) registryStep() ([]plan.Option, *stepEnd) {
+	c := a.c
+	c.mark(a.key)
+	link, lerr := a.runningLink()
+	var dec registrylink.Decision
+	if lerr != nil {
+		c.cfg.Log.Warn("could not read the rendered tool link", "agent", a.name, "outcome", "registry_unknown", "err", lerr)
+		dec = registrylink.Decision{Kind: registrylink.KindUnknown, Message: "the tool link that the agent runs with could not be read: nothing is changed, it is tried again"}
+	} else {
+		dec = c.cfg.Registry.Resolve(a.ctx, a.d, link)
+	}
+	prev, hasPrev := a.appliedSpec()
+	legacy := a.running && hasPrev && prev.ToolProfileRef == nil // what runs came from toolProfile: the registry has no say over it
+	msg := dec.Res.Message
+	if dec.Message != "" {
+		msg = dec.Message
+	}
+	switch dec.Kind {
+	case registrylink.KindUse, registrylink.KindKeep:
+		a.setCurrent(dec.Res)
+		return []plan.Option{plan.WithRegistryTools(dec.Gateway, dec.Tools)}, nil
+	case registrylink.KindKeepPrevious:
+		a.setCurrent(dec.Res)
+		if legacy || !hasPrev {
+			return nil, a.hold("RegistryUnknown", "what the agent runs could not be shown: nothing is changed", true)
+		}
+		return nil, a.keepPreviousRef(prev, []string{"toolProfileRef: " + msg}, plan.WithRegistryTools(dec.Gateway, dec.Tools))
+	case registrylink.KindStop:
+		return a.stopTools(dec)
+	case registrylink.KindRefuse:
+		switch {
+		case !a.running:
+			return nil, &stepEnd{holds: false, err: a.refusedRef([]string{"toolProfileRef: " + msg})}
+		case legacy:
+			return nil, a.keepPreviousRef(prev, []string{"toolProfileRef: " + msg})
+		}
+		return a.stopTools(dec)
+	case registrylink.KindAwait, registrylink.KindGatewayWait:
+		reason := "AwaitingApproval"
+		if dec.Kind == registrylink.KindGatewayWait {
+			reason = "ToolGatewayNotReady"
+		}
+		if legacy {
+			return nil, a.keepPreviousRef(prev, []string{"toolProfileRef: " + msg})
+		}
+		return nil, a.hold(reason, msg, false)
+	}
+	return nil, a.hold("RegistryUnknown", msg, true)
+}
+
+// stopTools writes the same agent with no profile tools: its objects and its key stay (Amendment 10, point 3).
+func (a *attempt) stopTools(dec registrylink.Decision) ([]plan.Option, *stepEnd) {
+	a.setCurrent(dec.Res)
+	a.toolStop = &dec.Res
+	return []plan.Option{plan.WithRegistryTools("", nil)}, nil
+}
+
+// hold ends a pass with no write of objects. A new agent says why it waits (Ready=False); one that runs keeps its last state and says so in RegistryCurrent.
+func (a *attempt) hold(reason, msg string, unknown bool) *stepEnd {
+	if a.running {
+		a.set(api.CondRegistryCurrent, "Unknown", "RegistryUnknown", clip(msg, maxMessageRunes))
+		return &stepEnd{holds: true, err: a.finish("registry_hold", retryFlat, "reason", reason)}
+	}
+	a.unknownIfAbsent(api.CondKeyReady, "NotApplied")
+	a.set(api.CondApplied, "False", "NotApplied", "waiting for the registry: "+msg)
+	a.set(api.CondReady, "False", reason, msg)
+	if unknown {
+		a.set(api.CondRegistryCurrent, "Unknown", "RegistryUnknown", clip(msg, maxMessageRunes))
+	}
+	return &stepEnd{holds: true, err: a.finish("registry_wait", retryFlat, "reason", reason)}
+}
+
+// refusedRef is the refusal of a new agent: a violation, and only a status (nothing runs, nothing is written).
+func (a *attempt) refusedRef(violations []string) error {
+	return a.refused(violations, a.earlier)
+}
+
+// keepPreviousRef keeps the previous generation running when a change of the reference is refused or waits. The previous spec is built again with the same
+// rules as before (and with the link it runs, when it names one); if it cannot be built or no longer passes the policy, nothing is written and the status says
+// so: a reason of the registry is never a reason to remove an agent.
+func (a *attempt) keepPreviousRef(prev api.Spec, violations []string, opts ...plan.Option) *stepEnd {
+	c := a.c
+	pd := *a.d
+	pd.Spec = prev
+	if len(policy.Validate(policy.Input{Def: &pd, Catalog: c.cfg.Catalog, Policy: c.cfg.Policy, Tools: c.cfg.Tools, Earlier: a.earlier, EarlierContainers: a.earlierC, RegistryRefs: c.registryOn()})) > 0 {
+		return a.hold("RegistryUnknown", "the previous generation no longer passes the policy: nothing is changed", true)
+	}
+	pp, err := plan.Build(&pd, c.cfg.Catalog, c.cfg.Tools, c.cfg.Policy, opts...)
+	if err != nil {
+		return a.hold("RegistryUnknown", "the previous generation cannot be built again: nothing is changed", true)
+	}
+	a.st.Violations = violations
+	a.set(api.CondAccepted, "False", "PolicyViolation", fmt.Sprintf("%d rule(s) refused; see status.violations", len(violations)))
+	return &stepEnd{holds: true, err: a.keepPrevious(pp, violations)}
+}
+
+// previousOptions is the link of the previous generation when a refusal of the definition's edit (not of the registry) keeps it running: the previous spec may
+// name toolProfileRef, and then its plan needs the answer of the registry. What it gets is decided like any other pass. An answer that is not a yes keeps
+// what runs as it is and writes nothing; a stop writes the agent without its profile tools.
+func (a *attempt) previousOptions(pd *api.AgentDefinition) ([]plan.Option, bool) {
+	if pd.Spec.ToolProfileRef == nil || !a.c.registryOn() {
+		return nil, true
+	}
+	link, err := a.runningLink()
+	if err != nil {
+		return nil, false
+	}
+	dec := a.c.cfg.Registry.Resolve(a.ctx, pd, link)
+	switch dec.Kind {
+	case registrylink.KindUse, registrylink.KindKeep, registrylink.KindKeepPrevious:
+		return []plan.Option{plan.WithRegistryTools(dec.Gateway, dec.Tools)}, true
+	case registrylink.KindStop, registrylink.KindRefuse:
+		a.toolStop = &dec.Res
+		return []plan.Option{plan.WithRegistryTools("", nil)}, true
+	}
+	return nil, false
+}
+
+// mark records that the linker knows a definition; unlink and forgetLinks tell it to drop one, so that what it keeps is bounded by the definitions that exist.
+func (c *Controller) mark(key string) {
+	c.smu.Lock()
+	c.linked[key] = true
+	c.smu.Unlock()
+}
+
+func (c *Controller) unlink(key string) {
+	if c.cfg.Registry == nil {
+		return
+	}
+	c.smu.Lock()
+	was := c.linked[key]
+	delete(c.linked, key)
+	c.smu.Unlock()
+	if was {
+		c.cfg.Registry.Forget(key)
+	}
+}
+
+func (c *Controller) forgetLinks(live map[string]bool) {
+	if c.cfg.Registry == nil {
+		return
+	}
+	c.smu.Lock()
+	var gone []string
+	for k := range c.linked {
+		if !live[k] {
+			gone = append(gone, k)
+		}
+	}
+	c.smu.Unlock()
+	for _, k := range gone {
+		c.unlink(k)
+	}
+}

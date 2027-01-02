@@ -2,12 +2,15 @@ package registrygw
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/openagentix/openagentix/services/control-plane/internal/kube"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registry"
 	"github.com/openagentix/openagentix/services/control-plane/internal/registryctl"
+	"github.com/openagentix/openagentix/services/control-plane/internal/registrylink"
 )
 
 // Registry is what the reconciler reads from the status controller of the registry (registryctl.Controller) and gives back to it.
@@ -53,6 +57,10 @@ type Config struct {
 	// AllowedOrigins are the remote origins the operator listed (registry.allowedRemoteOrigins). A server whose host is inside the cluster gets a private
 	// endpoint only when its origin is one of them.
 	AllowedOrigins []string
+	// Link, when set, makes the reconciler write one link object for each gateway, in AgentsNamespace (ADR 0033 Amendment 10, point 6). The Kube it is given must
+	// list the link kind last (NewKube's extra kinds). Nil: no link, as before Amendment 10.
+	Link            LinkAdapter
+	AgentsNamespace string
 }
 
 // Reconciler renders one tool gateway for each served team profile version (ADR 0033 Amendment 7). It is driven by two kinds of event, both of which name
@@ -66,18 +74,34 @@ type Reconciler struct {
 	gws      map[string]*ownGW                     // the controller's own gateways by name
 	byProf   map[registryctl.Key]map[string]*ownGW // the same, by profile item, then by version string
 	perNS    map[string]int
-	waiting  map[registryctl.Key]struct{}  // profile items that wait for a free place under a cap
-	kids     map[string]*ownKid            // the controller's own children (by kind plural and name), so that a missing one is seen without a request
-	kindOK   []bool                        // for each kind, whether its first list was read and its watch is running
-	collided map[string]gate               // gateway name -> when a name of the gateway was found taken or its render was refused, when it may be tried again, and the sentence of the status (bounded at 1000)
-	runAt    time.Time                     // when Run started
-	spread   map[registryctl.Key]time.Time // profile item -> not before when its first check was put off, in the window of the start
-	passFail map[registryctl.Key]int       // profile item -> passes that failed in a row (removed at the first pass that works, so bounded by the profiles that exist)
-	warned   map[string]bool               // what was already logged once (a name that is not ours, a collision); bounded
+	waiting  map[registryctl.Key]struct{}          // profile items that wait for a free place under a cap
+	kids     map[string]*ownKid                    // the controller's own children (by kind plural and name), so that a missing one is seen without a request
+	kindOK   []bool                                // for each kind, whether its first list was read and its watch is running
+	collided map[string]gate                       // gateway name -> when a name of the gateway was found taken or its render was refused, when it may be tried again, and the sentence of the status (bounded at 1000)
+	runAt    time.Time                             // when Run started
+	spread   map[registryctl.Key]time.Time         // profile item -> not before when its first check was put off, in the window of the start
+	passFail map[registryctl.Key]int               // profile item -> passes that failed in a row (removed at the first pass that works, so bounded by the profiles that exist)
+	warned   map[string]bool                       // what was already logged once (a name that is not ours, a collision); bounded
+	need     map[string]needEntry                  // definition -> the profile version it needs a gateway for (Amendment 10, point 5); bounded by the definitions
+	needBy   map[registryctl.Key]map[string]string // profile item -> definition -> version; the same, by profile item
+	memo     map[string]gwMemo                     // gateway name -> what the last pass saw of it (tool names, ready); bounded by the gateways, removed with them
+	onGW     func(registryctl.Key)                 // called when what the linker reads of a gateway changed
 
 	q      *queue
 	syncCh chan struct{}
 	once   sync.Once
+}
+
+// needEntry is the profile version that one definition needs a gateway for.
+type needEntry struct{ ns, profile, version string }
+
+// gwMemo is what a render of a gateway says that the linker needs: the entries it must have ready, and the tool names as an agent sees them.
+type gwMemo struct {
+	prof  registryctl.Key
+	hash  string
+	seal  string
+	ready bool
+	tools []string
 }
 
 // ownGW is the cache entry of one gateway: who it is for and the object as last seen. obj is what the gateway reports its state from.
@@ -126,7 +150,7 @@ func New(cfg Config) *Reconciler {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	r := &Reconciler{cfg: cfg, allowed: map[string]bool{}, gws: map[string]*ownGW{}, byProf: map[registryctl.Key]map[string]*ownGW{}, perNS: map[string]int{}, waiting: map[registryctl.Key]struct{}{},
-		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, collided: map[string]gate{}, passFail: map[registryctl.Key]int{}, q: newQueue(), syncCh: make(chan struct{})}
+		kids: map[string]*ownKid{}, kindOK: make([]bool, cfg.Kube.Kinds()), warned: map[string]bool{}, need: map[string]needEntry{}, needBy: map[registryctl.Key]map[string]string{}, memo: map[string]gwMemo{}, collided: map[string]gate{}, passFail: map[registryctl.Key]int{}, q: newQueue(), syncCh: make(chan struct{})}
 	for _, o := range cfg.AllowedOrigins {
 		if n, ok := registry.NormalOrigin(o); ok {
 			r.allowed[n] = true
@@ -299,8 +323,33 @@ func (r *Reconciler) replace(kind int, items []kube.Object) {
 	}
 }
 
+// resources are the kinds of the controller's own objects for a gateway: the adapter's seven, and the link when there is one.
+func (r *Reconciler) resources() []kube.Resource {
+	rs := r.cfg.Tools.GatewayResources()
+	if r.cfg.Link != nil {
+		rs = append(append([]kube.Resource(nil), rs...), r.cfg.Link.LinkResource())
+	}
+	return rs
+}
+
+// linkKind is the number of the link kind, -1 when there is none.
+func (r *Reconciler) linkKind() int {
+	if r.cfg.Link == nil {
+		return -1
+	}
+	return len(r.cfg.Tools.GatewayResources())
+}
+
+// namespaceOf is the namespace of a kind: the tools namespace, and the agents namespace for the link.
+func (r *Reconciler) namespaceOf(kind int) string {
+	if kind == r.linkKind() {
+		return r.cfg.AgentsNamespace
+	}
+	return ""
+}
+
 // plural is the plural name of a kind, as the adapter lists it.
-func (r *Reconciler) plural(kind int) string { return r.cfg.Tools.GatewayResources()[kind].Plural }
+func (r *Reconciler) plural(kind int) string { return r.resources()[kind].Plural }
 
 // warnOnce logs a line the first time it is given the key, and never again (the table is bounded: past the bound a line is logged every time, which is
 // better than a table that grows with what other people put in the namespace).
@@ -533,7 +582,7 @@ func (r *Reconciler) deleteOwn(ctx context.Context, g *ownGW) error {
 
 // manifestOf names an object of a kind (by its number) for a delete: a resource and a name, and nothing else.
 func (r *Reconciler) manifestOf(kind int, name string) kube.Manifest {
-	return kube.Manifest{Resource: r.cfg.Tools.GatewayResources()[kind], Object: kube.Object{"metadata": map[string]any{"name": name}}}
+	return kube.Manifest{Resource: r.resources()[kind], Namespace: r.namespaceOf(kind), Object: kube.Object{"metadata": map[string]any{"name": name}}}
 }
 
 // clean is the rule that a profile version with a taken name keeps no object of the controller (ADR 0033 Amendment 8): it deletes the gateway of the version by
@@ -576,7 +625,7 @@ func (r *Reconciler) clean(ctx context.Context, g Gateway) error {
 			continue
 		}
 		var m kube.Manifest
-		for i, res := range r.cfg.Tools.GatewayResources() {
+		for i, res := range r.resources() {
 			if res.Plural == k.kind {
 				m = r.manifestOf(i, k.name)
 			}
@@ -653,6 +702,20 @@ func (r *Reconciler) wantedVersions(k registryctl.Key, res *registry.ItemResult,
 			want = append(want, v)
 		}
 	}
+	// the versions that agents need (Amendment 10, point 5): one that a definition names or keeps, as long as what already uses it may keep using it (a retired,
+	// blocked or gone version is never rendered, whatever an agent says)
+	for _, ver := range r.neededVersions(k) {
+		v := res.Version(api.VersionObjectName(k.Name, ver))
+		if v == nil || !v.KeepRunning.Allowed || strings.HasPrefix(ver, "chart-") || slices.ContainsFunc(want, func(w *registry.VersionResult) bool { return w.Name == v.Name }) {
+			continue
+		}
+		raw, pres := r.cfg.Reg.Version(ns, api.ToolProfileVersionKind, v.Name)
+		var ps api.ToolProfileVersionSpec
+		if pres != registryctl.Present || json.Unmarshal(raw, &ps) != nil || ps.CodeMode {
+			continue
+		}
+		want = append(want, v)
+	}
 	return want, skipped, nil
 }
 
@@ -701,7 +764,13 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 		delete(have, ver)
 		r.cfg.Log.Info("a tool gateway was removed", "outcome", "gateway_removed", "namespace", k.NS, "profile", k.Name, "version", ver, "gateway", g.name)
 	}
+	// a link whose version is not wanted goes too: a link has no owner reference, so it does not go with its gateway. This rule also removes an orphan (a link
+	// whose gateway is gone, by a crash or by hand) at the start, when every cache is in sync (Amendment 10, point 6).
+	if err := r.removeLinks(ctx, k, wantSet); err != nil {
+		return err
+	}
 	if len(want) == 0 && len(skipped) == 0 {
+		r.forgetMemo(k, nil)
 		r.cfg.Reg.SetHeld(k, nil)
 		r.cfg.Reg.SetGatewayFacts(k, registryctl.GatewayFacts{})
 		return nil
@@ -712,6 +781,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 	facts := registryctl.GatewayFacts{Versions: map[string]registryctl.VersionGateway{}, Reach: map[registry.ServerKey]string{}}
 	type built struct {
 		v    *registry.VersionResult
+		gw   Gateway
 		out  Rendered
 		keys []registry.ServerKey
 	}
@@ -732,7 +802,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 			facts.Versions[v.Name] = registryctl.VersionGateway{NotRendered: why}
 			continue
 		}
-		out, err := r.cfg.Tools.GatewayObjects(gw, "")
+		out, err := r.render(gw, "")
 		if err != nil {
 			held[vk] = "the tool gateway cannot be rendered: " + err.Error()
 			facts.Versions[v.Name] = registryctl.VersionGateway{NotRendered: held[vk]}
@@ -848,7 +918,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 		r.mu.Lock()
 		delete(r.collided, gw.Name)
 		r.mu.Unlock()
-		live = append(live, built{v, out, keys})
+		live = append(live, built{v, gw, out, keys})
 	}
 
 	// 3. what the gateways report. A version that is wanted and whose gateway is not ready is held while another version of the profile can be served and
@@ -865,6 +935,7 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 		st := r.cfg.Tools.GatewayState(obj, b.out.Entries)
 		states[b.v.Name] = st
 		facts.Versions[b.v.Name] = registryctl.VersionGateway{Name: gatewayNameOf(b.v.Name, have, r, k, b.v.Version), Tools: b.out.Tools, Ready: st.Ready, Message: st.Message}
+		r.remember(k, b.gw.Name, gwMemo{prof: k, hash: b.gw.Hash, seal: b.out.Fingerprint, ready: st.Ready == "True", tools: b.out.Tools})
 		for i, e := range b.out.Entries {
 			if i < len(b.keys) {
 				facts.Reach[b.keys[i]] = worse(facts.Reach[b.keys[i]], st.Backends[e])
@@ -879,9 +950,172 @@ func (r *Reconciler) reconcile(ctx context.Context, k registryctl.Key) error {
 			held[registry.VersionKey{Kind: api.ToolProfileVersionKind, Name: target.Name}] = "the tool gateway of version " + target.Version + " is not ready yet: the profile serves version " + res.Version(served).Version + " until it is"
 		}
 	}
+	names := map[string]bool{}
+	for _, b := range live {
+		names[b.gw.Name] = true
+	}
+	r.forgetMemo(k, names)
 	r.cfg.Reg.SetHeld(k, held)
 	r.cfg.Reg.SetGatewayFacts(k, facts)
 	return cleanErr
+}
+
+// ---- what the linker reads (registrylink.Gateways) ----
+
+// OnGatewayChange registers the function that is called with a profile item when what the linker reads of one of its gateways changed (it is ready, it is not,
+// its tool names changed, it is gone). It is called from a pass, never with a lock held. Set it before Run.
+func (r *Reconciler) OnGatewayChange(f func(registryctl.Key)) { r.onGW = f }
+
+// remember keeps what a pass saw of a gateway, and tells the linker when it differs from what was there.
+func (r *Reconciler) remember(k registryctl.Key, name string, m gwMemo) {
+	r.mu.Lock()
+	old, had := r.memo[name]
+	r.memo[name] = m
+	r.mu.Unlock()
+	if r.onGW != nil && (!had || old.ready != m.ready || old.seal != m.seal || old.hash != m.hash || !slices.Equal(old.tools, m.tools)) {
+		r.onGW(k)
+	}
+}
+
+// forgetMemo removes what is kept of the gateways of a profile item that a pass does not list (keep), and tells the linker.
+func (r *Reconciler) forgetMemo(k registryctl.Key, keep map[string]bool) {
+	r.mu.Lock()
+	gone := false
+	for n, m := range r.memo {
+		if m.prof == k && !keep[n] {
+			delete(r.memo, n)
+			gone = true
+		}
+	}
+	r.mu.Unlock()
+	if gone && r.onGW != nil {
+		r.onGW(k)
+	}
+}
+
+// Name is the derived name of the gateway of a profile version.
+func (r *Reconciler) Name(ns, profile, version string) string {
+	return r.cfg.Tools.GatewayName(ns, profile, version)
+}
+
+// Gateway says what the linker may read of a gateway of the controller's own: its identity (from the object in the tools namespace), and whether it is complete
+// (sealed), reports ready and has its link. ok is false when there is no such gateway in the cache.
+func (r *Reconciler) Gateway(name string) (registrylink.GatewayFact, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.gws[name]
+	if g == nil {
+		return registrylink.GatewayFact{}, false
+	}
+	f := registrylink.GatewayFact{Namespace: g.id.Namespace, Profile: g.id.Profile, Version: g.id.Version, Hash: g.id.Hash}
+	m, ok := r.memo[name]
+	linked := true
+	if r.cfg.Link != nil {
+		kid := r.kids[r.plural(r.linkKind())+"/"+name]
+		linked = kid != nil && kid.gateway == name && sameVersion(kid.id, g.id)
+	}
+	if ok && g.id.Fingerprint != "" && g.id.Fingerprint == m.seal && m.hash == g.id.Hash && linked {
+		f.Ready, f.Tools = m.ready, slices.Clone(m.tools)
+	}
+	return f, true
+}
+
+// Need says that a definition needs the gateway of a profile version (and replaces what it needed before); Release withdraws it. A change asks for a pass over
+// the profile items it concerns, so that a gateway is made for a version an agent names, and goes when nobody needs it any more and it is not served.
+func (r *Reconciler) Need(def, ns, profile, version string) {
+	e := needEntry{ns, profile, version}
+	r.mu.Lock()
+	old, had := r.need[def]
+	if had && old == e {
+		r.mu.Unlock()
+		return
+	}
+	r.need[def] = e
+	r.dropNeedIndex(def, old, had)
+	k := registryctl.Key{NS: ns, Kind: api.ToolProfileKind, Name: profile}
+	if r.needBy[k] == nil {
+		r.needBy[k] = map[string]string{}
+	}
+	r.needBy[k][def] = version
+	r.mu.Unlock()
+	r.q.add(k)
+	if had {
+		r.q.add(registryctl.Key{NS: old.ns, Kind: api.ToolProfileKind, Name: old.profile})
+	}
+}
+
+// Release withdraws what a definition needed.
+func (r *Reconciler) Release(def string) {
+	r.mu.Lock()
+	old, had := r.need[def]
+	delete(r.need, def)
+	r.dropNeedIndex(def, old, had)
+	r.mu.Unlock()
+	if had {
+		r.q.add(registryctl.Key{NS: old.ns, Kind: api.ToolProfileKind, Name: old.profile})
+	}
+}
+
+// dropNeedIndex removes a definition from the index by profile item. Callers hold r.mu.
+func (r *Reconciler) dropNeedIndex(def string, old needEntry, had bool) {
+	if !had {
+		return
+	}
+	k := registryctl.Key{NS: old.ns, Kind: api.ToolProfileKind, Name: old.profile}
+	delete(r.needBy[k], def)
+	if len(r.needBy[k]) == 0 {
+		delete(r.needBy, k)
+	}
+}
+
+// neededVersions lists the versions of a profile item that definitions need, each once, sorted.
+func (r *Reconciler) neededVersions(k registryctl.Key) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, v := range r.needBy[k] {
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// removeLinks deletes, by the uid the cache holds, every link of the profile item whose version is not in wanted. It never deletes by name.
+func (r *Reconciler) removeLinks(ctx context.Context, k registryctl.Key, wanted map[string]bool) error {
+	kind := r.linkKind()
+	if kind < 0 {
+		return nil
+	}
+	plural := r.plural(kind)
+	type link struct{ name, uid string }
+	var gone []link
+	r.mu.Lock()
+	for key, kid := range r.kids {
+		if n, ok := strings.CutPrefix(key, plural+"/"); ok && kid.id.Namespace == k.NS && kid.id.Profile == k.Name && !wanted[kid.id.Version] {
+			gone = append(gone, link{n, kid.uid})
+		}
+	}
+	r.mu.Unlock()
+	var errs []error
+	for _, l := range gone {
+		if l.uid == "" {
+			errs = append(errs, fmt.Errorf("the link %s has no uid in the cache: it is not deleted by name", l.name))
+			continue
+		}
+		if err := r.cfg.Kube.DeleteIfUID(ctx, r.manifestOf(kind, l.name), l.uid); err != nil && !kube.IsNotFound(err) {
+			errs = append(errs, err)
+			continue
+		}
+		r.mu.Lock()
+		if cur := r.kids[plural+"/"+l.name]; cur != nil && cur.uid == l.uid {
+			delete(r.kids, plural+"/"+l.name)
+		}
+		r.mu.Unlock()
+		r.cfg.Log.Info("a link of a tool gateway was removed", "outcome", "link_removed", "namespace", k.NS, "profile", k.Name, "link", l.name)
+	}
+	return errors.Join(errs...)
 }
 
 func worse(cur, next string) string {
@@ -925,7 +1159,7 @@ func (r *Reconciler) build(k registryctl.Key, v *registry.VersionResult) (Gatewa
 		return Gateway{}, nil, "the spec of the version cannot be read", nil
 	}
 	name := r.cfg.Tools.GatewayName(k.NS, k.Name, v.Version)
-	g := Gateway{Namespace: k.NS, Profile: k.Name, Version: v.Version, Hash: v.Hash, Name: name, Audience: name}
+	g := Gateway{Namespace: k.NS, Profile: k.Name, Version: v.Version, Hash: v.Hash, Name: name, Audience: name, LinkFingerprint: r.linkFingerprint(name, name)}
 	idx := map[string]int{}
 	var keys []registry.ServerKey
 	for _, p := range ps.Servers {
@@ -969,6 +1203,37 @@ func (r *Reconciler) build(k registryctl.Key, v *registry.VersionResult) (Gatewa
 		keys = append(keys, sk)
 	}
 	return g, keys, "", nil
+}
+
+// render is the adapter's render with the link added: the link is an object in another namespace, with no owner reference (an owner cannot be in another
+// namespace), so it is added to the children as it is.
+func (r *Reconciler) render(g Gateway, ownerUID string) (Rendered, error) {
+	out, err := r.cfg.Tools.GatewayObjects(g, ownerUID)
+	if err != nil || r.cfg.Link == nil {
+		return out, err
+	}
+	out.Children = append(out.Children, r.linkManifest(g))
+	return out, nil
+}
+
+// linkManifest is the link of a gateway: named as the gateway, in the agents namespace, with the identity labels and annotations of every object of the gateway.
+func (r *Reconciler) linkManifest(g Gateway) kube.Manifest {
+	res := r.cfg.Link.LinkResource()
+	meta := map[string]any{"name": g.Name, "namespace": r.cfg.AgentsNamespace,
+		"labels":      map[string]any{"app.kubernetes.io/managed-by": "openagentix-control-plane", "openagentix.io/registry-gateway": g.Name},
+		"annotations": map[string]any{"openagentix.io/registry-namespace": g.Namespace, "openagentix.io/registry-profile": g.Profile, "openagentix.io/registry-version": g.Version}}
+	o := kube.Object{"apiVersion": res.APIVersion(), "kind": res.Kind, "metadata": meta, "spec": r.cfg.Link.LinkSpec(r.cfg.Tools.LinkURL(g.Name), g.Audience)}
+	return kube.Manifest{Resource: res, Namespace: r.cfg.AgentsNamespace, Object: o}
+}
+
+// linkFingerprint is what the seal of the gateway holds of the link: a hash of its spec.
+func (r *Reconciler) linkFingerprint(name, audience string) string {
+	if r.cfg.Link == nil {
+		return ""
+	}
+	b, _ := json.Marshal(r.cfg.Link.LinkSpec(r.cfg.Tools.LinkURL(name), audience))
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])[:16]
 }
 
 func contains(l []string, s string) bool {
@@ -1140,7 +1405,7 @@ func (r *Reconciler) create(ctx context.Context, g Gateway, out Rendered) error 
 	}
 	// the check: every object of the render, as the real writes will send it (the children name a placeholder owner: the gateway does not exist yet). It comes
 	// after the read of the names, so that no request of any kind goes to an object that somebody else made
-	owned, err := r.cfg.Tools.GatewayObjects(g, dryRunOwner)
+	owned, err := r.render(g, dryRunOwner)
 	if err != nil {
 		return err
 	}
@@ -1179,7 +1444,7 @@ func (r *Reconciler) update(ctx context.Context, g Gateway, out Rendered, cur *o
 	if _, err := r.preflight(ctx, g, out.Children); err != nil {
 		return err
 	}
-	owned, err := r.cfg.Tools.GatewayObjects(g, uid)
+	owned, err := r.render(g, uid)
 	if err != nil {
 		return err
 	}
@@ -1195,7 +1460,7 @@ func (r *Reconciler) writeMissing(ctx context.Context, g Gateway, out Rendered, 
 	if cur.uid == "" {
 		return errors.New("the tool gateway has no uid yet")
 	}
-	owned, err := r.cfg.Tools.GatewayObjects(g, cur.uid)
+	owned, err := r.render(g, cur.uid)
 	if err != nil {
 		return err
 	}
@@ -1235,7 +1500,7 @@ func (r *Reconciler) finish(ctx context.Context, g Gateway, out Rendered, uid st
 	if uid == "" {
 		return errors.New("the tool gateway has no uid yet")
 	}
-	owned, err := r.cfg.Tools.GatewayObjects(g, uid)
+	owned, err := r.render(g, uid)
 	if err != nil {
 		return err
 	}
@@ -1271,8 +1536,12 @@ func (r *Reconciler) writeChildren(ctx context.Context, g Gateway, children []ku
 			}
 			continue
 		}
+		own := owner
+		if r.cfg.Link != nil && m.Resource.Plural == r.cfg.Link.LinkResource().Plural && m.Resource.Group == r.cfg.Link.LinkResource().Group {
+			own = "" // the link has no owner reference: it is deleted by its uid
+		}
 		r.mu.Lock()
-		r.kids[kidKey(m)] = &ownKid{gateway: g.Name, id: Identity{Namespace: g.Namespace, Profile: g.Profile, Version: g.Version}, uid: kube.Meta(o).String("uid"), owner: owner}
+		r.kids[kidKey(m)] = &ownKid{gateway: g.Name, id: Identity{Namespace: g.Namespace, Profile: g.Profile, Version: g.Version}, uid: kube.Meta(o).String("uid"), owner: own}
 		r.mu.Unlock()
 	}
 	return first
