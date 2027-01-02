@@ -278,14 +278,14 @@ agentdef regwait 2 | $K apply -f - >/dev/null 2>&1 || bad "the agent regwait (ve
 waiting() { [ "$(adcond regwait Ready)" = "False AwaitingApproval" ]; }
 wait_for "$WAIT" "awaiting approval" waiting && ok "a new agent that names a version that is not approved says Ready=False, reason AwaitingApproval" || bad "a new agent that names a version that is not approved says AwaitingApproval" "Ready: '$(adcond regwait Ready)'"
 sleep "$NAP"; sleep "$NAP"
-check "the waiting agent wrote no AgentTemplate" "$(count agenttemplate.api.kagent.dev regwait-template -n "$AKNS")" 0
+check "the waiting agent wrote no AgentTemplate" "$(count agenttemplate.api.kagent.dev -n "$AKNS" --field-selector metadata.name=regwait-template)" 0
 check "the waiting agent made no key Secret" "$($K get secret -n "$AKNS" -o name 2>/dev/null | /usr/bin/grep -c '^secret/regwait-virtual-key' | tr -d ' ')" 0
-check "the waiting agent made no ModelConfig" "$(count modelconfig.api.kagent.dev gateway-regwait -n "$AKNS")" 0
+check "the waiting agent made no ModelConfig" "$(count modelconfig.api.kagent.dev -n "$AKNS" --field-selector metadata.name=gateway-regwait)" 0
 check "a new draft version does not move the running agent (its template still points at the first gateway)" "$(jget agenttemplate.api.kagent.dev regagent-template -n "$AKNS" | jq -r '.spec.tools[0].mcp.server.name' 2>/dev/null)" "$GW"
 check "the running agent is still Applied after the draft was published" "$(adcond regagent Applied | cut -d' ' -f1)" True
 $K delete agentdefinition.openagentix.io regwait -n "$AKNS" --wait=true --timeout=120s >/dev/null 2>&1
 # the policy of the quick start allows 3 agents: the waiting agent is gone before the next one is made, so that a refusal below is the registry's and not the count
-check "the waiting agent is gone (the control for the agent limit of the policy)" "$(count agentdefinition.openagentix.io regwait -n "$AKNS")" 0
+check "the waiting agent is gone (the control for the agent limit of the policy)" "$(count agentdefinition.openagentix.io -n "$AKNS" --field-selector metadata.name=regwait)" 0
 
 echo "# 5c deprecate: the running agent keeps its tools, a new reference is refused"
 approve ToolProfileVersion lookup.1 "" lookup-1-deprecated Deprecated >/dev/null || bad "the approver deprecates the profile version" "apply failed"
@@ -298,7 +298,7 @@ agentdef regnew 1 | $K apply -f - >/dev/null 2>&1 || bad "the agent regnew (vers
 refused_new() { [ "$(adcond regnew Accepted | cut -d' ' -f1)" = False ]; }
 wait_for "$WAIT" "refused" refused_new && ok "a new agent that names the deprecated version is refused (Accepted=False)" || bad "a new agent that names the deprecated version is refused" "Accepted: '$(adcond regnew Accepted)'"
 check "the refusal says that the version is deprecated (the registry's reason, not the agent limit)" "$($K get agentdefinition.openagentix.io regnew -n "$AKNS" -o json 2>/dev/null | jq -r '[.status.violations[]?|select(test("deprecated"))]|length')" 1
-check "the refused new agent wrote no AgentTemplate" "$(count agenttemplate.api.kagent.dev regnew-template -n "$AKNS")" 0
+check "the refused new agent wrote no AgentTemplate" "$(count agenttemplate.api.kagent.dev -n "$AKNS" --field-selector metadata.name=regnew-template)" 0
 $K delete agentdefinition.openagentix.io regnew -n "$AKNS" --wait=false >/dev/null 2>&1
 
 echo "# 6 retire: the gateway goes, and stays gone"
@@ -324,12 +324,12 @@ if wait_for $((GONE_BOUND * 2)) "agent tools stopped" stopped; then
   T=$(( $(now) - R0 )); obs "the agent said ToolsAvailable=False, reason ToolRetired $T s after the retirement was applied (bound: $GONE_BOUND s)"
   check "the agent's tools stop within the stated bound" "$([ "$T" -le "$GONE_BOUND" ] && echo within || echo "over ($T s)")" within
 else bad "the agent says ToolsAvailable=False, reason ToolRetired" "ToolsAvailable: '$(adcond regagent ToolsAvailable)'"; fi
-check "a retired version takes only the tools: the agent still exists and its key Secret stays" "$($K get secret -n "$AKNS" -o name 2>/dev/null | /usr/bin/grep -c '^secret/regagent-virtual-key' | tr -d ' ')/$(count agentdefinition.openagentix.io regagent -n "$AKNS")" "1/1"
+check "a retired version takes only the tools: the agent still exists and its key Secret stays" "$($K get secret -n "$AKNS" -o name 2>/dev/null | /usr/bin/grep -c '^secret/regagent-virtual-key' | tr -d ' ')/$(count agentdefinition.openagentix.io -n "$AKNS" --field-selector metadata.name=regagent)" "1/1"
 check "a retired version's agent has no tool from the profile in its template" "$(jget agenttemplate.api.kagent.dev regagent-template -n "$AKNS" | jq -r '(.spec.tools//[])|length' 2>/dev/null)" 0
 check "a retired version's agent is not deleted by the registry (no PolicyRemoved)" "$(adcond regagent Accepted | cut -d' ' -f1)" True
-link_gone() { [ "$(count remotemcpserver.api.kagent.dev "$GW" -n "$AKNS")" = 0 ]; }
+link_gone() { [ "$(count remotemcpserver.api.kagent.dev -n "$AKNS" --field-selector metadata.name=$GW)" = 0 ]; }
 wait_for 120 "link gone" link_gone
-check "the link goes with its gateway" "$(count remotemcpserver.api.kagent.dev "$GW" -n "$AKNS")" 0
+check "the link goes with its gateway" "$(count remotemcpserver.api.kagent.dev -n "$AKNS" --field-selector metadata.name=$GW)" 0
 owned() { count mcpserverentry.toolhive.stacklok.dev,mcpexternalauthconfig.toolhive.stacklok.dev,mcpgroup.toolhive.stacklok.dev,serviceaccount,rolebinding.rbac.authorization.k8s.io,networkpolicy.networking.k8s.io -n "$TNS" -l "openagentix.io/registry-gateway=$GW"; }
 none_owned() { [ "$(owned)" = 0 ]; }
 wait_for 120 "nothing owned" none_owned

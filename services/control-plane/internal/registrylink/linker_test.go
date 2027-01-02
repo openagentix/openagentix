@@ -217,6 +217,33 @@ func TestRetiredStopsAndIsNeverHandedBack(t *testing.T) {
 	}
 }
 
+// The gateway of a retired version is removed by the gateway controller at once, so the agent's link names a gateway that is not in any cache. The agent is still
+// the one that ran that version: the link's name is the derived name of a version of the profile the applied reference names, and only of that one. It must stop
+// (ToolRetired), not wait as a new agent would.
+func TestRetiredVersionWhoseGatewayIsAlreadyGoneStillStops(t *testing.T) {
+	ctx := context.Background()
+	l, r, g := mk(t, item("1", ver("1", api.StateApproved)))
+	gw := g.add("1", "h-1", true)
+	run := registrylink.RunningLink{Gateway: gw, Found: true}
+	r.item = item("", ver("1", api.StateRetired))
+	delete(g.gws, gw) // the gateway controller removed it
+	d := l.Resolve(ctx, def(ref("1"), ref("1")), run)
+	if d.Kind != registrylink.KindStop || d.Res.Code != registry.CodeToolRetired || d.Gateway != "" || len(d.Tools) != 0 {
+		t.Fatalf("gateway gone: %+v", d)
+	}
+	// a link name that is the derived name of no version of the profile proves nothing: the agent is new, and a new agent is not handed a retired version
+	d = l.Resolve(ctx, def(ref("1"), ref("1")), registrylink.RunningLink{Gateway: "tp-lookup-other", Found: true})
+	if d.Kind != registrylink.KindRefuse {
+		t.Fatalf("a name that is no version's: %+v", d)
+	}
+	// and a name that is a version's of ANOTHER profile than the applied reference names is no proof either
+	other := &api.ToolProfileRef{Namespace: team, Name: "other"}
+	d = l.Resolve(ctx, def(ref("1"), other), run)
+	if d.Kind != registrylink.KindRefuse {
+		t.Fatalf("another profile's name: %+v", d)
+	}
+}
+
 // A deprecated version: an agent that runs it keeps it (a fallback is a use), and a new reference to it is refused.
 func TestDeprecatedFallbackIsUse(t *testing.T) {
 	ctx := context.Background()

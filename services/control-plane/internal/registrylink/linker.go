@@ -226,7 +226,14 @@ func (l *Linker) Resolve(ctx context.Context, d *api.AgentDefinition, link Runni
 	keys := []registryctl.Key{itemKey(ref.Namespace, ref.Name)}
 	var runGW string
 	if ar := appliedRef(d); ar != nil && link.Found {
-		if gf, ok := cfg.Gateways.Gateway(link.Gateway); ok && gf.Namespace == ar.Namespace && gf.Profile == ar.Name && gf.Version != "" && gf.Hash != "" {
+		gf, ok := cfg.Gateways.Gateway(link.Gateway)
+		if !ok {
+			// The gateway of a version that stops is removed by the gateway controller at once, so the name in the link may be in no cache any more. The agent is
+			// still the one that ran it when the name is the derived name of a version of the profile the applied reference names (a name that a hash of the
+			// namespace, the profile and the version makes: nobody can write one that matches another version's). Otherwise it is new.
+			gf, ok = l.identify(ar, link.Gateway)
+		}
+		if ok && gf.Namespace == ar.Namespace && gf.Profile == ar.Name && gf.Version != "" && gf.Hash != "" {
 			run := &registry.Running{Ref: registry.Reference{Namespace: ar.Namespace, Name: ar.Name, Version: ar.Version}, Profile: gf.Profile, Version: gf.Version, Hash: gf.Hash}
 			in.New, in.Running, runGW = false, run, link.Gateway
 			if ar.Namespace == ref.Namespace && ar.Name == ref.Name {
@@ -261,6 +268,21 @@ func (l *Linker) Resolve(ctx context.Context, d *api.AgentDefinition, link Runni
 		cfg.Gateways.Release(def)
 	}
 	return dec
+}
+
+// identify finds the version of the profile that the applied reference names whose gateway has this name. Only the registry's own evaluation of the profile is
+// read (the version objects of the served namespaces), and the derived name is the gateway controller's.
+func (l *Linker) identify(ar *api.ToolProfileRef, gateway string) (GatewayFact, bool) {
+	p, pres := l.cfg.Reg.Profile(ar.Namespace, ar.Name)
+	if pres == registryctl.NotLoaded || p == nil {
+		return GatewayFact{}, false
+	}
+	for _, v := range p.Versions {
+		if v.Hash != "" && v.Version != "" && l.cfg.Gateways.Name(ar.Namespace, ar.Name, v.Version) == gateway {
+			return GatewayFact{Namespace: ar.Namespace, Profile: ar.Name, Version: v.Version, Hash: v.Hash}, true
+		}
+	}
+	return GatewayFact{}, false
 }
 
 func (l *Linker) decide(ctx context.Context, def string, in registry.ResolveInput, res registry.Resolution, runGW string) Decision {
